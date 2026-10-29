@@ -398,6 +398,24 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
                 conversation_id=conv,
                 created_at=now,
                 scope_context=context,
+                duration_ms=200,
+            )
+        previous = now - timedelta(days=8)
+        await _insert_conversation(
+            conversation_id=f"prior-{conv}",
+            user_id=user,
+            agent_id=agent,
+            created_at=previous,
+            partition=partition(hq, account),
+        )
+        for _ in range({"account-a1": 1, "account-a2": 2, "account-b1": 6}[account]):
+            await _insert_event(
+                user_id=user,
+                agent_id=agent,
+                conversation_id=f"prior-{conv}",
+                created_at=previous,
+                scope_context=context,
+                duration_ms=100,
             )
         await _insert_part(
             conversation_id=conv, part_type="tool_request", seq=1, started_at=now, tool_name="scope_tool"
@@ -436,12 +454,12 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
         ).model_copy(update={"runtime_budget_context": contexts["account-a1"]}),
     )
     async with authed_client as client:
-        for hq, accounts, expected in (
-            ("hq-a", ("account-a1", "account-a2"), (3, 2, 3, 3)),
-            ("hq-b", ("account-b1",), (3, 1, 1, 1)),
-            ("hq-empty", (), (0, 0, 0, 0)),
-            ("hq-a", ("account-a1",), (2, 1, 2, 2)),
-            ("hq-a", ("account-a2",), (1, 1, 1, 1)),
+        for hq, accounts, expected, request_change, chat_change in (
+            ("hq-a", ("account-a1", "account-a2"), (3, 2, 3, 3), 0, 50),
+            ("hq-b", ("account-b1",), (3, 1, 1, 1), -50, 0),
+            ("hq-empty", (), (0, 0, 0, 0), 0, 0),
+            ("hq-a", ("account-a1",), (2, 1, 2, 2), 100, 100),
+            ("hq-a", ("account-a2",), (1, 1, 1, 1), -50, 0),
         ):
             selected["value"] = BudgetReportingEntitlement.for_attribution_subjects(
                 tuple(subjects[a] for a in accounts) or (hqs[hq],),
@@ -458,6 +476,11 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
             assert sum(row["requests"] for row in payload["by_user"]) == expected[0]
             assert sum(row["requests"] for row in payload["by_agent"]) == expected[0]
             assert sum(row["tool_calls"] for row in payload["heatmap"]) == expected[3]
+            comparison = payload["comparison"]
+            assert comparison["requests_percent_change"] == request_change
+            assert comparison["active_users_percent_change"] == 0
+            assert comparison["conversations_percent_change"] == chat_change
+            assert comparison["p95_request_duration_ms_percent_change"] == (100 if accounts else None)
 
         # Legacy chats have no partition. Mixed-scope events cannot establish
         # ownership of their operational parts, so only the ledger is counted.
@@ -524,12 +547,13 @@ async def test_usage_metrics_reports_complete_unless_a_deadline_is_configured(au
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_overlapping_slow_reports_complete_under_tenant_admission(authed_client, monkeypatch):
+async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lease(authed_client, monkeypatch):
     # Managed registry with its documented defaults: 12 leases per tenant and
-    # a 1 s admission wait. Five reports ask for 20 leases, so eight wait.
-    # Every query takes 0.55 s: a lease held for one query is released in
-    # time; held for two (1.1 s) the waiters fail with DatabaseBusyError and
-    # their reports return 500 "Failed to load usage metrics".
+    # a 1 s admission wait. Five reports can ask for 20 leases, so eight wait.
+    # Count queries on every checkout directly: two queries per lease must
+    # fail this contract regardless of connection startup or runner speed.
+    # Artificial pg_sleep pacing would also charge cold connection setup
+    # against the admission budget and make the result timing-dependent.
     monkeypatch.setenv("DB_POOL_SIZE", "5")
     monkeypatch.setenv("DB_MAX_OVERFLOW", "10")
     tenant_db = await get_database()
@@ -554,15 +578,14 @@ async def test_usage_metrics_overlapping_slow_reports_complete_under_tenant_admi
         record.info["usage_test_lease"] = len(checkouts)
         checkouts.append(0)
 
-    def slow_statement(conn, cursor, _statement, _parameters, _context, _many):
+    def record_statement(conn, _cursor, _statement, _parameters, _context, _many):
         checkouts[conn.info["usage_test_lease"]] += 1
-        cursor.execute("SELECT pg_sleep(0.55)")
 
     async def managed_database():
         return db
 
     sa.event.listen(db.engine.sync_engine, "checkout", checkout)
-    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", slow_statement)
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record_statement)
     monkeypatch.setattr(usage_endpoints, "get_database", managed_database)
     try:
         async with authed_client as client:
@@ -573,7 +596,7 @@ async def test_usage_metrics_overlapping_slow_reports_complete_under_tenant_admi
 
     assert [resp.status_code for resp in responses] == [200] * 5, [resp.text[:200] for resp in responses]
     # One query per lease, as before queries shared a session.
-    assert checkouts == [1] * (28 * 5)
+    assert checkouts == [1] * (29 * 5)
 
 
 @pytest.mark.asyncio
@@ -602,11 +625,11 @@ async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
     # Reporting retains its aggregates while bounding each lease: two queries
     # on a plain pool session, one on a managed-registry lease (which other
     # sessions can only wait for until the admission timeout).
-    assert len(statements) == 28
+    assert len(statements) == 29
     if sessions_are_admission_leases(db):
-        assert checkouts == [1] * 28
+        assert checkouts == [1] * 29
     else:
-        assert checkouts == [2] * 14
+        assert sorted(checkouts) == [1] + [2] * 14
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -626,6 +649,81 @@ async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
     assert body["by_agent"] == []
     assert len(body["heatmap"]) == 7 * 24
     assert all(bucket["requests"] == 0 and bucket["tool_calls"] == 0 for bucket in body["heatmap"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days", [7, 30, 90])
+async def test_usage_headline_comparison_uses_disjoint_calendar_windows(authed_client, days):
+    from app.endpoints.usage import _resolve_since
+
+    now = datetime.now(timezone.utc)
+    since = _resolve_since(f"{days}d", now)
+    previous_since = since - timedelta(days=days)
+    alice = canonical_test_user_id("auth0|alice")
+    bob = canonical_test_user_id("auth0|bob")
+    await _insert_agent(agent_id="usage_metrics_agent_main", agent_name="Usage Metrics MainAgent")
+    for offset in range(2):
+        await _insert_conversation(
+            conversation_id=f"prior-{uuid.uuid4().hex}",
+            user_id=bob,
+            agent_id="usage_metrics_agent_main",
+            created_at=previous_since + timedelta(hours=offset),
+        )
+    await _insert_conversation(
+        conversation_id=f"current-{uuid.uuid4().hex}",
+        user_id=alice,
+        agent_id="usage_metrics_agent_main",
+        created_at=since,
+    )
+    await _insert_event(user_id=alice, created_at=previous_since, duration_ms=100)
+    await _insert_event(
+        user_id=canonical_test_user_id("service|worker"),
+        principal_type="service",
+        created_at=since - timedelta(microseconds=1),
+        duration_ms=100,
+    )
+    await _insert_event(created_at=previous_since - timedelta(microseconds=1), duration_ms=9999)
+    for offset in range(3):
+        await _insert_event(user_id=alice, created_at=since + timedelta(seconds=offset), duration_ms=200)
+    async with authed_client as client:
+        response = await client.get(f"/api/v1/admin/usage/metrics?range={days}d")
+        assert response.status_code == 200, response.text
+        assert response.json()["comparison"] == {
+            "previous_since": previous_since.isoformat(),
+            "previous_until": since.isoformat(),
+            "requests_percent_change": 50.0,
+            "active_users_percent_change": -50.0,
+            "conversations_percent_change": -50.0,
+            "p95_request_duration_ms_percent_change": 100.0,
+        }
+        history = await client.get("/api/v1/admin/usage/metrics?range=all")
+        assert history.status_code == 200, history.text
+        assert history.json()["comparison"] is None
+
+
+@pytest.mark.asyncio
+async def test_usage_headline_comparison_without_baselines_is_nullable(authed_client):
+    await _insert_agent(agent_id="usage_metrics_agent_main", agent_name="Usage Metrics MainAgent")
+    await _insert_event(duration_ms=200)
+    await _insert_conversation(
+        conversation_id=f"current-{uuid.uuid4().hex}",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="usage_metrics_agent_main",
+        created_at=datetime.now(timezone.utc),
+    )
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/metrics?range=7d")
+    assert response.status_code == 200, response.text
+    comparison = response.json()["comparison"]
+    assert all(
+        comparison[field] is None
+        for field in (
+            "requests_percent_change",
+            "active_users_percent_change",
+            "conversations_percent_change",
+            "p95_request_duration_ms_percent_change",
+        )
+    )
 
 
 @pytest.mark.asyncio

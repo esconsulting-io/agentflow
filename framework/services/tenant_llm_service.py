@@ -130,36 +130,9 @@ SUPPORTED_EMBEDDING_MODEL_IDS = get_supported_embedding_model_ids()
 def _platform_bedrock_default_chain_components(region: str) -> dict[str, str]:
     """Resolve the AWS principal and frozen credential material that will pay Bedrock."""
     try:
-        import boto3
-        from botocore.config import Config
+        from framework.services.bedrock_identity import resolve_platform_bedrock_identity
 
-        session = boto3.Session(region_name=region)
-        credentials = session.get_credentials()
-        if credentials is None:
-            raise RuntimeError("AWS default credential chain returned no credentials")
-        frozen = credentials.get_frozen_credentials()
-        caller = session.client(
-            "sts",
-            region_name=region,
-            config=Config(connect_timeout=3, read_timeout=3, retries={"max_attempts": 2, "mode": "standard"}),
-        ).get_caller_identity()
-        account_id = caller.get("Account")
-        principal_arn = caller.get("Arn")
-        principal_user_id = caller.get("UserId")
-        if not all(isinstance(value, str) and value for value in (account_id, principal_arn, principal_user_id)):
-            raise RuntimeError("AWS STS returned an incomplete caller identity")
-        components = {
-            "auth_mode": "aws_default_chain",
-            "aws_region": region,
-            "aws_account_id": account_id,
-            "aws_principal_arn": principal_arn,
-            "aws_principal_user_id": principal_user_id,
-            "aws_access_key_id": frozen.access_key,
-            "aws_secret_access_key": frozen.secret_key,
-        }
-        if frozen.token:
-            components["aws_session_token"] = frozen.token
-        return components
+        return resolve_platform_bedrock_identity(region)
     except Exception as exc:  # noqa: BLE001 - credential providers expose heterogeneous failures
         raise RuntimeError("Could not resolve the AWS payer identity for Bedrock dispatch") from exc
 
@@ -259,6 +232,14 @@ class TenantModelPolicy:
         if not self.is_provider_enabled(provider) or model in self.disabled_models:
             return False
         return model in (self.allowed_models if self.uses_byo else self.enabled_models)
+
+
+@dataclass(frozen=True)
+class TenantProviderConfigurationSnapshot:
+    """Already-read provider rows owned by one tenant catalog request."""
+
+    tenant_id: str
+    configurations: tuple[LLMConfigurationModel, ...]
 
 
 @dataclass(frozen=True)
@@ -1975,8 +1956,27 @@ class TenantLLMService:
             logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
             return None
 
-    async def _fetch_active_provider_config(self, tenant_id: str, provider: str) -> LLMConfigurationModel | None:
+    async def _fetch_active_provider_config(
+        self, tenant_id: str, provider: str, *, provider_snapshot: TenantProviderConfigurationSnapshot | None = None
+    ) -> LLMConfigurationModel | None:
         """Fetch an active tenant LLM provider configuration."""
+        if provider_snapshot is not None:
+            if provider_snapshot.tenant_id != tenant_id:
+                raise ValueError("Provider configuration snapshot belongs to another tenant")
+            matches = [
+                config
+                for config in provider_snapshot.configurations
+                if cast(str, config.provider).lower() == provider
+                and cast(bool, config.is_active)
+                and cast(str, config.key_source) == "tenant"
+                and config.encrypted_api_key is not None
+                and config.deleted_at is None
+            ]
+            if len(matches) > 1:
+                from sqlalchemy.exc import MultipleResultsFound
+
+                raise MultipleResultsFound("Multiple active tenant provider configurations")
+            return matches[0] if matches else None
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with db.async_session_factory() as session:
@@ -2002,8 +2002,12 @@ class TenantLLMService:
                     return None
                 raise
 
-    async def _get_tenant_bedrock_credentials(self, tenant_id: str) -> BedrockCredentialPayload | None:
-        config = await self._fetch_active_provider_config(tenant_id, BEDROCK_PROVIDER_ID)
+    async def _get_tenant_bedrock_credentials(
+        self, tenant_id: str, *, provider_snapshot: TenantProviderConfigurationSnapshot | None = None
+    ) -> BedrockCredentialPayload | None:
+        config = await self._fetch_active_provider_config(
+            tenant_id, BEDROCK_PROVIDER_ID, provider_snapshot=provider_snapshot
+        )
         if config is None or config.encrypted_api_key is None:
             return None
         return self._decode_tenant_bedrock_credentials(tenant_id, cast(str, config.encrypted_api_key))
@@ -2026,8 +2030,14 @@ class TenantLLMService:
     async def get_tenant_bedrock_discovered_model_ids(
         self,
         tenant_id: str,
+        *,
+        provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
     ) -> frozenset[str]:
-        config = await self._fetch_active_provider_config(tenant_id, BEDROCK_PROVIDER_ID)
+        config = await self._fetch_active_provider_config(
+            tenant_id,
+            BEDROCK_PROVIDER_ID,
+            provider_snapshot=provider_snapshot,
+        )
         if not config:
             return frozenset()
         preferences = getattr(config, "model_preferences", None)
@@ -2040,6 +2050,7 @@ class TenantLLMService:
         model_ids: Sequence[str],
         credential_mode: Literal["platform", "byo"],
         resolved_credentials: ResolvedLiteLLMCredentials | None = None,
+        provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
         deadline_s: float = BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
     ) -> frozenset[str]:
         """Discover exact Bedrock targets for the credential scope that pays.
@@ -2057,6 +2068,7 @@ class TenantLLMService:
                         model_ids=model_ids,
                         credential_mode=credential_mode,
                         resolved_credentials=resolved_credentials,
+                        provider_snapshot=provider_snapshot,
                     )
                 ),
                 timeout=deadline_s,
@@ -2073,9 +2085,13 @@ class TenantLLMService:
         model_ids: Sequence[str],
         credential_mode: Literal["platform", "byo"],
         resolved_credentials: ResolvedLiteLLMCredentials | None = None,
+        provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
     ) -> frozenset[str]:
         resolved = resolved_credentials or await self.resolve_litellm_credentials(
-            tenant_id, f"{BEDROCK_PROVIDER_ID}/probe", credential_mode=credential_mode
+            tenant_id,
+            f"{BEDROCK_PROVIDER_ID}/probe",
+            credential_mode=credential_mode,
+            provider_snapshot=provider_snapshot,
         )
         params = resolved.params
         raw_region = params.get("aws_region_name")
@@ -2129,8 +2145,9 @@ class TenantLLMService:
         tenant_id: str,
         *,
         refresh: bool = False,
+        provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
     ) -> list[BedrockDiscoveredModel]:
-        credentials = await self._get_tenant_bedrock_credentials(tenant_id)
+        credentials = await self._get_tenant_bedrock_credentials(tenant_id, provider_snapshot=provider_snapshot)
         if not credentials:
             raise ValueError("Stored Bedrock credentials are required for model discovery.")
         return await self._bedrock_discovery.discover_cached(tenant_id, credentials, refresh=refresh)
@@ -2147,6 +2164,7 @@ class TenantLLMService:
         model: str,
         *,
         credential_mode: Literal["active", "platform", "byo"] = "active",
+        provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
     ) -> ResolvedLiteLLMCredentials:
         """Resolve LiteLLM params and the billing identity of those credentials."""
         if credential_mode == "active":
@@ -2169,7 +2187,11 @@ class TenantLLMService:
         if provider != BEDROCK_PROVIDER_ID:
             if uses_custom_keys:
                 assert tenant_id is not None
-                config = await self._fetch_active_provider_config(tenant_id, provider)
+                config = await self._fetch_active_provider_config(
+                    tenant_id,
+                    provider,
+                    provider_snapshot=provider_snapshot,
+                )
                 if config is None or config.encrypted_api_key is None:
                     raise RuntimeError(
                         f"Tenant '{tenant_id}' is configured to use custom API keys but no key was found "
@@ -2218,7 +2240,11 @@ class TenantLLMService:
 
         if uses_custom_keys:
             assert tenant_id is not None
-            config = await self._fetch_active_provider_config(tenant_id, BEDROCK_PROVIDER_ID)
+            config = await self._fetch_active_provider_config(
+                tenant_id,
+                BEDROCK_PROVIDER_ID,
+                provider_snapshot=provider_snapshot,
+            )
             if config is None or config.encrypted_api_key is None:
                 raise RuntimeError(
                     f"Tenant '{tenant_id}' is configured to use custom API keys but no Bedrock credentials were found. "
@@ -2891,12 +2917,14 @@ async def resolve_tenant_litellm_credentials(
     model: str,
     *,
     credential_mode: Literal["active", "platform", "byo"] = "active",
+    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
 ) -> ResolvedLiteLLMCredentials:
     """Resolve tenant/provider credentials as LiteLLM request kwargs."""
     return await get_tenant_llm_service().resolve_litellm_credentials(
         tenant_id,
         model,
         credential_mode=credential_mode,
+        provider_snapshot=provider_snapshot,
     )
 
 

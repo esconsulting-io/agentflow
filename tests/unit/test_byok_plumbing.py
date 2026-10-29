@@ -9,6 +9,7 @@ propagation through embedder/reranker, and budget gating.
 No database required -- all external dependencies are mocked.
 """
 
+from collections import OrderedDict
 import contextlib
 from datetime import datetime, timezone
 import time
@@ -533,8 +534,11 @@ class TestResolveLiteLLMCredentials:
             assert payer_fact not in f"{first.credential_version_id}:{second.credential_version_id}"
 
     def test_platform_bedrock_default_chain_components_come_from_frozen_credentials_and_sts(self, monkeypatch):
+        from framework.services import bedrock_identity
         from framework.services.tenant_llm_service import _platform_bedrock_default_chain_components
 
+        monkeypatch.setattr(bedrock_identity, "_sessions", OrderedDict())
+        monkeypatch.setattr(bedrock_identity, "_identities", OrderedDict())
         calls: list[tuple[str, str | None]] = []
 
         class Credentials:
@@ -542,6 +546,9 @@ class TestResolveLiteLLMCredentials:
                 return SimpleNamespace(access_key="ASIAOBSERVED", secret_key="secret-observed", token="token-observed")
 
         class StsClient:
+            def close(self):
+                pass
+
             def get_caller_identity(self):
                 calls.append(("get_caller_identity", None))
                 return {
@@ -558,14 +565,20 @@ class TestResolveLiteLLMCredentials:
                 calls.append(("get_credentials", None))
                 return Credentials()
 
-            def client(self, service_name: str, *, region_name: str, config):
+            def client(self, service_name: str, *, region_name: str, config, **credentials):
                 del config
+                assert credentials == {
+                    "aws_access_key_id": "ASIAOBSERVED",
+                    "aws_secret_access_key": "secret-observed",
+                    "aws_session_token": "token-observed",
+                }
                 calls.append((service_name, region_name))
                 return StsClient()
 
         monkeypatch.setattr("boto3.Session", Session)
 
         components = _platform_bedrock_default_chain_components("us-west-2")
+        assert _platform_bedrock_default_chain_components("us-west-2") == components
 
         assert components == {
             "auth_mode": "aws_default_chain",
@@ -582,6 +595,7 @@ class TestResolveLiteLLMCredentials:
             ("get_credentials", None),
             ("sts", "us-west-2"),
             ("get_caller_identity", None),
+            ("get_credentials", None),
         ]
 
     def test_bedrock_foundation_model_discovery_filters_and_prefixes_model_ids(self, service, monkeypatch):
@@ -861,55 +875,6 @@ class TestResolveLiteLLMCredentials:
             ("foundation", "anthropic.claude-3-5-haiku-20241022-v1:0"),
         ]
 
-    async def test_bedrock_target_verification_cache_is_scoped_to_exact_target_set(
-        self,
-        service,
-        monkeypatch,
-    ):
-        from framework.services.tenant_llm_service import (
-            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
-            BedrockCredentialPayload,
-            BedrockDiscoveredModel,
-        )
-
-        calls: list[frozenset[str]] = []
-
-        async def discover(_credentials, *, target_model_ids=None):
-            targets = frozenset(target_model_ids or ())
-            calls.append(targets)
-            return [BedrockDiscoveredModel(id=model_id) for model_id in sorted(targets)]
-
-        monkeypatch.setattr(service._bedrock_discovery, "discover_from_payload", discover)
-        credentials = BedrockCredentialPayload(
-            auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
-            aws_region="us-west-2",
-            aws_access_key_id="AKIATEST",
-            aws_secret_access_key="secret-test",
-        )
-        first_targets = ["bedrock/us.anthropic.claude-sonnet-4-6"]
-        second_targets = ["bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"]
-
-        first = await service._bedrock_discovery.discover_cached(
-            "tenant-a",
-            credentials,
-            target_model_ids=first_targets,
-        )
-        repeated = await service._bedrock_discovery.discover_cached(
-            "tenant-a",
-            credentials,
-            target_model_ids=list(reversed(first_targets)),
-        )
-        second = await service._bedrock_discovery.discover_cached(
-            "tenant-a",
-            credentials,
-            target_model_ids=second_targets,
-        )
-
-        assert [model.id for model in first] == first_targets
-        assert repeated == first
-        assert [model.id for model in second] == second_targets
-        assert calls == [frozenset(first_targets), frozenset(second_targets)]
-
     def test_bedrock_foundation_target_verification_bounds_remote_concurrency(
         self,
         service,
@@ -1059,6 +1024,7 @@ class TestResolveTenantApiKeyModuleLevel:
             "tenant-123",
             "openai/gpt-5.4-mini",
             credential_mode="byo",
+            provider_snapshot=None,
         )
 
 

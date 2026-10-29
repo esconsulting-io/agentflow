@@ -1,0 +1,248 @@
+"""LLM replay retains every cursor row without loading unused diagnostic blobs."""
+
+from datetime import datetime
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, event, update
+
+from config import settings as config_settings
+from framework.agents import history_rebuilder
+from framework.context.tool_context import current_tenant_id
+from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.migration_models import (
+    AgentLabTracePhaseBlob,
+    AgentLabTracePhasePayload,
+    Conversation,
+    ConversationPart,
+)
+from framework.services.conversation_service import ConversationService
+from framework.services.trace_phase_payloads import encode_trace_phase_payload
+from framework.tools.result_bounding import fit_tool_messages_to_model, tool_result_budget_chars
+from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
+from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.shared_cache import SharedCache
+from tools.internal.cached_result import get_cached_result
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
+
+
+@pytest.fixture
+async def traced_conversation(requires_database, monkeypatch):
+    db = await get_database()
+    tenant_token = current_tenant_id.set(resolved_tenant_name())
+    conversation_id = f"history-trace-{uuid4().hex}"
+    hashes = []
+    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    monkeypatch.setattr(history_rebuilder, "_history_cache", SharedCache(cache_name=conversation_id, ttl_sec=60))
+    async with db.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id, structural_version=1, append_seq=2))
+        await session.flush()
+        session.add_all(
+            [
+                ConversationPart(
+                    id=f"{conversation_id}-user",
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=1,
+                    content="Explain socket reuse",
+                    started_at=datetime(2026, 10, 4),
+                ),
+                ConversationPart(
+                    id=f"{conversation_id}-text",
+                    conversation_id=conversation_id,
+                    part_type="agent_text",
+                    seq=2,
+                    content="Reuse a returned pool connection.",
+                    call_id=f"{conversation_id}-root",
+                    started_at=datetime(2026, 10, 4),
+                ),
+            ]
+        )
+        await session.commit()
+
+    async def append_phase(seq):
+        part_id = f"{conversation_id}-phase-{seq}"
+        payload = {"input_data": {"diagnostic": conversation_id + ("x" * 16384), "seq": seq}}
+        encoded = encode_trace_phase_payload(payload)
+        hashes.append(encoded.content_hash)
+        async with db.async_session_factory() as session:
+            session.add(
+                ConversationPart(
+                    id=part_id,
+                    conversation_id=conversation_id,
+                    part_type="phase_request",
+                    seq=seq,
+                    input_data=None,
+                    call_id=part_id,
+                    started_at=datetime(2026, 10, 4),
+                )
+            )
+            session.add(
+                AgentLabTracePhaseBlob(
+                    hash=encoded.content_hash, content=encoded.compressed_content, byte_size=encoded.byte_size
+                )
+            )
+            await session.flush()
+            session.add(AgentLabTracePhasePayload(part_id=part_id, content_hash=encoded.content_hash))
+            await session.execute(update(Conversation).where(Conversation.id == conversation_id).values(append_seq=seq))
+            await session.commit()
+        return payload
+
+    try:
+        yield db, conversation_id, append_phase
+    finally:
+        current_tenant_id.reset(tenant_token)
+        await drain_background_tasks(timeout=5)
+        async with db.async_session_factory() as session:
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            if hashes:
+                await session.execute(delete(AgentLabTracePhaseBlob).where(AgentLabTracePhaseBlob.hash.in_(hashes)))
+            await session.commit()
+
+
+@pytest.mark.parametrize("phase_count", [1, 50])
+async def test_replay_avoids_blob_io_but_default_trace_reader_preserves_payload(traced_conversation, phase_count):
+    db, conversation_id, append_phase = traced_conversation
+    for seq in range(3, phase_count + 3):
+        expected_payload = await append_phase(seq)
+    statements = []
+
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        history = await history_rebuilder.rebuild(
+            conversation_id, conversation=SimpleNamespace(structural_version=1, append_seq=phase_count + 2)
+        )
+        assert [(message["role"], message["content"]) for message in history] == [
+            (
+                "user",
+                '<turn_context>\n<sent_at utc="2026-10-04T00:00:00+00:00"/>\n</turn_context>\n\nExplain socket reuse',
+            ),
+            ("assistant", "Reuse a returned pool connection."),
+        ]
+        assert len(statements) == 1
+        assert "agent_lab_trace_phase_blobs" not in statements[0]
+        assert db.engine.sync_engine.pool.checkedout() == 0
+        statements.clear()
+        parts = await ConversationService.get_conversation_parts(conversation_id)
+        assert len(statements) == 2
+        assert parts[-1].input_data == expected_payload["input_data"]
+        assert [part.seq for part in parts] == list(range(1, phase_count + 3))
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+
+
+async def test_trace_only_append_advances_cache_cursor_without_full_rebuild(traced_conversation):
+    db, conversation_id, append_phase = traced_conversation
+    await append_phase(3)
+    first = await history_rebuilder.rebuild(
+        conversation_id, conversation=SimpleNamespace(structural_version=1, append_seq=3)
+    )
+    await append_phase(4)
+    statements = []
+
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        second = await history_rebuilder.rebuild(
+            conversation_id, conversation=SimpleNamespace(structural_version=1, append_seq=4)
+        )
+        assert second == first
+        assert len(statements) == 1
+        assert "agent_lab_trace_phase_blobs" not in statements[0]
+        snapshot = await history_rebuilder._history_cache.get(history_rebuilder._cache_key(conversation_id))
+        assert snapshot["max_seq"] == 4
+        assert snapshot["append_seq"] == 4
+        assert db.engine.sync_engine.pool.checkedout() == 0
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+
+
+@pytest.mark.parametrize("large_array", [False, True], ids=["object", "oversized-json-array"])
+async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_reads(traced_conversation, large_array):
+    db, conversation_id, append_phase = traced_conversation
+    await append_phase(3)
+    call_id = f"{conversation_id}-tool"
+    output = [{"result": "authoritative" * 50_000}] if large_array else {"result": "authoritative"}
+    async with db.async_session_factory() as session:
+        session.add(
+            ConversationPart(
+                id=call_id,
+                conversation_id=conversation_id,
+                part_type="tool_request",
+                seq=4,
+                call_id=call_id,
+                parent_call_id=f"{conversation_id}-root",
+                tool_name="read_fixture",
+                input_data={"key": "fixture"},
+                status="running",
+                started_at=datetime(2026, 10, 4),
+            )
+        )
+        await session.commit()
+    await history_rebuilder.rebuild(conversation_id, conversation=SimpleNamespace(structural_version=1, append_seq=4))
+    await append_phase(5)
+    async with db.async_session_factory() as session:
+        session.add(
+            ConversationPart(
+                id=f"{call_id}-response",
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=6,
+                call_id=call_id,
+                parent_call_id=f"{conversation_id}-root",
+                tool_name="read_fixture",
+                output_data=tool_result_to_storage(output),
+                extra_metadata=tool_result_storage_metadata(output),
+                status="completed",
+                started_at=datetime(2026, 10, 4),
+            )
+        )
+        await session.commit()
+    statements = []
+
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement)
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        history = await history_rebuilder.rebuild(
+            conversation_id, conversation=SimpleNamespace(structural_version=1, append_seq=6)
+        )
+        tool_messages = [message for message in history if message["role"] == "tool"]
+        assert len(tool_messages) == 1
+        assert tool_messages[0]["tool_call_id"] == call_id
+        if not large_array:
+            assert json.loads(tool_messages[0]["content"]) == output
+        assert len(statements) == 2
+        assert all("agent_lab_trace_phase_blobs" not in statement for statement in statements)
+        assert db.engine.sync_engine.pool.checkedout() == 0
+        if large_array:
+            assert isinstance(json.loads(tool_messages[0]["content"])["preview"], list)
+            model = "anthropic/claude-sonnet-4-5"
+            budget = tool_result_budget_chars(model)
+            [fitted] = fit_tool_messages_to_model(tool_messages, model=model)
+            assert len(fitted["content"]) <= budget
+            assert json.loads(fitted["content"])["retrieval"]["cache_id"] == call_id
+            runtime = build_tool_runtime_context(
+                call_id="late-replay-page", conversation_id=conversation_id, result_budget_chars=budget
+            )
+            chunks = []
+            cursor = 0
+            while cursor is not None:
+                page = await get_cached_result(call_id, path="[0].result", start_char=cursor, runtime=runtime)
+                chunks.append(page["text"])
+                following = page["next_start_char"]
+                assert following is None or following > cursor
+                cursor = following
+            assert "".join(chunks) == output[0]["result"]
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", observe)

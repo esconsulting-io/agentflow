@@ -1252,9 +1252,9 @@ def test_sub_agent_rebuild_bounds_oversized_tool_result_like_live_path():
     """A large sub-agent tool result must be size-bounded on rebuild exactly as
     the live ``ToolExecutor`` bounds it — a plain ``json.dumps`` would replay a
     full-size result the model never saw live."""
-    from framework.tools.result_serialization import MAX_TOOL_HISTORY_RESULT_CHARS
+    from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
 
-    huge = "x" * (MAX_TOOL_HISTORY_RESULT_CHARS * 3)
+    huge = "x" * (STORED_RESULT_MAX_CHARS * 3)
     parts = [
         _user_part(1, "fetch a lot"),
         _agent_text_part(2, ""),

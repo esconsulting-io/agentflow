@@ -49,6 +49,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     app.dependency_overrides[llm.get_current_principal] = _admin_principal
     app.dependency_overrides[meta.get_current_user] = _admin_principal
     tenant_service = MagicMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.get_tenant_bedrock_discovered_model_ids = AsyncMock(return_value=frozenset())
     tenant_service.get_bedrock_accessible_model_ids = AsyncMock(
         side_effect=lambda _tenant_id, **_kwargs: frozenset(
@@ -118,8 +119,8 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         configured_providers=frozenset({"openai", "anthropic", "google", "xai"}),
         allowed_models=frozenset(expected_invocable_ids),
     )
-    tenant_service.get_model_policy_with_helpers = AsyncMock(
-        return_value=(tenant_policy, default_agentflow_helper_models())
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
+        return_value=([], tenant_policy, default_agentflow_helper_models())
     )
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(meta, "resolve_provider_model_access", provider_model_access.resolve_provider_model_access)
@@ -132,7 +133,11 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         allowed_models=tenant_policy.allowed_models,
         enabled_models=frozenset(current_release_ids),
     )
-    tenant_service.get_model_policy_with_helpers.return_value = (enabled_policy, default_agentflow_helper_models())
+    tenant_service.get_model_configuration_snapshot.return_value = (
+        [],
+        enabled_policy,
+        default_agentflow_helper_models(),
+    )
     enabled_response = client.get("/api/v1/models")
     assert enabled_response.status_code == 200
     assert {item["id"] for item in enabled_response.json() if item["available"]} == current_release_ids
