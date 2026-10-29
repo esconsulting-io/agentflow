@@ -436,6 +436,9 @@ def main() -> int:
     check_classification(checks)
     check_acceptance(checks)
     check_runner_end_to_end(checks)
+    from tests.load.campaign_self_check import check_campaign
+
+    check_campaign(checks)
     check_destination_isolation(checks, args.database_url)
     if args.base_url and args.database_url:
         check_tenant_lifecycle(checks, args.base_url, args.database_url)
