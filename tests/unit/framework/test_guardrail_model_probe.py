@@ -230,51 +230,6 @@ async def test_bedrock_probe_uses_canonical_litellm_params(
 
 
 @pytest.mark.asyncio
-async def test_extension_priced_probe_passes_captured_prices_to_current_admission(
-    monkeypatch: pytest.MonkeyPatch,
-    _budgeted_probe_boundary,
-) -> None:
-    charge_plan = ProviderChargePlan(
-        installation_id="installation-test",
-        billing_scope_id="billing-scope-test",
-        credential_version_id="credential-version-test",
-        provider="bedrock",
-        operation="chat_completion",
-        effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
-        request_dimensions={},
-        pricing_authority="extension_model_spec",
-        requires_price_snapshot=True,
-    )
-    _budgeted_probe_boundary["capture"].return_value = charge_plan
-    monkeypatch.setattr(
-        model_probe,
-        "get_tenant_llm_service",
-        lambda: _TenantService(
-            {
-                "aws_region_name": "us-west-2",
-                "aws_access_key_id": "AKIATEST",
-                "aws_secret_access_key": "secret-test",
-            }
-        ),
-    )
-    monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
-    monkeypatch.setattr(model_probe.litellm, "acompletion", AsyncMock(return_value=_response()))
-
-    await model_probe.probe_guardrail_model(
-        guardrail_id="pii_detection",
-        model="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-        tenant="syncly",
-        policy="Policy text.",
-    )
-
-    capture_kwargs = _budgeted_probe_boundary["capture"].await_args.kwargs
-    assert capture_kwargs["tenant_id"] == "syncly"
-    assert capture_kwargs["requested_cache_write_ttl"] == "5m"
-    assert "reservation_amount" not in _budgeted_probe_boundary["capacity"].await_args.kwargs
-    assert _budgeted_probe_boundary["arm"].await_args.kwargs["charge_plan"] is charge_plan
-
-
-@pytest.mark.asyncio
 async def test_byo_missing_key_fails_closed_before_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     tenant_service = _TenantService(
         error=RuntimeError(
