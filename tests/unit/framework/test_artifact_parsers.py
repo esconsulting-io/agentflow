@@ -124,7 +124,9 @@ def test_xml_html_transport_preserves_validation_boundary(transport: str, script
         with pytest.raises(HtmlValidationError, match="Unsupported HTML tag <script>"):
             validate_html_canvas_document(parsed["html"])
     else:
-        assert validate_html_canvas_document(parsed["html"]).html_bytes == len(html.encode())
+        validated = validate_html_canvas_document(parsed["html"])
+        assert validated.frame_count == 0
+        assert validated.duration_seconds is None
 
 
 def test_parse_declared_content_attributes_preserves_only_the_artifact_contract(monkeypatch) -> None:
