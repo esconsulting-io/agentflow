@@ -155,6 +155,23 @@ def test_projector_keeps_newer_resolved_marker():
     assert marker is existing
 
 
+def test_viewing_superseded_history_does_not_reopen_its_review():
+    projector = artifact_review_markers.review_marker_projector(_spec())
+    assert projector is not None
+    existing = _marker(
+        state="resolved",
+        value={"superseded_by_artifact_ids": ["art_email_revision"]},
+        resolved_at=datetime(2026, 1, 2),
+    )
+
+    marker = projector(
+        _artifact(state={"viewed": True}, updated_at=datetime(2026, 1, 3)),
+        existing,
+    )
+
+    assert marker is existing
+
+
 def test_projection_carries_exact_catalog_version_and_resolution_policy():
     projection = artifact_review_markers.artifact_review_marker_projection(
         _spec(review_resolves_on=("sent", "scheduled")),

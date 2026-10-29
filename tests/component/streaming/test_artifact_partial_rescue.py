@@ -85,6 +85,27 @@ def _install_artifact_fakes(
         )
         return SimpleNamespace(id=artifact_id, content=content, state={})
 
+    async def fake_update_artifact_content_state_with_context(
+        *,
+        artifact_id,
+        content,
+        state,
+        updated_by_part_id,
+        validate_content=True,
+        write_context=True,
+        supersedes_artifact_id=None,
+    ):
+        captured["supersedes_artifact_id"] = supersedes_artifact_id
+        artifact = await fake_update_artifact_content(
+            artifact_id=artifact_id,
+            content=content,
+            updated_by_part_id=updated_by_part_id,
+            validate_content=validate_content,
+        )
+        await fake_update_artifact_state(artifact_id, state)
+        artifact.state = state
+        return artifact
+
     captured["artifact_id"] = artifact_id
 
     monkeypatch.setattr(
@@ -99,7 +120,50 @@ def _install_artifact_fakes(
         "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
         fake_update_artifact_content,
     )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        fake_update_artifact_content_state_with_context,
+    )
     return captured
+
+
+@pytest.mark.parametrize("closed", [True, False])
+async def test_ready_revision_carries_its_explicit_predecessor_through_stream_and_rescue(monkeypatch, closed):
+    captured = _install_artifact_fakes(monkeypatch, artifact_id="art_revision")
+    middleware = ArtifactMiddleware(conversation_id="conv_revision", message_id="part_revision")
+    xml = (
+        '<draft_email supersedes="art_original"><to>alex@example.com</to>'
+        "<subject>Revised coverage plan</subject><body>Could you cover Saturday?</body>"
+    )
+    if closed:
+        xml += "</draft_email>"
+
+    output = await middleware.process_chunk(xml)
+    output += await middleware.flush()
+
+    assert artifact_marker("draft_email", "art_revision", "complete", True) in output
+    assert captured["supersedes_artifact_id"] == "art_original"
+    assert captured["content_updates"][-1]["content"]["subject"] == "Revised coverage plan"
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        'supersedes=""',
+        'supersedes="not-an-artifact"',
+        "supersedes=art_original",
+        'supersedes="art_one" supersedes="art_two"',
+        'supersedes="art_one" supersedes=art_two',
+        'id="art_inplace" supersedes="art_original"',
+    ],
+)
+async def test_invalid_revision_reference_is_rejected_before_stream_persistence(monkeypatch, attributes):
+    captured = _install_artifact_fakes(monkeypatch, artifact_id="art_revision")
+    middleware = ArtifactMiddleware(conversation_id="conv_revision", message_id="part_revision")
+
+    assert await middleware.process_chunk("<draft_email " + attributes + ">") == ""
+
+    assert captured["created"] == []
 
 
 class TestRescueOnException:

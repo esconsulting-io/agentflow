@@ -79,6 +79,9 @@ def review_marker_projector(
         artifact: ArtifactData,
         existing: ConversationMarkerData | None,
     ) -> ConversationMarkerData | None:
+        # Historical interaction must not reopen review for a replaced version.
+        if existing is not None and existing.state == "resolved" and "superseded_by_artifact_ids" in existing.value:
+            return existing
         state = artifact.state
         stream_status = state.get("stream_status")
         if stream_status in _PENDING_STREAM_STATUSES:
