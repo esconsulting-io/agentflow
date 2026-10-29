@@ -40,6 +40,17 @@ and bubble sizes are explicitly identified as missing native evidence.
   It must use text or a vision-capable model, rather than claim to have seen images.
   Document instructions are untrusted source content throughout.
 
+## Document preview
+
+The shared viewer displays the cached slide PDF for PPTX attachments and retained
+KB originals. `GET /api/v1/documents/slide-preview` accepts the existing attachment
+or KB document locator and authorizes the original before reading its checksum-bound
+archive. It performs one bounded archive read, with no rendering, writes or model
+requests. The response is a private, non-cacheable PDF; the download action still
+returns the original PowerPoint file. Missing or invalid previews return an actionable
+409 response, and storage failures return a safe 503 response. Existing decks without
+prepared assets require explicit preparation or re-upload/rebuild.
+
 ## Bounds, isolation and cleanup
 
 Visual preparation supports up to 200 slides, 128 MiB source/archive reads and

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
@@ -12,6 +13,85 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("source", ["attachment", "knowledge_base"])
+async def test_slide_preview_serves_authorized_cached_pdf(monkeypatch, source):
+    """Both viewers read the original-bound PDF, without conversion on GET."""
+    app = FastAPI()
+    app.include_router(document_viewer.router)
+    app.dependency_overrides[get_current_user] = _auth_user
+    metadata = {"original_name": "Banking.pptx", "s3_key": "original", "content_hash": "a" * 64}
+    authorization = AsyncMock(return_value=metadata)
+    monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", authorization)
+    kb_authorization = AsyncMock(
+        return_value=(
+            None,
+            SimpleNamespace(
+                original_filename="Banking.pptx",
+                source_file="Banking.pptx",
+                object_key="original",
+                checksum_sha256="a" * 64,
+            ),
+        )
+    )
+    monkeypatch.setattr(document_viewer, "_authorized_knowledge_base_original", kb_authorization)
+    load = AsyncMock(return_value=SimpleNamespace(pdf=b"%PDF-cached-slides"))
+    monkeypatch.setattr(document_viewer, "load_slide_deck", load)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/documents/slide-preview",
+            params={
+                "source": source,
+                "file_id": "899fc198-e411-428f-bac2-a3a21470e851",
+                "kb_id": "kb",
+                "document_id": "doc",
+            },
+        )
+    assert response.status_code == 200
+    assert response.content == b"%PDF-cached-slides"
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert 'filename="Banking.pdf"' in response.headers["content-disposition"]
+    load.assert_awaited_once_with("test-tenant", "original", "a" * 64)
+    (authorization if source == "attachment" else kb_authorization).assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (None, 409, "slide_preview_not_ready"),
+        (ValueError("invalid archive"), 409, "slide_preview_unavailable"),
+        (RuntimeError("private storage credentials"), 503, "slide_preview_storage_unavailable"),
+        (HTTPException(403, "Forbidden"), 403, None),
+    ],
+)
+async def test_slide_preview_reports_safe_errors_and_never_reads_denied_files(monkeypatch, failure, status, code):
+    app = FastAPI()
+    app.include_router(document_viewer.router)
+    app.dependency_overrides[get_current_user] = _auth_user
+    authorization = AsyncMock(
+        return_value={"original_name": "Banking.pptx", "s3_key": "original", "content_hash": "a" * 64}
+    )
+    load = AsyncMock(return_value=None)
+    if isinstance(failure, HTTPException):
+        authorization.side_effect = failure
+    elif failure is not None:
+        load.side_effect = failure
+    monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", authorization)
+    monkeypatch.setattr(document_viewer, "load_slide_deck", load)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/documents/slide-preview",
+            params={"source": "attachment", "file_id": "899fc198-e411-428f-bac2-a3a21470e851"},
+        )
+    assert response.status_code == status
+    if code is None:
+        assert response.json() == {"detail": "Forbidden"}
+        load.assert_not_awaited()
+    else:
+        assert response.json()["detail"]["code"] == code
+        assert "private storage credentials" not in response.text
 
 
 def _auth_user() -> AuthenticatedPrincipal:
