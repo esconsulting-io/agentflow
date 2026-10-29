@@ -114,13 +114,17 @@ def asset_key(original_key: str, original_sha256: str) -> str:
 
 
 def _read_archive(payload: bytes, original_key: str, original_sha256: str) -> SlideDeck:
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        if set(archive.namelist()) != {"manifest.json", "slides.pdf"}:
-            raise ValueError("Slide asset archive has invalid members")
-        if sum(info.file_size for info in archive.infolist()) > MAX_DECK_BYTES:
-            raise ValueError("Slide asset archive exceeds the extraction limit")
-        manifest = DeckManifest.model_validate_json(archive.read("manifest.json"))
-        pdf = archive.read("slides.pdf")
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            members = archive.namelist()
+            if len(members) != 2 or set(members) != {"manifest.json", "slides.pdf"}:
+                raise ValueError("Slide asset archive has invalid members")
+            if sum(info.file_size for info in archive.infolist()) > MAX_DECK_BYTES:
+                raise ValueError("Slide asset archive exceeds the extraction limit")
+            manifest = DeckManifest.model_validate_json(archive.read("manifest.json"))
+            pdf = archive.read("slides.pdf")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Slide asset archive is corrupt. Rebuild or re-upload this deck.") from exc
     if (
         manifest.original_key != original_key
         or manifest.original_sha256 != original_sha256

@@ -10,6 +10,7 @@ import pytest
 
 import app.endpoints.document_viewer as document_viewer
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.knowledge.sources import slide_deck
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.asyncio
@@ -92,6 +93,32 @@ async def test_slide_preview_reports_safe_errors_and_never_reads_denied_files(mo
     else:
         assert response.json()["detail"]["code"] == code
         assert "private storage credentials" not in response.text
+
+
+async def test_corrupt_cached_slide_preview_returns_rebuild_guidance(monkeypatch):
+    app = FastAPI()
+    app.include_router(document_viewer.router)
+    app.dependency_overrides[get_current_user] = _auth_user
+    monkeypatch.setattr(
+        document_viewer,
+        "get_authorized_attachment_metadata",
+        AsyncMock(return_value={"original_name": "deck.pptx", "s3_key": "original", "content_hash": "a" * 64}),
+    )
+    download = AsyncMock(return_value=b"corrupt cached ZIP")
+    monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: SimpleNamespace(download_bytes=download))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/documents/slide-preview",
+            params={"source": "attachment", "file_id": "899fc198-e411-428f-bac2-a3a21470e851"},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "slide_preview_unavailable",
+        "message": "The slide preview is invalid. Re-upload or rebuild this deck.",
+    }
+    download.assert_awaited_once_with(slide_deck.asset_key("original", "a" * 64), max_bytes=slide_deck.MAX_DECK_BYTES)
 
 
 def _auth_user() -> AuthenticatedPrincipal:
