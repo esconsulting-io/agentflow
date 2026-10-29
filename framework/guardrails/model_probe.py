@@ -71,10 +71,12 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
         budget_context=tenant_budget_context(tenant),
     )
 
-    response_format = build_guardrail_verdict_response_format((guardrail_id,))
+    response_format = build_guardrail_verdict_response_format()
     try:
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
-            messages = build_policy_native_messages(policy=policy, user_text=_PROBE_USER_TEXT)
+            messages = build_policy_native_messages(
+                guardrail_id=guardrail_id, policy=policy, user_text=_PROBE_USER_TEXT
+            )
             temperature = GUARDRAIL_POLICY_NATIVE_TEMPERATURE
             max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
         else:
