@@ -363,7 +363,16 @@ def _rewrite_chart_sentinels(
             sentinel.replace_with(_placeholder_tag(soup))
             continue
 
-        sentinel.replace_with(_chart_block(soup, png_bytes))
+        try:
+            chart = _chart_block(soup, png_bytes)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            logger.warning(
+                "Chart image could not be decoded; rendering placeholder",
+                event="pdf_export.chart_image_invalid",
+                data={"file_id": file_id, "error_type": type(exc).__name__},
+            )
+            chart = _placeholder_tag(soup)
+        sentinel.replace_with(chart)
 
 
 def _rewrite_attachment_images(soup: BeautifulSoup, *, image_bytes_by_id: dict[str, bytes]) -> None:
@@ -413,6 +422,7 @@ def _chart_block(soup: BeautifulSoup, png_bytes: bytes) -> Tag:
     """A chart PNG in its own block, scaled to the content width (or height) with its aspect ratio kept."""
     with Image.open(io.BytesIO(png_bytes)) as image:
         pixel_width, pixel_height = image.size
+        image.verify()
     scale = min(_CONTENT_WIDTH_PT / pixel_width, _CONTENT_HEIGHT_PT / pixel_height)
     img = _image_tag(soup, png_bytes, mime="image/png")
     # xhtml2pdf reads unitless width/height attributes as CSS pixels (0.75pt each).
