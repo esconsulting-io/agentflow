@@ -16,7 +16,12 @@ from markdown_it.token import Token
 from pydantic import JsonValue
 
 from framework.artifacts.data_views import validate_rows_spec, validate_view_spec
-from framework.services.dataset_service import DatasetNotDeclaredError, DatasetUnavailableError, resolve_dataset
+from framework.services.dataset_service import (
+    DatasetNotDeclaredError,
+    DatasetUnavailableError,
+    ResolvedDataset,
+    resolve_dataset,
+)
 from framework.services.markdown_render import chart_fences
 
 REPORT_CHART_VIEWS: dict[str, str] = {
@@ -196,23 +201,29 @@ def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
     return adapted
 
 
-async def _snapshot(conversation_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+async def _snapshot(conversation_id: str, spec: dict[str, Any], datasets: dict[str, ResolvedDataset]) -> dict[str, Any]:
     if "rows" in spec:
         raise ReportChartError("use exactly one data source: rows or ref")
     cache_id = spec["ref"]
     if not isinstance(cache_id, str):
         raise ReportChartError('ref must be a "cr_…" cache_id string')
     view, title, presentation = _view_spec(spec)
-    try:
-        resolved = await resolve_dataset(conversation_id, cache_id)
-    except DatasetNotDeclaredError as exc:
-        raise ReportChartError(f"{exc}. Author small inline rows instead, or describe the result in prose.") from exc
-    except DatasetUnavailableError as exc:
-        raise ReportChartError(str(exc)) from exc
+    resolved = datasets.get(cache_id)
     if resolved is None:
-        raise ReportChartError(
-            f"{cache_id} is not a cached result issued in this conversation. Run the source tool and use its cache_id."
-        )
+        try:
+            resolved = await resolve_dataset(conversation_id, cache_id)
+        except DatasetNotDeclaredError as exc:
+            raise ReportChartError(
+                f"{exc}. Author small inline rows instead, or describe the result in prose."
+            ) from exc
+        except DatasetUnavailableError as exc:
+            raise ReportChartError(str(exc)) from exc
+        if resolved is None:
+            raise ReportChartError(
+                f"{cache_id} is not a cached result issued in this conversation. "
+                "Run the source tool and use its cache_id."
+            )
+        datasets[cache_id] = resolved
     rows = resolved.dataset.rows
     try:
         validate_view_spec(
@@ -351,6 +362,7 @@ async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
     """
     fences = chart_fences(markdown)
     replacements: dict[int, dict[str, Any]] = {}
+    datasets: dict[str, ResolvedDataset] = {}
     for index, token in enumerate(fences):
         number = index + 1
         try:
@@ -362,7 +374,9 @@ async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
         if "rows" in spec and "ref" not in spec:
             continue
         try:
-            replacements[index] = await _snapshot(conversation_id, spec) if "ref" in spec else adapt_legacy_chart(spec)
+            replacements[index] = (
+                await _snapshot(conversation_id, spec, datasets) if "ref" in spec else adapt_legacy_chart(spec)
+            )
         except ReportChartError as exc:
             raise ReportChartError(f"Chart {number}: {exc}") from exc
     return _rewrite_fences(markdown, replacements, fences)
