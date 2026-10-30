@@ -23,6 +23,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
+from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 
@@ -143,7 +144,8 @@ async def render_catalog_block(
         raise PromptBlockEmpty()
     try:
         db = await get_database()
-        catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
+        async with prompt_database_read(db):
+            catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
         safe_increment("prompt_block.catalog_fetch_failed", tags=[f"resource:{resource_label}"])
         logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")

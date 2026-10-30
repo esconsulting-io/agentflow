@@ -13,10 +13,11 @@ from html import escape
 
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.mentions.catalog import list_mention_types
+from framework.mentions.catalog import mention_types_from_rows, read_mention_type_rows
 from framework.mentions.models import MentionDefinition
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
+from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 
@@ -48,7 +49,9 @@ def _render_xml(definitions: Sequence[MentionDefinition]) -> str:
 async def render() -> str:
     try:
         db = await get_database()
-        definitions = await list_mention_types(db, enabled_only=True)
+        async with prompt_database_read(db), db.async_session_factory() as session:
+            rows, availability = await read_mention_type_rows(db, session=session)
+        definitions = mention_types_from_rows(rows, availability, enabled_only=True)
     except Exception as e:  # noqa: BLE001 — block must render empty if the DB is partial/unavailable
         safe_increment("prompt_block.catalog_fetch_failed", tags=["resource:mention_type"])
         logger.debug(f"DB mention type fetch skipped: {e}")

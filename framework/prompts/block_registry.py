@@ -45,6 +45,7 @@ from framework.prompts.metadata_overrides import (
     prompt_block_ttl,
     validate_prompt_block_overrides,
 )
+from framework.utils.prompt_read_budget import prompt_database_reads
 
 logger = get_logger()
 
@@ -1204,7 +1205,7 @@ class PromptBlockRegistry:
         assert reg.builder is not None
         start = time.perf_counter()
         try:
-            with prompt_block_name_context(reg.name):
+            with prompt_block_name_context(reg.name), prompt_database_reads():
                 if _builder_takes_prompt_context(reg.builder):
                     content = await reg.builder(PromptContext.current(agent_name=agent_name))
                 elif _builder_takes_agent_name(reg.builder):

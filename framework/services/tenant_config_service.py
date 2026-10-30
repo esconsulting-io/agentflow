@@ -52,6 +52,7 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
 )
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
@@ -400,11 +401,11 @@ def apply_runtime_brand_assets(assets: dict[str, Any], principal: Any) -> dict[s
     return {**assets, **json.loads(json.dumps(overlay))}
 
 
-async def get_persisted_brand_assets() -> dict[str, str | None]:
+async def get_persisted_brand_assets(*, session: AsyncSession | None = None) -> dict[str, str | None]:
     """Return the tenant-owned brand assets without a runtime scope overlay."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa_text(
                 "SELECT website_url, favicon_url, logo_url, icon_url FROM tenant_config WHERE id = CAST(:id AS UUID)"
             ),
@@ -424,7 +425,7 @@ async def get_persisted_brand_assets() -> dict[str, str | None]:
     return assets
 
 
-async def get_brand_assets() -> dict[str, str | None]:
+async def get_brand_assets(*, session: AsyncSession | None = None) -> dict[str, str | None]:
     """Return brand assets effective for the current authenticated session.
 
     Tenant defaults are overlaid by the signed runtime scope snapshot when a
@@ -432,7 +433,7 @@ async def get_brand_assets() -> dict[str, str | None]:
     use :func:`get_persisted_brand_assets` so session policy can never leak
     back into tenant-owned state.
     """
-    return apply_runtime_brand_assets(await get_persisted_brand_assets(), get_auth_principal())
+    return apply_runtime_brand_assets(await get_persisted_brand_assets(session=session), get_auth_principal())
 
 
 async def update_brand_assets(
@@ -672,7 +673,6 @@ async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
     affects many agent displays).
     """
     db = await get_database()
-    from framework.services.agent_tool_assignment_service import session_scope
 
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(

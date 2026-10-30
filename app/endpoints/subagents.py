@@ -80,7 +80,6 @@ from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
-    session_scope,
 )
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.subagent_service import (
@@ -93,6 +92,7 @@ from framework.services.tenant_config_service import (
     get_agent_display_name_overrides,
 )
 from framework.tools.tool import Tool
+from framework.utils.db_session import session_scope
 from framework.utils.icon_resolver import get_icon_metadata
 
 logger = get_logger()

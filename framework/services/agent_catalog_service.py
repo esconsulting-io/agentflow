@@ -31,9 +31,9 @@ from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt
 from framework.observability.metrics import safe_increment
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
 from framework.security.redaction import redact_text
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.utils.db_session import session_scope
 from framework.utils.icon_resolver import get_icon_metadata
 
 logger = get_logger()
