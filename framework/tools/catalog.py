@@ -21,7 +21,6 @@ TOOL_SOURCE_VALUES = frozenset(
     }
 )
 
-PLANNING_TOOL_NAMES = ("planning", "update_plan")
 SKILL_LOADER_TOOL_NAME = "load_skill"
 ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
 
@@ -34,10 +33,9 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "edit_wiki",
         "forget_memory",
         "get_current_conversation_link",
-        *GOAL_STATE_TOOL_NAMES,
         "load_wiki",
         "move_wiki",
-        *PLANNING_TOOL_NAMES,
+        "planning",
         "read_conversation",
         "recall_memory",
         "retrieval",

@@ -11,21 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.services.artifact_service import ArtifactService
-from framework.tools.catalog import PLANNING_TOOL_NAMES
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import plan_update, planning
 
 pytestmark = [pytest.mark.unit]
-
-
-def test_planning_and_update_plan_share_agent_scope():
-    """The plan artifact tools belong only to MainAgent."""
-    for tool_name in PLANNING_TOOL_NAMES:
-        targets = {name for name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if tool_name in tools}
-        assert targets == {MAIN_AGENT_NAME}, tool_name
 
 
 def test_planning_is_a_normal_assignable_tool_and_reflection_is_not_catalogued():

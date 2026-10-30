@@ -6,14 +6,12 @@ agents receive seed-owned assignments during tenant convergence.
 Normal agent entries compose the shared tiers below with agent-specific
 additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
 ``_DOMAIN_AGENT_TOOLS`` removes general web/wiki access from specialists.
-``GOAL_STATE_TOOL_NAMES`` carries the goal lifecycle/wait surface. Internal execution
-agents with narrower contracts declare their exact tools instead.
+Goal lifecycle tools are attached to active runs. Internal execution agents
+with narrower contracts declare their exact tools instead.
 """
 
 from config.settings import MAIN_AGENT_NAME
 from framework.extensions.contributions import extension_contribution_registry
-from framework.tools.catalog import PLANNING_TOOL_NAMES
-from tools.goals import GOAL_STATE_TOOL_NAMES
 
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
@@ -53,9 +51,8 @@ _DOMAIN_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
 
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS
-    | frozenset(PLANNING_TOOL_NAMES)
-    | GOAL_STATE_TOOL_NAMES
     | {
+        "planning",
         "calculator",
         "convert_text_to_structured_data",
         "create_html_canvas",

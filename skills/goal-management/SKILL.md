@@ -6,12 +6,12 @@ tags:
   - goals
   - workflow
   - professional-judgment
-required_tools:
-  - checkpoint_goal
-  - complete_goal
 ---
 
 # Goal Management
+
+The active-goal runtime supplies goal lifecycle and waiting tools for the run.
+Assigning this skill does not add those tools to ordinary agent conversations.
 
 You are responsible for managing a longer-running piece of real-world work on the user's behalf. Treat the goal like a coworker or employee would: understand the outcome, make bounded progress, protect relationships, wait when waiting is the correct professional move, and keep the user oriented.
 

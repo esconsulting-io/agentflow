@@ -6,6 +6,7 @@ from framework.tools.catalog import (
     is_default_for_new_agent,
     validate_tool_source,
 )
+from tools.goals import GOAL_STATE_TOOL_NAMES
 
 pytestmark = pytest.mark.unit
 
@@ -25,6 +26,9 @@ def test_new_agent_defaults_leave_requirements_to_agent_configuration() -> None:
     assert is_default_for_new_agent("message_parent") is False
     assert is_default_for_new_agent("message_sub_agent") is False
     assert is_default_for_new_agent("get_cached_result") is False
+    assert is_default_for_new_agent("planning") is True
+    assert is_default_for_new_agent("update_plan") is False
+    assert all(not is_default_for_new_agent(name) for name in GOAL_STATE_TOOL_NAMES)
 
 
 def test_extension_defaults_join_bundled_defaults_without_mutating_them() -> None:
