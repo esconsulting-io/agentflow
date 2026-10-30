@@ -20,7 +20,7 @@ from framework.services.slack_integration_service import (
     SlackIntegrationService,
     get_slack_integration_service,
 )
-from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge
+from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge, SlackOutputDeliveryError
 from framework.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
     seed_assistant_thread,
@@ -460,6 +460,8 @@ class SlackAgentTurnHandler:
                 auth0_user_id=auth0_user_id,
                 text=target_part.content,
             )
+        except SlackOutputDeliveryError:
+            raise
         except Exception:
             logger.exception(
                 "Slack regenerate re-run failed before streaming; restoring interrupted notice",

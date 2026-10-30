@@ -1176,7 +1176,10 @@ async def test_slack_regenerate_proceeds_when_notice_disable_fails(monkeypatch) 
     assert captured.get("ran") is True
 
 
-async def test_slack_regenerate_restores_interrupted_notice_on_pre_stream_failure(monkeypatch) -> None:
+@pytest.mark.parametrize("saved_output_failure", [False, True])
+async def test_slack_regenerate_restores_interrupted_notice_on_pre_stream_failure(
+    monkeypatch, saved_output_failure
+) -> None:
     """A failure after the notice is disabled but before the bridge streams must not strand the user.
 
     The grant step raises here (standing in for any pre-stream throw: grant, runtime build, or
@@ -1218,6 +1221,19 @@ async def test_slack_regenerate_restores_interrupted_notice_on_pre_stream_failur
         slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
     )
+
+    if saved_output_failure:
+        from unittest.mock import AsyncMock
+
+        from framework.slack.agent_bridge import SlackOutputDeliveryError
+
+        monkeypatch.setattr(
+            handler, "_run_regenerate_rerun", AsyncMock(side_effect=SlackOutputDeliveryError("Saved output"))
+        )
+        with pytest.raises(SlackOutputDeliveryError, match="Saved output"):
+            await handler.handle_regenerate(_regenerate_action())
+        assert slack_client.messages == []  # The bridge already reported saved output; never offer another paid rerun.
+        return
 
     await handler.handle_regenerate(_regenerate_action())
 
