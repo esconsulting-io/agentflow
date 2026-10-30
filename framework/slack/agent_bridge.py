@@ -63,6 +63,10 @@ class SlackRuntimeService(Protocol):
         ...
 
 
+class SlackOutputDeliveryError(RuntimeError):
+    """The agent finished, but its saved files could not be queued for delivery."""
+
+
 class SlackAgentBridge:
     """Bridge a normalized SlackTurn into AgentFlow runtime execution and Slack output."""
 
@@ -168,7 +172,10 @@ class SlackAgentBridge:
             answer_text, ids = split_artifact_markers("".join(answer_parts))
             artifact_ids.update(dict.fromkeys(ids))
             if self._artifact_callback is not None and artifact_ids:
-                await self._artifact_callback(list(artifact_ids))
+                try:
+                    await self._artifact_callback(list(artifact_ids))
+                except Exception as exc:
+                    raise SlackOutputDeliveryError("Saved output files could not be queued for Slack.") from exc
             if rendered_chars and len(answer_text) > rendered_chars:
                 await sink.append(answer_text[rendered_chars:])
             answer_text = answer_text.strip()
@@ -180,6 +187,18 @@ class SlackAgentBridge:
             else:
                 await sink.finish()
             return answer_text or None
+        except SlackOutputDeliveryError:
+            logger.exception("Slack saved-output delivery failed", event="slack_output_delivery_failed")
+            if sink.started:
+                await _finalize_stream_best_effort(sink, turn, message_id=effective_message_id)
+            await post_slack_message(
+                self._slack_client,
+                channel_id=turn.channel_id,
+                thread_ts=turn.thread_ts,
+                text="Your response was saved, but I couldn't send its files to Slack. "
+                "Open the conversation in AgentFlow to retrieve them.",
+            )
+            raise
         except Exception as exc:
             logger.exception(
                 "Slack AgentFlow turn failed",

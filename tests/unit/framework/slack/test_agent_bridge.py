@@ -779,7 +779,8 @@ async def test_non_regenerate_failure_still_posts_generic_internal_error() -> No
 
 
 @pytest.mark.asyncio
-async def test_generated_artifact_markers_are_delivered_once_and_never_leak_into_slack_text():
+@pytest.mark.parametrize("delivery_fails", [False, True])
+async def test_generated_artifact_markers_are_delivered_once_and_never_leak_into_slack_text(delivery_fails):
     from unittest.mock import AsyncMock
 
     marker = (
@@ -793,7 +794,7 @@ async def test_generated_artifact_markers_are_delivered_once_and_never_leak_into
                 yield {"type": "delta", "content": chunk}
 
     client = type("Client", (), {"chat_postMessage": AsyncMock(return_value={"ok": True, "ts": "1.2"})})()
-    delivered = AsyncMock()
+    delivered = AsyncMock(side_effect=RuntimeError("Queue unavailable") if delivery_fails else None)
     turn = normalize_slack_event(
         {
             "team_id": "T123",
@@ -807,9 +808,24 @@ async def test_generated_artifact_markers_are_delivered_once_and_never_leak_into
             },
         }
     )
-    result = await SlackAgentBridge(
+    bridge = SlackAgentBridge(
         runtime_service=Runtime(), slack_client=client, streaming_enabled=False, artifact_callback=delivered
-    ).handle_turn(turn)
+    )
+    if delivery_fails:
+        from framework.slack.agent_bridge import SlackOutputDeliveryError
+
+        with pytest.raises(SlackOutputDeliveryError, match="Saved output files could not be queued"):
+            await bridge.handle_turn(turn)
+        delivered.assert_awaited_once_with(["art_image123"])
+        posts = client.chat_postMessage.call_args_list
+        assert [post.kwargs["text"] for post in posts] == [
+            "Here is your image.",
+            "Your response was saved, but I couldn't send its files to Slack. "
+            "Open the conversation in AgentFlow to retrieve them.",
+        ]
+        assert all("blocks" not in post.kwargs for post in posts)
+        return
+    result = await bridge.handle_turn(turn)
     assert result == "Here is your image."
     delivered.assert_awaited_once_with(["art_image123"])
     assert client.chat_postMessage.call_args.kwargs["text"].strip() == "Here is your image."

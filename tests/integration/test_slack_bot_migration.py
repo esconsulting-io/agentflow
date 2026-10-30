@@ -13,7 +13,8 @@ from framework.database.connection import get_database
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_populated_slack_upgrade_preserves_app_and_conversation_identity(processing_tenant):
+@pytest.mark.parametrize("outbox_only", [False, True])
+async def test_populated_slack_upgrade_preserves_app_and_conversation_identity(processing_tenant, outbox_only):
     database = await get_database()
     migration = importlib.import_module("migrations.versions.0268_slack_bots")
     schema = "slack_migration_" + uuid.uuid4().hex
@@ -57,6 +58,10 @@ async def test_populated_slack_upgrade_preserves_app_and_conversation_identity(p
             for statement in statements:
                 await connection.execute(sa.text(statement))
 
+            if outbox_only:
+                for table in (*migration._BOT_TABLES, "tenant_integrations", "conversations"):
+                    await connection.execute(sa.text(f"DELETE FROM {table}"))
+
             def upgrade(sync_connection):
                 with Operations.context(MigrationContext.configure(sync_connection)):
                     migration.upgrade()
@@ -69,13 +74,16 @@ async def test_populated_slack_upgrade_preserves_app_and_conversation_identity(p
             )
             assert str(bot["id"]) == migration.DEFAULT_BOT_ID
             assert bot["agent_id"] == "retained-agent"
-            assert bot["encrypted_credentials"] == {"signing_secret": "encrypted-original"}
-            for table in migration._BOT_TABLES:
-                assert str(await connection.scalar(sa.text(f"SELECT bot_id FROM {table}"))) == migration.DEFAULT_BOT_ID
-            conversation = (await connection.execute(sa.text("SELECT * FROM conversations"))).mappings().one()
-            assert conversation["id"] == "retained-conversation"
-            assert conversation["origin_id"] == f"slack-bot:{migration.DEFAULT_BOT_ID}:slack:T1:C1:1.2"
-            assert conversation["origin_metadata"] == {"team_id": "T1", "slack_bot_id": migration.DEFAULT_BOT_ID}
+            assert bot["encrypted_credentials"] == ({} if outbox_only else {"signing_secret": "encrypted-original"})
+            if not outbox_only:
+                for table in migration._BOT_TABLES:
+                    assert (
+                        str(await connection.scalar(sa.text(f"SELECT bot_id FROM {table}"))) == migration.DEFAULT_BOT_ID
+                    )
+                conversation = (await connection.execute(sa.text("SELECT * FROM conversations"))).mappings().one()
+                assert conversation["id"] == "retained-conversation"
+                assert conversation["origin_id"] == f"slack-bot:{migration.DEFAULT_BOT_ID}:slack:T1:C1:1.2"
+                assert conversation["origin_metadata"] == {"team_id": "T1", "slack_bot_id": migration.DEFAULT_BOT_ID}
             assert await connection.scalar(sa.text("SELECT payload FROM persistence_outbox")) == {
                 "tenant_id": "test",
                 "payload": {"event_id": "Ev1"},

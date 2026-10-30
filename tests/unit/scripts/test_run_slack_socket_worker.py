@@ -121,6 +121,9 @@ async def test_load_tenant_socket_tokens_treats_missing_app_credentials_as_dorma
 @pytest.mark.asyncio
 async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
     captured: dict[str, object] = {}
+    queued = AsyncMock()
+    bot_id = uuid.uuid4()
+    monkeypatch.setattr(run_slack_socket_worker, "queue_slack_turn", queued)
 
     async def fake_load_tenant_socket_tokens(*, tenant_id, integration_service):
         assert tenant_id == "tenant_a"
@@ -140,12 +143,40 @@ async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await run_slack_socket_worker._run_tenant_socket_worker(
             tenant_id="tenant_a",
-            integration_service=SimpleNamespace(require_bot=AsyncMock(return_value=SimpleNamespace(commands=[]))),
+            integration_service=SimpleNamespace(
+                bot_id=bot_id, require_bot=AsyncMock(return_value=SimpleNamespace(commands=[]))
+            ),
             dispatcher=object(),
         )
 
     assert captured["app_token"] == "xapp-tenant"
     assert captured["bot_token"] == "xoxb-tenant"
+
+    from framework.slack.events import normalize_slack_event
+
+    payload = {
+        "type": "event_callback",
+        "api_app_id": "A123",
+        "team_id": "T123",
+        "event_id": "Ev123",
+        "event": {
+            "type": "message",
+            "channel_type": "im",
+            "channel": "D123",
+            "user": "U123",
+            "text": "hello",
+            "ts": "1.2",
+        },
+    }
+    turn = normalize_slack_event(payload)
+    assert turn is not None
+    await captured["turn_handler"](turn)
+    queued.assert_awaited_once()
+    request = queued.call_args.kwargs["request"]
+    assert request.bot_id == bot_id
+    assert request.kind == "event"
+    assert request.payload == payload
+    assert queued.call_args.kwargs["delivery_id"] == "Ev123"
 
 
 @pytest.mark.asyncio

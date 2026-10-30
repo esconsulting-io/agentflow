@@ -13,7 +13,7 @@ Slack is a transport into the normal agent runtime. Tools, instructions, memory,
 5. Replies stream into Slack threads. Slash-command replies are buffered and posted to the invoking channel. Commands require the bot to be in the channel; the private progress message verifies that before paid execution.
 6. Server-managed files in presented artifacts are queued on the existing persistence outbox. The upload and share are separate durable steps. The share step retains Slack's file ID and checks existing shares after an uncertain response. Delivery retries reuse the saved attachment; they never invoke the agent or regenerate media.
 
-A worker failure during a paid turn is not automatically redispatched. The normal batch lease/recovery machinery records the interrupted job. Thread participants can use the existing Regenerate action to explicitly request another turn. Delivery errors remain in the outbox with retry state; permanent identity/attachment violations are parked for operator review.
+A worker failure during a paid turn is not automatically redispatched. The normal batch lease/recovery machinery records the interrupted job. Thread participants can use the existing Regenerate action to explicitly request another turn. Delivery errors remain in the outbox with retry state; permanent identity/attachment violations are parked for operator review. If the database is unavailable when queueing files, the turn fails with a saved-output notice instead of a Regenerate action; retrieve the existing attachment from its conversation rather than running the agent again.
 
 ## Configure a bot
 

@@ -119,7 +119,7 @@ async def _run_tenant_socket_worker(
     async def handle_turn(turn: SlackTurn) -> None:
         await queue_slack_turn(
             tenant_id=tenant_id,
-            request=SlackTurnJob(bot_id=integration_service.bot_id, kind="event", payload=_receipt_payload(turn)),
+            request=SlackTurnJob(bot_id=integration_service.bot_id, kind="event", payload=dict(turn.raw_payload)),
             delivery_id=turn.event_id,
         )
 
@@ -232,12 +232,6 @@ async def _supervise_socket_workers() -> None:
         for task in tasks.values():
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
-
-
-def _receipt_payload(turn: SlackTurn) -> dict[str, Any]:
-    if isinstance(turn.raw_payload, dict):
-        return dict(turn.raw_payload)
-    return dict(turn.origin_metadata)
 
 
 async def _main() -> int:

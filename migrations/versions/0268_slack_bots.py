@@ -48,6 +48,7 @@ def upgrade() -> None:
             OR EXISTS (SELECT 1 FROM slack_event_receipts)
             OR EXISTS (SELECT 1 FROM slack_thread_bindings)
             OR EXISTS (SELECT 1 FROM conversations WHERE origin_type='slack_thread')
+            OR EXISTS (SELECT 1 FROM persistence_outbox WHERE handler IN ('slack_event_callback','slack_interactivity'))
     """)
     ).scalar_one()
     if has_state:
