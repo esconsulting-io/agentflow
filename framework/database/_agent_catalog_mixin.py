@@ -17,7 +17,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.agent_tool_requirements import (
     RequiredToolError,
     get_agent_tool_requirements,
@@ -31,6 +30,7 @@ from framework.tools.assignment import (
 )
 from framework.tools.catalog import TOOL_COMPANIONS
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 

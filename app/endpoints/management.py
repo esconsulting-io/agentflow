@@ -103,7 +103,6 @@ from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
-    session_scope,
 )
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.knowledge_base_assignments import (
@@ -144,6 +143,7 @@ from framework.tools.catalog import (
 )
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.tool_manager import ToolManager
+from framework.utils.db_session import session_scope
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -1565,8 +1565,11 @@ async def delete_catalog_tool(
 
 
 async def _available_child_count(
-    agent_id: str, parent_name: str, children: Sequence[ActiveSubAgentRelationship]
+    agent_id: str, parent_name: str, children: Sequence[ActiveSubAgentRelationship], principal: AuthenticatedPrincipal
 ) -> int:
+    from framework.agents.access import agent_is_accessible
+
+    children = [child for child in children if agent_is_accessible(child.child_name, principal)]
     if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
         return len(children)
     try:
@@ -1604,7 +1607,7 @@ async def get_agent_info(
         agent_id,
         require_active_agent_tool_assignments(assignments, agent_id),
         tenant_override=overrides.get(agent.name),
-        sub_agent_count=await _available_child_count(agent_id, agent.name, children),
+        sub_agent_count=await _available_child_count(agent_id, agent.name, children, current_user),
     )
 
 
@@ -1664,7 +1667,7 @@ async def get_agent_config(
         artifact_ids,
         guardrail_ids,
         tool_assignments,
-        sub_agent_count=await _available_child_count(agent_id, agent.name, children),
+        sub_agent_count=await _available_child_count(agent_id, agent.name, children, current_user),
     )
 
 

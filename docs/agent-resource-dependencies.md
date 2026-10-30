@@ -40,10 +40,10 @@ ownership of their artifacts, dependencies, and new-agent recommendations; no te
 ## Regression evidence
 
 The PostgreSQL standard-tool flow suite exercises tool-to-output/playbook composition, output-to-tool/playbook
-selection, real spec and skill loading, removal, independently retained roots, admin restrictions, no persisted
+selection, real spec and skill loading, removal, independently retained roots, admin restrictions, fresh catalog ownership checks for implicit resources, no persisted
 implicit skills/artifacts, and unsaved Prompt Builder composition. Assignment-authority and KB lifecycle suites
 cover transactional convergence and durable choices. Prompt preparation checks keep database work flat at one and
-50 resources: nine cold checkouts / 15 statements, two warm checkouts/statements, peak four connections.
+50 resources: nine cold checkouts / 19 statements, two warm checkouts/statements, peak four connections.
 
 SPA editor and Agent Lab tests cover linked selection, preview/save payloads with independent roots, shared
 requirements, removal previews, and tool-produced output boundaries. Real app verification uses the disposable local

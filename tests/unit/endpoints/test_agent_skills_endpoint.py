@@ -50,6 +50,7 @@ def _expected_skill_fields(skill: Skill) -> dict:
         "managed": managed,
         "default_for_new_agent": False,
         "revision": skill.revision,
+        "owner_scope": skill.owner_scope.model_dump() if skill.owner_scope is not None else None,
         "created_by_user_id": None,
         "created_at": None,
         "updated_at": None,

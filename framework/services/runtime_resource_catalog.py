@@ -4,14 +4,14 @@ from dataclasses import dataclass
 
 from sqlalchemy import text
 
-from framework.artifacts.catalog import _SELECT, Artifact, _row_to_artifact, list_artifacts
+from framework.artifacts.catalog import Artifact, list_artifacts
 from framework.artifacts.defaults import is_llm_authored_artifact_type
 from framework.context.tool_context import get_auth_principal
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.resource_dependencies import ResourceGraph, ResourceRef, resource_dependencies
 from framework.skills.catalog import GOAL_SKILL_NAME
-from framework.skills.skill import Skill, _row_to_skill, list_skills
+from framework.skills.skill import Skill, list_skills
+from framework.utils.db_session import session_scope
 
 
 @dataclass(frozen=True)
@@ -119,27 +119,15 @@ async def runtime_resource_catalog(
         missing_skills = {name for kind, name in potential if kind == "skill"} - skills.keys()
         missing_artifacts = {name for kind, name in potential if kind == "artifact"} - artifacts.keys()
         if any(kind == "skill" and name not in skills for kind, name in required):
-            rows = await session.execute(
-                text(
-                    "SELECT id, name, description, '' AS body, tags, required_tools, "
-                    "enabled AS is_available_in_catalog, NULL AS is_registered_to_agent, "
-                    "created_by_user_id, is_system_skill, created_at, updated_at, revision "
-                    "FROM skills WHERE name = ANY(CAST(:names AS text[])) AND is_active = true AND enabled = true"
-                ),
-                {"names": sorted(missing_skills)},
-            )
-            skills.update((s.name, s) for s in map(_row_to_skill, rows.all()))
+            available = await list_skills(db=db, names=sorted(missing_skills), session=session)
+            skills.update((skill.name, skill) for skill in available)
             add_resource_edges()
             required = _closure(roots, graph)
         if any(kind == "artifact" and name not in artifacts for kind, name in required):
-            projection = _SELECT if include_body else _SELECT.replace("icon, body,", "icon, '' AS body,")
-            rows = await session.execute(
-                text(
-                    projection + " WHERE name = ANY(CAST(:names AS text[])) AND is_active = true AND available = true"
-                ),
-                {"names": sorted(missing_artifacts)},
+            available = await list_artifacts(
+                db=db, names=sorted(missing_artifacts), include_body=include_body, session=session
             )
-            artifacts.update((a.name, a) for a in map(_row_to_artifact, rows.all()))
+            artifacts.update((artifact.name, artifact) for artifact in available)
 
     for kind, name in required:
         if kind == "tool":

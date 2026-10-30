@@ -10,6 +10,7 @@ import pytest
 from framework.agents.trace_phases import TracePhase
 from framework.context.tool_context import clear_context
 from framework.models.executable import Event, ExecutionContext
+from framework.observability import metrics
 from framework.utils import sse as sse_utils
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -40,17 +41,17 @@ class _FakeRedis:
         limit: int,
         lease_id: str,
         ttl: int,
-    ) -> int:
+    ) -> list[int]:
         zset = self.zsets.setdefault(key, {})
         for member, score in list(zset.items()):
             if score <= stale_before:
                 zset.pop(member, None)
         if len(zset) >= limit:
             await self.expire(key, ttl)
-            return 0
+            return [0, len(zset)]
         zset[lease_id] = now
         await self.expire(key, ttl)
-        return 1
+        return [1, len(zset) - 1]
 
     async def zrem(self, key: str, member: str) -> int:
         if self.raise_on_zrem:
@@ -294,6 +295,10 @@ async def test_copied_contexts_cannot_change_sse_lease_identity(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tenant_and_user_distributed_capacity_limits_remain_exact(monkeypatch):
+    diagnostic_log = Mock()
+    counter = Mock()
+    monkeypatch.setattr(sse_utils.logger, "warning", diagnostic_log)
+    monkeypatch.setattr(metrics, "safe_increment", counter)
     redis = _FakeRedis()
     semaphore = asyncio.Semaphore(5)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
@@ -313,6 +318,14 @@ async def test_tenant_and_user_distributed_capacity_limits_remain_exact(monkeypa
     assert isinstance(second_user_lease, sse_utils.SseSlotLease)
     assert await sse_utils.try_acquire_sse_slot(tenant_id="tenant-a", user_id="user-c") is None
 
+    assert [call.kwargs["data"] for call in diagnostic_log.call_args_list] == [
+        {"reason": "user_capacity", "active": 1, "limit": 1, "tenant_id": "tenant-a"},
+        {"reason": "tenant_capacity", "active": 2, "limit": 2, "tenant_id": "tenant-a"},
+    ]
+    assert [call.kwargs for call in counter.call_args_list] == [
+        {"tags": ["reason:user_capacity"], "include_tenant": False},
+        {"tags": ["reason:tenant_capacity"], "include_tenant": False},
+    ]
     other_tenant_lease = await sse_utils.try_acquire_sse_slot(tenant_id="tenant-b", user_id="user-a")
     assert isinstance(other_tenant_lease, sse_utils.SseSlotLease)
     for lease in (first_user_lease, second_user_lease, other_tenant_lease):
@@ -423,6 +436,8 @@ async def test_try_acquire_sse_slot_removes_stale_distributed_leases(monkeypatch
 
 @pytest.mark.asyncio
 async def test_try_acquire_sse_slot_returns_none_when_at_capacity(monkeypatch):
+    diagnostic_log = Mock()
+    monkeypatch.setattr(sse_utils.logger, "warning", diagnostic_log)
     semaphore = asyncio.Semaphore(1)
     await semaphore.acquire()  # exhaust available capacity
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
@@ -431,6 +446,7 @@ async def test_try_acquire_sse_slot_returns_none_when_at_capacity(monkeypatch):
 
     assert acquired is None
     assert semaphore.locked() is True
+    assert diagnostic_log.call_args.kwargs["data"]["reason"] == "local_capacity"
 
 
 @pytest.mark.asyncio
@@ -782,6 +798,8 @@ async def test_create_sse_response_timeout_releases_lease(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_shutdown_rejects_new_slots_but_in_flight_response_drains_and_releases(monkeypatch):
+    diagnostic_log = Mock()
+    monkeypatch.setattr(sse_utils.logger, "warning", diagnostic_log)
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
     monkeypatch.setattr(sse_utils, "_shutting_down", False)
@@ -795,8 +813,23 @@ async def test_shutdown_rejects_new_slots_but_in_flight_response_drains_and_rele
     sse_utils.mark_sse_shutting_down()
 
     assert await sse_utils.try_acquire_sse_slot() is None
+    assert diagnostic_log.call_args.kwargs["data"]["reason"] == "shutting_down"
     chunks = [chunk async for chunk in response.body_iterator]
 
     assert chunks[0] == "retry: 5000\n\n"
     assert lease.released is True
     assert semaphore.locked() is False
+
+
+@pytest.mark.asyncio
+async def test_rejection_telemetry_failure_preserves_admission_and_release(monkeypatch):
+    monkeypatch.setattr(sse_utils.logger, "warning", Mock(side_effect=RuntimeError("logger unavailable")))
+    monkeypatch.setattr(metrics, "safe_increment", Mock(side_effect=RuntimeError("metrics unavailable")))
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", asyncio.Semaphore(1))
+    lease = await sse_utils.try_acquire_sse_slot()
+    assert isinstance(lease, sse_utils.SseSlotLease)
+    assert await sse_utils.try_acquire_sse_slot() is None
+    lease.release()
+    next_lease = await sse_utils.try_acquire_sse_slot()
+    assert isinstance(next_lease, sse_utils.SseSlotLease)
+    next_lease.release()

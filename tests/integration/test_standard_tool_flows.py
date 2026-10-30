@@ -725,3 +725,31 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
         )
     assert error.value.status_code == 422
     assert error.value.detail == "Run artifact scope excludes required artifact dependencies"
+
+
+async def test_derived_resources_cannot_bypass_catalog_ownership(custom_agent):
+    """An assigned creator cannot read a playbook or output owned by another scope."""
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+    from framework.services.tool_service import ToolService
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    planner = (await ToolService.list_tools_by_names(["planning"]))[0]
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+    owner = json.dumps({"provider": "external", "scope_type": "account", "scope_id": "sibling"})
+    for table, name, kind in [("skills", "planning", "skill"), ("artifacts", "draft_plan", "artifact")]:
+        try:
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    text(f"UPDATE {table} SET owner_scope = CAST(:owner AS jsonb) WHERE name = :name"),
+                    {"owner": owner, "name": name},
+                )
+                await session.commit()
+            with pytest.raises(ValueError, match=f"Required {kind} is missing or disabled: {name}"):
+                await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
+        finally:
+            async with db.async_session_factory() as session:
+                await session.execute(text(f"UPDATE {table} SET owner_scope = NULL WHERE name = :name"), {"name": name})
+                await session.commit()
+    resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
+    assert [skill.name for skill in resources.skills] == ["planning"]
+    assert [artifact.name for artifact in resources.artifacts] == ["draft_plan"]

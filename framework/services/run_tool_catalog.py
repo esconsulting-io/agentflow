@@ -9,9 +9,10 @@ from sqlalchemy import text
 
 from framework.execution.runtime_context import RuntimeContext
 from framework.registry import tool_registry
-from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, session_scope
+from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.services.tool_service import ToolData, ToolService
 from framework.tools.catalog import RUN_RESOURCE_TOOL_LABELS
+from framework.utils.db_session import session_scope
 
 
 def run_tool_names(context: RuntimeContext | None) -> set[str]:

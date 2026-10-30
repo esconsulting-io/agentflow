@@ -8,16 +8,14 @@
       "name": "load_a",
       "agent_id": "replace-with-agent-uuid",
       "actors": [
-        {"name": "user_a", "credential_command": ["/absolute/path/to/mint-test-credential"]},
-        {"name": "user_b", "credential_command": ["/absolute/path/to/mint-test-credential"]}
+        {"name": "service", "credential_command": ["/absolute/path/to/mint-test-credential"]}
       ]
     },
     {
       "name": "load_b",
       "agent_id": "replace-with-agent-uuid",
       "actors": [
-        {"name": "user_a", "credential_command": ["/absolute/path/to/mint-test-credential"]},
-        {"name": "user_b", "credential_command": ["/absolute/path/to/mint-test-credential"]}
+        {"name": "service", "credential_command": ["/absolute/path/to/mint-test-credential"]}
       ]
     }
   ],

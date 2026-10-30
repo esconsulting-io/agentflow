@@ -17,6 +17,7 @@ from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
     owner_scope_from_columns,
 )
+from framework.services.catalog_agent_associations import visible_agent_associations
 
 
 @router.get("")
@@ -67,7 +68,7 @@ async def list_knowledge_bases(
     ]
 
     kb_id_list = [info["id"] for info in kb_info_list]
-    agents_map = await db.get_agent_names_by_kb(kb_id_list)
+    agents_map = visible_agent_associations(await db.get_agent_names_by_kb(kb_id_list), principal=current_user)
     for info in kb_info_list:
         info["agents"] = agents_map[info["id"]]
 
@@ -211,7 +212,7 @@ async def get_knowledge_base(
     info = _serialize_catalog_row(
         row, scope_authority=scope_authority, can_write=await can_write_knowledge_base(kb, current_user)
     )
-    agents_map = await db.get_agent_names_by_kb([kb.id])
+    agents_map = visible_agent_associations(await db.get_agent_names_by_kb([kb.id]), principal=current_user)
     info.update(
         agents=agents_map[kb.id],
         processing_stats={

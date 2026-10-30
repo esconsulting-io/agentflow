@@ -23,9 +23,12 @@ from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.services.agent_tool_assignment_service import session_scope
+from framework.plugins.contracts import ScopeRef
+from framework.services.catalog_ownership import catalog_owners
+from framework.services.catalog_scope_policy import can_read_catalog_owner
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_tools
+from framework.utils.db_session import session_scope
 
 
 @dataclass(slots=True)
@@ -46,6 +49,7 @@ class Skill:
     updated_at: datetime | None = None
     revision: int = 1
     frontmatter: dict[str, JsonValue] = field(default_factory=dict)
+    owner_scope: ScopeRef | None = None
 
     @property
     def is_available(self) -> bool:
@@ -177,7 +181,7 @@ def _row_value(row: Any, key: str, index: int, default: Any = None) -> Any:
         return default
 
 
-def _row_to_skill(row) -> Skill:
+def _row_to_skill(row, *, owner_scope: ScopeRef | None) -> Skill:
     mapping = getattr(row, "_mapping", None)
     if mapping is None:
         required_tools = frozenset()
@@ -200,6 +204,7 @@ def _row_to_skill(row) -> Skill:
         frontmatter=validate_skill_frontmatter(mapping["frontmatter"])
         if mapping is not None and "frontmatter" in mapping
         else {},
+        owner_scope=owner_scope,
     )
 
 
@@ -237,6 +242,7 @@ async def list_skills(
     scope: list[str] | None = None,
     include_disabled: bool = False,
     session: AsyncSession | None = None,
+    names: list[str] | None = None,
 ) -> list[Skill]:
     """Skills visible to an agent, sorted by name.
 
@@ -245,38 +251,47 @@ async def list_skills(
       it can't grant skills the agent isn't already entitled to via the
       ``agent_skills`` junction.
     """
+    params = {} if names is None else {"names": names}
     async with session_scope(db, session) as scoped_session:
         if agent_id:
             disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
+            name_filter = "" if names is None else "AND s.name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(
                     "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, "
                     "s.enabled AS is_available_in_catalog, "
                     "a.is_active AS is_registered_to_agent, s.created_by_user_id, "
-                    "s.is_system_skill, s.created_at, s.updated_at, s.revision "
+                    "s.is_system_skill, s.created_at, s.updated_at, s.revision, s.owner_scope "
                     "FROM skills s "
                     "JOIN agent_skills a ON s.id = a.skill_id "
                     "WHERE a.agent_id = :agent_id AND s.is_active = true "
-                    f"{disabled_filter} "
+                    f"{disabled_filter} {name_filter} "
                     "ORDER BY s.name"
                 ),
-                {"agent_id": agent_id},
+                {**params, "agent_id": agent_id},
             )
         else:
             disabled_filter = "" if include_disabled else "AND enabled = true"
+            name_filter = "" if names is None else "AND name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(
                     "SELECT id, name, description, '' AS body, tags, required_tools, "
                     "enabled AS is_available_in_catalog, "
                     "NULL AS is_registered_to_agent, "
-                    "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                    "created_by_user_id, is_system_skill, created_at, updated_at, revision, owner_scope "
                     "FROM skills WHERE is_active = true "
-                    f"{disabled_filter} ORDER BY name"
-                )
+                    f"{disabled_filter} {name_filter} ORDER BY name"
+                ),
+                params,
             )
         rows = result.all()
+        owners = await catalog_owners(scoped_session, "skill", [str(_row_value(row, "id", 0)) for row in rows])
 
-    catalog = [_row_to_skill(r) for r in rows]
+    catalog = [
+        _row_to_skill(row, owner_scope=owners[skill_id])
+        for row in rows
+        if (skill_id := str(_row_value(row, "id", 0))) in owners and can_read_catalog_owner(owners[skill_id])
+    ]
     if scope is not None:
         allowed = set(scope)
         catalog = [s for s in catalog if s.id in allowed]
@@ -301,7 +316,7 @@ async def get_skill(
     columns = (
         "id, name, description, " + ("body" if include_body else "'' AS body") + ", tags, required_tools, "
         "enabled AS is_available_in_catalog, NULL AS is_registered_to_agent, "
-        "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter"
+        "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter, owner_scope"
     )
     sql = (
         f"SELECT * FROM (SELECT {columns}, 0 AS lookup_priority FROM skills "
@@ -313,4 +328,8 @@ async def get_skill(
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(sa_text(sql), {"v": id_or_name, "id": canonical_id})
         row = result.first()
-    return _row_to_skill(row) if row is not None else None
+        skill_id = str(_row_value(row, "id", 0)) if row is not None else None
+        owners = await catalog_owners(scoped_session, "skill", [skill_id]) if skill_id is not None else {}
+    if skill_id is None or skill_id not in owners or not can_read_catalog_owner(owners[skill_id]):
+        return None
+    return _row_to_skill(row, owner_scope=owners[skill_id])
