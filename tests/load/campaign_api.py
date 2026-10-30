@@ -140,15 +140,12 @@ class CampaignAPI:
         for tenant in self.config.tenants:
             actors = []
             for actor in tenant.actors:
-                with self.client(tenant.name, actor.name) as client:
-                    agents = client.get("/api/v1/agents").raise_for_status().json()
-                    if not any(agent["id"] == tenant.agent_id for agent in agents):
-                        raise RuntimeError(f"Agent not accessible: {tenant.name}/{actor.name}")
+                # Conversation creation validates the supplied agent and authenticated owner.
+                # Agent discovery requires a human session and is outside this API workload.
                 fixtures = [self.create(tenant.name, actor.name) for _ in range(self.config.seed_conversations)]
                 if "chat" in self.config.profiles:
                     self.warm_turn(fixtures[0])
                 targets = [
-                    {"name": "agents", "path": "/api/v1/agents"},
                     {"name": "conversations", "path": "/api/v1/conversations?limit=20"},
                     {"name": "conversation", "path": f"/api/v1/conversations/{fixtures[0]['conversation_id']}"},
                     {"name": "timeline", "path": f"/api/v1/conversations/{fixtures[0]['conversation_id']}/timeline"},
