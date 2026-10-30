@@ -25,6 +25,17 @@ _PROCESSING_TENANT_PREFIX = "processing-test-"
 
 
 @pytest_asyncio.fixture
+async def processing_tool_catalog(processing_tenant):
+    """Seed the production catalog for tests that converge agent resource grants."""
+    from framework.registry import TenantToolState
+    from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+
+    import_internal_tool_modules()
+    import_tool_modules()
+    await TenantToolState().sync_system_tools_to_db(await get_database())
+
+
+@pytest_asyncio.fixture
 async def source_kb(processing_tenant):
     """A real KB and vector store shared by custody and ingestion regression tests."""
     from framework.database.connection import get_async_session

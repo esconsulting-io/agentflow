@@ -362,6 +362,10 @@ The counts are exact for a given dataset, but some routes do more work once othe
 routes borrow more connections after chat turns have run. `run_local.sh` always starts from an empty database and
 runs the profiles in the same order, so generate and enforce the budgets through it.
 
+The chat budget is 49 checkouts per turn. Run-level tool attachment adds one bulk catalog read
+to the previous 48-checkout flow, independent of the number of candidate or selected tools.
+It reads active tool definitions without provisioning tools or persisting assignments.
+
 ## Adding coverage
 
 - A read route reported as uncovered needs an identifier. Add a lookup to `discover_fixtures` in `routes.py` and a

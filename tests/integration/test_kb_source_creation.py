@@ -545,7 +545,7 @@ async def test_initial_admission_and_resume_keep_round_trips_bounded(claimed_cre
 
 
 @pytest.fixture
-async def creation_job(processing_tenant, pipeline, monkeypatch):
+async def creation_job(processing_tenant, processing_tool_catalog, pipeline, monkeypatch):
     """Own a complete creation operation, sources, job, agent, and cleanup."""
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
     operation_id = uuid4()

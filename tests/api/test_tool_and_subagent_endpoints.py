@@ -192,6 +192,9 @@ def test_registry(monkeypatch):
         return None
 
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
+    monkeypatch.setattr(
+        "framework.services.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[])
+    )
     monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "_fetch_user_profile", _mock_fetch_user_profile)

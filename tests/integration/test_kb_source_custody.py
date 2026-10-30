@@ -674,7 +674,7 @@ async def test_source_publication_cannot_make_provisional_creation_manageable(so
         )
 
 
-async def test_system_catalog_preserves_empty_recovery_until_the_spec_is_removed(source_kb):
+async def test_system_catalog_preserves_empty_recovery_until_the_spec_is_removed(source_kb, processing_tool_catalog):
     """Bootstrap cannot expose a known empty index or turn availability back on; removed specs stay hidden."""
     kb, database = source_kb
     source = _source(kb.id, "empty")
