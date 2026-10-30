@@ -43,7 +43,11 @@ from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactDefinition,
 )
-from framework.artifacts.defaults import default_artifact_ids_for_new_agents, get_artifact_runtime_config
+from framework.artifacts.defaults import (
+    default_artifact_ids_for_new_agents,
+    get_artifact_runtime_config,
+    is_llm_authored_artifact_type,
+)
 from framework.artifacts.legacy_custom_renderer import (
     LegacyCustomArtifactDefinition,
     build_legacy_custom_artifact_teaching_prompt,
@@ -64,6 +68,7 @@ from framework.services.custom_artifact_service import (
     build_custom_artifact_mdx_teaching_prompt,
     finalize_custom_artifact_draft,
 )
+from framework.services.resource_dependencies import required_resource_names
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 
 
@@ -212,6 +217,12 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "updated_at": spec.updated_at,
         "agents": agents,
         "default_for_new_agent": spec.id in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,
+        "required_tools": sorted(
+            set(required_resource_names("artifact", spec.name, "tool"))
+            | ({"load_artifact_spec"} if is_llm_authored_artifact_type(spec.name) else set())
+        ),
+        "required_skills": required_resource_names("artifact", spec.name, "skill"),
+        "llm_authored": is_llm_authored_artifact_type(spec.name),
     }
     if include_body:
         result["body"] = spec.body

@@ -169,14 +169,8 @@ async def list_artifacts(
 
 # Per-``(tenant_id, agent_id)`` cache of one agent's artifact catalog.
 #
-# ``Agent._resolve_allowed_artifact_types`` reads this during prompt assembly on
-# every agent turn. Each tenant owns an independent SQLAlchemy engine whose held
-# floor is ``pool_size`` (default 5) with burst capacity in ``max_overflow``
-# (default 10) — see the connection-math comment in
-# ``framework/database/connection.py`` — so a per-turn read competes for those
-# slots with everything else the request does, and opening overflow to win one
-# still costs a fresh connection. Selecting fewer columns shrank the payload;
-# caching removes the round trip.
+# This public narrow API reports direct assignments. Runtime authoring and
+# loaders compose dependencies through runtime_resource_catalog instead.
 #
 # The key carries the tenant because the tenant IS the database: two tenants can
 # hold the same ``agent_id`` and mean different agents. It carries the agent

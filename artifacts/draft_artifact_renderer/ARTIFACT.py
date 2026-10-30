@@ -11,6 +11,8 @@ from framework.artifacts.custom_renderer import (
 
 
 @artifact(
+    required_skills=("artifact-authoring",),
+    required_by_skills=("artifact-authoring",),
     artifact_type=CUSTOM_ARTIFACT_DRAFT_TYPE,
     label="Custom artifact draft",
     icon="ui-card",

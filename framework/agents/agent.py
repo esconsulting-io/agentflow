@@ -65,22 +65,26 @@ from framework.agents.trace_phases import (
     queue_trace_phase_persistence,
     trace_phase_events_from_exception,
 )
-from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifact_names, list_artifacts
+from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
+from framework.artifacts.runtime import list_runtime_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
     get_auth_principal,
+    get_skills,
     get_tenant_id,
+    get_tools,
     get_user_id,
+    is_goal_mode_active,
     set_agent_id,
     set_agent_name,
     set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database
 from framework.evals.live_tools import is_fixture_tool_usable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -158,7 +162,8 @@ from framework.services.outbox_handlers import (
 from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
-from framework.skills import Skill, list_skills
+from framework.skills import Skill
+from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     supersede_streamed_artifacts,
@@ -1226,12 +1231,18 @@ class Agent(PromptMixin, Executable):
         return self.tool_manager.list_tools(format="objects")
 
     async def list_skills(self) -> list[Skill]:
-        """Skills assigned to this agent via the agent_skills junction."""
+        """Explicit skills and playbooks included by this agent’s resources."""
         if not self._db_agent_id:
             return []
         return [
             skill
-            for skill in await list_skills(db=await get_database(), agent_id=self._db_agent_id)
+            for skill in await list_runtime_skills(
+                db=await get_database(),
+                agent_id=self._db_agent_id,
+                scope=get_skills(),
+                tool_names=get_tools(),
+                goal_mode_active=is_goal_mode_active(),
+            )
             if runtime_resource_is_enabled(
                 get_auth_principal(),
                 resource_type="skill",
@@ -1241,12 +1252,14 @@ class Agent(PromptMixin, Executable):
         ]
 
     async def list_artifacts(self) -> list[Artifact]:
-        """Artifacts assigned to this agent via the agent_artifacts junction."""
+        """Explicit artifacts and outputs included by this agent’s resources."""
         if not self._db_agent_id:
             return []
         return [
             artifact
-            for artifact in await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
+            for artifact in await list_runtime_artifacts(
+                db=await get_database(), agent_id=self._db_agent_id, include_body=True
+            )
             if runtime_resource_is_enabled(
                 get_auth_principal(),
                 resource_type="artifact_type",
@@ -1263,19 +1276,16 @@ class Agent(PromptMixin, Executable):
         out of model-authored prose, which would let the model fabricate their
         bodies.
 
-        This runs on every turn, so ``list_artifact_names`` caches per
-        ``(tenant, agent)``. The tenant comes from the same context var
-        ``get_database()`` routes on, so the cached names always belong to the
-        database they were read from; an unbound tenant reads uncached.
+        Resolve the same dependency graph used by teaching prompts and loaders.
         """
         if not self._db_agent_id:
             return None
-        artifact_names = await list_artifact_names(
+        artifacts = await list_runtime_artifacts(
             db=await get_database(),
-            tenant_id=get_current_tenant(),
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )
+        artifact_names = [artifact.name for artifact in artifacts]
         artifact_names = [
             name
             for name in artifact_names

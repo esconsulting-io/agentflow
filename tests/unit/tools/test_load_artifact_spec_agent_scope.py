@@ -55,8 +55,9 @@ def _patch_catalog(monkeypatch: pytest.MonkeyPatch, artifacts: list[Artifact]) -
     async def _list_artifacts(*, db, agent_id, scope=None):
         return list(artifacts)
 
-    monkeypatch.setattr(load_artifact_spec_module, "list_artifacts", _list_artifacts)
+    monkeypatch.setattr(load_artifact_spec_module, "list_runtime_artifacts", _list_artifacts)
     monkeypatch.setattr(load_artifact_spec_module, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(load_artifact_spec_module, "get_artifact", AsyncMock(return_value=None))
 
 
 async def test_unbound_type_does_not_return_another_bound_spec(monkeypatch: pytest.MonkeyPatch):
@@ -107,8 +108,9 @@ async def test_empty_runtime_scope_denies_direct_artifact_spec_lookup(monkeypatc
         return []
 
     set_artifacts([])
-    monkeypatch.setattr(load_artifact_spec_module, "list_artifacts", _list_artifacts)
+    monkeypatch.setattr(load_artifact_spec_module, "list_runtime_artifacts", _list_artifacts)
     monkeypatch.setattr(load_artifact_spec_module, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(load_artifact_spec_module, "get_artifact", AsyncMock(return_value=None))
 
     with pytest.raises(ToolError) as exc_info:
         await load_artifact_spec_module.load_artifact_spec("draft_email")

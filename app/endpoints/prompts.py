@@ -135,7 +135,6 @@ from framework.services.agent_catalog_service import (
     get_active_agent_catalog_entry,
     get_active_sub_agent_catalog_entry,
 )
-from framework.services.agent_resource_tool_requirements import expand_required_tool_ids
 from framework.services.prompt_config_service import (
     PromptConfigReadTimeout,
     PromptConfigRevisionConflict,
@@ -795,13 +794,7 @@ async def _build_draft_preview_agent(
 ) -> tuple[Agent, dict[str, str]]:
     """Render the editor definition without changing the saved or cached agent."""
     db = await get_database()
-    preview_tool_ids = await expand_required_tool_ids(
-        db,
-        tool_ids=definition.tool_ids,
-        kb_ids=definition.kb_ids,
-        skill_ids=definition.skill_ids,
-        artifact_ids=definition.artifact_ids,
-    )
+    preview_tool_ids = definition.tool_ids
     tool_rows = await ToolService.list_tools_by_ids(preview_tool_ids)
     skills = await list_skills(db=db, scope=definition.skill_ids) if definition.skill_ids else []
     artifacts = await list_artifacts(db=db, scope=definition.artifact_ids) if definition.artifact_ids else []
@@ -845,6 +838,22 @@ async def _build_draft_preview_agent(
                 status_code=400,
                 detail=f"Selected {label} ids are unavailable: {', '.join(missing_ids)}",
             )
+
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog, runtime_resource_catalog
+
+    resources = await runtime_resource_catalog(
+        db=db,
+        agent_id=agent_id,
+        selected=RuntimeResourceCatalog(
+            skills=skills, artifacts=artifacts, tool_names=frozenset(tool.name for tool in tool_rows)
+        ),
+    )
+    skills, artifacts = resources.skills, resources.artifacts
+    tool_rows = await ToolService.list_tools_by_names(sorted(resources.tool_names))
+    if missing_tools := resources.tool_names - {tool.name for tool in tool_rows}:
+        raise HTTPException(
+            status_code=400, detail=f"Required tools are unavailable: {', '.join(sorted(missing_tools))}"
+        )
 
     role = _role(saved_agent) if saved_agent is not None else definition.agent_type
     agent_type = SubAgent if role == "sub_agent" else Agent

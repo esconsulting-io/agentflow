@@ -122,6 +122,7 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
     hydrated = AsyncMock(return_value=bound)
     with (
         patch.object(load_skill_module, "get_database", AsyncMock(return_value=db)),
+        patch("framework.services.runtime_resource_catalog.list_artifacts", AsyncMock(return_value=[])),
         patch.object(load_skill_module, "get_skill", hydrated),
         patch.object(Skill, "load_content", AsyncMock(return_value=bound.body)),
     ):
@@ -135,7 +136,6 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
         # An HQ addition cannot grant an unassigned skill to this agent.
         with pytest.raises(ToolError, match="not found in this agent's catalog"):
             await load_skill_module.load_skill("hq-custom-skill")
-    assert session.execute.call_args.args[1] == {"agent_id": "agent-main"}
 
 
 async def test_load_brand_skill_renders_effective_session_profile_and_assets():

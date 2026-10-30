@@ -1,0 +1,21 @@
+"""Run-specific artifact composition without persistent output grants."""
+
+from framework.artifacts.catalog import Artifact
+from framework.context.tool_context import get_skills, get_tools, is_goal_mode_active
+from framework.services.runtime_resource_catalog import runtime_resource_catalog
+
+
+async def list_runtime_artifacts(
+    *, db, agent_id: str, scope: list[str] | None = None, include_body: bool = False
+) -> list[Artifact]:
+    return (
+        await runtime_resource_catalog(
+            db=db,
+            agent_id=agent_id,
+            artifact_scope=scope,
+            skill_scope=get_skills(),
+            tool_names=get_tools(),
+            goal_mode_active=is_goal_mode_active(),
+            include_body=include_body,
+        )
+    ).artifacts

@@ -1514,8 +1514,11 @@ async def _resolve_agent_lab_effective_config(
     artifact_catalog = await db.list_db_artifacts()
     assignments = await get_active_agent_tool_assignments(db, [agent_id])
     allowed_tool_ids = set(assignments.get(agent_id).tool_ids) if agent_id in assignments else set()
-    allowed_skill_ids = set(await db.get_skills(agent_id))
-    allowed_artifact_ids = set(await db.get_artifacts(agent_id))
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+
+    resources = await runtime_resource_catalog(db=db, agent_id=agent_id)
+    allowed_skill_ids = {skill.id for skill in resources.skills}
+    allowed_artifact_ids = {artifact.id for artifact in resources.artifacts}
 
     def resolve_values(
         values: list[str] | None,
@@ -1546,6 +1549,21 @@ async def _resolve_agent_lab_effective_config(
     selected_tools = resolve_values(config.selected_tools, tool_catalog, "tools", allowed_tool_ids)
     selected_skills = resolve_values(config.skills, skill_catalog, "skills", allowed_skill_ids)
     selected_artifacts = resolve_values(config.artifacts, artifact_catalog, "artifacts", allowed_artifact_ids)
+
+    try:
+        await runtime_resource_catalog(
+            db=db,
+            agent_id=agent_id,
+            skill_scope=selected_skills,
+            artifact_scope=selected_artifacts,
+            tool_names=frozenset(
+                tool.name
+                for tool in tool_catalog
+                if tool.id in (allowed_tool_ids if selected_tools is None else set(selected_tools))
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     source_llm_config = dict(source_agent.llm_config or {})
     requested_model = runtime_overrides.model or source_llm_config.get("model")

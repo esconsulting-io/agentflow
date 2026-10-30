@@ -9,8 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
-from framework.skills.catalog import required_skill_names
-from framework.tools.catalog import BASELINE_TOOL_LABELS, TOOL_COMPANIONS, TOOL_REQUIRED_SKILLS
+from framework.tools.catalog import BASELINE_TOOL_LABELS
 
 REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"
@@ -29,8 +28,13 @@ class ToolRequirement:
 
 async def sync_agents_for_tool_skill(db: Any, skill_name: str) -> None:
     """Converge indirect consumers after a tool playbook's requirements change."""
+    from framework.services.resource_dependencies import required_resource_names, resource_dependencies
+
+    graph = resource_dependencies()
     owners = [
-        owner for owner, skills in TOOL_REQUIRED_SKILLS.items() if skill_name in required_skill_names(set(skills))
+        {"kind": kind, "name": name}
+        for kind, name in graph
+        if skill_name in required_resource_names(kind, name, "skill", graph=graph)
     ]
     if not owners:
         return
@@ -39,10 +43,17 @@ async def sync_agents_for_tool_skill(db: Any, skill_name: str) -> None:
             (
                 await session.execute(
                     text(
+                        "WITH owners AS (SELECT kind, name FROM jsonb_to_recordset(CAST(:owners AS jsonb)) "
+                        "AS owner(kind text, name text)) "
                         "SELECT DISTINCT a.agent_id FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
-                        "WHERE a.is_active = true AND t.is_active = true AND t.name = ANY(CAST(:names AS text[]))"
+                        "JOIN owners o ON o.kind = 'tool' AND o.name = t.name "
+                        "WHERE a.is_active = true AND t.is_active = true "
+                        "UNION SELECT DISTINCT a.agent_id FROM agent_artifacts a "
+                        "JOIN artifacts r ON r.id = a.artifact_id "
+                        "JOIN owners o ON o.kind = 'artifact' AND o.name = r.name "
+                        "WHERE a.is_active = true AND r.is_active = true"
                     ),
-                    {"names": owners},
+                    {"owners": json.dumps(owners)},
                 )
             ).scalars()
         )
@@ -56,83 +67,80 @@ async def get_agent_tool_requirements(
     """Read every requirement for a set of agents in one set-based query."""
     if agent_ids is not None and not agent_ids:
         return {}
+    from framework.artifacts.catalog import NON_LLM_AUTHORED_ARTIFACT_TYPES
+    from framework.artifacts.defaults import get_artifact_defaults
+    from framework.services.resource_dependencies import dependency_rows
+
+    non_authored = NON_LLM_AUTHORED_ARTIFACT_TYPES | {
+        spec.name for spec in get_artifact_defaults() if not spec.llm_authored
+    }
     rows = await session.execute(
         text("""
             WITH RECURSIVE targets AS (
-                SELECT id FROM agents
-                WHERE is_active = true
-                  AND (CAST(:agent_ids AS text[]) IS NULL OR id = ANY(CAST(:agent_ids AS text[])))
-            ), tool_dependencies AS (
-                SELECT companion.owner, companion.name, 'Tool: ' || companion.owner AS reason
-                FROM jsonb_to_recordset(CAST(:companions AS jsonb)) AS companion(owner text, name text)
-                UNION ALL
-                SELECT dependency.owner, required.name, 'Skill: ' || s.name
-                FROM jsonb_to_recordset(CAST(:skill_dependencies AS jsonb)) AS dependency(owner text, name text)
-                JOIN skills s ON s.name = dependency.name AND s.is_active = true
-                CROSS JOIN LATERAL jsonb_array_elements_text(s.required_tools) AS required(name)
-                WHERE required.name <> dependency.owner
-                UNION ALL
-                SELECT t.name, names.name, 'MCP tools'
-                FROM tools t CROSS JOIN unnest(ARRAY['list_mcp_resources', 'read_mcp_resource']) AS names(name)
+                SELECT id FROM agents WHERE is_active = true
+                AND (CAST(:agent_ids AS text[]) IS NULL OR id = ANY(CAST(:agent_ids AS text[])))
+            ), dependencies AS (
+                SELECT owner_kind, owner, kind, name, reason
+                FROM jsonb_to_recordset(CAST(:dependencies AS jsonb))
+                    AS edge(owner_kind text, owner text, kind text, name text, reason text)
+                UNION
+                SELECT 'skill', s.name, 'tool', required.name, 'Skill: ' || s.name
+                FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_tools) required(name)
+                WHERE s.is_active = true
+                UNION
+                SELECT 'skill', name, 'tool', 'load_skill', 'Skills' FROM skills WHERE is_active = true
+                UNION
+                SELECT 'artifact', name, 'tool', 'load_artifact_spec', 'Artifacts' FROM artifacts
+                WHERE is_active = true AND name <> ALL(CAST(:non_authored AS text[]))
+                UNION
+                SELECT 'tool', t.name, 'tool', reader.name, 'MCP tools'
+                FROM tools t CROSS JOIN unnest(ARRAY['list_mcp_resources', 'read_mcp_resource']) reader(name)
                 WHERE t.source = 'mcp_server' AND t.is_active = true
-            ), requirements AS (
+            ), agent_requirements AS (
                 SELECT a.id AS agent_id, baseline.name, baseline.reason
-                FROM targets a CROSS JOIN jsonb_to_recordset(CAST(:baseline AS jsonb))
-                    AS baseline(name text, reason text)
+                FROM targets a CROSS JOIN jsonb_to_recordset(CAST(:baseline AS jsonb)) baseline(name text, reason text)
                 UNION ALL
-                SELECT a.id, dependency.name, dependency.reason
+                SELECT a.id, name, 'Knowledge bases'
+                FROM targets a CROSS JOIN unnest(ARRAY['retrieval', 'read_kb_document']) required(name)
+                WHERE EXISTS (SELECT 1 FROM agent_knowledge_bases r WHERE r.agent_id = a.id AND r.is_active = true)
+                UNION ALL
+                SELECT a.id, name, 'Sub-agents'
+                FROM targets a CROSS JOIN unnest(
+                    ARRAY['message_sub_agent','get_sub_agent_progress','stop_sub_agent']) required(name)
+                WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents child ON child.id = r.child_id
+                              WHERE r.parent_id = a.id AND r.is_active = true AND child.is_active = true)
+                UNION ALL
+                SELECT a.id, 'message_parent', 'Parent agents' FROM targets a
+                WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents parent ON parent.id = r.parent_id
+                              WHERE r.child_id = a.id AND r.is_active = true AND parent.is_active = true)
+            ), roots AS (
+                SELECT agent_id, 'tool'::text AS kind, name, reason,
+                       'agent'::text AS root_kind, reason AS root_name FROM agent_requirements
+                UNION ALL
+                SELECT a.id, 'tool', t.name, 'Selected tool', 'tool', t.name
                 FROM targets a JOIN agent_tools r ON r.agent_id = a.id AND r.is_active = true
                 JOIN tools t ON t.id = r.tool_id AND t.is_active = true
-                JOIN tool_dependencies dependency ON dependency.owner = t.name
                 WHERE r.assignment_source <> 'system_default'
                    OR r.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                 UNION ALL
-                SELECT a.id, names.name, 'Knowledge bases'
-                FROM targets a CROSS JOIN unnest(ARRAY['retrieval', 'read_kb_document']) AS names(name)
-                WHERE EXISTS (
-                    SELECT 1 FROM agent_knowledge_bases r WHERE r.agent_id = a.id AND r.is_active = true
-                )
-                UNION ALL
-                SELECT a.id, 'load_skill', 'Skills'
-                FROM targets a WHERE EXISTS (
-                    SELECT 1 FROM agent_skills r WHERE r.agent_id = a.id AND r.is_active = true
-                )
-                UNION ALL
-                SELECT a.id, required.name, 'Skill: ' || s.name
+                SELECT a.id, 'skill', s.name, 'Selected skill', 'skill', s.name
                 FROM targets a JOIN agent_skills r ON r.agent_id = a.id AND r.is_active = true
                 JOIN skills s ON s.id = r.skill_id AND s.is_active = true
-                CROSS JOIN LATERAL jsonb_array_elements_text(s.required_tools) AS required(name)
                 UNION ALL
-                SELECT a.id, 'load_artifact_spec', 'Artifacts'
-                FROM targets a WHERE EXISTS (
-                    SELECT 1 FROM agent_artifacts r WHERE r.agent_id = a.id AND r.is_active = true
-                )
-                UNION ALL
-                SELECT a.id, names.name, 'Sub-agents'
-                FROM targets a CROSS JOIN unnest(
-                    ARRAY['message_sub_agent', 'get_sub_agent_progress', 'stop_sub_agent']
-                ) AS names(name)
-                WHERE EXISTS (
-                    SELECT 1 FROM agent_subagents r JOIN agents child ON child.id = r.child_id
-                    WHERE r.parent_id = a.id AND r.is_active = true AND child.is_active = true
-                )
-                UNION ALL
-                SELECT a.id, 'message_parent', 'Parent agents'
-                FROM targets a WHERE EXISTS (
-                    SELECT 1 FROM agent_subagents r JOIN agents parent ON parent.id = r.parent_id
-                    WHERE r.child_id = a.id AND r.is_active = true AND parent.is_active = true
-                )
-            ), expanded_requirements AS (
-                SELECT agent_id, name, reason FROM requirements
+                SELECT a.id, 'artifact', artifact.name, 'Selected artifact', 'artifact', artifact.name
+                FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.is_active = true
+                JOIN artifacts artifact ON artifact.id = r.artifact_id AND artifact.is_active = true
+            ), expanded AS (
+                SELECT * FROM roots
                 UNION
-                SELECT r.agent_id, dependency.name, dependency.reason
-                FROM expanded_requirements r JOIN tool_dependencies dependency ON dependency.owner = r.name
+                SELECT r.agent_id, edge.kind, edge.name, edge.reason, r.root_kind, r.root_name
+                FROM expanded r JOIN dependencies edge ON edge.owner_kind = r.kind AND edge.owner = r.name
             )
             SELECT r.agent_id, r.name, t.id::text AS tool_id,
                    array_agg(DISTINCT r.reason ORDER BY r.reason) AS reasons
-            FROM expanded_requirements r LEFT JOIN tools t ON t.name = r.name
-            GROUP BY r.agent_id, r.name, t.id
-            ORDER BY r.agent_id, r.name
+            FROM expanded r LEFT JOIN tools t ON t.name = r.name
+            WHERE r.kind = 'tool' AND NOT (r.root_kind = 'tool' AND r.root_name = r.name)
+            GROUP BY r.agent_id, r.name, t.id ORDER BY r.agent_id, r.name
         """),
         {
             "agent_ids": list(agent_ids) if agent_ids is not None else None,
@@ -143,16 +151,8 @@ async def get_agent_tool_requirements(
                     for reason in reasons
                 ]
             ),
-            "companions": json.dumps(
-                [{"owner": owner, "name": name} for owner, names in TOOL_COMPANIONS.items() for name in names]
-            ),
-            "skill_dependencies": json.dumps(
-                [
-                    {"owner": owner, "name": name}
-                    for owner, skills in TOOL_REQUIRED_SKILLS.items()
-                    for name in required_skill_names(set(skills))
-                ]
-            ),
+            "dependencies": json.dumps(dependency_rows()),
+            "non_authored": sorted(non_authored),
         },
     )
     result: dict[str, dict[str, ToolRequirement]] = (

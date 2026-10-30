@@ -13,6 +13,9 @@ class HtmlCanvasContent(BaseModel):
 
 
 @artifact(
+    required_skills=("html-canvas",),
+    required_by_tools=("create_html_canvas",),
+    required_by_skills=("html-canvas",),
     artifact_type="html_canvas",
     label="HTML Canvas",
     icon="code_bracket",
@@ -31,7 +34,6 @@ class HtmlCanvasContent(BaseModel):
     progress_updates=HTML_CANVAS_PROGRESS_UPDATES,
     export_formats=("html",),
     default_export_format="html",
-    new_agent_order=70,
     description="A general-purpose sandboxed HTML document rendered inline in the chat. Emit <html_canvas> when the user wants custom interactive or visual HTML; load the spec for the tag structure.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

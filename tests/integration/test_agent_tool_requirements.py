@@ -293,7 +293,7 @@ async def test_planning_is_optional_and_its_updater_follows_assignment_lifecycle
     await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
     updater = (await assignments(db, root))["update_plan"]
     assert updater.is_active is True
-    assert updater.config["_required_by"] == ["Skill: planning", "Tool: planning"]
+    assert updater.config["_required_by"] == ["Artifact: draft_plan", "Skill: planning", "Tool: planning"]
     with pytest.raises(RequiredToolError, match="Tool: planning"):
         await db.unassign_tool_from_agent(root, await tool_id(db, "update_plan"))
     await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
@@ -318,7 +318,7 @@ async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_im
     rows = await assignments(db, root)
     assert rows["planning"].is_active is True
     assert rows["update_plan"].is_active is True
-    assert rows["update_plan"].config["_required_by"] == ["Skill: planning", "Tool: planning"]
+    assert rows["update_plan"].config["_required_by"] == ["Artifact: draft_plan", "Skill: planning", "Tool: planning"]
     await db.unassign_skill(root, skill_id)
     rows = await assignments(db, root)
     assert {"planning", "update_plan", "load_skill"}.isdisjoint(rows)

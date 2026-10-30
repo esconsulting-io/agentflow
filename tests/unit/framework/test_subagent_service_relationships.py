@@ -826,9 +826,6 @@ async def test_update_system_sub_agent_accepts_exact_resource_snapshot(fake_data
         fake_database.session,
         "child",
         requested_tool_ids=[tool_id],
-        requested_kb_ids=[new_kb_id],
-        requested_skill_ids=[new_skill_id],
-        requested_artifact_ids=[new_artifact_id],
     )
     assert fake_database.replaced_tool_assignments == [("child", [tool_id])]
     assert fake_database.active_knowledge_bases["child"] == {new_kb_id}
@@ -1189,10 +1186,6 @@ async def test_update_sub_agent_does_not_write_duplicate_metadata_when_tool_row_
 async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_database, monkeypatch):
     kept_tool_id = fake_database.tool_ids["kept_tool"]
     new_tool_id = fake_database.tool_ids["new_tool"]
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     invalidate_prompt_block_caches = AsyncMock()
     monkeypatch.setattr(
         "framework.services.subagent_service.invalidate_prompt_block_caches",
@@ -1239,10 +1232,6 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
 
 
 async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     kept_tool_id = fake_database.tool_ids["kept_tool"]
     new_tool_id = fake_database.tool_ids["new_tool"]
 
@@ -1287,10 +1276,6 @@ async def test_create_sub_agent_rejects_noncanonical_tool_ids_without_writes(
 
 @pytest.mark.asyncio
 async def test_create_sub_agent_with_explicit_empty_resources_writes_exact_empty_snapshot(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
@@ -1315,10 +1300,6 @@ async def test_create_sub_agent_with_explicit_empty_resources_writes_exact_empty
 
 @pytest.mark.asyncio
 async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
@@ -1334,10 +1315,6 @@ async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fak
 
 @pytest.mark.asyncio
 async def test_create_sub_agent_defaults_reflection_model_to_inherit(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
@@ -1353,10 +1330,6 @@ async def test_create_sub_agent_defaults_reflection_model_to_inherit(fake_databa
 
 @pytest.mark.asyncio
 async def test_create_sub_agent_pins_explicit_reflection_model(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
@@ -1376,10 +1349,6 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
     artifact_id = str(uuid.uuid4())
     fake_database.active_skill_ids.add(skill_id)
     fake_database.active_artifact_ids.add(artifact_id)
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
 
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
@@ -1403,10 +1372,6 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
 
 @pytest.mark.asyncio
 async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     # Seeding runs on the same transaction as the agent insert; a failure must
     # abort the whole transaction so no unguarded agent is left persisted.
     fake_database.fail_guardrail_seed = True
@@ -1428,10 +1393,6 @@ async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(fake_dat
 
 @pytest.mark.asyncio
 async def test_create_sub_agent_rolls_back_when_prompt_snapshot_fails(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.subagent_service.expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
-    )
     fake_database.fail_prompt_snapshot = True
 
     with pytest.raises(RuntimeError, match="simulated prompt snapshot failure"):

@@ -1067,9 +1067,6 @@ async def test_resolve_agent_tool_snapshot_merges_current_and_reports_preserve()
                 session,
                 agent_id,
                 requested_tool_ids=None,
-                requested_kb_ids=None,
-                requested_skill_ids=None,
-                requested_artifact_ids=[],
             )
         assert preserve is True
         assert expanded == [str(tool_id)]
@@ -1079,9 +1076,6 @@ async def test_resolve_agent_tool_snapshot_merges_current_and_reports_preserve()
                 session,
                 agent_id,
                 requested_tool_ids=[],
-                requested_kb_ids=None,
-                requested_skill_ids=None,
-                requested_artifact_ids=None,
             )
         assert preserve_explicit is False
         assert expanded_explicit == []

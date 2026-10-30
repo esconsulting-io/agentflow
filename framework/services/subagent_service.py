@@ -43,7 +43,6 @@ from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
-    expand_required_tool_ids,
     resolve_agent_tool_snapshot,
 )
 from framework.services.agent_tool_assignment_service import session_scope
@@ -464,13 +463,6 @@ class SubAgentService:
             artifact_ids,
         )
         validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
-        selected_tool_ids = await expand_required_tool_ids(
-            db,
-            tool_ids=selected_tool_ids,
-            kb_ids=validated_kb_ids,
-            skill_ids=validated_skill_ids,
-            artifact_ids=validated_artifact_ids,
-        )
         validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)
         desired_parent_ids = parent_ids if parent_ids is not None else [parent_agent_id]
         if desired_parent_ids and parent_agent_id not in desired_parent_ids:
@@ -750,9 +742,6 @@ class SubAgentService:
                     session,
                     agent_id,
                     requested_tool_ids=new_tool_ids if tool_assignment_update_requested else None,
-                    requested_kb_ids=new_kb_ids if kb_update_requested else None,
-                    requested_skill_ids=new_skill_ids if skill_update_requested else None,
-                    requested_artifact_ids=new_artifact_ids if artifact_update_requested else None,
                 )
             tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
             updated = await db.update_agent_configuration_in_session(

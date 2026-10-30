@@ -7,6 +7,8 @@ from framework.tools.draft import ToolDraftContent, ToolDraftState
 
 
 @artifact(
+    required_skills=("tool-authoring",),
+    required_by_skills=("tool-authoring",),
     artifact_type="draft_tool",
     label="Tool draft",
     icon="code_bracket",

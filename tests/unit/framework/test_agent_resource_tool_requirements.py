@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -7,64 +6,9 @@ import pytest
 import framework.services.agent_resource_tool_requirements as requirements
 from framework.services.agent_resource_tool_requirements import (
     attach_agent_resource_with_required_tools,
-    expand_required_tool_ids,
 )
 
 pytestmark = pytest.mark.unit
-
-
-class _Result:
-    def __init__(self, rows: list[SimpleNamespace]) -> None:
-        self._rows = rows
-
-    def fetchall(self) -> list[SimpleNamespace]:
-        return self._rows
-
-
-class _Session:
-    def __init__(
-        self,
-        *,
-        tools: dict[str, str],
-        skills: dict[str, SimpleNamespace] | None = None,
-    ) -> None:
-        self.tools = tools
-        self.skills = skills or {}
-
-    async def __aenter__(self) -> "_Session":
-        return self
-
-    async def __aexit__(self, *_exc: object) -> bool:
-        return False
-
-    async def execute(self, statement, params=None) -> _Result:
-        sql = str(statement)
-        params = params or {}
-        if "FROM skills" in sql:
-            return _Result([self.skills[skill_id] for skill_id in params["skill_ids"] if skill_id in self.skills])
-        if "name = ANY" in sql:
-            requested_names = set(params["tool_names"])
-            return _Result(
-                [
-                    SimpleNamespace(id=tool_id, name=name)
-                    for name, tool_id in self.tools.items()
-                    if name in requested_names
-                ]
-            )
-        raise AssertionError(f"Unexpected SQL: {sql}")
-
-
-class _DB:
-    def __init__(
-        self,
-        *,
-        tools: dict[str, str],
-        skills: dict[str, SimpleNamespace] | None = None,
-    ) -> None:
-        self.session = _Session(tools=tools, skills=skills)
-
-    def async_session_factory(self) -> _Session:
-        return self.session
 
 
 class _TransactionalSession:
@@ -102,89 +46,6 @@ class _TransactionalDB:
             raise ValueError("replacement failed")
 
 
-@pytest.mark.asyncio
-async def test_knowledge_base_capability_tools_are_left_to_marker_convergence() -> None:
-    db = _DB(
-        tools={
-            "calculator": "tool-calculator",
-            "load_skill": "tool-load-skill",
-            "read_kb_document": "tool-read-kb-document",
-            "retrieval": "tool-retrieval",
-        },
-        skills={
-            "skill-research": SimpleNamespace(
-                name="Research",
-                required_tools=["retrieval"],
-            )
-        },
-    )
-
-    # The skill hard-requires ``retrieval``, but an attached KB also converges
-    # ``retrieval`` through its capability marker. Marker convergence owns that
-    # row, so it must not be assigned again here.
-    result = await expand_required_tool_ids(
-        db,
-        tool_ids=["tool-calculator"],
-        kb_ids=["kb-product-docs"],
-        skill_ids=["skill-research"],
-        artifact_ids=[],
-    )
-
-    assert result == ["tool-calculator", "tool-load-skill"]
-
-    # Without a KB, the skill's ``retrieval`` requirement is assigned normally.
-    skill_only = await expand_required_tool_ids(
-        db,
-        tool_ids=["tool-calculator"],
-        kb_ids=[],
-        skill_ids=["skill-research"],
-        artifact_ids=[],
-    )
-
-    assert skill_only == ["tool-calculator", "tool-load-skill", "tool-retrieval"]
-
-
-@pytest.mark.asyncio
-async def test_skill_requirements_add_loader_and_all_required_tools() -> None:
-    db = _DB(
-        tools={
-            "load_skill": "tool-load-skill",
-            "search_web": "tool-search-web",
-            "url_context": "tool-url-context",
-        },
-        skills={
-            "skill-research": SimpleNamespace(
-                name="Research",
-                required_tools=["search_web", "url_context"],
-            )
-        },
-    )
-
-    result = await expand_required_tool_ids(
-        db,
-        tool_ids=[],
-        kb_ids=[],
-        skill_ids=["skill-research"],
-        artifact_ids=[],
-    )
-
-    assert result == ["tool-load-skill", "tool-search-web", "tool-url-context"]
-
-
-@pytest.mark.asyncio
-async def test_missing_required_tool_fails_with_exact_names() -> None:
-    db = _DB(tools={})
-
-    with pytest.raises(ValueError, match="Required tools are missing or inactive: retrieval, read_kb_document"):
-        await expand_required_tool_ids(
-            db,
-            tool_ids=[],
-            kb_ids=["kb-product-docs"],
-            skill_ids=[],
-            artifact_ids=[],
-        )
-
-
 async def _stub_transaction_reads(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     async def _acquire_locks(_session, _keys) -> None:
         return None
@@ -192,14 +53,10 @@ async def _stub_transaction_reads(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     async def _current(_session, _agent_id: str):
         return ["tool-current"], ["kb-current"], ["skill-current"], ["artifact-current"]
 
-    async def _expand(_session, **_kwargs):
-        return ["tool-current", "tool-required"]
-
     validate_kbs = AsyncMock(side_effect=lambda _db, kb_ids, **_kwargs: kb_ids)
 
     monkeypatch.setattr(requirements, "acquire_locks", _acquire_locks)
     monkeypatch.setattr(requirements, "_current_resource_ids_in_session", _current)
-    monkeypatch.setattr(requirements, "_expand_required_tool_ids_in_session", _expand)
     monkeypatch.setattr(requirements, "validate_knowledge_base_ids", validate_kbs)
     return validate_kbs
 
@@ -255,7 +112,7 @@ async def test_resource_and_required_tools_do_not_commit_when_snapshot_write_fai
 
     assert db.replace_kwargs == {
         "agent_id": "agent-research",
-        "tool_ids": ["tool-current", "tool-required"],
+        "tool_ids": None,
         "kb_ids": None,
         "skill_ids": ["skill-current", "skill-new"],
         "artifact_ids": None,
@@ -282,7 +139,7 @@ async def test_artifact_attachment_preserves_existing_assignment_sources(
 
     assert db.replace_kwargs == {
         "agent_id": "agent-research",
-        "tool_ids": ["tool-current", "tool-required"],
+        "tool_ids": None,
         "kb_ids": None,
         "skill_ids": None,
         "artifact_ids": ["artifact-new"],

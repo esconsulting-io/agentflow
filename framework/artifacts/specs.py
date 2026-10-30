@@ -271,6 +271,10 @@ def artifact(
     export_formats: Sequence[ArtifactExportFormat] = (),
     default_export_format: ArtifactExportFormat | None = None,
     new_agent_order: int | None = None,
+    required_tools: Sequence[str] = (),
+    required_skills: Sequence[str] = (),
+    required_by_tools: Sequence[str] = (),
+    required_by_skills: Sequence[str] = (),
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
     content_attributes: Sequence[str] = (),
     description: str,
@@ -439,6 +443,20 @@ def artifact(
             )
 
     default_agents = _validate_default_agents(type_name, agent)
+    dependencies = {}
+    for field_name, names in (
+        ("required_tools", required_tools),
+        ("required_skills", required_skills),
+        ("required_by_tools", required_by_tools),
+        ("required_by_skills", required_by_skills),
+    ):
+        if isinstance(names, str) or not isinstance(names, Sequence):
+            raise TypeError(f"@artifact {field_name} must be a sequence of exact resource names")
+        if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", name) for name in names):
+            raise ValueError(f"@artifact {field_name} contains an invalid resource name")
+        if len(names) != len(set(names)):
+            raise ValueError(f"@artifact {field_name} cannot contain duplicates")
+        dependencies[field_name] = tuple(names)
     normalized_progress_updates = normalize_progress_phrases(
         progress_updates, owner_label=f"@artifact(artifact_type={type_name!r})"
     )
@@ -639,6 +657,10 @@ def artifact(
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,
                 new_agent_order=new_agent_order,
+                required_tools=dependencies["required_tools"],
+                required_skills=dependencies["required_skills"],
+                required_by_tools=dependencies["required_by_tools"],
+                required_by_skills=dependencies["required_by_skills"],
                 cache_ref_normalizer=cache_ref_normalizer,
                 content_attributes=validated_content_attributes,
             )

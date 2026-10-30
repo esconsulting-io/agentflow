@@ -164,8 +164,9 @@ bundled playbook composition contract, not an editable arbitrary-skill permissio
 `load_skill` automatically, even with no saved skills. Ordinary turns do not expose it, including when
 an older saved assignment exists. Catalog disablement, runtime policy, and explicit skill allowlists
 still apply. The prompt cache includes goal mode so a goal catalog cannot leak into ordinary turns.
-Resolving run playbooks uses one assigned-skill query, at most one tool-root query, and one bulk
-dependency query, with no per-skill round trips or assignment writes. Missing or disabled required playbooks fail explicitly.
+Resolving run resources uses one tenant session, three bulk root reads (skills, artifacts, tools), and at most
+two bulk dependency-metadata reads, with no per-resource round trips or assignment writes. See
+[the complete artifact dependency audit](agent-resource-dependencies.md) for output ownership and defaults. Missing or disabled required playbooks fail explicitly.
 
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
 

@@ -527,6 +527,13 @@ async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(m
 
 @pytest.mark.asyncio
 async def test_top_p_recommendation_override_rejects_models_without_support(monkeypatch):
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+
     class FakeDb:
         async def get_agent(self, _agent_id):
             return SimpleNamespace(llm_config={"model": "openai/gpt-5.4", "temperature": 0.2})
@@ -563,6 +570,12 @@ async def test_top_p_recommendation_override_rejects_models_without_support(monk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("format_type", ["json_object", "json_schema"])
 async def test_model_recommendation_override_preserves_inherited_format_when_tenant_validated(monkeypatch, format_type):
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
     from framework.llm.response_formats import strict_json_schema
 
     response_format = (
@@ -611,6 +624,13 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
 
 @pytest.mark.asyncio
 async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
+    )
+
     class FakeDb:
         async def get_agent(self, _agent_id):
             return SimpleNamespace(llm_config={"model": "openai/gpt-5.4", "temperature": 0.2})
@@ -653,6 +673,13 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_prompt_block_resolution_preserves_optional_fields_for_change_contract(monkeypatch):
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+
     class FakeDb:
         async def get_agent(self, _agent_id):
             return SimpleNamespace(llm_config={"model": "openai/gpt-5.4"})

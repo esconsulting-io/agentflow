@@ -177,7 +177,7 @@ class TestAvailableArtifactsConcurrency:
 
         captured: dict[str, list] = {}
         with (
-            patch.object(block_module, "list_artifacts", side_effect=_list_artifacts),
+            patch.object(block_module, "list_runtime_artifacts", side_effect=_list_artifacts),
             patch.object(catalog_block, "get_database", return_value=object()),
         ):
             await asyncio.gather(

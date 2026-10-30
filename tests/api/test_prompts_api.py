@@ -9,7 +9,7 @@ import json
 import threading
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import AsyncMock
 import uuid
 
 from fastapi import HTTPException
@@ -365,6 +365,14 @@ class InMemoryPromptConfigService:
 
 @pytest.fixture
 def prompt_api_harness(monkeypatch):
+    # Catalog composition owns its database boundary; real dependency closure is
+    # covered by the PostgreSQL draft-preview flow. This harness owns HTTP scope,
+    # prompt ordering, and the absence of writes.
+    async def compose_resources(*, selected, **_kwargs):
+        return selected
+
+    monkeypatch.setattr("framework.services.runtime_resource_catalog.runtime_resource_catalog", compose_resources)
+    monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_names", AsyncMock(return_value=[]))
     settings_service = InMemorySettingsService()
     prompt_config_service = InMemoryPromptConfigService()
     initial_config = {
@@ -930,11 +938,6 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "record_audit_event", AsyncMock())
-    monkeypatch.setattr(
-        prompts_endpoints,
-        "expand_required_tool_ids",
-        AsyncMock(side_effect=lambda _db, **resources: resources["tool_ids"]),
-    )
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoints, "list_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoints, "list_artifacts", AsyncMock(return_value=[]))
@@ -1829,9 +1832,12 @@ async def test_full_preview_renders_staged_resource_assignments(
     skill_loader = AsyncMock(return_value=skills)
     artifact_loader = AsyncMock(return_value=artifacts)
     kb_loader = AsyncMock(return_value=knowledge_bases)
-    required_tool_loader = AsyncMock(return_value=tool_ids)
-    monkeypatch.setattr(prompts_endpoints, "expand_required_tool_ids", required_tool_loader)
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_ids", tool_loader)
+    monkeypatch.setattr(
+        prompts_endpoints.ToolService,
+        "list_tools_by_names",
+        AsyncMock(side_effect=lambda names: [tool for tool in tools if tool.name in names]),
+    )
     monkeypatch.setattr(prompts_endpoints, "list_skills", skill_loader)
     monkeypatch.setattr(prompts_endpoints, "list_artifacts", artifact_loader)
     monkeypatch.setattr(prompts_endpoints, "list_knowledge_bases", kb_loader)
@@ -1885,13 +1891,6 @@ async def test_full_preview_renders_staged_resource_assignments(
     assert "<name>report</name>" in body["system_prompt"]
     assert "<name>Product Docs</name>" in body["system_prompt"]
     tool_loader.assert_awaited_once_with(tool_ids)
-    required_tool_loader.assert_awaited_once_with(
-        ANY,
-        tool_ids=tool_ids,
-        kb_ids=[kb_id],
-        skill_ids=skill_ids,
-        artifact_ids=[artifact_id],
-    )
     skill_loader.assert_awaited_once()
     artifact_loader.assert_awaited_once()
     kb_loader.assert_awaited_once()
@@ -1902,7 +1901,6 @@ async def test_full_preview_renders_staged_resource_assignments(
         cleared_payload = deepcopy(payload)
         for field in ("tool_ids", "kb_ids", "skill_ids", "artifact_ids"):
             cleared_payload["agent_draft"][field] = []
-        required_tool_loader.return_value = []
         tool_loader.return_value = []
         cleared_response = await _request("POST", path, json=cleared_payload)
         assert cleared_response.status_code == 200, cleared_response.text

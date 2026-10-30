@@ -30,6 +30,8 @@ def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) 
 
 
 @artifact(
+    required_skills=("skill-authoring",),
+    required_by_skills=("skill-authoring",),
     artifact_type="draft_skill",
     label="Skill draft",
     icon="book",

@@ -260,9 +260,6 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
             session,
             state.agent_id,
             requested_tool_ids=requested_tool_ids,
-            requested_kb_ids=[state.kb_id],
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
         )
         assert tool_ids == []
         assert preserve_sources is expected_preserve
@@ -288,9 +285,6 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
             session,
             state.agent_id,
             requested_tool_ids=None,
-            requested_kb_ids=None,
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
         )
         await db.update_agent_configuration_in_session(
             session,
@@ -308,9 +302,6 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
             session,
             state.agent_id,
             requested_tool_ids=requested_tool_ids,
-            requested_kb_ids=[],
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
         )
         await db.update_agent_configuration_in_session(
             session,

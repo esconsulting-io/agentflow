@@ -15,7 +15,8 @@ from typing import Annotated
 from pydantic import Field
 
 from framework import tool
-from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts import get_artifact, is_llm_authored_artifact_type
+from framework.artifacts.runtime import list_runtime_artifacts
 from framework.context.tool_context import get_agent_id, get_artifacts, get_auth_principal
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -72,7 +73,7 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
     spec = next(
         (
             artifact
-            for artifact in await list_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
+            for artifact in await list_runtime_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
             if artifact.name == artifact_type
             and runtime_resource_is_enabled(
                 get_auth_principal(),
@@ -92,7 +93,9 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             inputs=inputs,
         )
 
-    if not spec.body.strip():
+    if not spec.body:
+        spec = await get_artifact(db, spec.id)
+    if spec is None or not spec.body.strip():
         raise ToolError(
             message=f"Artifact type '{artifact_type}' has an empty teaching body.",
             tool_name="load_artifact_spec",

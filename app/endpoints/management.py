@@ -110,6 +110,7 @@ from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
+from framework.services.resource_dependencies import required_resource_names
 from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
     validate_artifact_ids,
@@ -783,6 +784,7 @@ async def _build_tool_info(
         required_for=list(required_for_resource_labels(tool.name)),
         required_tools=list(TOOL_COMPANIONS.get(tool.name, ())),
         required_skills=sorted(required_skill_names(set(TOOL_REQUIRED_SKILLS.get(tool.name, ())))),
+        required_artifacts=required_resource_names("tool", tool.name, "artifact"),
         available_during=list(RUN_RESOURCE_TOOL_LABELS.get(tool.name, ())),
         required_by=assignment_config.get("_required_by", []) if assignment_config is not None else [],
         automatically_attached=bool(assignment_config and assignment_config.get("_managed_by_tool_requirement")),
@@ -1350,9 +1352,6 @@ async def _apply_agent_config_updates(
                     session,
                     agent_id,
                     requested_tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
-                    requested_kb_ids=new_kb_ids if "kb_ids" in resource_fields else None,
-                    requested_skill_ids=new_skill_ids if "skill_ids" in resource_fields else None,
-                    requested_artifact_ids=new_artifact_ids if "artifact_ids" in resource_fields else None,
                 )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

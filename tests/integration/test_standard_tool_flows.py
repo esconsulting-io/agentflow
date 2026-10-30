@@ -11,7 +11,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import set_conversation_id, set_tools
 from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, Attachment, SkillFile, SkillModel
+from framework.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext
@@ -35,17 +35,9 @@ async def custom_agent(requires_database):
     from framework.skills.defaults import load_skill_defaults
 
     seeded_skill_ids = []
+    seeded_artifact_ids = []
     async with db.async_session_factory() as session:
         for skill in load_skill_defaults():
-            if skill.name not in {
-                "goal-management",
-                "html-canvas",
-                "motion-html-canvas",
-                "html-template-registry",
-                "podcast-production",
-                "planning",
-            }:
-                continue
             if await session.get(SkillModel, skill.id) is None:
                 session.add(
                     SkillModel(
@@ -61,6 +53,23 @@ async def custom_agent(requires_database):
                     SkillFile(skill_id=skill.id, path="runtime-verification.txt", content="Support file fixture")
                 )
                 seeded_skill_ids.append(skill.id)
+        await session.commit()
+    from framework.artifacts.defaults import load_artifact_defaults
+
+    async with db.async_session_factory() as session:
+        for artifact in load_artifact_defaults():
+            if await session.get(ArtifactModel, artifact.id) is None:
+                session.add(
+                    ArtifactModel(
+                        id=artifact.id,
+                        name=artifact.name,
+                        label=artifact.label,
+                        description=artifact.description,
+                        body=artifact.body,
+                        icon=artifact.icon,
+                    )
+                )
+                seeded_artifact_ids.append(artifact.id)
         await session.commit()
     agent_id = f"standard-flow-{uuid4()}"
     user_id = canonical_test_user_id(agent_id)
@@ -82,6 +91,8 @@ async def custom_agent(requires_database):
             )
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
             await session.execute(text("DELETE FROM user_settings WHERE user_id = :id"), {"id": user_id})
+            for artifact_id in seeded_artifact_ids:
+                await session.execute(text("DELETE FROM artifacts WHERE id = CAST(:id AS uuid)"), {"id": artifact_id})
             for skill_id in seeded_skill_ids:
                 await session.execute(text("DELETE FROM skills WHERE id = CAST(:id AS uuid)"), {"id": skill_id})
             await session.commit()
@@ -443,6 +454,24 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     skill = await get_skill(db, playbook)
     assert skill is not None
     assert json.loads(content) == await skill.load_content(db)
+    from framework.artifacts.runtime import list_runtime_artifacts
+
+    outputs = await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)
+    assert [output.name for output in outputs] == [
+        {
+            "create_html_canvas": "html_canvas",
+            "create_motion_html_canvas": "motion_html_canvas",
+            "create_podcast_episode": "podcast_episode",
+            "planning": "draft_plan",
+        }[tool_name]
+    ]
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM agent_artifacts WHERE agent_id = :id"), {"id": agent._db_agent_id}
+            )
+            == 0
+        )
     # Explicit narrowing cannot be widened by tool dependencies.
     with pytest.raises(ValueError, match="scope excludes"):
         await list_runtime_skills(db=db, agent_id=agent._db_agent_id, scope=[])
@@ -508,16 +537,26 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
             await session.commit()
 
 
-async def test_playbook_requirement_changes_reconcile_tool_only_consumers(custom_agent):
+@pytest.mark.parametrize(("owner", "playbook"), [("planning", "planning"), ("report", "report-preparation")])
+async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_agent, owner, playbook):
     from framework.services.agent_tool_requirements import sync_agents_for_tool_skill
     from framework.services.tool_service import ToolService
     from framework.skills.runtime import list_runtime_skills
     from framework.skills.skill import get_skill
 
     db, agent, _conversation_id, _user_id = custom_agent
-    planner = (await ToolService.list_tools_by_names(["planning"]))[0]
-    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
-    skill = await get_skill(db, "planning")
+    if owner == "planning":
+        planner = (await ToolService.list_tools_by_names(["planning"]))[0]
+        await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+    else:
+        from framework.artifacts.catalog import get_artifact
+
+        output = await get_artifact(db, owner)
+        assert output is not None
+        async with db.async_session_factory() as session:
+            await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[output.id])
+            await session.commit()
+    skill = await get_skill(db, playbook)
     assert skill is not None
     original = sorted(skill.required_tools)
     try:
@@ -526,7 +565,7 @@ async def test_playbook_requirement_changes_reconcile_tool_only_consumers(custom
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
         assert "calculator" in configured.list_tools()
         assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
-            "planning",
+            playbook,
             "html-canvas",
             "html-template-registry",
         }
@@ -542,3 +581,147 @@ async def test_playbook_requirement_changes_reconcile_tool_only_consumers(custom
         await sync_agents_for_tool_skill(db, skill.name)
     assert "calculator" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
     assert "create_html_canvas" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+
+
+@pytest.mark.parametrize(
+    ("artifact_name", "tool_name", "skill_name"),
+    [
+        ("html_canvas", "create_html_canvas", "html-canvas"),
+        ("draft_plan", "planning", "planning"),
+        ("report", "load_artifact_spec", "report-preparation"),
+        ("draft_skill", "load_artifact_spec", "skill-authoring"),
+    ],
+)
+async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_resources(
+    custom_agent, artifact_name, tool_name, skill_name
+):
+    """An output selection works end to end without turning its dependencies into saved choices."""
+    from framework.artifacts.catalog import get_artifact
+    from framework.artifacts.runtime import list_runtime_artifacts
+    from framework.skills.defaults import skill_id_for
+    from framework.skills.runtime import list_runtime_skills
+
+    db, agent, conversation_id, user_id = custom_agent
+    artifact = await get_artifact(db, artifact_name)
+    assert artifact is not None
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[artifact.id])
+        await session.commit()
+    if artifact_name == "draft_skill":
+        # Authoring resources remain admin-only even when assigned.
+        assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+        set_full_context_fixture(
+            bearer_token=None,
+            tenant_id=get_current_tenant(),
+            user_id=user_id,
+            agent_id=agent._db_agent_id,
+            auth_principal=authenticated_principal_fixture(
+                user_id=user_id, tenant_name=get_current_tenant(), token_scopes=("agentflow:admin",)
+            ),
+        )
+    configured = await AgentFactory.create_from_db(agent._db_agent_id)
+    assert tool_name in configured.list_tools()
+    assert skill_name in {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)}
+    assert artifact_name in {output.name for output in await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)}
+    if artifact_name == "draft_plan":
+        assert artifact_name not in await configured._resolve_allowed_artifact_types(RuntimeContext())
+    else:
+        assert artifact_name in await configured._resolve_allowed_artifact_types(RuntimeContext())
+        body = await dispatch(
+            configured, conversation_id, user_id, "load_artifact_spec", {"artifact_type": artifact_name}
+        )
+        assert json.loads(body) == artifact.body
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM agent_skills WHERE agent_id = :id"), {"id": agent._db_agent_id}
+            )
+            == 0
+        )
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[])
+        await session.commit()
+    assert await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id) == []
+    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+    assert tool_name not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+    # An independently selected playbook retains its output when the artifact root is removed.
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[skill_id_for(skill_name)], artifact_ids=[artifact.id]
+        )
+        await session.commit()
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[])
+        await session.commit()
+    assert artifact_name in {output.name for output in await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)}
+
+
+async def test_unsaved_artifact_preview_composes_the_real_catalog_without_writing_grants(custom_agent):
+    from app.endpoints.prompts import AgentPromptPreviewDefinition, _build_draft_preview_agent
+    from framework.artifacts.catalog import get_artifact
+    from framework.context.tool_context import get_auth_principal
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    canvas = await get_artifact(db, "html_canvas")
+    assert canvas is not None
+    preview, blocks = await _build_draft_preview_agent(
+        AgentPromptPreviewDefinition(
+            name="UnsavedDraft",
+            description="Draft canvas",
+            voice="professional",
+            style="balanced",
+            verbosity="low",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[canvas.id],
+        ),
+        agent_id="prospective:test",
+        current_user=get_auth_principal(),
+    )
+    assert {"create_html_canvas", "load_skill", "load_artifact_spec"}.issubset(preview.list_tools())
+    assert "<name>html-canvas</name>" in blocks["available_skills"]
+    assert "<name>html-template-registry</name>" in blocks["available_skills"]
+    assert "<name>html_canvas</name>" in blocks["available_artifacts"]
+    async with db.async_session_factory() as session:
+        assert await session.scalar(text("SELECT count(*) FROM agents WHERE id = 'prospective:test'")) == 0
+    assert agent.list_tools() == (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+
+
+async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run_scopes(custom_agent, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.endpoints import agent_lab
+    from app.endpoints.agent_lab import AgentLabEffectiveConfig
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+    from framework.services.tool_service import ToolService
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    planner = (await ToolService.list_tools_by_names(["planning"]))[0]
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+    resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
+    assert [artifact.name for artifact in resources.artifacts] == ["draft_plan"]
+    assert [skill.name for skill in resources.skills] == ["planning"]
+
+    async def resolve_model(*_args, **_kwargs):
+        return SimpleNamespace(model="openai/gpt-5.4-mini")
+
+    monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
+    config = AgentLabEffectiveConfig(
+        skills=[skill.id for skill in resources.skills],
+        artifacts=[artifact.id for artifact in resources.artifacts],
+        runtime_overrides={"model": "openai/gpt-5.4-mini"},
+    )
+    resolved = await agent_lab._resolve_agent_lab_effective_config(
+        config, db=db, agent_id=agent._db_agent_id, tenant_id=get_current_tenant()
+    )
+    assert resolved.skills == config.skills
+    assert resolved.artifacts == config.artifacts
+    with pytest.raises(HTTPException) as error:
+        await agent_lab._resolve_agent_lab_effective_config(
+            config.model_copy(update={"artifacts": []}),
+            db=db,
+            agent_id=agent._db_agent_id,
+            tenant_id=get_current_tenant(),
+        )
+    assert error.value.status_code == 422
+    assert error.value.detail == "Run artifact scope excludes required artifact dependencies"

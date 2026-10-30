@@ -235,8 +235,10 @@ def test_scope_key_separates_tool_availability_states() -> None:
     disabled_key = available_skills_prompt._skills_scope_key()
 
     assert enabled_key != filtered_key
-    assert filtered_key.endswith("|load_skill:enabled|goal=False")
-    assert disabled_key.endswith("|load_skill:disabled|goal=False")
+    assert "|load_skill:enabled|" in filtered_key
+    assert filtered_key.endswith("|goal=False")
+    assert "|load_skill:disabled|" in disabled_key
+    assert disabled_key.endswith("|goal=False")
     assert enabled_key != disabled_key
 
 
