@@ -814,8 +814,9 @@ class _AgentCatalogMixin:
             raise ValueError(f"Active agent '{agent_id}' not found")
 
         requirements = (await get_agent_tool_requirements(session, [agent_id]))[agent_id]
-        # Required grants have their own lifecycle. An editor echoing the effective
-        # catalog must not turn an implicit grant into a permanent user selection.
+        # Existing managed grants keep their lifecycle when an editor echoes the
+        # effective catalog. Newly submitted tool roots remain independent even
+        # when a skill/artifact selected in this same save also requires them.
         await session.execute(
             text("""
                 INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
@@ -826,7 +827,8 @@ class _AgentCatalogMixin:
                     SELECT 1 FROM agent_tools old
                     WHERE old.agent_id = CAST(:agent_id AS text) AND old.tool_id = t.id
                 ))
-                  AND NOT (t.name = ANY(CAST(:required_names AS text[])))
+                  AND (t.name <> ALL(CAST(:required_names AS text[]))
+                       OR t.id = ANY(CAST(:tool_ids AS uuid[])))
                   AND NOT EXISTS (
                       SELECT 1 FROM agent_tools managed
                       WHERE managed.agent_id = CAST(:agent_id AS text) AND managed.tool_id = t.id

@@ -493,6 +493,15 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
             session, agent._db_agent_id, skill_ids=[skill_id_for(playbook)], tool_ids=[tool.id]
         )
         await session.commit()
+    # Both roots selected in one save remain independent in either removal direction.
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[])
+        await session.commit()
+    assert tool_name in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+    assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[skill_id_for(playbook)])
+        await session.commit()
     await db.replace_agent_tool_assignments(agent._db_agent_id, [])
     assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
     assert tool_name in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
