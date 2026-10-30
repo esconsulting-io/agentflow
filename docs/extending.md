@@ -267,7 +267,7 @@ attachment policies. New source tools need an explicit disposition before adding
 | Skills/artifacts | `load_skill`, `load_artifact_spec` | Assigned resource or authorized run resource scope; skills also declare their tool requirements. |
 | Delegation | `message_sub_agent`, `get_sub_agent_progress`, `stop_sub_agent`, `message_parent` | Active relationship requirements, with existing invocation visibility. |
 | MCP resources | `list_mcp_resources`, `read_mcp_resource` | Assigned MCP source; run-visible MCP tools and current source authority gate actual access. |
-| Planning | `planning`, `update_plan` | Planning optional; only planning is recommended for new agents. Its updater is a managed companion, not an independently preselected default. |
+| Planning | `planning`, `update_plan` | Planning is optional and not preselected for new agents. Selecting it includes its Plan output, playbook, and managed updater. |
 | Goal entry/reopen | `start_goal`, `reopen_goal` | Optional explicit assignments; excluded from new-agent and bundled defaults. The app starts/reopens goals through the conversation API. |
 | Active goal lifecycle | `update_goal`, `update_goal_criteria`, `update_goal_journal`, `checkpoint_goal`, `complete_goal`, `cancel_wait`, `list_goal_wait_events`, `delay`, `wait_until`, `wait_for_any`, `create_artifact_for_review`, `wait_for_artifact_response` | Run additions only while goal mode is active, preserving goal feature/actor/action checks. |
 | Export/workspace | `save_as_file`, `list_directory`, `write_file`, `edit_file` | Optional; export recommended for general agents. Uploads do not grant writers; restricted authoring manifests stay restricted. |
