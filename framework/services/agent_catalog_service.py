@@ -203,6 +203,23 @@ async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None
     return (await get_active_agent_catalog_entry(agent_id, session=session)).config
 
 
+async def visible_parent_agent_ids(child_id: str, principal: Any) -> list[str]:
+    """Project parent metadata in one read without changing relationship authority."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            text("""
+                SELECT parent.id, parent.name
+                FROM agent_subagents rel
+                JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
+                WHERE rel.child_id = :child_id AND rel.is_active = true
+                ORDER BY parent.id
+            """),
+            {"child_id": child_id},
+        )
+        return [id_ for id_, name in rows if agent_is_accessible(name, principal)]
+
+
 @contextmanager
 def registry_error_contract(agent_id: str) -> Iterator[None]:
     """Report failures of a metadata read as the registry lookup it replaced did (503)."""
@@ -397,7 +414,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 if not tool["assignment_valid"] or not tool["catalog_valid"]:
                     raise ValueError("malformed tool authority metadata")
                 tool_names.append(tool["name"])
-            children = row["child_names"]
+            children = [name for name in row["child_names"] if agent_is_accessible(name, get_auth_principal())]
             if AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
                 child_count = 0
                 for child in children:
