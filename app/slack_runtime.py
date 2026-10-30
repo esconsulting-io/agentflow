@@ -11,7 +11,9 @@ from starlette.responses import StreamingResponse
 from app.endpoints.execution import BaseAgentRequest, chat_with_agent
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import set_current_tenant
+from framework.extensions.budget_context import resolve_budget_context
 from framework.identity.principal import parse_canonical_principal_id
+from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.slack.agent_bridge import SlackRuntimeRequest
 
@@ -56,6 +58,12 @@ class AgentFlowSlackRuntimeService:
         if agent_id is None:
             raise RuntimeError(f"Slack runtime agent ref '{request.agent_ref}' could not be resolved for tenant")
 
+        budget_context = await resolve_budget_context(
+            principal=to_plugin_auth_principal(self._principal),
+            tenant_name=self._principal.tenant_name,
+            scope_path=None,
+        )
+        principal = self._principal.model_copy(update={"runtime_budget_context": budget_context})
         payload = BaseAgentRequest(
             message=request.message,
             title=request.title,
@@ -73,7 +81,7 @@ class AgentFlowSlackRuntimeService:
         response = await self._agent_chat_func(
             request=payload,
             id=agent_id,
-            current_user=self._principal,
+            current_user=principal,
             credentials=None,
         )
         if isinstance(response, StreamingResponse):

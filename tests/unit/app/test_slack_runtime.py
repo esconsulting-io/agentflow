@@ -69,6 +69,10 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
     assert captured["credentials"] is None
     assert captured["current_user"].tenant_name == "tenant-a"
     assert captured["current_user"].user_id == _PRINCIPAL_USER_ID
+    budget = captured["current_user"].runtime_budget_context
+    assert budget.funder_subject.subject_id == "tenant-a"
+    assert budget.guardrail_identity.user_id == _PRINCIPAL_USER_ID
+    assert budget.actor_subject.subject_id == _PRINCIPAL_USER_ID
     payload = captured["request"]
     assert payload.stream is True
     assert payload.conversation_id == "conv-existing"

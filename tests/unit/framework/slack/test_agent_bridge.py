@@ -776,3 +776,40 @@ async def test_non_regenerate_failure_still_posts_generic_internal_error() -> No
     posts = [kwargs for name, kwargs in client.calls if name == "chat.postMessage"]
     assert len(posts) == 1
     assert posts[0]["text"] == "I hit an internal error while processing that request."
+
+
+@pytest.mark.asyncio
+async def test_generated_artifact_markers_are_delivered_once_and_never_leak_into_slack_text():
+    from unittest.mock import AsyncMock
+
+    marker = (
+        '<artifact-marker type="generated_image" id="art_image123" '
+        'stream_status="complete" has_renderable_payload="true" />'
+    )
+
+    class Runtime:
+        async def stream_turn(self, request):
+            for chunk in ["Here is your image. ", marker[:8], marker[8:40], marker[40:], marker]:
+                yield {"type": "delta", "content": chunk}
+
+    client = type("Client", (), {"chat_postMessage": AsyncMock(return_value={"ok": True, "ts": "1.2"})})()
+    delivered = AsyncMock()
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "message",
+                "channel_type": "im",
+                "channel": "D123",
+                "user": "U123",
+                "text": "draw a cat",
+                "ts": "1.1",
+            },
+        }
+    )
+    result = await SlackAgentBridge(
+        runtime_service=Runtime(), slack_client=client, streaming_enabled=False, artifact_callback=delivered
+    ).handle_turn(turn)
+    assert result == "Here is your image."
+    delivered.assert_awaited_once_with(["art_image123"])
+    assert client.chat_postMessage.call_args.kwargs["text"].strip() == "Here is your image."

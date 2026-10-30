@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, cast
+from typing import Annotated, Any, cast
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
@@ -14,6 +15,8 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.database.migration_models import SlackInstallation, SlackUserLink
 from framework.services.slack_integration_service import (
+    DEFAULT_SLACK_BOT_ID,
+    SlackAppNotConfiguredError,
     SlackAppSettings,
     SlackInstallationDisabledError,
     SlackInstallationNotFoundError,
@@ -48,9 +51,69 @@ class SlackSettingsResponse(BaseModel):
     redirect_uri: str | None = None
     event_request_url: str | None = None
     interactivity_request_url: str | None = None
+    command_request_url: str | None = None
     bot_scopes: str | None = None
     user_scopes: str | None = None
     default_agent_ref: str
+
+
+class SlackBotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    agent_id: str = Field(min_length=1, max_length=255)
+    name: str = Field(min_length=1, max_length=255)
+    commands: list[Annotated[str, Field(pattern=r"^/[a-z0-9_-]{1,32}$")]] = Field(default_factory=list)
+    bot_scopes: list[Annotated[str, Field(pattern=r"^[a-z_]+(?::[a-z_.]+)*$")]] = Field(min_length=1)
+    is_active: bool = True
+
+    @field_validator("commands", "bot_scopes")
+    @classmethod
+    def _unique_values(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("Values must be unique")
+        return values
+
+
+class SlackBotResponse(SlackBotRequest):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    bot_scopes: list[str]
+
+
+@router.get("/bots", response_model=list[SlackBotResponse])
+async def list_slack_bots(
+    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+) -> list[SlackBotResponse]:
+    bots = await get_slack_integration_service().list_bots(tenant_id=current_user.tenant_name)
+    return [SlackBotResponse.model_validate(bot) for bot in bots]
+
+
+@router.post("/bots", response_model=SlackBotResponse, status_code=201)
+async def create_slack_bot(
+    body: SlackBotRequest,
+    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+) -> SlackBotResponse:
+    return await _save_bot(uuid.uuid4(), body, current_user)
+
+
+@router.put("/bots/{bot_id}", response_model=SlackBotResponse)
+async def update_slack_bot(
+    bot_id: uuid.UUID,
+    body: SlackBotRequest,
+    current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+) -> SlackBotResponse:
+    return await _save_bot(bot_id, body, current_user)
+
+
+async def _save_bot(bot_id: uuid.UUID, body: SlackBotRequest, user: AuthenticatedPrincipal) -> SlackBotResponse:
+    try:
+        bot = await get_slack_integration_service(bot_id).save_bot(
+            tenant_id=user.tenant_name, updated_by_user_id=user.user_id, **body.model_dump()
+        )
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    return SlackBotResponse.model_validate(bot)
 
 
 class SlackAppSettingsRequest(BaseModel):
@@ -250,9 +313,10 @@ def _event_error_message(error_info: Any) -> str | None:
 async def get_slack_settings(
     request: Request,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackSettingsResponse:
-    app_settings = await get_slack_integration_service().get_app_settings(tenant_id=current_user.tenant_name)
-    return _settings_response(request, current_user.tenant_name, app_settings)
+    app_settings = await get_slack_integration_service(bot_id).get_app_settings(tenant_id=current_user.tenant_name)
+    return await _settings_response(request, current_user.tenant_name, app_settings, bot_id)
 
 
 @router.put("/settings", response_model=SlackSettingsResponse)
@@ -260,13 +324,14 @@ async def save_slack_settings(
     request_body: SlackAppSettingsRequest,
     request: Request,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackSettingsResponse:
     updates: dict[str, str | None] = {}
     for field_name in ("client_id", "client_secret", "signing_secret", "app_token"):
         if field_name in request_body.model_fields_set:
             updates[field_name] = getattr(request_body, field_name)
     try:
-        app_settings = await get_slack_integration_service().save_app_settings(
+        app_settings = await get_slack_integration_service(bot_id).save_app_settings(
             tenant_id=current_user.tenant_name,
             updated_by_user_id=current_user.user_id,
             **updates,
@@ -274,10 +339,18 @@ async def save_slack_settings(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await invalidate_agent_runtime_cache("Slack app settings update", raise_on_failure=False)
-    return _settings_response(request, current_user.tenant_name, app_settings)
+    return await _settings_response(request, current_user.tenant_name, app_settings, bot_id)
 
 
-def _settings_response(request: Request, tenant_id: str, app_settings: SlackAppSettings) -> SlackSettingsResponse:
+async def _settings_response(
+    request: Request, tenant_id: str, app_settings: SlackAppSettings, bot_id: uuid.UUID
+) -> SlackSettingsResponse:
+    try:
+        bot = await get_slack_integration_service(bot_id).require_bot(tenant_id=tenant_id)
+    except SlackAppNotConfiguredError as exc:
+        if bot_id != DEFAULT_SLACK_BOT_ID:
+            raise HTTPException(404, detail="Slack bot not found.") from exc
+        bot = None
     return SlackSettingsResponse(
         client_id=app_settings.client_id,
         client_id_configured=app_settings.client_id_configured,
@@ -289,19 +362,31 @@ def _settings_response(request: Request, tenant_id: str, app_settings: SlackAppS
         app_token_last_four=app_settings.app_token_last_four,
         socket_mode_enabled=app_settings.app_token_configured,
         redirect_uri=settings.SLACK_REDIRECT_URI,
-        event_request_url=str(request.url_for("receive_tenant_slack_event", tenant_id=tenant_id)),
-        interactivity_request_url=str(request.url_for("receive_tenant_slack_interactivity", tenant_id=tenant_id)),
-        bot_scopes=settings.SLACK_BOT_SCOPES,
+        event_request_url=str(
+            request.url_for("receive_tenant_slack_event", tenant_id=tenant_id).include_query_params(bot_id=str(bot_id))
+        ),
+        interactivity_request_url=str(
+            request.url_for("receive_tenant_slack_interactivity", tenant_id=tenant_id).include_query_params(
+                bot_id=str(bot_id)
+            )
+        ),
+        bot_scopes=",".join(bot.bot_scopes) if bot is not None and bool(bot.bot_scopes) else settings.SLACK_BOT_SCOPES,
+        command_request_url=str(
+            request.url_for("receive_tenant_slack_command", tenant_id=tenant_id).include_query_params(
+                bot_id=str(bot_id)
+            )
+        ),
         user_scopes=settings.SLACK_USER_SCOPES,
-        default_agent_ref=MAIN_AGENT_NAME,
+        default_agent_ref=str(bot.agent_id) if bot is not None else MAIN_AGENT_NAME,
     )
 
 
 @router.get("/health", response_model=SlackHealthResponse)
 async def get_slack_health(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackHealthResponse:
-    service = get_slack_integration_service()
+    service = get_slack_integration_service(bot_id)
     installations = await service.list_installations(
         tenant_id=current_user.tenant_name,
         include_disabled=True,
@@ -319,7 +404,17 @@ async def get_slack_health(
         and app_settings.client_secret_configured
         and app_settings.signing_secret_configured
     )
-    status = "ok" if configured and enabled_count > 0 and len(user_links) > 0 else "misconfigured"
+    try:
+        bot = await service.require_bot(tenant_id=current_user.tenant_name)
+    except SlackAppNotConfiguredError as exc:
+        if bot_id != DEFAULT_SLACK_BOT_ID:
+            raise HTTPException(404, detail="Slack bot not found.") from exc
+        bot = None
+    status = (
+        "ok"
+        if configured and enabled_count > 0 and user_links and bot is not None and bool(bot.is_active)
+        else "misconfigured"
+    )
     return SlackHealthResponse(
         status=status,
         client_id_configured=app_settings.client_id_configured,
@@ -327,7 +422,7 @@ async def get_slack_health(
         signing_secret_configured=app_settings.signing_secret_configured,
         app_token_configured=app_settings.app_token_configured,
         socket_mode_enabled=app_settings.app_token_configured,
-        default_agent_ref=MAIN_AGENT_NAME,
+        default_agent_ref=str(bot.agent_id) if bot is not None else MAIN_AGENT_NAME,
         installations_total=len(installations),
         installations_enabled=enabled_count,
         last_installation_at=last_installation_row.updated_at if last_installation_row is not None else None,
@@ -347,8 +442,9 @@ async def get_slack_health(
 async def get_slack_oauth_install_url(
     redirect_uri: str | None = Query(default=None, max_length=2048),
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackOAuthInstallUrlResponse:
-    service = get_slack_integration_service()
+    service = get_slack_integration_service(bot_id)
     try:
         resolved_state = await service.create_oauth_state(
             tenant_id=current_user.tenant_name,
@@ -371,8 +467,9 @@ async def get_slack_oauth_install_url(
 async def exchange_slack_oauth_code(
     request: SlackOAuthExchangeRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
-    service = get_slack_integration_service()
+    service = get_slack_integration_service(bot_id)
     try:
         await service.consume_oauth_state(
             tenant_id=current_user.tenant_name,
@@ -412,8 +509,9 @@ async def exchange_slack_oauth_code(
 async def list_slack_installations(
     include_disabled: bool = False,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationListResponse:
-    installations = await get_slack_integration_service().list_installations(
+    installations = await get_slack_integration_service(bot_id).list_installations(
         tenant_id=current_user.tenant_name,
         include_disabled=include_disabled,
     )
@@ -425,9 +523,10 @@ async def save_slack_installation(
     slack_team_id: str,
     request: SaveSlackInstallationRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
     try:
-        installation = await get_slack_integration_service().save_installation(
+        installation = await get_slack_integration_service(bot_id).save_installation(
             tenant_id=current_user.tenant_name,
             slack_team_id=slack_team_id,
             slack_team_name=request.slack_team_name,
@@ -455,9 +554,10 @@ async def set_slack_installation_status(
     slack_team_id: str,
     request: SlackInstallationStatusRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
     try:
-        installation = await get_slack_integration_service().set_installation_enabled(
+        installation = await get_slack_integration_service(bot_id).set_installation_enabled(
             tenant_id=current_user.tenant_name,
             slack_team_id=slack_team_id,
             is_enabled=request.is_enabled,
@@ -472,9 +572,10 @@ async def set_slack_installation_status(
 async def revoke_slack_installation(
     slack_team_id: str,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> None:
     try:
-        await get_slack_integration_service().revoke_installation(
+        await get_slack_integration_service(bot_id).revoke_installation(
             tenant_id=current_user.tenant_name,
             slack_team_id=slack_team_id,
         )
@@ -488,8 +589,9 @@ async def get_slack_installation(
     slack_team_id: str,
     include_disabled: bool = False,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
-    installation = await get_slack_integration_service().get_installation(
+    installation = await get_slack_integration_service(bot_id).get_installation(
         tenant_id=current_user.tenant_name,
         slack_team_id=slack_team_id,
         include_disabled=include_disabled,
@@ -505,9 +607,10 @@ async def get_slack_installation(
 async def test_slack_installation(
     slack_team_id: str,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationTestResponse:
     try:
-        result = await get_slack_integration_service().test_installation_connection(
+        result = await get_slack_integration_service(bot_id).test_installation_connection(
             tenant_id=current_user.tenant_name,
             slack_team_id=slack_team_id,
         )
@@ -533,8 +636,9 @@ async def test_slack_installation(
 async def list_slack_user_links(
     slack_team_id: str | None = Query(default=None, max_length=64),
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackUserLinkListResponse:
-    links = await get_slack_integration_service().list_user_links(
+    links = await get_slack_integration_service(bot_id).list_user_links(
         tenant_id=current_user.tenant_name,
         slack_team_id=slack_team_id,
     )
@@ -545,8 +649,9 @@ async def list_slack_user_links(
 async def upsert_slack_user_link(
     request: SlackUserLinkRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackUserLinkResponse:
-    link = await get_slack_integration_service().upsert_user_link(
+    link = await get_slack_integration_service(bot_id).upsert_user_link(
         tenant_id=current_user.tenant_name,
         slack_team_id=request.slack_team_id,
         slack_user_id=request.slack_user_id,

@@ -6,6 +6,7 @@ import inspect
 from typing import Any, Protocol
 
 from config.settings import MAIN_AGENT_NAME
+from framework.artifacts.markers import split_artifact_markers
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
@@ -73,12 +74,16 @@ class SlackAgentBridge:
         agent_ref: str = DEFAULT_SLACK_AGENT_REF,
         coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
         status_callback: Callable[[str], Awaitable[None]] | None = None,
+        streaming_enabled: bool = True,
+        artifact_callback: Callable[[list[str]], Awaitable[None]] | None = None,
     ) -> None:
         self._runtime_service = runtime_service
         self._slack_client = slack_client
         self._agent_ref = agent_ref
         self._coalesce_chars = coalesce_chars
         self._status_callback = status_callback
+        self._streaming_enabled = streaming_enabled
+        self._artifact_callback = artifact_callback
 
     async def handle_turn(
         self,
@@ -113,12 +118,15 @@ class SlackAgentBridge:
             recipient_user_id=turn.user_id,
             recipient_team_id=turn.team_id,
             coalesce_chars=self._coalesce_chars,
+            streaming_enabled=self._streaming_enabled,
         )
         saw_answer_delta = False
         answer_parts: list[str] = []
         pending_render_parts: list[str] = []
         block_render_candidate = True
         last_status: str | None = None
+        rendered_chars = 0
+        artifact_ids: dict[str, None] = {}
 
         try:
             stream = await _resolve_stream(self._runtime_service.stream_turn(request))
@@ -131,6 +139,17 @@ class SlackAgentBridge:
                 if delta:
                     saw_answer_delta = True
                     answer_parts.append(delta)
+                    prose, ids = split_artifact_markers("".join(answer_parts))
+                    artifact_ids.update(dict.fromkeys(ids))
+                    # Retain an incomplete server marker across chunk boundaries.
+                    opening = prose.rfind("<")
+                    suffix = prose[opening:] if opening >= 0 else ""
+                    if suffix and ("<artifact-marker ".startswith(suffix) or suffix.startswith("<artifact-marker ")):
+                        prose = prose[:opening]
+                    delta = prose[rendered_chars:]
+                    rendered_chars = len(prose)
+                    if not delta:
+                        continue
                     if block_render_candidate:
                         pending_render_parts.append(delta)
                         pending_text = "".join(pending_render_parts)
@@ -146,7 +165,15 @@ class SlackAgentBridge:
                     final_text = _final_text(event)
                     if final_text:
                         answer_parts.append(final_text)
-            answer_text = "".join(answer_parts).strip()
+            answer_text, ids = split_artifact_markers("".join(answer_parts))
+            artifact_ids.update(dict.fromkeys(ids))
+            if self._artifact_callback is not None and artifact_ids:
+                await self._artifact_callback(list(artifact_ids))
+            if rendered_chars and len(answer_text) > rendered_chars:
+                await sink.append(answer_text[rendered_chars:])
+            answer_text = answer_text.strip()
+            if not answer_text and artifact_ids and self._artifact_callback is not None:
+                return None
             if block_render_candidate:
                 rendered = render_slack_response(answer_text)
                 await sink.finish_rendered(rendered)
@@ -168,7 +195,7 @@ class SlackAgentBridge:
                     thread_ts=turn.thread_ts,
                     text=REGENERATE_ALREADY_UPDATED_TEXT,
                 )
-            elif sink.started:
+            elif sink.started and turn.thread_ts is not None:
                 await _post_interrupted_notice(self._slack_client, turn, message_id=effective_message_id)
             else:
                 await post_slack_message(

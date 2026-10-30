@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,7 +14,6 @@ from app.slack_turn_handler import (
     _binding_route,
     _replace_assistant_context_refs,
 )
-from config.settings import MAIN_AGENT_NAME
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT
 from framework.identity.principal import PrincipalRef
 from framework.slack.events import SlackAssistantContext, normalize_slack_event
@@ -40,13 +40,18 @@ _CANONICAL_ALICE_ID = PrincipalRef(
 
 @pytest.fixture(autouse=True)
 def _default_agent_resolver(monkeypatch) -> None:
-    monkeypatch.setattr("app.slack_turn_handler.settings.AUTH0_ISSUER", "https://tenant.auth0.test/")
+    monkeypatch.setattr("framework.slack.principal.settings.AUTH0_ISSUER", "https://tenant.auth0.test/")
 
     async def resolve_agent(agent_ref: str) -> str | None:
-        assert agent_ref == MAIN_AGENT_NAME
+        assert agent_ref == "agent-db-main"
         return "agent-db-main"
 
     monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("app.slack_turn_handler.get_slack_integration_service", lambda: FakeIntegrationService())
+    monkeypatch.setattr(
+        "app.slack_turn_handler.ConversationService.get_conversation",
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent-db-main")),
+    )
 
 
 class FakeSlackClient:
@@ -143,6 +148,12 @@ def _regenerate_action() -> SlackRegenerateAction:
 
 
 class FakeIntegrationService:
+    from framework.services.slack_integration_service import DEFAULT_SLACK_BOT_ID as bot_id
+
+    async def require_bot(self, *, tenant_id):
+        assert tenant_id == "tenant-a"
+        return SimpleNamespace(agent_id="agent-db-main", is_active=True)
+
     async def require_enabled_installation(self, tenant_id, slack_team_id):
         assert tenant_id == "tenant-a"
         assert slack_team_id == "T123"
@@ -956,10 +967,13 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkey
     assert captured["conversation"] == {
         "owner_user_id": _CANONICAL_ALICE_ID,
         "origin_type": "slack_thread",
-        "origin_id": turn.origin_id,
+        "origin_id": handler._runtime_turn(turn).origin_id,
         "title": "Slack D123",
         "agent_id": "agent-db",
-        "origin_metadata": normalized_turn.origin_metadata,
+        "origin_metadata": {
+            **normalized_turn.origin_metadata,
+            "slack_bot_id": str(handler._integration_service.bot_id),
+        },
         "context_refs": [dict(ref) for ref in turn.context_refs],
     }
     assert captured["created_binding"] == {
@@ -1035,7 +1049,7 @@ async def test_slack_regenerate_redispatches_with_marker(monkeypatch) -> None:
     # fresh message_id in the Slack id space avoids colliding with the original user part on dedup.
     fresh_message_id = bridge_kwargs["message_id_override"]
     assert fresh_message_id != "slack_msg_user"
-    assert fresh_message_id.startswith("slack_msg_")
+    assert fresh_message_id.startswith(f"slack-bot:{handler._integration_service.bot_id}:slack_msg_")
     assert captured["grant"]["conversation_id"] == "conv-slack-thread"
 
 

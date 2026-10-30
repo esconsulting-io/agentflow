@@ -9,11 +9,12 @@ from typing import Any, Literal, cast, get_args, overload
 import httpx
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
-from config.settings import MAIN_AGENT_NAME, settings
+from framework.artifacts.defaults import artifact_server_managed_content_keys
+from framework.attachments import collect_file_ids_from_artifact_content
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
     SlackIntegrationService,
@@ -34,6 +35,7 @@ from framework.slack.events import (
     regenerate_message_id,
     slack_origin_id,
 )
+from framework.slack.file_delivery import SlackFileDelivery, queue_file_deliveries
 from framework.slack.file_ingest import SlackFileIngestError, ingest_slack_file
 from framework.slack.follow_up_prompts import (
     build_slack_follow_up_messages,
@@ -48,6 +50,7 @@ from framework.slack.interactive import (
     build_interrupted_notice_blocks,
     build_regenerating_notice_blocks,
 )
+from framework.slack.principal import linked_user_principal_id
 from framework.slack.stream_sink import (
     SlackStreamError,
     _call_slack_api,
@@ -135,7 +138,7 @@ class SlackAgentTurnHandler:
         self._tenant_id = tenant_id
         self._slack_client = slack_client
         self._slack_client_factory = slack_client_factory
-        self._agent_ref = agent_ref or MAIN_AGENT_NAME
+        self._agent_ref = agent_ref
         self._integration_service = integration_service or get_slack_integration_service()
 
     async def _resolve_turn_context(
@@ -170,7 +173,7 @@ class SlackAgentTurnHandler:
             slack_client=slack_client,
             bot_token=tokens.bot_token,
             principal_user_id=(
-                _canonical_auth0_user_id(str(user_link.auth0_user_id)) if user_link is not None else None
+                linked_user_principal_id(str(user_link.auth0_user_id)) if user_link is not None else None
             ),
             email=user_link.email if user_link is not None and isinstance(user_link.email, str) else None,
             display_name=(
@@ -186,8 +189,17 @@ class SlackAgentTurnHandler:
             name=context.display_name,
         )
 
-    async def _resolve_runtime_agent_id(self) -> str:
-        configured_agent_id = await resolve_agent_db_id_by_name_or_id(self._agent_ref)
+    async def _resolve_runtime_agent_id(self, conversation_id: str | None = None) -> str:
+        if conversation_id is not None:
+            conversation = await ConversationService.get_conversation(conversation_id)
+            if conversation is None or conversation.agent_id is None:
+                raise RuntimeError("Slack conversation no longer exists.")
+            return conversation.agent_id
+        agent_ref = self._agent_ref
+        if agent_ref is None:
+            bot = await self._integration_service.require_bot(tenant_id=self._tenant_id)
+            agent_ref = str(bot.agent_id)
+        configured_agent_id = await resolve_agent_db_id_by_name_or_id(agent_ref)
         if configured_agent_id is not None:
             return configured_agent_id
 
@@ -210,6 +222,9 @@ class SlackAgentTurnHandler:
             raise
 
     async def handle_turn(self, turn: SlackTurn) -> None:
+        if turn.route == "slash_command":
+            await self._handle_command(turn)
+            return
         context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id)
         await seed_assistant_thread(context.slack_client, turn)
         if not context.is_mapped:
@@ -239,7 +254,11 @@ class SlackAgentTurnHandler:
         if binding is None and not should_claim_thread:
             return
 
-        agent_id = await self._resolve_runtime_agent_id() if binding is None or turn.text or turn.file_ids else None
+        agent_id = (
+            await self._resolve_runtime_agent_id(conversation_id)
+            if binding is None or turn.text or turn.file_ids
+            else None
+        )
         if binding is None:
             conversation_id = await self._claim_thread_conversation(
                 turn,
@@ -293,8 +312,9 @@ class SlackAgentTurnHandler:
                 runtime_service=runtime,
                 slack_client=context.slack_client,
                 agent_ref=agent_id,
+                artifact_callback=self._artifact_delivery_callback(turn, context, runtime),
                 status_callback=self._assistant_status_callback(context.slack_client, turn),
-            ).handle_turn(turn, attachment_ids=attachment_ids, conversation_id=conversation_id)
+            ).handle_turn(self._runtime_turn(turn), attachment_ids=attachment_ids, conversation_id=conversation_id)
         finally:
             await set_assistant_thread_status(context.slack_client, turn, "")
         if assistant_text and conversation_id is not None:
@@ -305,6 +325,68 @@ class SlackAgentTurnHandler:
                 conversation_id=conversation_id,
                 assistant_text=assistant_text,
             )
+
+    def _artifact_delivery_callback(
+        self, turn: SlackTurn, context: _ResolvedTurnContext, runtime: AgentFlowSlackRuntimeService
+    ):
+        async def deliver(artifact_ids: list[str]) -> None:
+            conversation_id = runtime.last_conversation_id
+            if conversation_id is None:
+                raise RuntimeError("Slack output has no persisted conversation.")
+            artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+            selected = set(artifact_ids)
+            file_ids: set[str] = set()
+            for artifact in artifacts:
+                if artifact.id in selected and artifact.state.get("stream_status") == "complete":
+                    keys = artifact_server_managed_content_keys(artifact.artifact_type)
+                    file_ids.update(
+                        collect_file_ids_from_artifact_content(
+                            {key: value for key, value in artifact.content.items() if key in keys}
+                        )
+                    )
+            await queue_file_deliveries(
+                [
+                    SlackFileDelivery(
+                        tenant_id=self._tenant_id,
+                        bot_id=self._integration_service.bot_id,
+                        team_id=turn.team_id,
+                        channel_id=turn.channel_id,
+                        thread_ts=turn.thread_ts,
+                        user_id=turn.user_id,
+                        principal_user_id=_require_mapped(context.principal_user_id),
+                        conversation_id=conversation_id,
+                        file_id=file_id,
+                    )
+                    for file_id in sorted(file_ids)
+                ]
+            )
+
+        return deliver
+
+    async def _handle_command(self, turn: SlackTurn) -> None:
+        context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id)
+        if not context.is_mapped:
+            await context.slack_client.chat_postEphemeral(
+                channel=turn.channel_id,
+                user=turn.user_id,
+                text=UNMAPPED_SLACK_USER_MESSAGE,
+            )
+            return
+        # This also verifies channel participation before starting a paid agent turn.
+        await context.slack_client.chat_postEphemeral(
+            channel=turn.channel_id,
+            user=turn.user_id,
+            text="Working on your request…",
+        )
+        agent_id = await self._resolve_runtime_agent_id()
+        runtime = self._build_runtime(context)
+        await SlackAgentBridge(
+            runtime_service=runtime,
+            slack_client=context.slack_client,
+            agent_ref=agent_id,
+            streaming_enabled=False,
+            artifact_callback=self._artifact_delivery_callback(turn, context, runtime),
+        ).handle_turn(self._runtime_turn(turn))
 
     async def handle_regenerate(self, action: SlackRegenerateAction) -> None:
         """Re-run a thread's failed turn when a participant clicks the Regenerate button.
@@ -427,7 +509,7 @@ class SlackAgentTurnHandler:
         turn = assistant_resolution.turn
         if assistant_resolution.should_persist:
             await self._persist_thread_assistant_context(turn)
-        agent_id = await self._resolve_runtime_agent_id()
+        agent_id = await self._resolve_runtime_agent_id(conversation_id)
         await set_assistant_thread_status(
             context.slack_client,
             turn,
@@ -439,11 +521,12 @@ class SlackAgentTurnHandler:
                 runtime_service=runtime,
                 slack_client=context.slack_client,
                 agent_ref=agent_id,
+                artifact_callback=self._artifact_delivery_callback(turn, context, runtime),
                 status_callback=self._assistant_status_callback(context.slack_client, turn),
             ).handle_turn(
-                turn,
+                self._runtime_turn(turn),
                 conversation_id=conversation_id,
-                message_id_override=effective_message_id,
+                message_id_override=self._runtime_turn(turn).message_id,
                 regenerate_after_user_part_id=target.user_part_id,
             )
         finally:
@@ -638,10 +721,10 @@ class SlackAgentTurnHandler:
         conversation, _ = await ConversationService.get_or_create_conversation_by_origin(
             owner_user_id=auth0_user_id,
             origin_type=SLACK_CONVERSATION_ORIGIN_TYPE,
-            origin_id=origin.origin_id,
+            origin_id=self._runtime_turn(turn).origin_id,
             title=f"Slack {origin.channel_id}",
             agent_id=agent_id,
-            origin_metadata=origin.metadata,
+            origin_metadata={**origin.metadata, "slack_bot_id": str(self._integration_service.bot_id)},
             context_refs=[dict(ref) for ref in turn.context_refs] or None,
         )
         binding, created_binding = await self._integration_service.get_or_create_thread_binding(
@@ -667,20 +750,20 @@ class SlackAgentTurnHandler:
                 binding = updated_binding
         return str(binding.conversation_id)
 
+    def _runtime_turn(self, turn: SlackTurn) -> SlackTurn:
+        bot_id = str(self._integration_service.bot_id)
+        return replace(
+            turn,
+            origin_id=f"slack-bot:{bot_id}:{turn.origin_id}",
+            message_id=f"slack-bot:{bot_id}:{turn.message_id}",
+            origin_metadata={**turn.origin_metadata, "slack_bot_id": bot_id},
+        )
+
 
 def _require_mapped(auth0_user_id: str | None) -> str:
     if auth0_user_id is None:
         raise ValueError("Slack turn context is not mapped to an AgentFlow user")
     return auth0_user_id
-
-
-def _canonical_auth0_user_id(subject: str) -> str:
-    issuer = settings.AUTH0_ISSUER or (
-        f"https://{settings.AUTH0_DOMAIN.strip().rstrip('/')}" if settings.AUTH0_DOMAIN else None
-    )
-    if issuer is None:
-        raise RuntimeError("Slack linked-user attribution requires AUTH0_ISSUER or AUTH0_DOMAIN")
-    return PrincipalRef(provider="auth0", issuer=issuer, subject=subject, kind="human").user_id
 
 
 async def _assistant_context_ref(

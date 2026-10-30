@@ -45,6 +45,7 @@ class SlackStreamSink:
         coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
         flush_first_chunk: bool = True,
         empty_fallback_text: str = "I could not produce a response.",
+        streaming_enabled: bool = True,
     ) -> None:
         if not channel_id:
             raise ValueError("channel_id is required")
@@ -67,7 +68,7 @@ class SlackStreamSink:
         self._sdk_unflushed_chars = 0
         self._started = False
         self._closed = False
-        self._fallback_to_post_message = False
+        self._fallback_to_post_message = not streaming_enabled
 
     @property
     def started(self) -> bool:
@@ -86,6 +87,8 @@ class SlackStreamSink:
         if self._started or self._closed:
             return
         self._started = True
+        if self._fallback_to_post_message:
+            return
         chat_stream = getattr(self._slack_client, "chat_stream", None)
         if callable(chat_stream):
             try:

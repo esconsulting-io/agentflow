@@ -13,7 +13,7 @@ from collections.abc import Iterable
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import cache
+from functools import lru_cache
 from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
 import uuid
@@ -22,17 +22,18 @@ import httpx
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from config.settings import settings
-from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+from config.settings import MAIN_AGENT_NAME, settings
+from framework.database._sqlstate import PG_UNDEFINED_TABLE, constraint_name, sqlstate
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE, json_object_arg
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import (
+    Agent,
+    SlackBot,
     SlackEventReceipt,
     SlackInstallation,
     SlackOAuthState,
     SlackThreadBinding,
     SlackUserLink,
-    TenantIntegrationModel,
 )
 from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.shared_grants import (
@@ -55,6 +56,7 @@ SLACK_OAUTH_ACCESS_URL = "https://slack.com/api/oauth.v2.access"
 SLACK_AUTH_TEST_URL = "https://slack.com/api/auth.test"
 SLACK_OAUTH_STATE_TTL_SECONDS = 10 * 60
 SLACK_APP_INTEGRATION_ID = "slack_agent"
+DEFAULT_SLACK_BOT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "agentflow:slack:default")
 SLACK_SHARED_PROVIDER_ID = "slack"
 SLACK_SHARED_BASE_CAPABILITIES = ("channels_read", "users_read", "message_send")
 SLACK_CLIENT_ID_FIELD = "client_id"
@@ -417,8 +419,50 @@ def _slack_api_error_message(payload: dict[str, Any], *, default: str = "Slack A
 class SlackIntegrationService:
     """Tenant-scoped Slack installation, identity, and event persistence."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID) -> None:
+        self.bot_id = bot_id
         self._encryption = None
+
+    async def list_bots(self, *, tenant_id: str) -> list[SlackBot]:
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            rows = await session.execute(sa.select(SlackBot).order_by(SlackBot.name, SlackBot.id))
+            return list(rows.scalars())
+
+    async def require_bot(self, *, tenant_id: str) -> SlackBot:
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            bot = await session.get(SlackBot, self.bot_id)
+            if bot is None:
+                raise SlackAppNotConfiguredError("Slack bot not found.")
+            return bot
+
+    async def save_bot(
+        self,
+        *,
+        tenant_id: str,
+        agent_id: str,
+        name: str,
+        commands: list[str],
+        bot_scopes: list[str],
+        is_active: bool,
+        updated_by_user_id: str,
+    ) -> SlackBot:
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            agent = await session.get(Agent, agent_id)
+            if agent is None or not bool(agent.is_active):
+                raise ValueError("Select an active agent in this tenant.")
+            bot = await session.get(SlackBot, self.bot_id)
+            if bot is None:
+                bot = SlackBot(id=self.bot_id, created_by_user_id=updated_by_user_id)
+                session.add(bot)
+            bot.agent_id = agent_id
+            bot.name = name
+            bot.commands = commands
+            bot.bot_scopes = bot_scopes
+            bot.is_active = is_active
+            bot.updated_by_user_id = updated_by_user_id
+            await session.commit()
+            await session.refresh(bot)
+            return bot
 
     def _get_encryption(self):
         if self._encryption is None:
@@ -510,12 +554,13 @@ class SlackIntegrationService:
 
         async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(TenantIntegrationModel).where(
+                sa.select(SlackBot)
+                .where(
                     sa.and_(
-                        TenantIntegrationModel.integration_id == SLACK_APP_INTEGRATION_ID,
-                        TenantIntegrationModel.deleted_at.is_(None),
+                        SlackBot.id == self.bot_id,
                     )
                 )
+                .with_for_update()
             )
             row = result.scalar_one_or_none()
             encrypted_credentials = _credentials_dict(row.encrypted_credentials if row is not None else {})
@@ -539,17 +584,18 @@ class SlackIntegrationService:
                 last_four, fingerprint = _credential_metadata(value)
                 metadata[field_id] = {"last_four": last_four, "fingerprint": fingerprint}
 
-            status = (
-                "configured"
-                if all(field_id in encrypted_credentials for field_id in _SLACK_APP_REQUIRED_FIELDS)
-                else "unconfigured"
-            )
             if row is None:
-                row = TenantIntegrationModel(
-                    integration_id=SLACK_APP_INTEGRATION_ID,
+                if self.bot_id != DEFAULT_SLACK_BOT_ID:
+                    raise SlackAppNotConfiguredError("Create the Slack bot binding before saving credentials.")
+                row = SlackBot(
+                    id=self.bot_id,
+                    agent_id=(
+                        await session.execute(sa.select(Agent.id).where(Agent.name == MAIN_AGENT_NAME))
+                    ).scalar_one(),
+                    name="Default Slack bot",
+                    bot_scopes=_normalize_scopes(settings.SLACK_BOT_SCOPES),
                     encrypted_credentials=encrypted_credentials,
                     credentials_metadata=metadata,
-                    status=status,
                     is_active=True,
                     created_by_user_id=updated_by,
                     updated_by_user_id=updated_by,
@@ -558,10 +604,14 @@ class SlackIntegrationService:
             else:
                 row.encrypted_credentials = encrypted_credentials
                 row.credentials_metadata = metadata
-                row.status = status
-                row.is_active = True
                 row.updated_by_user_id = updated_by
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                if constraint_name(exc) != "uq_slack_bots_client":
+                    raise
+                raise ValueError("This Slack application already belongs to another bot binding.") from exc
 
         return await self.get_app_settings(tenant_id=tenant)
 
@@ -600,7 +650,8 @@ class SlackIntegrationService:
 
     async def build_oauth_authorize_url(self, *, tenant_id: str, state: str, redirect_uri: str | None = None) -> str:
         app_credentials = await self.get_app_credentials(tenant_id=tenant_id)
-        scopes = _normalize_optional(settings.SLACK_BOT_SCOPES)
+        bot = await self.require_bot(tenant_id=tenant_id)
+        scopes = ",".join(bot.bot_scopes) if bool(bot.bot_scopes) else _normalize_optional(settings.SLACK_BOT_SCOPES)
         if scopes is None:
             raise ValueError("SLACK_BOT_SCOPES must include the bot scopes requested from Slack.")
 
@@ -630,11 +681,16 @@ class SlackIntegrationService:
         expires_at = now + timedelta(seconds=SLACK_OAUTH_STATE_TTL_SECONDS)
 
         async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
-            await session.execute(sa.delete(SlackOAuthState).where(SlackOAuthState.expires_at < now))
+            await session.execute(
+                sa.delete(SlackOAuthState)
+                .where(SlackOAuthState.bot_id == self.bot_id)
+                .where(SlackOAuthState.expires_at < now)
+            )
             for _attempt in range(3):
                 state = new_slack_oauth_state()
                 session.add(
                     SlackOAuthState(
+                        bot_id=self.bot_id,
                         state=state,
                         tenant_id=tenant,
                         admin_user_id=admin,
@@ -705,7 +761,11 @@ class SlackIntegrationService:
                 raise ValueError("Invalid or expired Slack OAuth state.")
 
     def _valid_oauth_state_query(self, state: str):
-        return sa.select(SlackOAuthState).where(SlackOAuthState.state == state)
+        return (
+            sa.select(SlackOAuthState)
+            .where(SlackOAuthState.bot_id == self.bot_id)
+            .where(SlackOAuthState.state == state)
+        )
 
     def _oauth_state_is_invalid(
         self,
@@ -823,12 +883,15 @@ class SlackIntegrationService:
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(SlackInstallation).where(SlackInstallation.slack_team_id == team_id)
+                sa.select(SlackInstallation)
+                .where(SlackInstallation.bot_id == self.bot_id)
+                .where(SlackInstallation.slack_team_id == team_id)
             )
             installation = result.scalar_one_or_none()
 
             if installation is None:
                 installation = SlackInstallation(
+                    bot_id=self.bot_id,
                     slack_team_id=team_id,
                     created_at=utc_now_aware(),
                 )
@@ -867,17 +930,15 @@ class SlackIntegrationService:
             await session.refresh(installation)
             return installation
 
-    async def _get_slack_app_row(self, tenant_id: str) -> TenantIntegrationModel | None:
+    async def _get_slack_app_row(self, tenant_id: str) -> SlackBot | None:
         tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
         async with self._database_for_tenant(tenant) as db:
             try:
                 async with db.async_session_factory() as session:
                     result = await session.execute(
-                        sa.select(TenantIntegrationModel).where(
+                        sa.select(SlackBot).where(
                             sa.and_(
-                                TenantIntegrationModel.integration_id == SLACK_APP_INTEGRATION_ID,
-                                TenantIntegrationModel.is_active,
-                                TenantIntegrationModel.deleted_at.is_(None),
+                                SlackBot.id == self.bot_id,
                             )
                         )
                     )
@@ -911,7 +972,11 @@ class SlackIntegrationService:
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with db.async_session_factory() as session:
-                    query = sa.select(SlackInstallation).order_by(SlackInstallation.updated_at.desc())
+                    query = (
+                        sa.select(SlackInstallation)
+                        .where(SlackInstallation.bot_id == self.bot_id)
+                        .order_by(SlackInstallation.updated_at.desc())
+                    )
                     if not include_disabled:
                         query = query.where(SlackInstallation.is_enabled)
                     result = await session.execute(query)
@@ -932,7 +997,11 @@ class SlackIntegrationService:
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with db.async_session_factory() as session:
-                    query = sa.select(SlackInstallation).where(SlackInstallation.slack_team_id == team_id)
+                    query = (
+                        sa.select(SlackInstallation)
+                        .where(SlackInstallation.bot_id == self.bot_id)
+                        .where(SlackInstallation.slack_team_id == team_id)
+                    )
                     if not include_disabled:
                         query = query.where(SlackInstallation.is_enabled)
                     result = await session.execute(query)
@@ -943,6 +1012,9 @@ class SlackIntegrationService:
                 raise
 
     async def require_enabled_installation(self, *, tenant_id: str, slack_team_id: str) -> SlackInstallation:
+        bot = await self.require_bot(tenant_id=tenant_id)
+        if not bool(bot.is_active):
+            raise SlackInstallationDisabledError("Slack bot is disabled.")
         installation = await self.get_installation(
             tenant_id=tenant_id,
             slack_team_id=slack_team_id,
@@ -998,7 +1070,13 @@ class SlackIntegrationService:
                             SlackInstallation.is_enabled,
                             SlackInstallation.encrypted_bot_token,
                             SlackInstallation.encrypted_user_token,
-                        ).where(SlackInstallation.slack_team_id.in_(team_ids))
+                        )
+                        .join(SlackBot, SlackBot.id == SlackInstallation.bot_id)
+                        .where(
+                            SlackBot.is_active,
+                            SlackInstallation.bot_id == self.bot_id,
+                            SlackInstallation.slack_team_id.in_(team_ids),
+                        )
                     )
                     installations_by_team = {row.slack_team_id: row for row in result.all()}
             except ProgrammingError as exc:
@@ -1032,7 +1110,9 @@ class SlackIntegrationService:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(SlackInstallation).where(SlackInstallation.slack_team_id == team_id)
+                sa.select(SlackInstallation)
+                .where(SlackInstallation.bot_id == self.bot_id)
+                .where(SlackInstallation.slack_team_id == team_id)
             )
             installation = result.scalar_one_or_none()
             if installation is None:
@@ -1049,7 +1129,9 @@ class SlackIntegrationService:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(SlackInstallation).where(SlackInstallation.slack_team_id == team_id)
+                sa.select(SlackInstallation)
+                .where(SlackInstallation.bot_id == self.bot_id)
+                .where(SlackInstallation.slack_team_id == team_id)
             )
             installation = result.scalar_one_or_none()
             if installation is None:
@@ -1200,6 +1282,7 @@ class SlackIntegrationService:
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             receipt = SlackEventReceipt(
+                bot_id=self.bot_id,
                 slack_team_id=team_id,
                 slack_event_id=event_id,
                 slack_event_type=event_type,
@@ -1213,7 +1296,9 @@ class SlackIntegrationService:
             except IntegrityError:
                 await session.rollback()
                 result = await session.execute(
-                    sa.select(SlackEventReceipt).where(
+                    sa.select(SlackEventReceipt)
+                    .where(SlackEventReceipt.bot_id == self.bot_id)
+                    .where(
                         SlackEventReceipt.slack_team_id == team_id,
                         SlackEventReceipt.slack_event_id == event_id,
                     )
@@ -1236,7 +1321,9 @@ class SlackIntegrationService:
         event_id = _normalize_non_empty(slack_event_id, field_name="slack_event_id", max_length=255)
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(SlackEventReceipt).where(
+                sa.select(SlackEventReceipt)
+                .where(SlackEventReceipt.bot_id == self.bot_id)
+                .where(
                     SlackEventReceipt.slack_team_id == team_id,
                     SlackEventReceipt.slack_event_id == event_id,
                 )
@@ -1275,7 +1362,7 @@ class SlackIntegrationService:
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with db.async_session_factory() as session:
-                    query = sa.select(SlackEventReceipt)
+                    query = sa.select(SlackEventReceipt).where(SlackEventReceipt.bot_id == self.bot_id)
                     if team_id is not None:
                         query = query.where(SlackEventReceipt.slack_team_id == team_id)
                     if processing_status is not None:
@@ -1301,10 +1388,9 @@ class SlackIntegrationService:
         tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
         async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(TenantIntegrationModel).where(
+                sa.select(SlackBot).where(
                     sa.and_(
-                        TenantIntegrationModel.integration_id == SLACK_APP_INTEGRATION_ID,
-                        TenantIntegrationModel.deleted_at.is_(None),
+                        SlackBot.id == self.bot_id,
                     )
                 )
             )
@@ -1386,10 +1472,14 @@ class SlackIntegrationService:
         async with self._database_for_tenant(tenant_id) as db:
             try:
                 async with db.async_session_factory() as session:
-                    query = sa.select(SlackThreadBinding).where(
-                        SlackThreadBinding.slack_team_id == team_id,
-                        SlackThreadBinding.slack_channel_id == channel_id,
-                        SlackThreadBinding.slack_thread_ts == thread_ts,
+                    query = (
+                        sa.select(SlackThreadBinding)
+                        .where(SlackThreadBinding.bot_id == self.bot_id)
+                        .where(
+                            SlackThreadBinding.slack_team_id == team_id,
+                            SlackThreadBinding.slack_channel_id == channel_id,
+                            SlackThreadBinding.slack_thread_ts == thread_ts,
+                        )
                     )
                     if not include_archived:
                         query = query.where(SlackThreadBinding.archived_at.is_(None))
@@ -1419,6 +1509,7 @@ class SlackIntegrationService:
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             binding = SlackThreadBinding(
+                bot_id=self.bot_id,
                 slack_team_id=team_id,
                 slack_channel_id=channel_id,
                 slack_thread_ts=thread_ts,
@@ -1498,6 +1589,7 @@ class SlackIntegrationService:
                 async with db.async_session_factory() as session:
                     result = await session.execute(
                         sa.select(SlackThreadBinding)
+                        .where(SlackThreadBinding.bot_id == self.bot_id)
                         .where(
                             SlackThreadBinding.slack_team_id == team_id,
                             SlackThreadBinding.slack_channel_id == channel_id,
@@ -1522,9 +1614,9 @@ class SlackIntegrationService:
                 raise
 
 
-@cache
-def get_slack_integration_service() -> SlackIntegrationService:
-    return SlackIntegrationService()
+@lru_cache(maxsize=256)
+def get_slack_integration_service(bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID) -> SlackIntegrationService:
+    return SlackIntegrationService(bot_id=bot_id)
 
 
 def _shared_slack_grant_for_capability(
