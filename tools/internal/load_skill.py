@@ -13,7 +13,7 @@ from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.services.brand_profile_service import render_runtime_brand_skill
 from framework.skills import Skill, filter_skills_for_available_tools, get_skill
-from framework.skills.skill import list_runtime_skills
+from framework.skills.runtime import list_runtime_skills
 
 SkillLoadAction = Literal["read", "list", "search"]
 SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")

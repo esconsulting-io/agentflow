@@ -21,7 +21,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.services.run_tool_catalog import require_active_run_tools
 from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -208,7 +208,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
     context = RuntimeContext(goal_mode_active=True)
     names = prepared.resolve_selected_tool_names(None, request_context=context)
     assert "load_skill" in names
-    from framework.skills.skill import list_runtime_skills
+    from framework.skills.runtime import list_runtime_skills
 
     assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
     loaded = await dispatch(
@@ -315,7 +315,7 @@ async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(
 
 async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choices(custom_agent):
     from framework.skills.defaults import skill_id_for
-    from framework.skills.skill import list_runtime_skills
+    from framework.skills.runtime import list_runtime_skills
 
     db, agent, conversation_id, user_id = custom_agent
     canvas = skill_id_for("html-canvas")
@@ -328,6 +328,40 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
         "html-canvas",
         "html-template-registry",
     }
+    denied_principal = authenticated_principal_fixture(
+        user_id=user_id,
+        tenant_name=get_current_tenant(),
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "test-account"},),
+        runtime_context={
+            "effectiveConfigDetail": {
+                "resourceDecisions": [
+                    {
+                        "version": "v1",
+                        "registered": True,
+                        "strategy": "catalog",
+                        "resourceType": "skill",
+                        "resourceId": canvas,
+                        "bindingAction": "remove",
+                        "enabled": False,
+                        "scopeType": "hq_account",
+                        "scopeId": "test-account",
+                    }
+                ]
+            }
+        },
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=get_current_tenant(),
+        user_id=user_id,
+        agent_id=agent._db_agent_id,
+        auth_principal=denied_principal,
+    )
+    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+    set_full_context_fixture(
+        bearer_token=None, tenant_id=get_current_tenant(), user_id=user_id, agent_id=agent._db_agent_id
+    )
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[canvas, motion])
         await session.commit()

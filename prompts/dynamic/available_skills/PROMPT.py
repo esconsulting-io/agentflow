@@ -12,7 +12,7 @@ from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_enabled
 from framework.prompts.resource_catalogs import render_skill_catalog
 from framework.skills import filter_skills_for_available_tools
-from framework.skills.skill import list_runtime_skills
+from framework.skills.runtime import list_runtime_skills
 
 _skills_resource_scope_key = make_scope_key(get_skills, get_tools)
 # The skill catalog is only actionable through ``load_skill``.
