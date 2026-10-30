@@ -12,6 +12,12 @@ def measurements(summary: dict[str, Any], *, profile: str, tenant: str | None = 
     def values(name: str) -> dict[str, Any]:
         return summary.get("metrics", {}).get(name + suffix, {}).get("values", {})
 
+    failure_prefix = "campaign_failures{" + (f"tenant:{tenant}," if tenant is not None else "") + "reason:"
+    failure_reasons = {
+        key.removeprefix(failure_prefix).removesuffix("}"): int(metric.get("values", {}).get("count", 0))
+        for key, metric in summary.get("metrics", {}).items()
+        if key.startswith(failure_prefix) and metric.get("values", {}).get("count", 0) > 0
+    }
     latency = values("campaign_latency_ms")
     outcome = values("campaign_completed")
     first = values("campaign_first_token_ms")
@@ -28,6 +34,12 @@ def measurements(summary: dict[str, Any], *, profile: str, tenant: str | None = 
         "first_token_p95_ms": first.get("p(95)") if timing_samples else None,
         "first_token_samples": timing_samples,
         "preparation_p95_ms": values("campaign_prep_ms").get("p(95)"),
+        "run_to_first_text_p95_ms": (
+            values("campaign_run_to_first_text_ms").get("p(95)")
+            if values("campaign_run_to_first_text_samples").get("count", 0)
+            else None
+        ),
+        "failure_reasons": failure_reasons,
         "profile": profile,
     }
 
@@ -42,7 +54,11 @@ def assess(stage: dict, summary: dict, limits: dict[str, float], exit_code: int)
     dropped = int(summary.get("metrics", {}).get("dropped_iterations", {}).get("values", {}).get("count", 0))
     attempts = overall["attempts"]
     if dropped / max(1, dropped + attempts) > 0.01:
-        failed.append("Dropped iteration rate exceeds 1%")
+        failed.append("Dropped iteration rate exceeds 1% (arrivals not started by the generator)")
+    if dropped:
+        missing.append(
+            "The generator did not sustain every offered arrival; this stage cannot establish a service ceiling"
+        )
     for name, data in {"overall": overall, **tenants}.items():
         if not data["attempts"] or data["completed_rate"] is None:
             missing.append(f"{name}: missing load measurements")
@@ -61,9 +77,7 @@ def assess(stage: dict, summary: dict, limits: dict[str, float], exit_code: int)
             elif data["first_token_p95_ms"] > limits["chat_first_token"]:
                 failed.append(f"{name}: first-text p95 exceeds {limits['chat_first_token']} ms")
     coverage = {}
-    operations = (
-        ("agents", "conversations", "conversation", "timeline") if stage["profile"] == "read_path" else ("chat.turn",)
-    )
+    operations = ("conversations", "conversation", "timeline") if stage["profile"] == "read_path" else ("chat.turn",)
     for tenant in stage["tenants"]:
         coverage[tenant] = {
             operation: int(
@@ -141,7 +155,7 @@ def save_report(directory: Path, result: dict) -> None:
         lines += [f"Window: {stage['started_at']} – {stage['finished_at']} · summary: `{stage['summary_file']}`", ""]
         for name, data in stage["tenants"].items():
             lines.append(
-                f"- `{name}`: {stage['users'][name]} actual users; {data['attempts']} attempts, "
+                f"- `{name}`: {stage['users'][name]} authenticated identities; {data['attempts']} attempts, "
                 f"{data['completed']} completed, {data['failed']} failed; p95 {data['p95_ms']} ms; "
                 f"server-event first-text p95 {data['first_token_p95_ms']} ms."
             )
@@ -153,6 +167,18 @@ def save_report(directory: Path, result: dict) -> None:
             lines.append(f"- Slowest tenant by p95: `{name}` ({duration:.1f} ms).")
         lines += [f"- {reason}" for reason in stage["violations"] + stage["limitations"]]
         lines.append(f"- Measured requests by tenant/operation: `{json.dumps(stage['operation_requests'])}`.")
+        lines.append(
+            f"- Failure classifications: `{json.dumps(stage['overall'].get('failure_reasons', {}))}`. "
+            f"Safe correlated samples: `{stage['id']}.k6.log` (at most 3 per VU)."
+        )
+        lines.append(
+            f"- Generator: {stage.get('max_vus', 'unknown')} configured VUs; "
+            f"{stage['dropped_iterations']} arrivals never started."
+        )
+        lines.append(
+            f"- Chat server-event timing p95: preparation {stage['overall']['preparation_p95_ms']} ms; "
+            f"run start to first text {stage['overall'].get('run_to_first_text_p95_ms')} ms."
+        )
         lines.append(f"- Stage-owned conversations removed: {stage['cleanup']['remaining'] == 0}.")
     lines += [
         "",
@@ -164,6 +190,8 @@ def save_report(directory: Path, result: dict) -> None:
         "",
         "Short core API/chat workloads only; no browser, tool-journey, security, or autoscaling certification.",
         "First text uses server timestamps, not browser arrival. HTTP latency is measured by the generator.",
+        "Run start to first text includes agent/provider work; it is not an isolated provider latency measurement.",
+        "Failure classifications do not establish root cause; correlate sampled request IDs with server logs.",
         "Tenant percentiles are not averaged. Stages have separate distributions; sparse p99 is limited evidence.",
         "Dropped iterations are global generator scheduling failures; they are not assigned to individual tenants.",
         "Cost is not measured. Real inference consumes provider budget, including preparation and warmup.",

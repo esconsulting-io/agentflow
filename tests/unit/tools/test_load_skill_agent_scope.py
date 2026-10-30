@@ -117,7 +117,14 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
     # Keep the real list_skills intersection and runtime decision checks; only
     # the database boundary and content hydration are stubbed.
     session = AsyncMock()
-    session.execute.return_value = MagicMock(all=lambda: [(bound.id, bound.name, bound.description, "", [])])
+
+    async def execute(_statement, params):
+        if "ids" in params:
+            mapped = MagicMock(all=lambda: [{"id": bound.id, "owner_scope": None, "receipts": []}])
+            return MagicMock(mappings=lambda: mapped)
+        return MagicMock(all=lambda: [(bound.id, bound.name, bound.description, "", [])])
+
+    session.execute.side_effect = execute
     db = MagicMock()
     db.async_session_factory.return_value.__aenter__.return_value = session
     hydrated = AsyncMock(return_value=bound)
@@ -136,7 +143,7 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
         # An HQ addition cannot grant an unassigned skill to this agent.
         with pytest.raises(ToolError, match="not found in this agent's catalog"):
             await load_skill_module.load_skill("hq-custom-skill")
-    assert session.execute.call_args.args[1] == {"agent_id": "agent-main"}
+    assert session.execute.call_args_list[0].args[1] == {"agent_id": "agent-main"}
 
 
 async def test_load_brand_skill_renders_effective_session_profile_and_assets():

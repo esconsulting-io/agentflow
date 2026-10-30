@@ -17,8 +17,9 @@ from framework.services.custom_artifact_service import CustomArtifactDraftInvali
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("active_catalog_owner_writes")]
 
 
 @pytest.fixture
@@ -326,3 +327,27 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
         else:
             assert definition is not None
             assert definition.owner_scope == expected_owner
+
+
+async def test_unpartitioned_draft_saves_as_legacy_global_definition(scoped_draft):
+    """Generic MainAgent review/save remains available without a selected scope."""
+    from sqlalchemy import text
+
+    db, create = scoped_draft
+    draft_id, conversation_id, _label, _path = await create()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            text("UPDATE conversations SET scope_partition_key=NULL WHERE id=:id"), {"id": conversation_id}
+        )
+    catalog_id = await finalize_custom_artifact_draft(draft_id, user_id="scoped-author")
+    assert await finalize_custom_artifact_draft(draft_id, user_id="scoped-author") == catalog_id
+    async with db.async_session_factory() as session:
+        catalog = await session.get(ArtifactModel, catalog_id)
+        draft = await session.get(ArtifactInstance, draft_id)
+        assert catalog.owner_scope is None
+        assert draft.state["saved_artifact_id"] == str(catalog_id)
+        assert (
+            await session.execute(
+                text("SELECT owner_scope IS NULL FROM artifacts WHERE id=CAST(:id AS uuid)"), {"id": str(catalog_id)}
+            )
+        ).scalar_one() is True

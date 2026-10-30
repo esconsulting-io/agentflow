@@ -85,12 +85,29 @@ class _SqlCapture:
 
 
 class _FakeSession:
-    def __init__(self, result: _FakeResult) -> None:
+    def __init__(self, result: _FakeResult, *, ownership_owners: dict[str, Any] | None = None) -> None:
         self.result = result
+        self.ownership_owners = ownership_owners
         self.executed: list[_SqlCapture] = []
 
     async def execute(self, statement, params: dict[str, Any] | None = None) -> _FakeResult:
         self.executed.append(_SqlCapture(statement=str(statement), params=params))
+        if params is not None and "ids" in params:
+            rows = self.result._rows or ([self.result._first_row] if self.result._first_row else [])
+            owners = {
+                (row._mapping["id"] if hasattr(row, "_mapping") else row[0]): (
+                    row._mapping.get("owner_scope") if hasattr(row, "_mapping") else row[2]
+                )
+                for row in rows
+            }
+            if self.ownership_owners is not None:
+                owners = self.ownership_owners
+            result = SimpleNamespace(
+                all=lambda: [
+                    {"id": id, "owner_scope": owners[id], "receipts": []} for id in params["ids"] if id in owners
+                ]
+            )
+            return SimpleNamespace(mappings=lambda: result)
         return self.result
 
 
@@ -170,19 +187,40 @@ class TestListArtifacts:
 
     @pytest.mark.asyncio
     async def test_without_agent_id_queries_active_catalog(self) -> None:
+        from framework.context.tool_context import get_auth_principal, set_auth_principal
+        from tests.fixtures.principals import authenticated_principal_fixture
+
+        row = _artifact_row(artifact_id="id-calendar", name="calendar", label="Calendar")
+        row._mapping["owner_scope"] = {"provider": "\t", "scope_type": "hq", "scope_id": "owned"}
+        owner = {"provider": "external", "scope_type": "hq", "scope_id": "owned"}
         session = _FakeSession(
             _FakeResult(
                 rows=[
-                    _artifact_row(artifact_id="id-calendar", name="calendar", label="Calendar"),
+                    row,
                     _artifact_row(artifact_id="id-report", name="report", label="Report"),
                 ]
-            )
+            ),
+            ownership_owners={"id-calendar": owner, "id-report": None},
         )
         db = _FakeDb(session)
-
-        artifacts = await list_artifacts(db=db, agent_id=None, scope=None)
+        previous = get_auth_principal()
+        set_auth_principal(
+            authenticated_principal_fixture(
+                user_id="catalog-reader",
+                tenant_name="tenant-a",
+                runtime_provider="external",
+                runtime_scope_path=({"provider": "external", "scopeType": "hq", "scopeId": "owned"},),
+            )
+        )
+        try:
+            artifacts = await list_artifacts(db=db, agent_id=None, scope=None)
+        finally:
+            set_auth_principal(previous)
 
         assert [artifact.name for artifact in artifacts] == ["calendar", "report"]
+        assert artifacts[0].owner_scope.model_dump() == owner
+        assert artifacts[1].owner_scope is None
+        assert len(session.executed) == 2
         assert session.executed[0].params is None
         assert "WHERE is_active = true AND available = true ORDER BY name" in session.executed[0].statement
 
@@ -263,11 +301,11 @@ class TestListArtifactNames:
     without a production bug: dropping ``a.available = true`` tells the agent it
     may author a type the tenant switched off, and re-selecting ``body`` /
     ``render_spec`` / ``example_content`` puts the teaching prompt, renderer
-    definition and worked example on the wire to read three admission columns.
+    definition and worked example on the wire to read two metadata columns.
     """
 
     @pytest.mark.asyncio
-    async def test_reads_only_id_name_and_owner_of_the_agents_available_assignments(self) -> None:
+    async def test_reads_only_id_and_name_of_the_agents_available_assignments(self) -> None:
         session = _FakeSession(_FakeResult(rows=[("id-report", "report", None), ("id-calendar", "calendar", None)]))
         db = _FakeDb(session)
 
@@ -276,7 +314,7 @@ class TestListArtifactNames:
         assert names == frozenset({"report", "calendar"})
         statement = " ".join(session.executed[0].statement.split())
         assert statement == (
-            "SELECT a.id::text, a.name, a.owner_scope FROM artifacts a "
+            "SELECT a.id::text, a.name FROM artifacts a "
             "JOIN agent_artifacts j ON a.id = j.artifact_id "
             "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
             "AND a.available = true"

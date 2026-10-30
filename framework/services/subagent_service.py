@@ -46,7 +46,6 @@ from framework.services.agent_resource_tool_requirements import (
     expand_required_tool_ids,
     resolve_agent_tool_snapshot,
 )
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.services.prompt_config_service import (
@@ -56,6 +55,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
@@ -897,12 +897,14 @@ class SubAgentService:
         return child_agent
 
     @staticmethod
-    async def relationship_exists(parent_id: str, child_id: str, *, include_disabled: bool = False) -> bool:
+    async def relationship_exists(
+        parent_id: str, child_id: str, *, include_disabled: bool = False, session: AsyncSession | None = None
+    ) -> bool:
         """Return whether a parent-child relationship exists."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             active_clause = "" if include_disabled else " AND is_active = true"
-            result = await session.execute(
+            result = await scoped_session.execute(
                 text(
                     "SELECT 1 FROM agent_subagents "
                     f"WHERE parent_id = :parent_id AND child_id = :child_id{active_clause} LIMIT 1"

@@ -24,10 +24,11 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.plugins.contracts import ScopeRef
-from framework.services.agent_tool_assignment_service import session_scope
-from framework.services.catalog_scope_policy import can_read_catalog_owner, catalog_owner_ref
+from framework.services.catalog_ownership import catalog_owners
+from framework.services.catalog_scope_policy import can_read_catalog_owner
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_tools
+from framework.utils.db_session import session_scope
 
 
 @dataclass(slots=True)
@@ -180,7 +181,7 @@ def _row_value(row: Any, key: str, index: int, default: Any = None) -> Any:
         return default
 
 
-def _row_to_skill(row) -> Skill:
+def _row_to_skill(row, *, owner_scope: ScopeRef | None) -> Skill:
     mapping = getattr(row, "_mapping", None)
     if mapping is None:
         required_tools = frozenset()
@@ -203,7 +204,7 @@ def _row_to_skill(row) -> Skill:
         frontmatter=validate_skill_frontmatter(mapping["frontmatter"])
         if mapping is not None and "frontmatter" in mapping
         else {},
-        owner_scope=catalog_owner_ref(mapping.get("owner_scope")) if mapping is not None else None,
+        owner_scope=owner_scope,
     )
 
 
@@ -279,8 +280,13 @@ async def list_skills(
                 )
             )
         rows = result.all()
+        owners = await catalog_owners(scoped_session, "skill", [str(_row_value(row, "id", 0)) for row in rows])
 
-    catalog = [skill for row in rows if can_read_catalog_owner((skill := _row_to_skill(row)).owner_scope)]
+    catalog = [
+        _row_to_skill(row, owner_scope=owners[skill_id])
+        for row in rows
+        if (skill_id := str(_row_value(row, "id", 0))) in owners and can_read_catalog_owner(owners[skill_id])
+    ]
     if scope is not None:
         allowed = set(scope)
         catalog = [s for s in catalog if s.id in allowed]
@@ -317,5 +323,8 @@ async def get_skill(
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(sa_text(sql), {"v": id_or_name, "id": canonical_id})
         row = result.first()
-    skill = _row_to_skill(row) if row is not None else None
-    return skill if skill is not None and can_read_catalog_owner(skill.owner_scope) else None
+        skill_id = str(_row_value(row, "id", 0)) if row is not None else None
+        owners = await catalog_owners(scoped_session, "skill", [skill_id]) if skill_id is not None else {}
+    if skill_id is None or skill_id not in owners or not can_read_catalog_owner(owners[skill_id]):
+        return None
+    return _row_to_skill(row, owner_scope=owners[skill_id])

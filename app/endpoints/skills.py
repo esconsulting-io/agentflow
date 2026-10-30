@@ -15,7 +15,11 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints.catalog_scope import cached_catalog_scope_selection, get_catalog_principal
+from app.endpoints.catalog_scope import (
+    cached_catalog_scope_selection,
+    catalog_write_error_boundary,
+    get_catalog_principal,
+)
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
 from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
@@ -38,6 +42,7 @@ from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
+from framework.services.catalog_agent_associations import visible_agent_associations
 from framework.services.catalog_scope_policy import can_manage_catalog_owner
 from framework.skills import Skill, default_skill_ids_for_new_agents, get_skill, list_skill_file_entries, list_skills
 from framework.skills.draft import SkillDraftContent, parse_skill_import
@@ -53,7 +58,9 @@ from framework.skills.validation import (
     validate_skill_tags,
 )
 
-router = APIRouter(tags=["skills"], dependencies=[Depends(get_catalog_principal)])
+router = APIRouter(
+    tags=["skills"], dependencies=[Depends(catalog_write_error_boundary), Depends(get_catalog_principal)]
+)
 
 
 async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -319,7 +326,7 @@ async def _skill_detail_dict(
             )
         )
     if agents is None:
-        agents_map = await db.get_agent_names_by_skill([skill.id])
+        agents_map = visible_agent_associations(await db.get_agent_names_by_skill([skill.id]), principal=current_user)
         agents = agents_map.get(skill.id, [])
     return await _skill_response_item(
         db,
@@ -345,7 +352,9 @@ async def get_skills(
     async with db.async_session_factory() as session:
         skills = await list_skills(db=db, include_disabled=include_disabled, session=session)
         skill_ids = [skill.id for skill in skills]
-        agents_map = await db.get_agent_names_by_skill(skill_ids, session=session)
+        agents_map = visible_agent_associations(
+            await db.get_agent_names_by_skill(skill_ids, session=session), principal=current_user
+        )
         file_entries_by_skill = await list_skill_file_entries(db, skill_ids, session=session) if include_files else {}
     is_admin = bool(
         any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
@@ -400,7 +409,9 @@ async def get_skill_details(
         skill = await get_skill(db, id_or_name, include_disabled=include_disabled, session=session)
         if skill is None:
             raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
-        agents_map = await db.get_agent_names_by_skill([skill.id], session=session)
+        agents_map = visible_agent_associations(
+            await db.get_agent_names_by_skill([skill.id], session=session), principal=current_user
+        )
         files_map = await list_skill_file_entries(db, [skill.id], session=session)
     return await _skill_detail_dict(
         db, skill, current_user=current_user, agents=agents_map.get(skill.id, []), file_entries=files_map[skill.id]
@@ -676,7 +687,9 @@ async def get_agent_skills(
         agent = await get_active_agent_catalog_entry(id, session=session)
         agent_db_id = _resolve_agent_db_id(agent, id)
         skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled, session=session)
-        agents_map = await db.get_agent_names_by_skill([s.id for s in skills], session=session)
+        agents_map = visible_agent_associations(
+            await db.get_agent_names_by_skill([s.id for s in skills], session=session), principal=current_user
+        )
         file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills], session=session)
     is_admin = bool(
         any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
@@ -776,7 +789,7 @@ async def update_agent_skill_registration(
     updated = next((item for item in skills if item.id == skill.id), None)
     if updated is None:
         raise HTTPException(status_code=500, detail="Updated skill assignment not found")
-    agents_map = await db.get_agent_names_by_skill([updated.id])
+    agents_map = visible_agent_associations(await db.get_agent_names_by_skill([updated.id]), principal=current_user)
     return await _skill_response_item(
         db,
         updated,

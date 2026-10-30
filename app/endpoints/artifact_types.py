@@ -19,7 +19,11 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints.catalog_scope import cached_catalog_scope_selection, get_catalog_principal
+from app.endpoints.catalog_scope import (
+    cached_catalog_scope_selection,
+    catalog_write_error_boundary,
+    get_catalog_principal,
+)
 from app.endpoints.control_plane_permissions import require_artifact_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
@@ -66,6 +70,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
+from framework.services.catalog_agent_associations import visible_agent_associations
 from framework.services.catalog_scope_policy import can_manage_catalog_owner, selected_catalog_scope
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftInvalidError,
@@ -92,7 +97,9 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
     invalidate_agent_artifact_names(tenant_name)
 
 
-router = APIRouter(tags=["artifact-types"], dependencies=[Depends(get_catalog_principal)])
+router = APIRouter(
+    tags=["artifact-types"], dependencies=[Depends(catalog_write_error_boundary), Depends(get_catalog_principal)]
+)
 _DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents())
 
 
@@ -230,11 +237,13 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
     return result
 
 
-async def _spec_with_agents(db, spec: Artifact, *, include_body: bool = False) -> dict:
+async def _spec_with_agents(
+    db, spec: Artifact, *, current_user: AuthenticatedPrincipal, include_body: bool = False
+) -> dict:
     """Single-spec variant of ``_spec_to_dict`` that fetches the agent
     bindings inline. Detail/create/update endpoints all need this exact
     shape; pulling it into a helper keeps the inline call sites short."""
-    agents_map = await db.get_agent_names_by_artifact([spec.id])
+    agents_map = visible_agent_associations(await db.get_agent_names_by_artifact([spec.id]), principal=current_user)
     return _spec_to_dict(spec, agents=agents_map.get(spec.id, []), include_body=include_body)
 
 
@@ -347,7 +356,9 @@ async def get_artifact_types(
             session=session,
         )
         specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
-        agents_map = await db.get_agent_names_by_artifact([s.id for s in specs], session=session)
+        agents_map = visible_agent_associations(
+            await db.get_agent_names_by_artifact([s.id for s in specs], session=session), principal=current_user
+        )
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
 
@@ -412,7 +423,7 @@ async def get_artifact_type_details(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found")
     _require_catalog_exposed_artifact(spec, id_or_name)
-    return await _spec_with_agents(db, spec, include_body=True)
+    return await _spec_with_agents(db, spec, current_user=current_user, include_body=True)
 
 
 @router.post("/artifact-types", summary="Create Tenant Artifact Type")
@@ -485,7 +496,7 @@ async def create_artifact_type(
     if spec is None:
         raise HTTPException(status_code=500, detail="Created row not found")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    return await _spec_with_agents(db, spec, include_body=True)
+    return await _spec_with_agents(db, spec, current_user=current_user, include_body=True)
 
 
 @router.post("/artifact-types/from-draft/{draft_id}", summary="Save Custom Artifact Draft")
@@ -530,7 +541,7 @@ async def create_artifact_type_from_draft(
     spec = await get_artifact(db, str(artifact_id), include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=500, detail="Saved custom artifact not found.")
-    return await _spec_with_agents(db, spec, include_body=True)
+    return await _spec_with_agents(db, spec, current_user=current_user, include_body=True)
 
 
 @router.put("/artifact-types/{id_or_name}", summary="Update Tenant Artifact Type")
@@ -673,7 +684,7 @@ async def update_artifact_type(
     fresh = await get_artifact(db, spec.id, include_unavailable=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated artifact type not found")
-    return await _spec_with_agents(db, fresh, include_body=True)
+    return await _spec_with_agents(db, fresh, current_user=current_user, include_body=True)
 
 
 @router.post(
@@ -746,7 +757,7 @@ async def update_artifact_type_availability(
     fresh = await get_artifact(db, spec.id, include_unavailable=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated artifact type not found")
-    return await _spec_with_agents(db, fresh, include_body=True)
+    return await _spec_with_agents(db, fresh, current_user=current_user, include_body=True)
 
 
 @router.get(
@@ -770,7 +781,9 @@ async def get_agent_artifacts(
             db=db, agent_id=agent_db_id, include_unavailable=include_unavailable, session=session
         )
         specs = [spec for spec in specs if is_artifact_exposed_in_catalog(spec.name)]
-        agents_map = await db.get_agent_names_by_artifact([s.id for s in specs], session=session)
+        agents_map = visible_agent_associations(
+            await db.get_agent_names_by_artifact([s.id for s in specs], session=session), principal=current_user
+        )
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
 

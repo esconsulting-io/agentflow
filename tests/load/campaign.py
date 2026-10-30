@@ -71,6 +71,7 @@ def stage_plan(api: CampaignAPI, prepared: list[dict], stage: dict) -> dict:
     return {
         **stage,
         "stage_id": stage["id"],
+        "run_id": api.run_id,
         "base_url": config.base_url,
         "tenants": tenants,
         "conversations": conversations,
@@ -234,6 +235,7 @@ def run_stage(api: CampaignAPI, prepared: list[dict], stage: dict) -> dict:
         "interrupted": exit_code == 130,
         "infrastructure": watch.report(),
         "generator": samples,
+        "max_vus": config.max_vus,
         "fresh_conversations_prepared": len(plan["conversations"]),
         "cleanup": cleanup,
     }

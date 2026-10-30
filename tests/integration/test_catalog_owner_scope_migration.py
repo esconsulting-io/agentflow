@@ -57,7 +57,7 @@ def _legacy_definition(connection, table, kind, *, receipts):
     return resource_id
 
 
-def test_upgrade_preserves_scoped_receipts_and_legacy_rows_and_refuses_owner_loss(migration_state):
+def test_expand_preserves_unclassified_receipts_and_refuses_later_owner_loss(migration_state):
     migration, connection = migration_state
     ids = {}
     for table, kind in (("skills", "skill"), ("artifacts", "artifact_type")):
@@ -66,8 +66,13 @@ def test_upgrade_preserves_scoped_receipts_and_legacy_rows_and_refuses_owner_los
     migration.upgrade()
     for table, owned_id in ids.items():
         owners = dict(connection.execute(sa.text(f"SELECT id::text, owner_scope FROM {table}")).all())
-        assert owners[owned_id] == {"provider": "external", "scope_type": "hq", "scope_id": "hq-owned"}
-        assert list(owners.values()).count(None) == 1
+        assert owners[owned_id] is None
+        assert list(owners.values()).count(None) == 2
+        # Only a later explicit operator activation may classify these rows.
+        connection.execute(
+            sa.text(f"UPDATE {table} SET owner_scope=CAST(:owner AS jsonb) WHERE id=CAST(:id AS uuid)"),
+            {"id": owned_id, "owner": json.dumps({"provider": "external", "scope_type": "hq", "scope_id": "hq-owned"})},
+        )
     with pytest.raises(RuntimeError, match="Cannot discard catalog creation ownership"):
         migration.downgrade()
     assert connection.execute(sa.text("SELECT count(*) FROM artifacts WHERE owner_scope IS NOT NULL")).scalar_one() == 1
@@ -78,22 +83,14 @@ def test_upgrade_preserves_scoped_receipts_and_legacy_rows_and_refuses_owner_los
     [[("hq", "one"), ("hq", "two")], [("hq", None)], [("hq", " ")]],
     ids=["conflicting", "missing-id", "blank-id"],
 )
-def test_ambiguous_or_invalid_ownership_rolls_entire_upgrade_back(migration_state, receipts):
+def test_expand_does_not_classify_even_conflicting_or_invalid_receipts(migration_state, receipts):
     migration, connection = migration_state
     _legacy_definition(connection, "skills", "skill", receipts=[("hq", "valid")])
     _legacy_definition(connection, "artifacts", "artifact_type", receipts=receipts)
-    with pytest.raises(RuntimeError, match="Cannot classify artifacts creation ownership"), connection.begin_nested():
-        migration.upgrade()
+    migration.upgrade()
     for table in ("skills", "artifacts"):
         assert (
-            connection.execute(
-                sa.text(
-                    "SELECT count(*) FROM pg_attribute WHERE attrelid = CAST(:table AS regclass) "
-                    "AND attname = 'owner_scope' AND NOT attisdropped"
-                ),
-                {"table": table},
-            ).scalar_one()
-            == 0
+            connection.execute(sa.text(f"SELECT count(*) FROM {table} WHERE owner_scope IS NOT NULL")).scalar_one() == 0
         )
 
 
@@ -127,3 +124,85 @@ def test_owner_constraint_rejects_incomplete_or_inexact_scope_without_mutating_r
             sa.text("UPDATE artifacts SET owner_scope = CAST(:owner AS jsonb)"), {"owner": json.dumps(owner)}
         )
     assert connection.execute(sa.text("SELECT id::text, owner_scope FROM artifacts")).one() == (resource_id, None)
+
+
+@pytest.mark.parametrize("retained", ["fresh", "owned", "receipt"])
+def test_activation_downgrade_only_allows_fresh_unowned_state(migration_state, monkeypatch, retained):
+    migration, connection = migration_state
+    migration.upgrade()
+    connection.execute(
+        sa.text(
+            "CREATE INDEX ix_scoped_resource_bindings_catalog_receipts ON scoped_resource_bindings "
+            "(resource_type,resource_id) WHERE binding_document @> '{\"scoped_creation\": true}'::jsonb"
+        )
+    )
+    activation = importlib.reload(importlib.import_module("migrations.versions.0267_catalog_owner_activation"))
+    monkeypatch.setattr(activation, "op", migration.op)
+    connection.execute(
+        sa.text(
+            "CREATE TEMP TABLE catalog_ownership_activation (LIKE public.catalog_ownership_activation INCLUDING ALL)"
+        )
+    )
+    connection.execute(sa.text("INSERT INTO catalog_ownership_activation (id,state,revision) VALUES (1,'inactive',0)"))
+    if retained == "owned":
+        resource_id = _legacy_definition(connection, "skills", "skill", receipts=[])
+        connection.execute(
+            sa.text(
+                "UPDATE skills SET owner_scope='{"
+                + '"provider":"external","scope_type":"hq","scope_id":"one"'
+                + "}'::jsonb WHERE id=CAST(:id AS uuid)"
+            ),
+            {"id": resource_id},
+        )
+    elif retained == "receipt":
+        connection.execute(
+            sa.text(
+                "UPDATE catalog_ownership_activation SET receipt='{}'::jsonb,"
+                "receipt_sha256=:digest,activated_at=CURRENT_TIMESTAMP"
+            ),
+            {"digest": "0" * 64},
+        )
+    if retained == "fresh":
+        activation.downgrade()
+        assert (
+            connection.execute(
+                sa.text(
+                    "SELECT count(*) FROM pg_class WHERE relnamespace=pg_my_temp_schema() "
+                    "AND relname='catalog_ownership_activation'"
+                )
+            ).scalar_one()
+            == 0
+        )
+    else:
+        with pytest.raises(RuntimeError, match="Cannot discard catalog ownership activation"):
+            activation.downgrade()
+        assert (
+            connection.execute(sa.text("SELECT state FROM catalog_ownership_activation WHERE id=1")).scalar_one()
+            == "inactive"
+        )
+
+
+@pytest.mark.parametrize("table,kind", [("skills", "skill"), ("artifacts", "artifact_type")])
+@pytest.mark.parametrize(
+    "receipts",
+    [[("hq", "one")], [("hq", "one"), ("hq", "two")], [("hq", None)]],
+    ids=["valid", "conflicting", "malformed"],
+)
+def test_expand_only_downgrade_preserves_effective_legacy_ownership(migration_state, table, kind, receipts):
+    migration, connection = migration_state
+    resource_id = _legacy_definition(connection, table, kind, receipts=receipts)
+    migration.upgrade()
+    assert (
+        connection.execute(
+            sa.text(f"SELECT owner_scope IS NULL FROM {table} WHERE id=CAST(:id AS uuid)"), {"id": resource_id}
+        ).scalar_one()
+        is True
+    )
+    with pytest.raises(RuntimeError, match="Cannot discard catalog creation ownership"):
+        migration.downgrade()
+    assert (
+        connection.execute(
+            sa.text(f"SELECT owner_scope IS NULL FROM {table} WHERE id=CAST(:id AS uuid)"), {"id": resource_id}
+        ).scalar_one()
+        is True
+    )

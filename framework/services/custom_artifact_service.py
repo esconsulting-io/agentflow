@@ -19,6 +19,7 @@ from framework.database.connection import get_async_session, get_current_tenant
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
+from framework.services.catalog_ownership_activation import require_catalog_owner_writes
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
@@ -121,6 +122,9 @@ async def finalize_custom_artifact_draft(
             definition = CustomArtifactDefinition.model_validate(draft.content)
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
+
+        if creation_scope_path:
+            await require_catalog_owner_writes(session)
 
         catalog_id = uuid.uuid4()
         artifact_name = f"custom_artifact_{catalog_id.hex}"
