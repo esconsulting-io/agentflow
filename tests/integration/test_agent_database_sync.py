@@ -37,6 +37,13 @@ async def isolated_catalog_tenant(monkeypatch):
         await provisioner.run_migrations(tenant)
         monkeypatch.setenv("TENANT", tenant)
         async with tenant_context(tenant):
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                actual_database = await session.scalar(text("SELECT current_database()"))
+            if actual_database != tenant:
+                raise RuntimeError(
+                    f"Refusing catalog bootstrap write: expected {tenant!r}, connected to {actual_database!r}"
+                )
             yield tenant
     finally:
         if created:
