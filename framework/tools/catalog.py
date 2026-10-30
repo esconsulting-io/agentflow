@@ -37,7 +37,6 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "move_wiki",
         "read_conversation",
         "recall_memory",
-        "retrieval",
         "save_memory",
         "save_as_file",
         "search_current_conversation",
@@ -70,6 +69,7 @@ TOOL_REQUIRED_SKILLS: dict[str, tuple[str, ...]] = {
 TOOL_COMPANIONS = {
     **dict.fromkeys(TOOL_REQUIRED_SKILLS, (SKILL_LOADER_TOOL_NAME,)),
     "planning": ("update_plan", SKILL_LOADER_TOOL_NAME),
+    "retrieval": ("read_kb_document",),
 }
 MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}

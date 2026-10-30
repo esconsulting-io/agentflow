@@ -171,6 +171,28 @@ async def _assignment_rows(db, agent_id: str):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["automatic", "tool_calls", "both"])
+async def test_kb_runtime_tools_follow_search_mode_and_explicit_scope(lifecycle_state, mode):
+    from framework.execution.runtime_context import RuntimeContext
+
+    db, state = lifecycle_state
+    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    registry = DatabaseBackedRegistry(cache_enabled=False)
+    agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
+    prepared = await agent.with_runtime_tool_catalog()
+    for scope in ([state.kb_id], []):
+        names = prepared.resolve_selected_tool_names(
+            None, request_context=RuntimeContext(knowledge_bases=scope, retrieval_mode=mode)
+        )
+        expected = set(KB_CAPABILITY_TOOL_NAMES) if scope and mode != "automatic" else set()
+        assert set(KB_CAPABILITY_TOOL_NAMES).intersection(names) == expected
+    # A per-run switch must leave the durable KB and its tools intact.
+    assert await db.get_knowledge_bases(state.agent_id) == [state.kb_id]
+    rows = await _assignment_rows(db, state.agent_id)
+    assert {row.name for row in rows if row.is_active} == set(KB_CAPABILITY_TOOL_NAMES)
+
+
+@pytest.mark.asyncio
 async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lifecycle_state):
     db, state = lifecycle_state
 
@@ -210,7 +232,9 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert rows["retrieval"].assignment_source == "system_default"
     assert rows["retrieval"].config == {"decorator": "default"}
     assert "list_knowledge_bases" not in rows
-    assert "read_kb_document" not in rows
+    assert rows["read_kb_document"].is_active is True
+    assert rows["read_kb_document"].config[REQUIREMENT_CONFIG_KEY] is True
+    assert rows["read_kb_document"].config["_required_by"] == ["Tool: retrieval"]
 
     # A legacy explicit opt-out is overridden while the KB needs retrieval,
     # then restored when its final requirement disappears.

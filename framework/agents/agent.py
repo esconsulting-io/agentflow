@@ -1471,10 +1471,7 @@ class Agent(PromptMixin, Executable):
             )
         filtered = self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
         if missing := enforced - self._tool_names_from_definitions(filtered):
-            if request_context is not None and request_context.retrieval_mode == "automatic":
-                missing.discard("retrieval")
-            if missing:
-                raise ValueError(f"Required run tools are unavailable: {', '.join(sorted(missing))}")
+            raise ValueError(f"Required run tools are unavailable: {', '.join(sorted(missing))}")
         return filtered
 
     def _validate_selected_tool_filter_entries(self, selected_tools: list[str] | None) -> None:
@@ -1527,6 +1524,12 @@ class Agent(PromptMixin, Executable):
                 filtered.append(definition)
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
+            if (
+                request_context is not None
+                and request_context.knowledge_bases == []
+                and tool_name in KB_RETRIEVAL_TOOL_NAMES
+            ):
+                continue
             if retrieval_mode == "automatic" and tool_name in KB_RETRIEVAL_TOOL_NAMES:
                 continue
             tool = self.tool_manager.get_tool(tool_name)

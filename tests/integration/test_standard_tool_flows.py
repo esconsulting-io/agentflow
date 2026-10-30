@@ -158,6 +158,8 @@ async def test_new_agent_defaults_include_only_report_and_its_dependencies(custo
     assert {"load_skill", "load_artifact_spec"} <= set(configured.list_tools())
     assert "planning" not in configured.list_tools()
     assert "update_plan" not in configured.list_tools()
+    assert "retrieval" not in configured.list_tools()
+    assert "read_kb_document" not in configured.list_tools()
     for name, arguments in [
         ("load_skill", {"skill_name": "report-preparation"}),
         ("load_artifact_spec", {"artifact_type": "report"}),

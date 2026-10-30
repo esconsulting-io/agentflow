@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import text
 
 from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES
 from framework.registry import tool_registry
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.services.tool_service import ToolData, ToolService
@@ -29,7 +30,7 @@ def run_tool_names(context: RuntimeContext | None) -> set[str]:
         labels.add("Run artifacts")
     names = {name for name, reasons in RUN_RESOURCE_TOOL_LABELS.items() if labels.intersection(reasons)}
     if context.retrieval_mode == "automatic":
-        names.discard("retrieval")
+        names.difference_update(KB_RETRIEVAL_TOOL_NAMES)
     return names
 
 

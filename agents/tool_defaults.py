@@ -70,9 +70,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "model_council",
         "model_election",
         "read_file",
-        "read_kb_document",
         "read_settings",
-        "retrieval",
         "search_attachments",
         "search_youtube_videos",
         "write_file",
@@ -103,13 +101,12 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "load_wiki",
             "read_conversation",
             "recall_memory",
-            "retrieval",
             "search_web",
         }
     ),
     # The council is an internal tool implementation, not a normal delegated
     # worker. Keep its catalog exactly aligned with its read-only prompt.
-    "ModelCouncilAgent": frozenset({"get_url_context", "retrieval", "search_web"}),
+    "ModelCouncilAgent": frozenset({"get_url_context", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",

@@ -38,6 +38,37 @@ than silently widening access. Agent Lab accepts derived resource IDs only when 
 Non-authored outputs remain excluded from model-authored XML parsing and `load_artifact_spec`. Extensions retain
 ownership of their artifacts, dependencies, and new-agent recommendations; no tenant-specific producers are inferred.
 
+## Knowledge-base audit
+
+KBs grant access to data, so reverse tool/skill dependencies do not select arbitrary KBs. New agents select no KBs;
+neither `retrieval` nor `read_kb_document` is independently preselected in the bundled defaults. Tenant-authored
+assignments and explicit tool choices remain durable.
+
+| Selection or mode | Included resources / behavior |
+| --- | --- |
+| Assigned KB | Managed `retrieval` and `read_kb_document` tools. No mandatory skill or artifact. |
+| Explicit `retrieval` tool, or a skill requiring it | Includes `read_kb_document`; selects no KB and grants no additional data access. |
+| Last KB removed | Releases KB-owned tools; preserves independent tool/skill owners and their required reader. Earlier opt-outs are restored. |
+| Run KB scope omitted | Uses the agent's authorized assigned KBs. |
+| Run KB scope `[]` | Disables both model-callable KB tools for this run; saved assignments remain unchanged. |
+| `tool_calls` / `both` mode | Exposes the search/reader pair when available in the selected catalog. |
+| `automatic` mode | Keeps automatic context retrieval; excludes the model-callable search/reader pair from both required run grants and exposed tools. |
+
+The bundled KB manifest is an excluded `_template` recipe, not a concrete default KB. No bundled core skill declares
+a particular KB requirement. Report preparation and extension email-drafting guidance describe KB research as
+conditional evidence gathering, so they do not grant KB access or require every agent to search one. Generic KB
+search returns evidence and citations rather than requiring an output artifact. File, Office, PDF, and website KB
+sources use the same search/reader capabilities; attachment tools retain their separate always-included policy.
+
+Code-managed KB manifests retain their explicit per-agent initial defaults; tenant-owned KBs remain selected by
+authorized assignments. Global availability and signed runtime scope continue to limit reads without deleting the
+saved assignment. This audit adds no name/tag inference, no customer KB in core, and no schema migration.
+
+Regression coverage exercises assigned KBs in all three retrieval modes, explicit empty run scopes, shared reader
+ownership, independent search choices, last-KB removal, new-agent defaults, and unchanged durable registrations.
+The automatic-mode regression fails before the fix because attachment required the reader after automatic-mode
+filtering hid it. Runtime resolution adds no database reads; dependency convergence remains one set-based graph.
+
 ## Regression evidence
 
 The PostgreSQL standard-tool flow suite exercises tool-to-output/playbook composition, output-to-tool/playbook
