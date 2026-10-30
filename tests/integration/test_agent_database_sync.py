@@ -8,9 +8,11 @@ import os
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
-from framework.database.connection import get_database
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
 
 EXPECTED_CORE_AGENTS = {
     "ArtifactAuthorAgent": "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20",
@@ -23,6 +25,28 @@ EXPECTED_CORE_AGENTS = {
 EXTENSION_OWNED_AGENTS = {"RecordsAgent", "TasksAgent", "ResourceAuthorAgent"}
 
 
+@pytest_asyncio.fixture
+async def isolated_catalog_tenant(monkeypatch):
+    """Full catalog bootstrap must not seed the session-shared processing tenant."""
+    tenant = f"catalog-bootstrap-{uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    created = False
+    try:
+        created = await provisioner.create_database(tenant)
+        assert created
+        await provisioner.run_migrations(tenant)
+        monkeypatch.setenv("TENANT", tenant)
+        async with tenant_context(tenant):
+            yield tenant
+    finally:
+        if created:
+            entry = _tenant_database_registry.detach_for_testing(tenant)
+            if entry is not None:
+                await entry.close()
+            cleanup = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+            assert cleanup.database_dropped
+
+
 @pytest.mark.integration
 @pytest.mark.database
 @pytest.mark.skipif(
@@ -33,7 +57,7 @@ class TestAgentDatabaseSync:
     """Test suite for agent database synchronization."""
 
     @pytest.mark.asyncio
-    async def test_system_agent_catalog_and_lookup_contract(self, processing_tenant):
+    async def test_system_agent_catalog_and_lookup_contract(self, isolated_catalog_tenant):
         """Verify the exact core catalog and both persisted lookup paths."""
         db = await get_database()
         assert db is not None, "Database should be configured"
@@ -56,7 +80,7 @@ class TestAgentDatabaseSync:
             assert (by_id.name, by_id.id, by_id.is_system_agent) == (name, expected_id, True)
 
     @pytest.mark.asyncio
-    async def test_extension_owned_agents_are_not_seeded_by_core(self, processing_tenant):
+    async def test_extension_owned_agents_are_not_seeded_by_core(self, isolated_catalog_tenant):
         """Retire the old author, preserve history, and retain explicit grant choices."""
         from agents import register_agent_implementations
         from framework.artifacts.defaults import artifact_id_for
