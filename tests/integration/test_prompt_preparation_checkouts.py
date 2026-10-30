@@ -13,7 +13,7 @@ import asyncpg.connection
 import pytest
 from sqlalchemy import event, text
 
-from framework.context.tool_context import clear_context, set_skills
+from framework.context.tool_context import clear_context, set_runtime_artifact_types, set_skills
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import (
     Agent,
@@ -122,6 +122,8 @@ async def preparation_fixture(monkeypatch, count):
     for module in (catalog_block, memory_service, wiki_service, brand_profile_service, tenant_config_service, mentions):
         monkeypatch.setattr(module, "get_database", database)
     set_full_context_fixture(None, os.environ["TENANT"], user_id, agent_id=agent_id)
+    # A real run binds its assigned artifact types before prompt blocks render.
+    set_runtime_artifact_types(frozenset(f"prompt_{suffix}_{index:03}" for index in range(count)))
     registry = PromptBlockRegistry()
     for name in NAMES:
         registry._register(replace(prompt_block_registry.get_block(name)))
