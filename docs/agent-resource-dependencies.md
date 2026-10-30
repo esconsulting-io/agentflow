@@ -49,5 +49,10 @@ SPA editor and Agent Lab tests cover linked selection, preview/save payloads wit
 requirements, removal previews, and tool-produced output boundaries. Real app verification uses the disposable local
 tenant and normal authentication, including a new agent, saved artifact selections, and actual model execution.
 
+Chat admission adds one bulk tool-catalog read for ephemeral run requirements, independent of the number of
+resources or tools. It reads active tenant policy freshly rather than caching authorization; dispatch rechecks
+the pinned tool fingerprints under the assignment locks. The measured chat workload completes all turns with
+50 checkouts per turn (the preceding budget was 49); the checked-in load budget includes that one read.
+
 No schema migration is required. Rollback restores the preceding dependency declarations and resolver; no derived
 skill/artifact grants need cleanup. Tool requirements converge on the next resource write or tenant bootstrap.

@@ -26,6 +26,7 @@ from sqlalchemy import text
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.skills import filter_skills_for_available_tools, get_skill, list_skills
 from framework.tools.catalog import SKILL_LOADER_TOOL_NAME
 
@@ -219,7 +220,9 @@ async def test_requirement_edit_reconverges_attached_agent_and_fails_loud_on_mis
         # leave the agent's tool assignments unchanged.
         before_missing = await _agent_tool_names(db, agent_id)
         await db.update_db_skill(skill_id, required_tools=["nonexistent-required-tool"])
-        with pytest.raises(ValueError, match="missing or inactive"):
+        with pytest.raises(
+            RequiredToolError, match="Required tools are missing or disabled: nonexistent-required-tool"
+        ):
             await attach_agent_resource_with_required_tools(db, agent_id, resource_type="skill", resource_id=skill_id)
         after_missing = await _agent_tool_names(db, agent_id)
         assert after_missing == before_missing
