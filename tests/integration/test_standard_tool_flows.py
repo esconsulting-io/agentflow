@@ -11,7 +11,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import set_conversation_id, set_tools
 from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, Attachment, SkillModel
+from framework.database.migration_models import Agent, Attachment, SkillFile, SkillModel
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext
@@ -48,6 +48,10 @@ async def custom_agent(requires_database):
                         body=skill.body,
                         required_tools=skill.required_tools,
                     )
+                )
+                await session.flush()
+                session.add(
+                    SkillFile(skill_id=skill.id, path="runtime-verification.txt", content="Support file fixture")
                 )
                 seeded_skill_ids.append(skill.id)
         await session.commit()
@@ -218,7 +222,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
 
     goal_skill = await get_skill(db, "goal-management")
     assert goal_skill is not None
-    assert json.loads(loaded) == goal_skill.body
+    assert json.loads(loaded) == await goal_skill.load_content(db)
     assert [
         skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id, goal_mode_active=True)
     ] == ["goal-management"]
@@ -231,6 +235,16 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
             )
             == 0
         )
+    # Old installations may retain a saved goal skill. It still cannot enter
+    # an ordinary run's catalog after the default policy changes.
+    from framework.skills.defaults import skill_id_for
+
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[skill_id_for("goal-management")]
+        )
+        await session.commit()
+    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
     assert "update_goal_journal" in names
     assert "update_goal_journal" not in agent.list_tools()
     assert "update_goal_journal" not in prepared.resolve_selected_tool_names(None, request_context=RuntimeContext())
@@ -375,7 +389,7 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
 
     template_skill = await get_skill(db, "html-template-registry")
     assert template_skill is not None
-    assert json.loads(content) == template_skill.body
+    assert json.loads(content) == await template_skill.load_content(db)
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[motion])
         await session.commit()
