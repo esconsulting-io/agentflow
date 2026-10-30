@@ -345,4 +345,26 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
         assert calls[-1] == (agent_id, actor, f"request {index}", str(service.bot_id))
         clients[f"xoxb-command-{index}"].chat_postMessage.assert_awaited_once()
     assert len(calls) == 2
+
+    # An expired execution lease must not replay an agent with potentially paid or external actions.
+    from datetime import datetime, timedelta, timezone
+
+    from framework.batch.job_store import mark_processing, recover_stale_batch_jobs
+
+    interrupted_id = await queue_slack_turn(tenant_id=processing_tenant, request=job, delivery_id=str(uuid.uuid4()))
+    assert await mark_processing(interrupted_id) is not None
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text("UPDATE batch_jobs SET lease_expires_at=:expired WHERE id=:id"),
+            {"id": interrupted_id, "expired": datetime.now(timezone.utc) - timedelta(minutes=1)},
+        )
+        await session.commit()
+    await recover_stale_batch_jobs(tenant_id=processing_tenant)
+    async with get_async_session() as session:
+        status = (
+            await session.execute(sa.text("SELECT status FROM batch_jobs WHERE id=:id"), {"id": interrupted_id})
+        ).scalar_one()
+    assert status == "failed"
+    await process_slack_turn_job(job_id=interrupted_id, tenant_id=processing_tenant, request_payload=config)
+    assert len(calls) == 2
     get_encryption_service.cache_clear()

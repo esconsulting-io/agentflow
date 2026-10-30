@@ -6,6 +6,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict
 
 from framework.batch.job_store import (
+    FAIL_ON_STALE_RECOVERY_POLICY,
     JobMetadata,
     create_job,
     mark_completed,
@@ -27,6 +28,7 @@ class SlackTurnJob(BaseModel):
     kind: Literal["event", "interactivity", "command"]
     payload: dict[str, Any]
     linked_subject: str | None = None
+    stale_recovery_policy: Literal["fail"] = FAIL_ON_STALE_RECOVERY_POLICY
 
 
 async def queue_slack_turn(*, tenant_id: str, request: SlackTurnJob, delivery_id: str) -> str:
