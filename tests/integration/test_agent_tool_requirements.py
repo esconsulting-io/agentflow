@@ -198,7 +198,8 @@ async def test_shared_skill_and_kb_requirements_survive_until_the_last_owner(sta
     rows = await assignments(db, root)
     assert rows["retrieval"].is_active is True
     assert rows["retrieval"].config["_required_by"] == [f"Skill: {root}"]
-    assert "read_kb_document" not in rows
+    assert rows["read_kb_document"].is_active is True
+    assert rows["read_kb_document"].config["_required_by"] == ["Tool: retrieval"]
     # Echoing the old effective catalog on the same save must not pin implicit tools.
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(
@@ -207,6 +208,7 @@ async def test_shared_skill_and_kb_requirements_survive_until_the_last_owner(sta
         await session.commit()
     rows = await assignments(db, root)
     assert "retrieval" not in rows
+    assert "read_kb_document" not in rows
     assert "load_skill" not in rows
     assert rows["search_web"].is_active is True
     assert rows["search_web"].assignment_source == "user"
