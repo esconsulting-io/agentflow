@@ -23,9 +23,9 @@ from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_tools
+from framework.utils.db_session import session_scope
 
 
 @dataclass(slots=True)

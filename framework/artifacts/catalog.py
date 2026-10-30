@@ -17,7 +17,7 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.logging.enhanced_logger import get_logger
-from framework.services.agent_tool_assignment_service import session_scope
+from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()

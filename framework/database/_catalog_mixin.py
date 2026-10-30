@@ -15,8 +15,8 @@ from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.skills.frontmatter import validate_skill_frontmatter
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 

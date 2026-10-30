@@ -249,7 +249,7 @@ async def test_overlapping_uncached_chats_share_four_checkouts(monkeypatch):
 
 
 async def test_cancelled_prompt_queries_return_real_pool_slots(requires_database):
-    from framework.prompts.read_budget import prompt_database_read, prompt_database_reads
+    from framework.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
 
     db = PostgreSQLDatabase(parse_database_url(requires_database))
     await db.initialize()

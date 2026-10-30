@@ -46,7 +46,6 @@ from framework.services.agent_resource_tool_requirements import (
     expand_required_tool_ids,
     resolve_agent_tool_snapshot,
 )
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.services.prompt_config_service import (
@@ -56,6 +55,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 

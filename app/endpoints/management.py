@@ -103,7 +103,6 @@ from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
-    session_scope,
 )
 from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
@@ -138,6 +137,7 @@ from framework.tools.catalog import (
 )
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.tool_manager import ToolManager
+from framework.utils.db_session import session_scope
 
 # Router with authentication required for all routes
 router = APIRouter(

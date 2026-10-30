@@ -9,7 +9,8 @@ from sqlalchemy import text
 
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.extensions.contributions import extension_contribution_registry
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments, session_scope
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+from framework.utils.db_session import session_scope
 
 
 def exposed_tool_assignment_ids(assignments: ActiveAgentToolAssignments) -> list[str]:
