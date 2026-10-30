@@ -15,8 +15,10 @@ from framework.plugins.contracts import (
     ScopePath,
     ScopeRef,
     ScopeResolver,
+    ScopeWriteRequest,
     TenantMapping,
     TenantMappingProvider,
+    TransactionalScopeWriteValidator,
     ValidatedScopePathResolver,
 )
 from framework.plugins.registry import (
@@ -62,6 +64,8 @@ __all__ = [
     "ScopePath",
     "ScopeRef",
     "ScopeResolver",
+    "ScopeWriteRequest",
+    "TransactionalScopeWriteValidator",
     "ScopedResourceStrategy",
     "ScopedResourceStrategyRegistry",
     "ValidatedScopePathResolver",

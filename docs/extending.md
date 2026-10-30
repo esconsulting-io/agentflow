@@ -520,6 +520,34 @@ Supported extension capabilities are:
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
 
+### Transactional scope reference guards
+
+A registered scope resolver can also implement the optional
+`TransactionalScopeWriteValidator` protocol from `framework.plugins`. Core calls
+`validate_scope_writes_in_session(session=..., requests=...)` before saving scoped
+overrides, resource bindings, or tenant mappings. Each `ScopeWriteRequest` carries
+the owner `ScopeRef` and any included/excluded scope IDs in that provider's
+namespace. Providers without this capability retain their existing behavior.
+
+Use the supplied tenant `AsyncSession`: acquire shared transaction locks, then
+revalidate the complete referenced ancestry. Raise `ValueError` for invalid or
+archived scopes, or `PluginProviderUnavailableError` when validation is unavailable.
+Never commit, roll back, close the session, or move validation into another
+connection. Locks must survive until the caller commits or rolls back.
+
+Caller-owned transactions that save multiple references can call
+`framework.services.scope_lifecycle.validate_scope_writes_in_session` with the
+complete batch before their first write. It dispatches one batch per provider in
+provider-name order. The provider must order its locks deterministically and
+reuse locks for subsequent writes in that transaction; callers must batch first
+when multiple scopes could require conflicting lock orders.
+
+This hook alone does not enable archival. A provider's archive operation must
+take the corresponding exclusive transaction locks, revalidate its hierarchy,
+and check all current core references in the same transaction. Every writer
+process and every formal ownership writer must adopt the compatible guard before
+archive is enabled. Authorization remains the caller's responsibility.
+
 ### Platform model policy
 
 An installation whose platform credentials require provider-specific routing IDs

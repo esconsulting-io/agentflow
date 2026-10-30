@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 PrincipalType = Literal["user", "machine", "service", "admin"]
 ResourceDecisionStrategy = Literal["enablement", "catalog", "configuration", "partitioned"]
@@ -94,6 +97,43 @@ class ScopeRef(_StrictContractModel):
     @classmethod
     def _required_text(cls, value: str, info) -> str:
         return _non_empty(value, field_name=info.field_name)
+
+
+class ScopeWriteRequest(_StrictContractModel):
+    """Formal scope references saved together in one caller-owned transaction."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    scope: ScopeRef
+    related_scope_ids: tuple[str, ...] = ()
+
+    @field_validator("scope")
+    @classmethod
+    def _exact_scope(cls, value: ScopeRef) -> ScopeRef:
+        if any(item != item.strip() for item in (value.provider, value.scope_type, value.scope_id)):
+            raise ValueError("scope reference fields cannot be padded")
+        return value
+
+    @field_validator("related_scope_ids")
+    @classmethod
+    def _exact_related_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item or item != item.strip() for item in value):
+            raise ValueError("related scope ids must be non-empty and unpadded")
+        return value
+
+
+@runtime_checkable
+class TransactionalScopeWriteValidator(Protocol):
+    """Optional resolver capability; locks and validation use the writing session.
+
+    Acquire transaction locks before revalidation; never commit this session.
+    Invalid references raise ValueError, unavailable validation raises
+    PluginProviderUnavailableError. Neither failure may permit a write.
+    """
+
+    async def validate_scope_writes_in_session(
+        self, *, session: AsyncSession, requests: tuple[ScopeWriteRequest, ...]
+    ) -> None: ...
 
 
 class ScopeOption(_StrictContractModel):
@@ -291,6 +331,8 @@ __all__ = [
     "ScopeOption",
     "ScopePath",
     "ScopeRef",
+    "ScopeWriteRequest",
+    "TransactionalScopeWriteValidator",
     "ScopeResolver",
     "ScopedResourceStrategy",
     "ValidatedScopePathResolver",
