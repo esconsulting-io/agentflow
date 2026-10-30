@@ -1,0 +1,267 @@
+"""Custom-agent tool flows cross catalog, authorization, execution, and PostgreSQL."""
+
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.tool_executor import ToolExecutor
+from framework.context.tool_context import set_conversation_id
+from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import Agent, Attachment
+from framework.execution.runtime_context import RuntimeContext
+from framework.goals.models import GoalCreate
+from framework.models.executable import ExecutionContext
+from framework.registry import TenantToolState
+from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
+from framework.services.conversation_service import ConversationService
+from framework.services.goal_service import GoalService
+from framework.services.run_tool_catalog import require_active_run_tools
+from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
+
+
+@pytest.fixture
+async def custom_agent(requires_database):
+    import_internal_tool_modules()
+    import_tool_modules()
+    db = await get_database()
+    await TenantToolState().sync_system_tools_to_db(db)
+    agent_id = f"standard-flow-{uuid4()}"
+    user_id = canonical_test_user_id(agent_id)
+    set_full_context_fixture(bearer_token=None, tenant_id=get_current_tenant(), user_id=user_id, agent_id=agent_id)
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+        await session.commit()
+    await db.replace_agent_tool_assignments(agent_id, [])
+    conversation = await ConversationService.create_conversation(owner_user_id=user_id, agent_id=agent_id)
+    set_conversation_id(conversation.id)
+    try:
+        agent = await AgentFactory.create_from_db(agent_id)
+        yield db, agent, conversation.id, user_id
+    finally:
+        await ConversationService.delete_conversation(conversation.id)
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("DELETE FROM attachments WHERE extra_metadata->>'uploaded_by_user_id' = :id"), {"id": user_id}
+            )
+            await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+            await session.execute(text("DELETE FROM user_settings WHERE user_id = :id"), {"id": user_id})
+            await session.commit()
+
+
+async def dispatch(agent, conversation_id, user_id, name, arguments, request_context=None):
+    names = agent.resolve_selected_tool_names(None, request_context=request_context)
+    assert name in names
+    executor = ToolExecutor(
+        tool_manager=agent.tool_manager,
+        memory_manager=agent.memory_manager,
+        agent_name=agent.name,
+        agent_id=agent._db_agent_id,
+        expected_tool_fingerprints=agent._active_tool_policy_fingerprints,
+        allowed_tool_names=names,
+        runtime_tool_fingerprints={
+            name: fingerprint
+            for name, fingerprint in getattr(agent, "_run_tool_fingerprints", {}).items()
+            if name in names
+        },
+    )
+    call_id = f"flow-{uuid4()}"
+    context = ExecutionContext(
+        call_id=call_id,
+        root_call_id=call_id,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        stream=False,
+    )
+    calls = [
+        {"id": f"tool-{uuid4()}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+    ]
+    async for _ in executor.execute(tool_calls=calls, context=context):
+        pass
+    messages = [item for item in context.conversation_history if item.get("role") == "tool"]
+    assert len(messages) == 1
+    return messages[0]["content"]
+
+
+async def test_empty_custom_agent_recovers_current_and_past_conversations_with_memory_off(custom_agent):
+    db, agent, conversation_id, user_id = custom_agent
+    from framework.services.settings_service import SettingsPatch, SettingsService
+
+    await SettingsService().update_settings(
+        user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
+    )
+    await ConversationService.add_user_message_part(
+        conversation_id=conversation_id, content="Nebula decision is cobalt.", seq=0
+    )
+    result = await dispatch(agent, conversation_id, user_id, "search_current_conversation", {"query": "Nebula"})
+    assert "cobalt" in result
+    previous = await ConversationService.create_conversation(owner_user_id=user_id, agent_id=agent._db_agent_id)
+    try:
+        await ConversationService.add_user_message_part(
+            conversation_id=previous.id, content="Orion decision is emerald.", seq=0
+        )
+        found = await dispatch(agent, conversation_id, user_id, "search_past_conversations", {"query": "Orion"})
+        assert "emerald" in found
+        read = await dispatch(
+            agent, conversation_id, user_id, "read_conversation", {"target_conversation_id": previous.id}
+        )
+        assert "emerald" in read
+        assert "[end_of_conversation]" in read
+    finally:
+        await ConversationService.delete_conversation(previous.id)
+
+
+async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_tools(
+    custom_agent, monkeypatch, tmp_path
+):
+    db, agent, conversation_id, user_id = custom_agent
+    file_id = str(uuid4())
+    content = "Evidence " * 2000 + "The verification code is turquoise."
+    async with db.async_session_factory() as session:
+        session.add(
+            Attachment(
+                id=file_id,
+                conversation_id=conversation_id,
+                filename="evidence.txt",
+                file_type="txt",
+                file_size=len(content),
+                file_path="test/evidence.txt",
+                extra_metadata={
+                    "uploaded_by_user_id": user_id,
+                    "s3_key": "test/evidence.txt",
+                    "processing_status": "ready",
+                },
+            )
+        )
+        await session.commit()
+
+    async def download(_key):
+        path = tmp_path / f"{uuid4()}.txt"
+        path.write_text(content)
+        return str(path)
+
+    monkeypatch.setattr(
+        "framework.attachments.ingestion.get_s3_service", lambda _tenant: SimpleNamespace(download_file=download)
+    )
+    found = await dispatch(agent, conversation_id, user_id, "search_attachments", {"query": "evidence"})
+    assert file_id in found
+    read = await dispatch(agent, conversation_id, user_id, "read_file", {"path": file_id})
+    assert "Evidence" in read
+    # A new factory instance for the following turn still has access, without adding writers.
+    next_turn = await AgentFactory.create_from_db(agent._db_agent_id)
+    assert {"read_file", "search_attachments", "get_mention_context"} <= set(next_turn.list_tools())
+    assert {"write_file", "edit_file", "planning"}.isdisjoint(next_turn.list_tools())
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=get_current_tenant(),
+        user_id=canonical_test_user_id("foreign-reader"),
+        agent_id=agent._db_agent_id,
+    )
+    denied = await dispatch(agent, conversation_id, user_id, "read_file", {"path": file_id})
+    assert "ACCESS_DENIED" in denied
+    assert "Evidence" not in denied
+
+
+async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(custom_agent, monkeypatch):
+    db, agent, conversation_id, user_id = custom_agent
+    monkeypatch.setattr(
+        "framework.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({get_current_tenant()})
+    )
+    snapshot = await GoalService.create_goal(
+        GoalCreate(
+            conversation_id=conversation_id,
+            objective="Verify runtime tool attachment",
+            created_by_user_id=user_id,
+            actor_type="user",
+            actor_id=user_id,
+        )
+    )
+    prepared = await agent.with_runtime_tool_catalog()
+    context = RuntimeContext(goal_mode_active=True)
+    names = prepared.resolve_selected_tool_names(None, request_context=context)
+    assert "update_goal_journal" in names
+    assert "update_goal_journal" not in agent.list_tools()
+    assert "update_goal_journal" not in prepared.resolve_selected_tool_names(None, request_context=RuntimeContext())
+    with pytest.raises(ValueError, match="excluded by selected_tools"):
+        prepared.resolve_selected_tool_names([], request_context=context)
+    result = await dispatch(
+        prepared,
+        conversation_id,
+        user_id,
+        "update_goal_journal",
+        {"summary": "Record verified progress", "journal": "Verified automatic tool availability."},
+        context,
+    )
+    assert '"result": "journal_updated"' in result
+    refreshed = await GoalService.get_goal(snapshot.goal.id)
+    assert refreshed.goal.extra_metadata["goal_journal"] == "Verified automatic tool availability."
+    async with db.async_session_factory() as session:
+        count = await session.scalar(
+            text(
+                "SELECT count(*) FROM agent_tools at JOIN tools t ON t.id = at.tool_id "
+                "WHERE at.agent_id = :id AND t.name = 'update_goal_journal' "
+                "AND at.is_active = true"
+            ),
+            {"id": agent._db_agent_id},
+        )
+    assert count == 0
+    expected = {"update_goal_journal": prepared._run_tool_fingerprints["update_goal_journal"]}
+    await require_active_run_tools(db, agent._db_agent_id, expected)
+    async with db.async_session_factory() as session:
+        original_config = await session.scalar(
+            text("SELECT configuration FROM tools WHERE name = 'update_goal_journal'")
+        )
+        await session.execute(
+            text(
+                "UPDATE tools SET configuration = configuration || CAST(:patch AS jsonb) "
+                "WHERE name = 'update_goal_journal'"
+            ),
+            {"patch": json.dumps({"require_approval": True})},
+        )
+        await session.commit()
+    try:
+        with pytest.raises(AgentToolAuthorityError, match="update_goal_journal"):
+            await require_active_run_tools(db, agent._db_agent_id, expected)
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE tools SET configuration = CAST(:config AS jsonb) WHERE name = 'update_goal_journal'"),
+                {"config": json.dumps(original_config)},
+            )
+            await session.commit()
+    try:
+        async with db.async_session_factory() as session:
+            await session.execute(text("UPDATE tools SET is_active = false WHERE name = 'update_goal_journal'"))
+            await session.commit()
+        with pytest.raises(AgentToolAuthorityError, match="update_goal_journal"):
+            await dispatch(
+                prepared,
+                conversation_id,
+                user_id,
+                "update_goal_journal",
+                {"summary": "Must be rejected", "journal": "Must be rejected."},
+                context,
+            )
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("UPDATE tools SET is_active = true WHERE name = 'update_goal_journal'"))
+            await session.commit()
+
+
+async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(custom_agent):
+    from framework.services.tool_service import ToolService
+    from framework.tools.catalog import GOAL_RUNTIME_TOOL_NAMES
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    rows = await ToolService.list_tools_by_names(sorted(GOAL_RUNTIME_TOOL_NAMES))
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [row.id for row in rows])
+    assigned = await AgentFactory.create_from_db(agent._db_agent_id)
+    prepared = await assigned.with_runtime_tool_catalog()
+    with pytest.raises(ValueError, match="excluded by selected_tools"):
+        prepared.resolve_selected_tool_names([], request_context=RuntimeContext(goal_mode_active=True))

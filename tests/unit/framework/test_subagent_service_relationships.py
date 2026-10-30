@@ -567,6 +567,9 @@ def _agent(agent_id: str, name: str) -> AgentConfig:
 
 @pytest.fixture
 def fake_database(monkeypatch):
+    # Requirement persistence is exercised against PostgreSQL; this fixture owns
+    # relationship validation and intentionally has no SQL tool catalog.
+    monkeypatch.setattr(subagent_service, "sync_agent_tool_requirements", AsyncMock(return_value=0))
     previous_tenant = get_current_tenant()
     db = _FakeDB(
         agents={

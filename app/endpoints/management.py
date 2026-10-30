@@ -105,6 +105,7 @@ from framework.services.agent_tool_assignment_service import (
     require_active_agent_tool_assignments,
     session_scope,
 )
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
@@ -131,7 +132,9 @@ from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
+    RUN_RESOURCE_TOOL_LABELS,
     SYSTEM_TOOL_SOURCE,
+    TOOL_COMPANIONS,
     is_default_for_new_agent,
     required_for_resource_labels,
     validate_tool_source,
@@ -776,6 +779,10 @@ async def _build_tool_info(
         created_by_user_id=persisted_tool.created_by_user_id if persisted_tool is not None else None,
         default_for_new_agent=is_default_for_new_agent(tool.name),
         required_for=list(required_for_resource_labels(tool.name)),
+        required_tools=list(TOOL_COMPANIONS.get(tool.name, ())),
+        available_during=list(RUN_RESOURCE_TOOL_LABELS.get(tool.name, ())),
+        required_by=assignment_config.get("_required_by", []) if assignment_config is not None else [],
+        automatically_attached=bool(assignment_config and assignment_config.get("_managed_by_tool_requirement")),
         # The per-agent fallback mirrors the global catalog's ``agents``
         # contract: only an enabled assignment counts as an active one.
         agents=assigned_agents
@@ -1460,7 +1467,10 @@ async def update_global_tool_enabled(
 
     persisted, _runtime_tool = await _resolve_global_tool_for_enablement(tool_identifier)
 
-    updated = await ToolService.set_tool_active(persisted.id, update.enabled)
+    try:
+        updated = await ToolService.set_tool_active(persisted.id, update.enabled)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
@@ -1923,6 +1933,8 @@ async def update_tool_enabled(
             )
             await db.unassign_tool_from_agent(agent_id, tool_id)
             agent.tool_manager.remove_tool(tool.name)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -2548,6 +2560,8 @@ async def unregister_tool(
     db = await get_database()
     try:
         await db.unassign_tool_from_agent(agent_id, persisted.id if persisted is not None else tool.id)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     success = agent.tool_manager.remove_tool(tool.name)

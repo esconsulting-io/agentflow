@@ -5,7 +5,6 @@ agents receive seed-owned assignments during tenant convergence.
 
 Normal agent entries compose the shared tiers below with agent-specific
 additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
-``_DEFAULT_SUB_AGENT_TOOLS`` layers the sub-agent-only tools on top, and
 ``_DOMAIN_AGENT_TOOLS`` removes general web/wiki access from specialists.
 ``GOAL_STATE_TOOL_NAMES`` carries the goal lifecycle/wait surface. Internal execution
 agents with narrower contracts declare their exact tools instead.
@@ -22,27 +21,22 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
-        "get_cached_result",
         "get_current_conversation_link",
         "get_mention_context",
-        "get_sub_agent_progress",
         "load_artifact_spec",
         "load_skill",
         "load_wiki",
         "move_wiki",
-        "message_sub_agent",
         "read_conversation",
         "recall_memory",
         "save_memory",
+        "save_as_file",
         "search_current_conversation",
         "search_past_conversations",
         "search_web",
-        "stop_sub_agent",
         "write_wiki",
     }
 )
-
-_DEFAULT_SUB_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS | frozenset({"message_parent"})
 
 _WEB_WIKI_TOOL_NAMES = frozenset(
     {
@@ -55,7 +49,7 @@ _WEB_WIKI_TOOL_NAMES = frozenset(
     }
 )
 
-_DOMAIN_AGENT_TOOLS = _DEFAULT_SUB_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
+_DOMAIN_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
 
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS
@@ -82,12 +76,11 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "read_kb_document",
         "read_settings",
         "retrieval",
-        "save_as_file",
         "search_attachments",
         "search_youtube_videos",
         "write_file",
     },
-    "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
+    "DefaultSubAgent": _DEFAULT_AGENT_TOOLS,
     "ResourceAuthorAgent": frozenset(
         {
             "get_cached_result",

@@ -47,7 +47,13 @@ from framework.services.agent_resource_tool_requirements import (
     resolve_agent_tool_snapshot,
 )
 from framework.services.agent_tool_assignment_service import session_scope
-from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
+from framework.services.execution_guard import (
+    acquire_locks,
+    agent_lock_key,
+    relationship_lock_key,
+    relationship_lock_keys,
+)
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.services.prompt_config_service import (
     get_prompt_config_service,
@@ -801,6 +807,7 @@ class SubAgentService:
             if success:
                 for active_parent_id in parent_ids:
                     await SubAgentService._write_parent_sub_agent_count(session, active_parent_id)
+                await sync_agent_tool_requirements(db, agent_ids=parent_ids, session=session)
             await session.commit()
         if success:
             logger.info(f"Deleted sub-agent '{agent.name}' (ID: {agent_id})")
@@ -1056,6 +1063,7 @@ class SubAgentService:
             )
             if result.rowcount:
                 await SubAgentService._write_parent_sub_agent_count(session, parent_id)
+                await sync_agent_tool_requirements(db, agent_ids=[parent_id, child_id], session=session)
             await session.commit()
             return bool(result.rowcount)
 
@@ -1065,6 +1073,7 @@ class SubAgentService:
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await SubAgentService._set_parent_agent_ids_in_session(session, child_id, parent_ids)
+            await sync_agent_tool_requirements(db, agent_ids=[child_id], session=session)
             await session.commit()
             return result
 
@@ -1107,7 +1116,11 @@ class SubAgentService:
         desired_parent_ids = set(parent_ids)
         await acquire_locks(
             session,
-            [relationship_lock_key(parent_id, child_id) for parent_id in current_parent_ids | desired_parent_ids],
+            [
+                agent_lock_key(child_id),
+                *(agent_lock_key(parent_id) for parent_id in current_parent_ids | desired_parent_ids),
+                *(relationship_lock_key(parent_id, child_id) for parent_id in current_parent_ids | desired_parent_ids),
+            ],
         )
 
         for parent_id in parent_ids:
@@ -1133,6 +1146,12 @@ class SubAgentService:
         for parent_id in current_parent_ids | desired_parent_ids:
             await SubAgentService._write_parent_sub_agent_count(session, parent_id)
 
+        # The caller reconciles the child's final resource set; doing that here
+        # would validate its old skills during an atomic parent/resource update.
+        db = await get_database()
+        await sync_agent_tool_requirements(
+            db, agent_ids=sorted(current_parent_ids | desired_parent_ids), session=session
+        )
         return sorted(parent_ids)
 
     @staticmethod

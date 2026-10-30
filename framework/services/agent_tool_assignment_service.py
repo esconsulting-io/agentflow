@@ -256,9 +256,19 @@ async def require_active_agent_tools(
     expected_fingerprints: Mapping[str, str] | None = None,
     *,
     session: Any | None = None,
+    runtime_fingerprints: Mapping[str, str] | None = None,
 ) -> None:
-    """Fail unless requested tools retain their active assignment and execution policy."""
+    """Recheck assigned authority and narrowly scoped Standard run grants."""
     requested = set(tool_names)
+    runtime_policy = runtime_fingerprints or {}
+    runtime_names = requested.intersection(runtime_policy)
+    if runtime_names:
+        from framework.services.run_tool_catalog import require_active_run_tools
+
+        await require_active_run_tools(
+            db, agent_id, {name: runtime_policy[name] for name in runtime_names}, session=session
+        )
+        requested -= runtime_names
     if not requested:
         return
     assignments = (await get_active_agent_tool_assignments(db, [agent_id], session=session)).get(agent_id)

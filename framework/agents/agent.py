@@ -1067,11 +1067,48 @@ class Agent(PromptMixin, Executable):
         previous_agent_name = get_agent_name()
         self._bind_agent_context()
         try:
-            async for event in super().run(input=input, **kwargs):
+            from framework.services.run_tool_catalog import run_tool_names
+
+            required_run_tools = run_tool_names(kwargs.get("request_context"))
+            agent = await self.with_runtime_tool_catalog() if required_run_tools else self
+            async for event in super(Agent, agent).run(input=input, **kwargs):
                 yield event
         finally:
             set_agent_id(previous_agent_id)
             set_agent_name(previous_agent_name)
+
+    async def with_runtime_tool_catalog(self) -> "Agent":
+        """Build an isolated candidate catalog; only this run's requirements activate it."""
+        if not self._db_agent_id or getattr(self, "_run_tool_candidates", None) is not None:
+            return self
+        from copy import copy
+        from types import SimpleNamespace
+
+        from framework.registry import tool_registry
+        from framework.services.run_tool_catalog import load_run_tool_catalog, run_tool_fingerprint
+
+        agent = copy(self)
+        agent.tool_manager = self.tool_manager.fork()
+        catalog = await load_run_tool_catalog()
+        agent._run_tool_candidates = {
+            name: row for name, row in catalog.items() if agent.tool_manager.get_tool(name) is None
+        }
+        agent._run_tool_fingerprints = {
+            name: run_tool_fingerprint(row) for name, row in agent._run_tool_candidates.items()
+        }
+        for name, row in agent._run_tool_candidates.items():
+            agent.tool_manager.register_tool(tool_registry.get_tool(name))
+            timeout = row.configuration.get("execution_timeout")
+            if timeout is not None:
+                agent.tool_manager.set_execution_timeout_override(name, timeout)
+        agent.tool_manager.apply_catalog_policies(
+            self._db_agent_id,
+            [
+                SimpleNamespace(name=name, configuration=row.configuration)
+                for name, row in agent._run_tool_candidates.items()
+            ],
+        )
+        return agent
 
     def _register_tools(self, tools: list[Tool]) -> int:
         """Register tools into the agent's ToolManager; returns count of newly registered tools."""
@@ -1397,7 +1434,38 @@ class Agent(PromptMixin, Executable):
                 tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=tool_filter)
         else:
             tools = self.tool_definitions
-        return self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
+        from framework.services.run_tool_catalog import run_tool_names
+
+        candidates = getattr(self, "_run_tool_candidates", {})
+        required = run_tool_names(request_context)
+        automatic = required.intersection(candidates)
+        enforced = required if getattr(self, "_run_tool_candidates", None) is not None else automatic
+        if getattr(self, "_run_tool_candidates", None) is not None and (missing := required - set(self.list_tools())):
+            raise ValueError(f"Required run tools are missing or disabled: {', '.join(sorted(missing))}")
+        if selected_tools is not None:
+            selected_names = self._tool_names_from_definitions(tools)
+            if missing := enforced - selected_names:
+                raise ValueError(f"Run requires tools excluded by selected_tools: {', '.join(sorted(missing))}")
+            if unavailable := selected_names.intersection(candidates) - automatic:
+                raise ValueError(f"Tools are unavailable for this run: {', '.join(sorted(unavailable))}")
+        elif candidates:
+            tools = [
+                definition
+                for definition in tools
+                if not self._tool_names_from_definitions([definition]).intersection(candidates)
+            ]
+            tools = (
+                [*tools, *self.tool_manager.get_filtered_tool_definitions(tool_filter=sorted(automatic))]
+                if automatic
+                else tools
+            )
+        filtered = self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
+        if missing := enforced - self._tool_names_from_definitions(filtered):
+            if request_context is not None and request_context.retrieval_mode == "automatic":
+                missing.discard("retrieval")
+            if missing:
+                raise ValueError(f"Required run tools are unavailable: {', '.join(sorted(missing))}")
+        return filtered
 
     def _validate_selected_tool_filter_entries(self, selected_tools: list[str] | None) -> None:
         validated_selected_tools = validate_selected_tools(selected_tools)
@@ -1436,6 +1504,11 @@ class Agent(PromptMixin, Executable):
         retrieval_mode = resolve_retrieval_mode(
             self.config.retrieval_mode, request_context.retrieval_mode if request_context is not None else None
         )
+        from framework.mcp.runtime_tool import McpTool
+
+        has_mcp_tools = any(
+            isinstance(self.tool_manager.get_tool(name), McpTool) for name in self._tool_names_from_definitions(tools)
+        )
         filtered: list[dict[str, Any]] = []
         for definition in tools:
             function = definition.get("function") if isinstance(definition, dict) else None
@@ -1447,6 +1520,8 @@ class Agent(PromptMixin, Executable):
             if retrieval_mode == "automatic" and tool_name in KB_RETRIEVAL_TOOL_NAMES:
                 continue
             tool = self.tool_manager.get_tool(tool_name)
+            if tool_name in {"list_mcp_resources", "read_mcp_resource"} and not has_mcp_tools:
+                continue
             # Connection prompts are rebuilt from this request's authorized
             # selection, never carried forward from a previous user's run.
             if isinstance(tool, McpConnectionPromptTool):
@@ -1476,6 +1551,8 @@ class Agent(PromptMixin, Executable):
             # Background sub-agent controls only act on tasks this agent's own
             # sub-agents run, so an agent without sub-agents can never use them.
             if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
+                continue
+            if getattr(tool, "requires_parent_agent", False) and not non_interactive_child:
                 continue
             if non_interactive_child and getattr(tool, "show_prompt_to_user", False):
                 continue
@@ -3837,6 +3914,7 @@ class Agent(PromptMixin, Executable):
                 user_id=get_user_id(),
             )
             from framework.mcp.connection_prompt import add_mcp_connection_prompts
+            from framework.mcp.runtime_tool import McpTool
 
             connection_prompts = await add_mcp_connection_prompts(
                 manager=self.tool_manager,
@@ -3849,6 +3927,17 @@ class Agent(PromptMixin, Executable):
                 cached_tools,
                 visible_mcp_tool_names=visible_mcp_tool_names,
             )
+            if not any(
+                isinstance(self.tool_manager.get_tool(name), McpTool)
+                for name in self._tool_names_from_definitions(cached_tools)
+            ):
+                cached_tools = [
+                    definition
+                    for definition in cached_tools
+                    if not self._tool_names_from_definitions([definition]).intersection(
+                        {"list_mcp_resources", "read_mcp_resource"}
+                    )
+                ]
             cached_tools = [*cached_tools, *connection_prompts]
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
@@ -4192,6 +4281,11 @@ class Agent(PromptMixin, Executable):
             expected_sub_agent_fingerprints=self._active_sub_agent_fingerprints,
             agent_state_scope_key=scoped_state_key,
             allowed_tool_names=allowed_tool_names,
+            runtime_tool_fingerprints={
+                name: fingerprint
+                for name, fingerprint in getattr(self, "_run_tool_fingerprints", {}).items()
+                if name in allowed_tool_names
+            },
         )
 
         params = LLMCallOverrides(

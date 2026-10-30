@@ -428,8 +428,10 @@ async def _sync_sub_agent_counts(db: Any) -> int:
 async def _sync_tenant_tools(db: Any) -> int:
     """Converge decorator-defined system tools before denormalized counts run."""
     from framework.registry import tool_registry
+    from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 
-    return await tool_registry.sync_system_tools_to_db(db)
+    changed = await tool_registry.sync_system_tools_to_db(db)
+    return changed + await sync_agent_tool_requirements(db)
 
 
 async def _sync_prompt_defaults(db: Any) -> int:

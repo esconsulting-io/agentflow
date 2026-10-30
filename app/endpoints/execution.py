@@ -312,7 +312,7 @@ async def _init_authenticated_request(
         _load_authenticated_agent(current_user, agent_id, timings_ms),
     )
     set_is_tenant_admin(is_tenant_admin)
-    return user_settings, agent
+    return user_settings, await agent.with_runtime_tool_catalog()
 
 
 def _apply_agent_defaults(

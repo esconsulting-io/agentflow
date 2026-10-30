@@ -1482,6 +1482,7 @@ class ToolExecutor:
         expected_sub_agent_fingerprints: dict[str, str] | None = None,
         agent_state_scope_key: str | None = None,
         allowed_tool_names: set[str] | None = None,
+        runtime_tool_fingerprints: dict[str, str] | None = None,
     ):
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
@@ -1498,6 +1499,7 @@ class ToolExecutor:
         self.expected_sub_agent_fingerprints = expected_sub_agent_fingerprints
         self.agent_state_scope_key = agent_state_scope_key
         self.allowed_tool_names = allowed_tool_names
+        self.runtime_tool_fingerprints = runtime_tool_fingerprints
         # Agent._prepare_run creates one ToolExecutor for one _do() run. Keep
         # failed-call memory across execute() calls in that run so the model's
         # next loop iteration cannot pay for the same failed call again.
@@ -1536,7 +1538,13 @@ class ToolExecutor:
 
         async def _recheck() -> None:
             db = await get_database()
-            await require_active_agent_tools(db, agent_id, {authorization_name}, expected)
+            await require_active_agent_tools(
+                db,
+                agent_id,
+                {authorization_name},
+                expected,
+                **({"runtime_fingerprints": self.runtime_tool_fingerprints} if self.runtime_tool_fingerprints else {}),
+            )
 
         return _recheck
 
@@ -1561,6 +1569,7 @@ class ToolExecutor:
             agent_id=self.agent_id,
             tool_names={self._tool_authorization_name(tool_name)},
             expected_tool_fingerprints=self.expected_tool_fingerprints,
+            runtime_tool_fingerprints=self.runtime_tool_fingerprints,
         )
 
     def _build_sub_agent_execution_guard(self, child_id: str) -> Any | None:
@@ -1719,6 +1728,11 @@ class ToolExecutor:
                             requested_tool_names,
                             self.expected_tool_fingerprints,
                             session=recheck_session,
+                            **(
+                                {"runtime_fingerprints": self.runtime_tool_fingerprints}
+                                if self.runtime_tool_fingerprints
+                                else {}
+                            ),
                         )
                     if recheck_relationships:
                         await require_active_sub_agent_relationships(

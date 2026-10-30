@@ -15,6 +15,7 @@ from framework.database.connection import get_database
 from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
+from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.catalog import (
@@ -1043,6 +1044,11 @@ class ToolService:
             if name_row is None:
                 return None
             await acquire_locks(session, [tool_lock_key(str(name_row.name))])
+            if not enabled:
+                requirements = await get_agent_tool_requirements(session)
+                if any(name_row.name in tools for tools in requirements.values()):
+                    raise RequiredToolError(f"Tool '{name_row.name}' is required by an agent's configuration")
+
             result = await session.execute(
                 sa.text(f"""
                     UPDATE tools

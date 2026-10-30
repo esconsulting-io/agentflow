@@ -796,6 +796,7 @@ async def _persist_child_message_in_scope(
 
 @tool(
     label="Message Parent Agent",
+    requires_parent_agent=True,
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="chat_bubble_left_right",

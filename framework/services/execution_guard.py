@@ -87,6 +87,7 @@ async def execution_guard(
     agent_id: str | None = None,
     tool_names: Collection[str] = (),
     expected_tool_fingerprints: Mapping[str, str] | None = None,
+    runtime_tool_fingerprints: Mapping[str, str] | None = None,
     parent_agent_id: str | None = None,
     child_agent_ids: Collection[str] = (),
     expected_relationship_fingerprints: Mapping[str, str] | None = None,
@@ -130,6 +131,7 @@ async def execution_guard(
                 requested_tools,
                 expected_tool_fingerprints,
                 session=session,
+                **({"runtime_fingerprints": runtime_tool_fingerprints} if runtime_tool_fingerprints else {}),
             )
         if parent_agent_id is not None:
             await require_active_sub_agent_relationships(

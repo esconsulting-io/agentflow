@@ -82,6 +82,7 @@ from framework.services.agent_tool_assignment_service import (
     require_active_agent_tool_assignments,
     session_scope,
 )
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.subagent_service import (
     InvalidPromptCompositionError,
@@ -159,7 +160,9 @@ class _SubAgentAssignments(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tool_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact tool catalog IDs to assign")
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(
+        ..., description="Exact optional tool selections; required capability tools are attached automatically"
+    )
     kb_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact knowledge base IDs to assign")
     skill_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of skill IDs to assign")
     artifact_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of artifact type IDs to assign")
@@ -316,7 +319,9 @@ class SubAgentCreateRequest(_SubAgentAssignments):
 class SubAgentUpdateRequest(_SubAgentAssignments):
     """Request model for updating a sub-agent."""
 
-    tool_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact tool catalog IDs to assign")
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None, description="Exact optional tool selections; required capability tools are attached automatically"
+    )
     kb_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact knowledge base IDs to assign")
     skill_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="List of skill IDs to assign")
     artifact_ids: list[str] | SkipJsonSchema[None] = Field(
@@ -1171,6 +1176,8 @@ async def remove_tool_from_subagent(
     db = await get_database()
     try:
         unassigned = await db.unassign_tool_from_agent(subagent_id, tool.id)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if not unassigned:

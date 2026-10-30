@@ -15,6 +15,7 @@ from app.endpoints.shared import ToolDryRunRequest
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.enums import ExecutionType
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
@@ -32,6 +33,14 @@ from framework.tools.integration_dependencies import (
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(scope="module", autouse=True)
+def load_app_before_registry_mocks():
+    # The shared teardown cleans main.agent_registry. Load it before any test
+    # substitutes registry entries, so standalone runs cannot discover tools
+    # for the first time while those substitutes are installed.
+    import main  # noqa: F401
 
 
 @pytest.mark.parametrize("status", ["unavailable", "needs_review"])
@@ -2430,3 +2439,50 @@ async def test_build_tool_info_exposes_created_by_user_id_for_custom_tool() -> N
 
     assert info.source == "custom"
     assert info.created_by_user_id == "auth0|creator"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["disable_assignment", "unregister", "disable_catalog"])
+async def test_required_tool_removal_returns_conflict_without_removing_runtime_tool(monkeypatch, operation):
+    runtime_tool = _runtime_tool("get_cached_result", description="Recover a result")
+    persisted = ToolData(
+        id=str(uuid4()), name="get_cached_result", description="Recover a result", function_code="", source="system"
+    )
+    manager = Mock()
+    manager.get_tool.return_value = runtime_tool
+    agent = SimpleNamespace(name="MainAgent", _db_agent_id="agent-main", tool_manager=manager)
+    detail = "Tool 'get_cached_result' is required for Conversation history"
+    db = SimpleNamespace(unassign_tool_from_agent=AsyncMock(side_effect=RequiredToolError(detail)))
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", AsyncMock())
+    monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management, "_resolve_tool_for_enablement", AsyncMock(return_value=(runtime_tool, persisted)))
+    monkeypatch.setattr(
+        management, "_resolve_global_tool_for_enablement", AsyncMock(return_value=(persisted, runtime_tool))
+    )
+    monkeypatch.setattr(
+        management,
+        "_get_agent_tool_assignments",
+        AsyncMock(
+            return_value={
+                "get_cached_result": management.ToolAssignmentState(enabled=True, config={}, tool_id=persisted.id),
+            }
+        ),
+    )
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=persisted))
+    monkeypatch.setattr(ToolService, "set_tool_active", AsyncMock(side_effect=RequiredToolError(detail)))
+    with pytest.raises(HTTPException) as raised:
+        if operation == "disable_catalog":
+            await management.update_global_tool_enabled(
+                management.ToolAvailabilityUpdate(enabled=False), persisted.id, _user_principal()
+            )
+        elif operation == "unregister":
+            await management.unregister_tool("agent-main", persisted.id, False, _user_principal())
+        else:
+            await management.update_tool_enabled(
+                management.ToolAvailabilityUpdate(enabled=False), "agent-main", persisted.id, _user_principal()
+            )
+    assert raised.value.status_code == 409
+    assert raised.value.detail == detail
+    manager.remove_tool.assert_not_called()

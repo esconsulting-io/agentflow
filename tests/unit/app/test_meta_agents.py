@@ -30,6 +30,7 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
         role=ExecutionType.AGENT,
         to_dict=lambda: {"name": "MainAgent"},
     )
+    agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
     monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
     monkeypatch.setattr(
         meta, "list_agent_catalog", AsyncMock(return_value=[(agent, {"id": agent_id, "name": "MainAgent"})])

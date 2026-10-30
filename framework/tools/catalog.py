@@ -33,30 +33,51 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
-        "get_cached_result",
         "get_current_conversation_link",
-        "get_sub_agent_progress",
         *GOAL_STATE_TOOL_NAMES,
-        "load_artifact_spec",
-        "load_skill",
         "load_wiki",
-        "message_parent",
-        "message_sub_agent",
         "move_wiki",
         *PLANNING_TOOL_NAMES,
         "read_conversation",
         "recall_memory",
         "retrieval",
         "save_memory",
+        "save_as_file",
         "search_current_conversation",
         "search_past_conversations",
         "search_web",
-        "stop_sub_agent",
         "write_wiki",
     }
 )
 
+BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
+    "get_cached_result": ("Conversation history",),
+    "search_current_conversation": ("Conversation history",),
+    "search_past_conversations": ("Conversation history",),
+    "read_conversation": ("Conversation history",),
+    "search_attachments": ("Attachments",),
+    "read_file": ("Attachments",),
+    "get_mention_context": ("Mentions",),
+}
+
+TOOL_COMPANIONS = {"planning": ("update_plan",)}
+MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
+GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}
+RUN_RESOURCE_TOOL_LABELS = {
+    "retrieval": ("Run knowledge bases",),
+    "read_kb_document": ("Run knowledge bases",),
+    "load_skill": ("Run skills",),
+    "load_artifact_spec": ("Run artifacts",),
+    **dict.fromkeys(GOAL_RUNTIME_TOOL_NAMES, ("Active goal",)),
+}
+
 RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {
+    **BASELINE_TOOL_LABELS,
+    **dict.fromkeys(MCP_RESOURCE_TOOL_NAMES, ("MCP tools",)),
+    "message_sub_agent": ("Sub-agents",),
+    "get_sub_agent_progress": ("Sub-agents",),
+    "stop_sub_agent": ("Sub-agents",),
+    "message_parent": ("Parent agents",),
     **dict.fromkeys(KB_CAPABILITY_TOOL_NAMES, ("Knowledge bases",)),
     SKILL_LOADER_TOOL_NAME: ("Skills",),
     ARTIFACT_LOADER_TOOL_NAME: ("Artifacts",),

@@ -19,6 +19,8 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.mcp.client import McpResourceListKind, McpResourcePage
 from framework.mcp.runtime_tool import MCP_REQUEST_FAILURES, McpTool, mcp_request_tool_error
 from framework.mcp.service import McpService
+from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
+from framework.services.execution_guard import execution_guard
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
 from framework.tools.runtime_context import ToolRuntimeContext
@@ -158,15 +160,26 @@ async def list_mcp_resources(
     inputs = {"server": server, "kind": kind, "cursor": cursor, "query": query}
     anchor = await _connected_server_tool(server, tool_name="list_mcp_resources", inputs=inputs)
     try:
-        page = await anchor.request_server(
-            lambda client, endpoint_url, headers: client.list_resources(
-                endpoint_url,
-                kind=kind,
-                cursor=cursor,
-                headers=headers,
-            ),
-            runtime=runtime,
-        )
+        async with execution_guard(
+            agent_id=runtime.identity.agent_id,
+            tool_names=(anchor.name,) if runtime.identity.agent_id else (),
+        ):
+            page = await anchor.request_server(
+                lambda client, endpoint_url, headers: client.list_resources(
+                    endpoint_url,
+                    kind=kind,
+                    cursor=cursor,
+                    headers=headers,
+                ),
+                runtime=runtime,
+            )
+    except AgentToolAuthorityError as exc:
+        raise _resource_error(
+            f"MCP server {server!r} is no longer connected for this agent.",
+            tool_name="list_mcp_resources",
+            inputs=inputs,
+            error_type="MCP_SERVER_NOT_CONNECTED",
+        ) from exc
     except MCP_REQUEST_FAILURES as exc:
         raise mcp_request_tool_error(
             exc,
@@ -207,10 +220,21 @@ async def read_mcp_resource(
     inputs = {"server": server, "uri": uri}
     anchor = await _connected_server_tool(server, tool_name="read_mcp_resource", inputs=inputs)
     try:
-        payload = await anchor.request_server(
-            lambda client, endpoint_url, headers: client.read_resource(endpoint_url, uri=uri, headers=headers),
-            runtime=runtime,
-        )
+        async with execution_guard(
+            agent_id=runtime.identity.agent_id,
+            tool_names=(anchor.name,) if runtime.identity.agent_id else (),
+        ):
+            payload = await anchor.request_server(
+                lambda client, endpoint_url, headers: client.read_resource(endpoint_url, uri=uri, headers=headers),
+                runtime=runtime,
+            )
+    except AgentToolAuthorityError as exc:
+        raise _resource_error(
+            f"MCP server {server!r} is no longer connected for this agent.",
+            tool_name="read_mcp_resource",
+            inputs=inputs,
+            error_type="MCP_SERVER_NOT_CONNECTED",
+        ) from exc
     except MCP_REQUEST_FAILURES as exc:
         raise mcp_request_tool_error(
             exc,

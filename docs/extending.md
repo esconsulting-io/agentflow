@@ -165,6 +165,86 @@ async def enrich_account(account_id: str) -> dict: ...
 
 `auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
 
+### Tool source and assignment requirements
+
+The SPA labels code-supplied tools **Standard**. The persisted source contract remains
+`system`, `custom`, `mcp_server`, or `toolkit`; source describes who provides a tool,
+not whether an agent needs it. New-agent recommendations are optional selections.
+`save_as_file` is recommended for user-created agents and included in the shared
+bundled-agent defaults; restricted authoring agents retain their explicit manifests.
+
+`framework/services/agent_tool_requirements.py` reconciles required assignments:
+the conversation tools (`get_cached_result`, `search_current_conversation`,
+`search_past_conversations`, `read_conversation`), attachment tools (`search_attachments`,
+`read_file`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
+parent controls for active children, `message_parent` for active parents, MCP resource
+listing/reading when MCP tools are assigned, and `update_plan` when optional `planning` is assigned. Parent
+messaging is offered only during noninteractive delegated runs. Catalog responses expose
+possible requirement labels through `required_for`; assignment responses expose actual
+reasons through `required_by` and distinguish managed grants with `automatically_attached`.
+Tool companions use `required_tools`; conditional run additions use `available_during`.
+The memory switch controls automatic recall and saved memory. Explicit conversation
+search/read remains available with user, conversation, agent, and signed runtime access checks.
+
+Resource and relationship writers reconcile within their transaction and agent locks.
+Companion requirements expand transitively from current resource and explicit tool roots;
+managed grants never become independent roots that keep a removed dependency alive.
+Removing the last requirement deletes only managed grants, retains independently selected
+tools, and restores a legacy opt-out that was overridden while a capability required it.
+An individual or tenant-wide disable returns HTTP 409 while a requirement remains;
+missing or disabled prerequisites reject new configuration atomically. Existing KB management
+markers are adopted during reconciliation without a schema migration.
+
+Run-only requirements are resolved before chat prompt construction. `Agent.with_runtime_tool_catalog()`
+clones the registry/policy maps without mutating the source agent or writing assignments. Active goals
+receive lifecycle tools; run-scoped KBs, skills, and artifacts receive their readers/loaders. Candidates
+are active Standard definitions only, with tenant approval/timeout policy and execution fingerprints.
+The executor revalidates the agent and catalog policy under the normal execution-start locks, including
+after approval waits. A disabled or changed tool fails closed. Explicit `selected_tools` and signed
+resource restrictions remain enforced; a run requiring an excluded automatic tool is rejected clearly.
+MCP resource readers also recheck the live source tool assignment immediately before the protocol request,
+so retaining a reader or a stale resolved tool set cannot retain access to an unassigned server.
+
+Run preparation adds one bounded catalog read (up to the run-requirement tool set), with no external
+I/O or database writes. Run-grant revalidation adds two set-based reads for any batch size. Persistent
+convergence retains constant query count across agent/tool counts. Single-tool assignment only invokes
+companion convergence for MCP source tools or declared companion owners, avoiding extra reconciliation
+for every tool in a toolkit import. Catalog GET/count surfaces continue reporting persisted assignments.
+
+### Complete bundled-tool disposition
+
+All 66 `@tool` definitions under `tools/` were reviewed. Standard is origin; these are independent
+attachment policies. New source tools need an explicit disposition before adding a requirement.
+
+| Family | Tools | Attachment policy |
+| --- | --- | --- |
+| Conversation recovery | `get_cached_result`, `search_current_conversation`, `search_past_conversations`, `read_conversation` | Required baseline; explicit history search/read works with automatic memory off. |
+| Attachments | `search_attachments`, `read_file` | Required baseline; authorization remains per file/user/conversation. |
+| Mentions | `get_mention_context` | Required baseline; enabled mention/resolver access remains enforced. |
+| KBs | `retrieval`, `read_kb_document` | Assigned KB or authorized run KB scope. Automatic retrieval mode suppresses the callable search tool. |
+| Skills/artifacts | `load_skill`, `load_artifact_spec` | Assigned resource or authorized run resource scope; skills also declare their tool requirements. |
+| Delegation | `message_sub_agent`, `get_sub_agent_progress`, `stop_sub_agent`, `message_parent` | Active relationship requirements, with existing invocation visibility. |
+| MCP resources | `list_mcp_resources`, `read_mcp_resource` | Assigned MCP source; run-visible MCP tools and current source authority gate actual access. |
+| Planning | `planning`, `update_plan` | Planning optional; updater follows planning assignment/selection. |
+| Goal entry/reopen | `start_goal`, `reopen_goal` | Optional entry points. |
+| Active goal lifecycle | `update_goal`, `update_goal_criteria`, `update_goal_journal`, `checkpoint_goal`, `complete_goal`, `cancel_wait`, `list_goal_wait_events`, `delay`, `wait_until`, `wait_for_any`, `create_artifact_for_review`, `wait_for_artifact_response` | Run additions only while goal mode is active, preserving goal feature/actor/action checks. |
+| Export/workspace | `save_as_file`, `list_directory`, `write_file`, `edit_file` | Optional; export recommended for general agents. Uploads do not grant writers; restricted authoring manifests stay restricted. |
+| Saved memory | `save_memory`, `forget_memory`, `recall_memory` | Optional, respecting saved-memory settings and ownership. |
+| Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
+| Research/web | `search_web`, `get_url_context`, `deep_research` | Optional; no automatic network capability from an input URL. |
+| Creation/models | `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, `model_council`, `model_election` | Optional, retaining artifact and delegation contracts. |
+| General utilities | `calculator`, `convert_text_to_structured_data`, `get_user_location`, `get_current_weather`, `get_weather_forecast`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `get_current_conversation_link`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
+
+Internal reflection stays flag-gated outside the catalog. `load_data`, `list_tables`, `python_analysis`,
+`python_stats`, and `python_runner` are unregistered helpers in this checkout, so they are not attachable.
+Tenant-created tools, imported MCP tools, toolkits, and extension tools retain their own catalogs;
+no tenant-specific tool was automatically promoted to Standard. External tenant catalogs were not enumerated.
+
+Deploy the backend coherently across API and worker instances before updating the SPA.
+Older catalog writers do not recognize the new managed-grant marker. Before rolling back
+to those writers, restore saved opt-outs and remove the new managed grants; otherwise an
+older writer can prune that provenance. Do not run mixed versions of these catalog writers.
+
 ## Adding a mention type
 
 A mention type pairs a definition (under `mentions/`) with a provider that knows

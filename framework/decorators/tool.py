@@ -241,6 +241,7 @@ def tool(
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
+    requires_parent_agent: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -274,6 +275,7 @@ def tool(
     supports_async: bool = False,
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
+    requires_parent_agent: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -455,6 +457,7 @@ def tool(
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             tool_instance.configure_runtime_visibility(runtime_visibility)
             tool_instance.requires_sub_agents = requires_sub_agents
+            tool_instance.requires_parent_agent = requires_parent_agent
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -496,6 +499,7 @@ def tool(
                 supports_async=supports_async,
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
+                requires_parent_agent=requires_parent_agent,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

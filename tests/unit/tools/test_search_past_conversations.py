@@ -22,12 +22,7 @@ def _set_full_user_agent_context():
     set_full_context_fixture(
         bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="MainAgent"
     )
-    with patch.object(
-        spc.SettingsService,
-        "get_settings",
-        new=AsyncMock(return_value={"capabilities": {"memoryEnabled": True}}),
-    ):
-        yield
+    yield
     clear_context()
 
 
@@ -106,20 +101,12 @@ async def test_missing_agent_id_raises_tool_error():
         await spc.search_past_conversations("anything", **_runtime_kwargs())
 
 
-async def test_memory_master_switch_disables_conversation_search():
+async def test_explicit_conversation_search_is_independent_of_automatic_memory_settings():
     search = AsyncMock(return_value=[])
-    with (
-        patch.object(
-            spc.SettingsService,
-            "get_settings",
-            new=AsyncMock(return_value={"capabilities": {"memoryEnabled": False}}),
-        ),
-        patch.object(spc.ConversationService, "search_conversations_for_recall", new=search),
-        pytest.raises(ToolError, match="Memory is turned off"),
-    ):
-        await spc.search_past_conversations("renewal", **_runtime_kwargs())
-
-    search.assert_not_awaited()
+    with patch.object(spc.ConversationService, "search_conversations_for_recall", new=search):
+        result = await spc.search_past_conversations("renewal", **_runtime_kwargs())
+    assert result == spc._EMPTY_CONTEXT
+    search.assert_awaited_once()
 
 
 async def test_no_candidates_returns_plain_string_sentinel():

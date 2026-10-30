@@ -93,11 +93,16 @@ class ResearchAgent(SubAgent):  # Must inherit SubAgent, NOT Agent
 ```
 
 Tools do **not** cascade through the parent graph, and tool definitions never declare consuming agents.
-`agents/tool_defaults.py` declares bundled initial `system_default` assignments during tenant convergence. Runtime
-availability comes only from active `agent_tools` rows. User enable/disable and exact-selection decisions are durable
-on the individual tool row, so convergence preserves those rows while adding newly introduced defaults that have no
+`agents/tool_defaults.py` declares bundled initial `system_default` assignments during tenant convergence.
+Persistent availability comes from active `agent_tools` rows. Authorized run-only Standard readers/loaders
+and active-goal tools use an isolated catalog with live dispatch checks. User enable/disable and exact-selection
+decisions are durable on the individual tool row, so convergence preserves those rows while adding newly introduced defaults that have no
 user decision. `framework/tools/catalog.py` contains a much smaller recommended set that creation UIs preselect for
-new agents and sub-agents; it is product guidance, not a type or eligibility rule. Flag-only internal capabilities
+new agents and sub-agents; it is product guidance, not a type or eligibility rule. Catalog source `system` is
+shown as Standard. Required assignments are separately reconciled by `framework/services/agent_tool_requirements.py`:
+conversation recovery is always required, resource requirements follow active assignments, and delegation controls follow
+active parent-child relationships. Required grants cannot be individually disabled; removing their last prerequisite
+removes only managed grants, preserving explicit selections and restoring earlier opt-outs. Flag-only internal capabilities
 such as reflection are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
 `tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 

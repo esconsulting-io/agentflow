@@ -18,6 +18,7 @@ from framework.services.agent_resource_tool_requirements import resolve_agent_to
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.customer_toolkit_service import _deactivate_tool, _reactivate_tool
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from framework.tools.catalog import BASELINE_TOOL_LABELS
 from framework.tools.tool import Tool
 
 pytestmark = [
@@ -37,13 +38,19 @@ async def _restore_bundled_tool_catalog_after_test(monkeypatch: pytest.MonkeyPat
     snapshot after monkeypatch teardown instead of leaking that mutation into
     later KB/artifact/sub-agent contract tests.
     """
+
+    async def restore_catalog() -> None:
+        database = await _make_database()
+        try:
+            await TenantToolState().sync_system_tools_to_db(database)
+        finally:
+            await database.close()
+
+    # Required infrastructure is a fixture prerequisite, including standalone runs.
+    await restore_catalog()
     yield
     monkeypatch.undo()
-    database = await _make_database()
-    try:
-        await TenantToolState().sync_system_tools_to_db(database)
-    finally:
-        await database.close()
+    await restore_catalog()
 
 
 async def test_canonical_reader_counts_only_active_direct_catalog_assignments() -> None:
@@ -93,8 +100,17 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
         snapshots = await get_active_agent_tool_assignments(database, [agent_id])
 
         assert snapshots[agent_id].agent_name == agent_name
-        assert snapshots[agent_id].tool_names == (active_catalog_tool_name,)
-        assert snapshots[agent_id].tool_count == 1
+        assert set(snapshots[agent_id].tool_names) == {
+            active_catalog_tool_name,
+            "get_cached_result",
+            "search_current_conversation",
+            "search_past_conversations",
+            "read_conversation",
+            "read_file",
+            "search_attachments",
+            "get_mention_context",
+        }
+        assert snapshots[agent_id].tool_count == 8
     finally:
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
@@ -171,8 +187,11 @@ async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        tool_registry._tools_by_name = {tool_name: runtime_tool}
-        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+        tool_registry._tools_by_name = {
+            name: tool for name, tool in original_tools.items() if name in BASELINE_TOOL_LABELS
+        }
+        tool_registry._tools_by_name[tool_name] = runtime_tool
+        tool_registry._tools_by_id = {tool.id: tool for tool in tool_registry._tools_by_name.values()}
 
     try:
         await state.sync_system_tools_to_db(database)
@@ -274,8 +293,11 @@ async def test_user_choices_override_extension_default_through_later_convergence
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        tool_registry._tools_by_name = {tool_name: runtime_tool}
-        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+        tool_registry._tools_by_name = {
+            name: tool for name, tool in original_tools.items() if name in BASELINE_TOOL_LABELS
+        }
+        tool_registry._tools_by_name[tool_name] = runtime_tool
+        tool_registry._tools_by_id = {tool.id: tool for tool in tool_registry._tools_by_name.values()}
 
     try:
         await state.sync_system_tools_to_db(database)
@@ -339,8 +361,11 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        tool_registry._tools_by_name = {tool_name: runtime_tool}
-        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+        tool_registry._tools_by_name = {
+            name: tool for name, tool in original_tools.items() if name in BASELINE_TOOL_LABELS
+        }
+        tool_registry._tools_by_name[tool_name] = runtime_tool
+        tool_registry._tools_by_id = {tool.id: tool for tool in tool_registry._tools_by_name.values()}
 
     try:
         await state.sync_system_tools_to_db(database)

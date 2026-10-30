@@ -802,6 +802,10 @@ class ToolInfo(BaseModel):
     created_by_user_id: str | None = None
     default_for_new_agent: bool = False
     required_for: list[str] = Field(default_factory=list)
+    required_tools: list[str] = Field(default_factory=list)
+    available_during: list[str] = Field(default_factory=list)
+    required_by: list[str] = Field(default_factory=list)
+    automatically_attached: bool = False
     agents: list[ToolAgentInfo] = Field(default_factory=list)
     # For ``source == "mcp_server"`` tools: which connected MCP server the tool came from.
     # ``mcp_server_id`` is the ``mcp_servers`` UUID (stable, for grouping/filtering);

@@ -14,7 +14,6 @@ from app.endpoints.manifests import tools as manifest_tools
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.knowledge.kb_capabilities import (
-    KB_CAPABILITY_CONFIG_KEY,
     KB_CAPABILITY_TOOL_NAMES,
     sync_knowledge_base_capability_assignments,
 )
@@ -26,6 +25,7 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tools,
 )
+from framework.services.agent_tool_requirements import REQUIREMENT_CONFIG_KEY, USER_DISABLED_CONFIG_KEY
 from framework.services.subagent_service import SubAgentService
 
 pytestmark = [
@@ -178,8 +178,8 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
     assert all(row.is_active for row in rows.values())
-    assert rows["retrieval"].config[KB_CAPABILITY_CONFIG_KEY] is True
-    assert rows["read_kb_document"].config[KB_CAPABILITY_CONFIG_KEY] is True
+    assert rows["retrieval"].config[REQUIREMENT_CONFIG_KEY] is True
+    assert rows["read_kb_document"].config[REQUIREMENT_CONFIG_KEY] is True
 
     # Build through the real DB-backed registry, then project the exact
     # runtime catalog used by the manifest endpoint.
@@ -212,8 +212,8 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert "list_knowledge_bases" not in rows
     assert "read_kb_document" not in rows
 
-    # A later explicit user disable remains authoritative across another KB
-    # convergence and last-KB removal.
+    # A legacy explicit opt-out is overridden while the KB needs retrieval,
+    # then restored when its final requirement disappears.
     await db.assign_knowledge_base(state.agent_id, state.kb_id)
     async with db.async_session_factory() as session:
         await session.execute(
@@ -231,16 +231,17 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     await sync_knowledge_base_capability_assignments(db, agent_ids=[state.agent_id])
 
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
-    assert rows["retrieval"].is_active is False
-    assert rows["retrieval"].assignment_source == "user"
-    assert rows["retrieval"].config == {"disabled_reason": "user choice"}
-    with pytest.raises(AgentToolAuthorityError):
-        await require_active_agent_tools(db, state.agent_id, {"retrieval"})
+    assert rows["retrieval"].is_active is True
+    assert rows["retrieval"].assignment_source == "system_default"
+    assert rows["retrieval"].config[USER_DISABLED_CONFIG_KEY] is True
+    await require_active_agent_tools(db, state.agent_id, {"retrieval"})
 
     await db.unassign_knowledge_base(state.agent_id, state.kb_id)
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert rows["retrieval"].assignment_source == "user"
     assert rows["retrieval"].is_active is False
+    with pytest.raises(AgentToolAuthorityError):
+        await require_active_agent_tools(db, state.agent_id, {"retrieval"})
     assert "list_knowledge_bases" not in rows
     assert "read_kb_document" not in rows
 
@@ -278,7 +279,7 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
     assert all(row.assignment_source == "system_default" for row in rows.values())
-    assert all(row.config[KB_CAPABILITY_CONFIG_KEY] is True for row in rows.values())
+    assert all(row.config[REQUIREMENT_CONFIG_KEY] is True for row in rows.values())
 
     # A later exact tool save includes the hydrated capability ids, but that
     # round-trip must not convert marker-owned rows into durable user choices.
@@ -339,7 +340,8 @@ async def test_resource_update_applies_new_kb_capability_tool_approval(lifecycle
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert rows["retrieval"].assignment_source == "system_default"
     assert rows["retrieval"].config == {
-        KB_CAPABILITY_CONFIG_KEY: True,
+        REQUIREMENT_CONFIG_KEY: True,
+        "_required_by": ["Knowledge bases"],
         "require_approval": True,
     }
 
@@ -365,7 +367,7 @@ async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecyc
         rows = {row.name: row for row in await _assignment_rows(db, created.id)}
         assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
         assert all(row.assignment_source == "system_default" for row in rows.values())
-        assert all(row.config[KB_CAPABILITY_CONFIG_KEY] is True for row in rows.values())
+        assert all(row.config[REQUIREMENT_CONFIG_KEY] is True for row in rows.values())
     finally:
         await _delete_lifecycle_agent(db, created.id)
 
@@ -389,7 +391,8 @@ async def test_sub_agent_creation_applies_kb_capability_tool_approval(lifecycle_
         rows = {row.name: row for row in await _assignment_rows(db, created.id)}
         assert rows["retrieval"].assignment_source == "system_default"
         assert rows["retrieval"].config == {
-            KB_CAPABILITY_CONFIG_KEY: True,
+            REQUIREMENT_CONFIG_KEY: True,
+            "_required_by": ["Knowledge bases"],
             "require_approval": True,
         }
     finally:

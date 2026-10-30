@@ -369,6 +369,7 @@ class TenantToolState:
                                 is_active = true,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE agent_tools.assignment_source = :assignment_source
+                              AND agent_tools.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                               AND COALESCE(agent_tools.config, '{}'::jsonb)->>'_managed_by_kb_capability'
                                   IS DISTINCT FROM 'true'
                               AND (agent_tools.is_active IS DISTINCT FROM true
@@ -389,6 +390,7 @@ class TenantToolState:
                         WHERE at.tool_id = t.id AND t.source = 'system' AND t.name = ANY(:active_names)
                           AND t.is_active = true AND at.assignment_source = :assignment_source
                           AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
+                          AND at.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                           AND NOT EXISTS (
                               SELECT 1 FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
                                   AS desired(agent_id text, tool_id uuid)

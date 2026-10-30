@@ -14,7 +14,6 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
-from framework.services.settings_service import SettingsService
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.validation import require_iso_datetime_tz
 from tools.conversations._render import (
@@ -125,10 +124,6 @@ async def search_past_conversations(
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
-
-    settings = await SettingsService().get_settings(user_id)
-    if not settings["capabilities"]["memoryEnabled"]:
-        raise ToolError("Memory is turned off in settings.", tool_name="search_past_conversations")
 
     matches = await ConversationService.search_conversations_for_recall(
         query,

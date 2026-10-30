@@ -14,6 +14,14 @@ from framework.knowledge.system_kbs import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_requirement_persistence(monkeypatch):
+    # These cases exercise KB catalog ownership; grant lifecycles use real PostgreSQL.
+    monkeypatch.setattr(
+        "framework.knowledge.system_kbs.sync_knowledge_base_capability_assignments", AsyncMock(return_value=0)
+    )
+
+
 class _Result:
     def __init__(self, *, rowcount: int = 0, rows: list[Any] | None = None) -> None:
         self.rowcount = rowcount

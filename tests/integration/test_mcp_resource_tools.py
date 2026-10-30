@@ -186,7 +186,9 @@ async def _running(*managers: StreamableHTTPSessionManager) -> AsyncIterator[Non
         yield
 
 
-async def _run(tool_function: Any, arguments: dict[str, Any], *, conversation_id: str | None = None) -> Event:
+async def _run(
+    tool_function: Any, arguments: dict[str, Any], *, conversation_id: str | None = None, agent_id: str | None = None
+) -> Event:
     call_id = f"mcp_resource_{uuid.uuid4().hex[:12]}"
     async with asyncio.timeout(30):
         events = [
@@ -198,6 +200,7 @@ async def _run(tool_function: Any, arguments: dict[str, Any], *, conversation_id
                     call_id=call_id,
                     conversation_id=conversation_id,
                     tenant_id=TENANT,
+                    agent_id=agent_id,
                     user_id=canonical_test_user_id("mcp-resource-reader"),
                 ),
                 stream=True,
@@ -395,3 +398,63 @@ async def test_query_narrows_a_large_listing_to_matching_resources(monkeypatch) 
     assert [item["uri"] for item in by_title["items"]] == ["notion://docs/memory"]
     assert [item["uri"] for item in by_uri["items"]] == ["notion://docs/handbook"]
     assert [item["uriTemplate"] for item in templates["items"]] == ["repo://{owner}/{name}/readme"]
+
+
+async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_grants(monkeypatch, requires_database):
+    from sqlalchemy import text
+
+    from framework.agents.agent_factory import AgentFactory
+    from framework.database.connection import get_database
+    from framework.database.migration_models import Agent
+    from framework.registry import TenantToolState
+    from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+
+    import_internal_tool_modules()
+    import_tool_modules()
+    db = await get_database()
+    await TenantToolState().sync_system_tools_to_db(db)
+    agent_id = f"mcp-resource-agent-{uuid.uuid4()}"
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+        await session.commit()
+    docs = _docs_server()
+    network = _McpNetwork(monkeypatch)
+    try:
+        await db.replace_agent_tool_assignments(agent_id, [])
+        agent = await AgentFactory.create_from_db(agent_id)
+        assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(agent.list_tools())
+        async with (
+            _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools,
+            _running(docs.session_manager),
+        ):
+            [(server, name)] = tools.items()
+            imported = (await ToolService.list_tools_by_names([name]))[0]
+            await db.assign_tool_to_agent(agent_id, imported.id)
+            agent = await AgentFactory.create_from_db(agent_id)
+            names = agent.resolve_selected_tool_names(None)
+            assert {name, "list_mcp_resources", "read_mcp_resource"} <= names
+            assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(
+                agent.resolve_selected_tool_names(["read_file"])
+            )
+            set_tools(names)
+            resources = _result(await _run(list_mcp_resources, {"server": server}, agent_id=agent_id))
+            assert "notion://docs/memory" in [item["uri"] for item in resources["items"]]
+            result = _result(
+                await _run(read_mcp_resource, {"server": server, "uri": "notion://docs/memory"}, agent_id=agent_id)
+            )
+            assert result["contents"][0]["text"] == MEMORY_DOC
+            await db.unassign_tool_from_agent(agent_id, imported.id)
+            agent = await AgentFactory.create_from_db(agent_id)
+            assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(agent.list_tools())
+            # A manually pinned reader and stale resolved catalog cannot retain a removed server grant.
+            reader = (await ToolService.list_tools_by_names(["read_mcp_resource"]))[0]
+            await db.assign_tool_to_agent(agent_id, reader.id)
+            set_tools(names)
+            request_count = len(network.requests)
+            denied = await _run(read_mcp_resource, {"server": server, "uri": "notion://docs/memory"}, agent_id=agent_id)
+            assert _error_type(denied) == "MCP_SERVER_NOT_CONNECTED"
+            assert len(network.requests) == request_count
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+            await session.commit()

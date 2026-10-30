@@ -1717,6 +1717,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         role=ExecutionType.SUB_AGENT,
         to_dict=lambda: {"name": "GymStudioReport", "role": "sub_agent"},
     )
+    agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
     registry = object()
     monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(
@@ -1724,6 +1725,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     )
     parent_id = "b5f1b616-12ec-4f92-9b06-03e83a0f3a41"
     parent = SimpleNamespace(_db_agent_id=parent_id, name="ParentAgent", role=ExecutionType.AGENT)
+    parent.with_runtime_tool_catalog = AsyncMock(return_value=parent)
     load_agent = AsyncMock(side_effect=lambda target_id: parent if target_id == parent_id else agent)
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))

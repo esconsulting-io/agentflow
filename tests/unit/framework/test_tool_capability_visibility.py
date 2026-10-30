@@ -88,3 +88,17 @@ def test_retrieval_mode_filters_actual_assigned_tools_without_widening_selection
     }
     assert agent.resolve_selected_tool_names([], request_context=context) == set()
     assert agent.resolve_selected_tool_names(["ask_question"], request_context=context) == {"ask_question"}
+
+
+@pytest.mark.parametrize(
+    ("mode", "interactive", "expected"),
+    [
+        (AgentInvocationMode.DIRECT, True, False),
+        (AgentInvocationMode.DELEGATED, True, False),
+        (AgentInvocationMode.DELEGATED, False, True),
+    ],
+)
+def test_parent_messaging_is_offered_only_in_noninteractive_child_runs(mode, interactive, expected) -> None:
+    agent = _agent(with_sub_agent=False)
+    agent.register_tool(tool_registry.get_tool("message_parent"))
+    assert ("message_parent" in _offered(agent, mode, interactive_client=interactive)) is expected
