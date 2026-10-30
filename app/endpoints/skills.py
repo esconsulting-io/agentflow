@@ -37,6 +37,7 @@ from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
+from framework.services.agent_tool_requirements import sync_agents_for_tool_skill
 from framework.skills import Skill, default_skill_ids_for_new_agents, get_skill, list_skill_file_entries, list_skills
 from framework.skills.catalog import SKILL_COMPANIONS
 from framework.skills.draft import SkillDraftContent, parse_skill_import
@@ -576,6 +577,10 @@ async def update_skill(
                     resource_id=skill.id,
                     operation="skill requirement convergence",
                 )
+            try:
+                await sync_agents_for_tool_skill(db, skill.name)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
     finally:
         if request.required_tools is not None:
             await invalidate_tenant_runtime_caches(tools=True, operation="skill requirement update")

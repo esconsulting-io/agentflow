@@ -27,6 +27,29 @@ class ToolRequirement:
     reasons: tuple[str, ...]
 
 
+async def sync_agents_for_tool_skill(db: Any, skill_name: str) -> None:
+    """Converge indirect consumers after a tool playbook's requirements change."""
+    owners = [
+        owner for owner, skills in TOOL_REQUIRED_SKILLS.items() if skill_name in required_skill_names(set(skills))
+    ]
+    if not owners:
+        return
+    async with db.async_session_factory() as session:
+        agent_ids = list(
+            (
+                await session.execute(
+                    text(
+                        "SELECT DISTINCT a.agent_id FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
+                        "WHERE a.is_active = true AND t.is_active = true AND t.name = ANY(CAST(:names AS text[]))"
+                    ),
+                    {"names": owners},
+                )
+            ).scalars()
+        )
+        await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=session)
+        await session.commit()
+
+
 async def get_agent_tool_requirements(
     session: AsyncSession, agent_ids: Collection[str] | None = None
 ) -> dict[str, dict[str, ToolRequirement]]:

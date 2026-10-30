@@ -467,3 +467,78 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     await db.replace_agent_tool_assignments(agent._db_agent_id, [])
     assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
     assert tool_name in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+
+
+async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
+    from framework.skills.runtime import list_runtime_skills
+
+    db, agent, conversation_id, user_id = custom_agent
+    skill_id = str(uuid4())
+    async with db.async_session_factory() as session:
+        session.add(
+            SkillModel(
+                id=skill_id,
+                name=f"workflow-{skill_id}",
+                description="Canvas workflow",
+                required_tools=["create_html_canvas"],
+            )
+        )
+        await session.commit()
+    try:
+        await db.assign_skill(agent._db_agent_id, skill_id)
+        assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
+            f"workflow-{skill_id}",
+            "html-canvas",
+            "html-template-registry",
+        }
+        configured = await AgentFactory.create_from_db(agent._db_agent_id)
+        from framework.skills.skill import get_skill
+
+        canvas = await get_skill(db, "html-canvas")
+        assert canvas is not None
+        assert json.loads(
+            await dispatch(configured, conversation_id, user_id, "load_skill", {"skill_name": "html-canvas"})
+        ) == await canvas.load_content(db)
+        await db.unassign_skill(agent._db_agent_id, skill_id)
+        assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+        assert "create_html_canvas" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM skills WHERE id = CAST(:id AS uuid)"), {"id": skill_id})
+            await session.commit()
+
+
+async def test_playbook_requirement_changes_reconcile_tool_only_consumers(custom_agent):
+    from framework.services.agent_tool_requirements import sync_agents_for_tool_skill
+    from framework.services.tool_service import ToolService
+    from framework.skills.runtime import list_runtime_skills
+    from framework.skills.skill import get_skill
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    planner = (await ToolService.list_tools_by_names(["planning"]))[0]
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [planner.id])
+    skill = await get_skill(db, "planning")
+    assert skill is not None
+    original = sorted(skill.required_tools)
+    try:
+        await db.update_db_skill(skill.id, required_tools=[*original, "calculator", "create_html_canvas"])
+        await sync_agents_for_tool_skill(db, skill.name)
+        configured = await AgentFactory.create_from_db(agent._db_agent_id)
+        assert "calculator" in configured.list_tools()
+        assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
+            "planning",
+            "html-canvas",
+            "html-template-registry",
+        }
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT count(*) FROM agent_skills WHERE agent_id = :id"), {"id": agent._db_agent_id}
+                )
+                == 0
+            )
+    finally:
+        await db.update_db_skill(skill.id, required_tools=original)
+        await sync_agents_for_tool_skill(db, skill.name)
+    assert "calculator" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+    assert "create_html_canvas" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()

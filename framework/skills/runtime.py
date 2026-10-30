@@ -36,6 +36,8 @@ async def list_runtime_skills(
     # Only independent tool assignments are roots. A creator supplied by a
     # skill must not re-grant that skill after policy removes its assignment.
     candidates = set(TOOL_REQUIRED_SKILLS) if tool_names is None else set(TOOL_REQUIRED_SKILLS) & tool_names
+    for name in candidates & {tool for skill in assigned for tool in skill.required_tools}:
+        names.update(TOOL_REQUIRED_SKILLS[name])
     if candidates:
         async with db.async_session_factory() as session:
             roots = await session.execute(
@@ -53,29 +55,44 @@ async def list_runtime_skills(
                     names.update(TOOL_REQUIRED_SKILLS[name])
     if goal_mode_active:
         names.add(GOAL_SKILL_NAME)
-    required = required_skill_names(names)
-    missing = required - {skill.name for skill in assigned}
-    if not missing:
-        return assigned
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
-            sa_text(
-                "SELECT id, name, description, '' AS body, tags, required_tools, "
-                "enabled AS is_available_in_catalog, NULL AS is_registered_to_agent, "
-                "created_by_user_id, is_system_skill, created_at, updated_at, revision "
-                "FROM skills WHERE name = ANY(CAST(:names AS text[])) AND is_active = true AND enabled = true"
-            ),
-            {"names": sorted(missing)},
-        )
-        companions = [
-            skill
-            for skill in map(_row_to_skill, rows.all())
-            if runtime_resource_is_enabled(
-                principal, resource_type="skill", resource_name=skill.name, resource_id=skill.id
+    if not names:
+        return []
+    # Fetch the bounded bundled playbook graph once, then close both kinds of
+    # edge in memory. Cycles never become independent assignment roots.
+    potential = required_skill_names(names | {skill for tool in candidates for skill in TOOL_REQUIRED_SKILLS[tool]})
+    missing = potential - {skill.name for skill in assigned}
+    companions: list[Skill] = []
+    if missing:
+        async with db.async_session_factory() as session:
+            rows = await session.execute(
+                sa_text(
+                    "SELECT id, name, description, '' AS body, tags, required_tools, "
+                    "enabled AS is_available_in_catalog, NULL AS is_registered_to_agent, "
+                    "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                    "FROM skills WHERE name = ANY(CAST(:names AS text[])) AND is_active = true AND enabled = true"
+                ),
+                {"names": sorted(missing)},
             )
-        ]
-    if unavailable := missing - {skill.name for skill in companions}:
+            companions = [
+                skill
+                for skill in map(_row_to_skill, rows.all())
+                if runtime_resource_is_enabled(
+                    principal, resource_type="skill", resource_name=skill.name, resource_id=skill.id
+                )
+            ]
+    catalog = {skill.name: skill for skill in [*assigned, *companions]}
+    required = names
+    while True:
+        expanded = required_skill_names(required)
+        for name in required & catalog.keys():
+            for tool in catalog[name].required_tools & candidates:
+                expanded.update(TOOL_REQUIRED_SKILLS[tool])
+        if expanded == required:
+            break
+        required = expanded
+    if unavailable := required - catalog.keys():
         raise ValueError(f"Required skills are missing or disabled: {', '.join(sorted(unavailable))}")
-    if scope is not None and any(skill.id not in scope for skill in companions):
+    resolved = [catalog[name] for name in sorted(required)]
+    if scope is not None and any(skill.id not in scope for skill in resolved):
         raise ValueError("Run skill scope excludes required skill dependencies")
-    return sorted([*assigned, *companions], key=lambda skill: skill.name)
+    return resolved
