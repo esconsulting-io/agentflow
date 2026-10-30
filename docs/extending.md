@@ -164,10 +164,33 @@ bundled playbook composition contract, not an editable arbitrary-skill permissio
 `load_skill` automatically, even with no saved skills. Ordinary turns do not expose it, including when
 an older saved assignment exists. Catalog disablement, runtime policy, and explicit skill allowlists
 still apply. The prompt cache includes goal mode so a goal catalog cannot leak into ordinary turns.
-Resolving run playbooks uses one assigned-skill query plus at most one bulk dependency query, with no
-per-skill round trips or assignment writes. Missing or disabled required playbooks fail explicitly.
+Resolving run playbooks uses one assigned-skill query, at most one tool-root query, and one bulk
+dependency query, with no per-skill round trips or assignment writes. Missing or disabled required playbooks fail explicitly.
 
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
+
+Tool → skill requirements are explicit in `framework/tools/catalog.py::TOOL_REQUIRED_SKILLS`.
+Selecting `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, or `planning`
+includes `html-canvas`, `motion-html-canvas`, `podcast-production`, or `planning`, respectively, plus
+transitive skill companions. The Skills panel shows these as **Included by** rather than saving
+extra selections. Their `load_skill` capability and the playbooks’ declared tools converge with the
+owning tool. Selecting the skill instead supplies its declared tools through the existing assignment
+path. Removing the final independent tool/skill root releases derived access; explicit choices stay.
+Managed tool dependencies are not independent skill roots, preventing cycles from re-granting a
+policy-disabled or removed skill. Explicit run tool/skill scopes and runtime policy remain limits.
+The planning recommendation therefore includes its playbook on new agents while planning remains
+optional; this does not make planning a globally default skill.
+
+This is deliberately **not** an inverse index of every skill’s `required_tools`: a tool used in a
+specialized workflow does not require every workflow that mentions it. The 66-tool audit below
+covers the complete bundled catalog. Canvas/podcast/plan creation need these playbooks; standalone
+`update_plan` can update an existing plan using its own schema and does not grant plan creation.
+The 14 goal tools retain goal-scoped guidance rather than granting it to ordinary runs. Authoring
+skills are role-specific guidance, not prerequisites of generic workspace or review tools. Export,
+web/research, memory/wiki, conversation/attachment/KB retrieval, MCP discovery, delegation, models,
+settings, weather, YouTube, and other utilities are self-contained tools; they must not pull in
+report preparation, brand, authoring, or unrelated specialist skills. Their resource/tool dependencies
+remain as listed below. Revisit this explicit contract when introducing a tool that needs a playbook.
 
 ## Adding a tool
 

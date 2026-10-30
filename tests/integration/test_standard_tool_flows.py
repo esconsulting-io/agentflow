@@ -37,7 +37,14 @@ async def custom_agent(requires_database):
     seeded_skill_ids = []
     async with db.async_session_factory() as session:
         for skill in load_skill_defaults():
-            if skill.name not in {"goal-management", "html-canvas", "motion-html-canvas", "html-template-registry"}:
+            if skill.name not in {
+                "goal-management",
+                "html-canvas",
+                "motion-html-canvas",
+                "html-template-registry",
+                "podcast-production",
+                "planning",
+            }:
                 continue
             if await session.get(SkillModel, skill.id) is None:
                 session.add(
@@ -407,3 +414,56 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
     assert [skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)] == [
         "html-template-registry"
     ]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "playbook", "expected"),
+    [
+        ("create_html_canvas", "html-canvas", {"html-canvas", "html-template-registry"}),
+        ("create_motion_html_canvas", "motion-html-canvas", {"motion-html-canvas", "html-template-registry"}),
+        ("create_podcast_episode", "podcast-production", {"podcast-production"}),
+        ("planning", "planning", {"planning"}),
+    ],
+)
+async def test_selected_tool_includes_loadable_playbooks_without_persisting_skill_roots(
+    custom_agent, tool_name, playbook, expected
+):
+    from framework.services.tool_service import ToolService
+    from framework.skills.defaults import skill_id_for
+    from framework.skills.runtime import list_runtime_skills
+    from framework.skills.skill import get_skill
+
+    db, agent, conversation_id, user_id = custom_agent
+    tool = (await ToolService.list_tools_by_names([tool_name]))[0]
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [tool.id])
+    configured = await AgentFactory.create_from_db(agent._db_agent_id)
+    assert "load_skill" in configured.list_tools()
+    assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
+    content = await dispatch(configured, conversation_id, user_id, "load_skill", {"skill_name": playbook})
+    skill = await get_skill(db, playbook)
+    assert skill is not None
+    assert json.loads(content) == await skill.load_content(db)
+    # Explicit narrowing cannot be widened by tool dependencies.
+    with pytest.raises(ValueError, match="scope excludes"):
+        await list_runtime_skills(db=db, agent_id=agent._db_agent_id, scope=[])
+    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id, tool_names=frozenset()) == []
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM agent_skills WHERE agent_id = :id"), {"id": agent._db_agent_id}
+            )
+            == 0
+        )
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [])
+    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+    assert "load_skill" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+    # Selecting the playbook in the opposite direction supplies its tool and
+    # removing an explicit tool root cannot remove the explicitly chosen skill.
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[skill_id_for(playbook)], tool_ids=[tool.id]
+        )
+        await session.commit()
+    await db.replace_agent_tool_assignments(agent._db_agent_id, [])
+    assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
+    assert tool_name in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()

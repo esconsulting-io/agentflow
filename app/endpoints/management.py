@@ -128,6 +128,7 @@ from framework.services.tool_service import (
     ToolService,
     tool_runtime_from_data,
 )
+from framework.skills.catalog import required_skill_names
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
@@ -135,6 +136,7 @@ from framework.tools.catalog import (
     RUN_RESOURCE_TOOL_LABELS,
     SYSTEM_TOOL_SOURCE,
     TOOL_COMPANIONS,
+    TOOL_REQUIRED_SKILLS,
     is_default_for_new_agent,
     required_for_resource_labels,
     validate_tool_source,
@@ -780,6 +782,7 @@ async def _build_tool_info(
         default_for_new_agent=is_default_for_new_agent(tool.name),
         required_for=list(required_for_resource_labels(tool.name)),
         required_tools=list(TOOL_COMPANIONS.get(tool.name, ())),
+        required_skills=sorted(required_skill_names(set(TOOL_REQUIRED_SKILLS.get(tool.name, ())))),
         available_during=list(RUN_RESOURCE_TOOL_LABELS.get(tool.name, ())),
         required_by=assignment_config.get("_required_by", []) if assignment_config is not None else [],
         automatically_attached=bool(assignment_config and assignment_config.get("_managed_by_tool_requirement")),

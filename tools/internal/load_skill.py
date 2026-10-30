@@ -190,7 +190,7 @@ async def load_skill(
     db = await get_database()
     # Exact name match against the agent's bound catalog only — no aliases.
     bound_skills = await list_runtime_skills(
-        db=db, agent_id=agent_id, scope=get_skills(), goal_mode_active=is_goal_mode_active()
+        db=db, agent_id=agent_id, scope=get_skills(), goal_mode_active=is_goal_mode_active(), tool_names=get_tools()
     )
     principal = get_auth_principal()
     bound_skills = [

@@ -98,7 +98,7 @@ class TestAvailableSkillsConcurrency:
 
         observed_scopes: list[list[str] | None] = []
 
-        async def _list_skills(*, db, agent_id, scope, goal_mode_active=False):
+        async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 

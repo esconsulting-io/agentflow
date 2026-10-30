@@ -42,7 +42,7 @@ def test_load_skill_gate_reads_bound_tool_contextvar() -> None:
 async def test_renders_catalog_when_load_skill_bound() -> None:
     set_tools(["load_skill"])
 
-    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False):  # noqa: ARG001
+    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):  # noqa: ARG001
         return [Skill(id="s1", name="brand", description="Brand guidance.", body="Brand body.")]
 
     with (
@@ -94,7 +94,7 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
         auth_principal=principal,
     )
 
-    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False):  # noqa: ARG001
+    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):  # noqa: ARG001
         return [
             Skill(id="s-denied", name="denied", description="Must stay hidden.", body=""),
             Skill(id="s-allowed", name="allowed", description="May render.", body=""),
@@ -196,7 +196,9 @@ async def test_available_skills_hides_skill_when_required_tool_is_deselected(mon
     await available_skills_prompt.render()
 
     assert [skill.name for skill in captured["skills"]] == ["general"]
-    list_skills.assert_awaited_once_with(db=ANY, agent_id="agent-main", scope=None, goal_mode_active=False)
+    list_skills.assert_awaited_once_with(
+        db=ANY, agent_id="agent-main", scope=None, goal_mode_active=False, tool_names=frozenset({"load_skill"})
+    )
 
 
 @pytest.mark.asyncio

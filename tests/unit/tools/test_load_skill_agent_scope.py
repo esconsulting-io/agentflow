@@ -58,7 +58,7 @@ async def test_load_skill_returns_body_for_bound_skill():
     bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine", body="")
     hydrated = _skill(id=bound.id, name=bound.name, body="playbook body")
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         assert agent_id == "agent-main"
         return [bound]
 
@@ -141,7 +141,7 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
 async def test_load_brand_skill_renders_effective_session_profile_and_assets():
     bound = _skill(id="brand-skill", name="brand", body="tenant-rendered body")
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [bound]
 
     with (
@@ -180,7 +180,7 @@ async def test_load_skill_rejects_skill_when_required_tool_is_deselected():
     )
     set_tools({"load_skill"})
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [bound]
 
     with (
@@ -218,7 +218,7 @@ async def test_load_skill_returns_required_skill_when_tool_is_selected():
     )
     set_tools({"load_skill", "create_podcast_episode"})
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [bound]
 
     async def _load_content(self, db, file_path=None):
@@ -254,7 +254,7 @@ async def test_load_skill_rechecks_requirements_after_hydrating_body():
 
 
 async def test_load_skill_respects_empty_run_scope():
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         assert agent_id == "agent-main"
         assert scope == []
         return []
@@ -288,7 +288,7 @@ async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():
     agent must surface as 'not found' — the tool must NOT fall back to a
     tenant-wide lookup once the per-agent intersect misses."""
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         assert agent_id == "agent-main"
         return [_skill(id="aaa", name="account-magazine")]
 
@@ -314,7 +314,7 @@ async def test_load_skill_not_found_lists_bound_catalog_for_spaced_title():
     # Schema must accept the spaced title so the tool body can return the catalog.
     validate({"skill_name": "Keystone Ridge Insurance", "action": "read"}, schema)
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [
             _skill(id="a", name="email-drafting"),
             _skill(id="b", name="account-magazine"),
@@ -359,7 +359,7 @@ async def test_load_skill_not_found_lists_only_runtime_available_skills():
 async def test_load_skill_rejects_underscore_or_case_variants_with_catalog():
     """No aliasing: Account_Magazine must fail loudly and list exact catalog names."""
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [_skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")]
 
     with (
@@ -377,7 +377,7 @@ async def test_load_skill_rejects_underscore_or_case_variants_with_catalog():
 async def test_load_skill_miss_does_not_fuzzy_match_substring_catalog_names():
     """Prod hallucination: skill_name='claims' must not soft-match a claims playbook id."""
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [_skill(id="claims-skill", name="querying-lumon-claims-tables")]
 
     with (
@@ -431,7 +431,7 @@ async def test_load_skill_list_action_uses_bound_skills_files():
     Skill instance returned from the bound catalog."""
     bound = _skill(id="bbb", name="account-magazine")
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [bound]
 
     async def _list_files(self, db, directory=None):
@@ -450,7 +450,7 @@ async def test_load_skill_list_action_uses_bound_skills_files():
 async def test_load_skill_search_requires_query():
     bound = _skill(id="ccc", name="account-magazine")
 
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         return [bound]
 
     with (
@@ -464,7 +464,7 @@ async def test_load_skill_search_requires_query():
 
 
 async def test_load_skill_rejects_padded_structured_inputs_before_catalog_lookup():
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         raise AssertionError("skill catalog should not load for invalid structured inputs")
 
     with (
@@ -482,7 +482,7 @@ async def test_load_skill_rejects_padded_structured_inputs_before_catalog_lookup
 
 
 async def test_load_skill_rejects_unknown_action_before_catalog_lookup():
-    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False):
+    async def _list_skills(*, db, agent_id, scope=None, goal_mode_active=False, tool_names=None):
         raise AssertionError("skill catalog should not load for unsupported actions")
 
     with (

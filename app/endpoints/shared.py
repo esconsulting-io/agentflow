@@ -803,6 +803,7 @@ class ToolInfo(BaseModel):
     default_for_new_agent: bool = False
     required_for: list[str] = Field(default_factory=list)
     required_tools: list[str] = Field(default_factory=list)
+    required_skills: list[str] = Field(default_factory=list)
     available_during: list[str] = Field(default_factory=list)
     required_by: list[str] = Field(default_factory=list)
     automatically_attached: bool = False

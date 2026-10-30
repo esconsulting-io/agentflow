@@ -33,6 +33,7 @@ async def state(monkeypatch):
     db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     await db.initialize()
     root, child = f"requirement-{uuid4()}", f"requirement-{uuid4()}"
+    planning_skill_id = None
     names = [
         "get_cached_result",
         "search_current_conversation",
@@ -56,6 +57,16 @@ async def state(monkeypatch):
         "search_web",
     ]
     async with db.async_session_factory() as session:
+        if not await session.scalar(text("SELECT id FROM skills WHERE name = 'planning'")):
+            planning_skill_id = str(uuid4())
+            session.add(
+                SkillModel(
+                    id=planning_skill_id,
+                    name="planning",
+                    description="Plan playbook",
+                    required_tools=["planning", "update_plan"],
+                )
+            )
         for name in names:
             await session.execute(
                 text("""
@@ -77,6 +88,10 @@ async def state(monkeypatch):
         yield db, root, child
     finally:
         async with db.async_session_factory() as session:
+            if planning_skill_id:
+                await session.execute(
+                    text("DELETE FROM skills WHERE id = CAST(:id AS uuid)"), {"id": planning_skill_id}
+                )
             await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [root, child]})
             await session.execute(text("DELETE FROM skills WHERE name = :name"), {"name": root})
             await session.execute(text("DELETE FROM knowledge_bases WHERE name = :name"), {"name": root})
@@ -278,7 +293,7 @@ async def test_planning_is_optional_and_its_updater_follows_assignment_lifecycle
     await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
     updater = (await assignments(db, root))["update_plan"]
     assert updater.is_active is True
-    assert updater.config["_required_by"] == ["Tool: planning"]
+    assert updater.config["_required_by"] == ["Skill: planning", "Tool: planning"]
     with pytest.raises(RequiredToolError, match="Tool: planning"):
         await db.unassign_tool_from_agent(root, await tool_id(db, "update_plan"))
     await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
@@ -303,7 +318,7 @@ async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_im
     rows = await assignments(db, root)
     assert rows["planning"].is_active is True
     assert rows["update_plan"].is_active is True
-    assert rows["update_plan"].config["_required_by"] == ["Tool: planning"]
+    assert rows["update_plan"].config["_required_by"] == ["Skill: planning", "Tool: planning"]
     await db.unassign_skill(root, skill_id)
     rows = await assignments(db, root)
     assert {"planning", "update_plan", "load_skill"}.isdisjoint(rows)

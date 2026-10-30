@@ -9,7 +9,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
-from framework.tools.catalog import BASELINE_TOOL_LABELS, TOOL_COMPANIONS
+from framework.skills.catalog import required_skill_names
+from framework.tools.catalog import BASELINE_TOOL_LABELS, TOOL_COMPANIONS, TOOL_REQUIRED_SKILLS
 
 REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"
@@ -41,6 +42,12 @@ async def get_agent_tool_requirements(
             ), tool_dependencies AS (
                 SELECT companion.owner, companion.name, 'Tool: ' || companion.owner AS reason
                 FROM jsonb_to_recordset(CAST(:companions AS jsonb)) AS companion(owner text, name text)
+                UNION ALL
+                SELECT dependency.owner, required.name, 'Skill: ' || s.name
+                FROM jsonb_to_recordset(CAST(:skill_dependencies AS jsonb)) AS dependency(owner text, name text)
+                JOIN skills s ON s.name = dependency.name AND s.is_active = true
+                CROSS JOIN LATERAL jsonb_array_elements_text(s.required_tools) AS required(name)
+                WHERE required.name <> dependency.owner
                 UNION ALL
                 SELECT t.name, names.name, 'MCP tools'
                 FROM tools t CROSS JOIN unnest(ARRAY['list_mcp_resources', 'read_mcp_resource']) AS names(name)
@@ -115,6 +122,13 @@ async def get_agent_tool_requirements(
             ),
             "companions": json.dumps(
                 [{"owner": owner, "name": name} for owner, names in TOOL_COMPANIONS.items() for name in names]
+            ),
+            "skill_dependencies": json.dumps(
+                [
+                    {"owner": owner, "name": name}
+                    for owner, skills in TOOL_REQUIRED_SKILLS.items()
+                    for name in required_skill_names(set(skills))
+                ]
             ),
         },
     )

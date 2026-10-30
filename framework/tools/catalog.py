@@ -58,7 +58,20 @@ BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     "get_mention_context": ("Mentions",),
 }
 
-TOOL_COMPANIONS = {"planning": ("update_plan",)}
+# These are execution playbooks, not a reverse index of every skill that uses
+# a tool. For example, file export must not grant report-preparation guidance.
+TOOL_REQUIRED_SKILLS: dict[str, tuple[str, ...]] = {
+    "create_html_canvas": ("html-canvas",),
+    "create_motion_html_canvas": ("motion-html-canvas",),
+    "create_podcast_episode": ("podcast-production",),
+    "planning": ("planning",),
+}
+
+
+TOOL_COMPANIONS = {
+    **dict.fromkeys(TOOL_REQUIRED_SKILLS, (SKILL_LOADER_TOOL_NAME,)),
+    "planning": ("update_plan", SKILL_LOADER_TOOL_NAME),
+}
 MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}
 RUN_RESOURCE_TOOL_LABELS = {

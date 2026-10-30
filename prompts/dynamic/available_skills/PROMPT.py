@@ -36,7 +36,7 @@ async def render() -> str:
 
     async def _list_available_skills(*, db, agent_id, scope):
         skills = await list_runtime_skills(
-            db=db, agent_id=agent_id, scope=scope, goal_mode_active=is_goal_mode_active()
+            db=db, agent_id=agent_id, scope=scope, goal_mode_active=is_goal_mode_active(), tool_names=get_tools()
         )
         available_tool_names = get_tools()
         if available_tool_names is None:
