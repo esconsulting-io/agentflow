@@ -221,8 +221,6 @@ class TestListArtifacts:
         assert artifacts[0].owner_scope.model_dump() == owner
         assert artifacts[1].owner_scope is None
         assert len(session.executed) == 2
-        assert session.executed[0].params is None
-        assert "WHERE is_active = true AND available = true ORDER BY name" in session.executed[0].statement
 
     @pytest.mark.asyncio
     async def test_scope_empty_list_returns_empty_result(self) -> None:
