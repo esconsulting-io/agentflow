@@ -57,10 +57,13 @@ async def list_runtime_skills(
         names.add(GOAL_SKILL_NAME)
     if not names:
         return []
+    assigned_names = {skill.name for skill in assigned}
+    if required_skill_names(names) <= assigned_names:
+        return assigned
     # Fetch the bounded bundled playbook graph once, then close both kinds of
     # edge in memory. Cycles never become independent assignment roots.
     potential = required_skill_names(names | {skill for tool in candidates for skill in TOOL_REQUIRED_SKILLS[tool]})
-    missing = potential - {skill.name for skill in assigned}
+    missing = potential - assigned_names
     companions: list[Skill] = []
     if missing:
         async with db.async_session_factory() as session:

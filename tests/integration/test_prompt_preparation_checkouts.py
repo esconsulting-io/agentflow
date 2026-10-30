@@ -204,8 +204,10 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
         await db.engine.dispose()  # Truly cold pool, not only a cold prompt cache.
         async with counted_pool(db) as cold:
             result = await registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True)
-        assert cold.checkouts == 9
-        assert cold.statements == 11
+        # An unbound tool scope needs one bulk root lookup to discover
+        # tool-required playbooks. It stays flat from one to fifty skills.
+        assert cold.checkouts == 10
+        assert cold.statements == 12
         assert cold.peak <= 4
         assert cold.connects <= 4
         assert "Visible personal memory" in result["user_memory"]
@@ -228,8 +230,8 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
             results = await asyncio.gather(*(registry.build_blocks("MainAgent", names=NAMES) for _ in range(3)))
             await asyncio.gather(*list(registry._refresh_tasks.values()))
         assert results == [result] * 3
-        assert stale.checkouts == 13
-        assert stale.statements == 15
+        assert stale.checkouts == 14
+        assert stale.statements == 16
         assert stale.peak <= 4
         # Changing a signed/request allowlist must not reuse the broader cached catalog.
         set_skills([])
@@ -244,7 +246,7 @@ async def test_overlapping_uncached_chats_share_four_checkouts(monkeypatch):
                 *(registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True) for _ in range(3))
             )
         assert results[0] == results[1] == results[2]
-        assert counts.checkouts == 27
+        assert counts.checkouts == 30
         assert counts.peak <= 4
 
 
