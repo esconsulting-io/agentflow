@@ -208,7 +208,9 @@ class _ContentCatalogMixin:
                         "enabled": True,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"tags", "required_tools", "required_artifacts", "frontmatter", "owner_scope"}),
+                    jsonb_fields=frozenset(
+                        {"tags", "required_tools", "required_artifacts", "frontmatter", "owner_scope"}
+                    ),
                     update_fields=frozenset(
                         {
                             "name",
