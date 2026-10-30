@@ -65,7 +65,8 @@ class CampaignStandIn:
         if measured:
             self.seen.add((tenant, user))
         if path == "/api/v1/agents":
-            return JSONResponse([{"id": f"agent-{tenant}", "name": "MainAgent"}])
+            # A machine campaign must succeed without entering the human-only catalog.
+            return JSONResponse({"error": "human session required"}, status_code=403)
         if path == "/api/v1/conversations":
             if method == "GET":
                 return JSONResponse(
@@ -119,8 +120,21 @@ class CampaignStandIn:
             await asyncio.sleep(0.35 if measured else 0)
             self.active[tenant] -= 1
             if measured and self.fail_tenant == tenant:
-                return JSONResponse({"error": "capacity"}, status_code=503)
-            return Response(chat_stream(COMPLETED), media_type="text/event-stream")
+                return JSONResponse(
+                    {"code": "database_busy", "detail": "secret-canary-alpha:user_a", "token": "alpha:user_a"},
+                    status_code=503,
+                    headers={"X-Request-ID": request.headers.get("X-Request-ID", "missing")},
+                )
+            stream = chat_stream(COMPLETED)
+            for kind, stamp in (("stream_run_started", ".100"), ("delta", ".300"), ("end", ".350")):
+                frames = []
+                for frame in stream.strip().split("\n\n"):
+                    event = json.loads(frame.removeprefix("data: "))
+                    if event["type"] == kind:
+                        event["timestamp"] = f"2026-01-01T00:00:00{stamp}+00:00"
+                    frames.append("data: " + json.dumps(event))
+                stream = "\n\n".join(frames) + "\n\n"
+            return Response(stream, media_type="text/event-stream")
         return JSONResponse({"error": "unexpected route"}, status_code=404)
 
 
@@ -151,6 +165,26 @@ def check_campaign_acceptance(checks: Checks) -> None:
         "missing tenant measurements are inconclusive, not a performance pass",
         missing["verdict"] == "Inconclusive",
         missing,
+    )
+    undersupplied = assess(
+        {**stage, "tenants": ["alpha"]},
+        {
+            "metrics": {
+                **metrics,
+                "dropped_iterations": {"values": {"count": 1}},
+                "http_reqs{tenant:alpha,name:conversations}": {"values": {"count": 1}},
+                "http_reqs{tenant:alpha,name:conversation}": {"values": {"count": 1}},
+                "http_reqs{tenant:alpha,name:timeline}": {"values": {"count": 1}},
+            }
+        },
+        {"read_path": 1000},
+        0,
+    )
+    checks.expect(
+        "even sub-threshold generator drops cannot certify the offered workload",
+        undersupplied["verdict"] == "Inconclusive"
+        and any("generator did not sustain" in item for item in undersupplied["limitations"]),
+        undersupplied,
     )
 
 
@@ -225,6 +259,16 @@ def check_campaign(checks: Checks) -> None:
                 completed.stdout + completed.stderr + json.dumps(result),
             )
             checks.expect(
+                "chat timings distinguish preparation from run-to-first-text",
+                all(
+                    stage["overall"]["preparation_p95_ms"] == 100
+                    and stage["overall"]["run_to_first_text_p95_ms"] == 200
+                    for stage in result["stages"]
+                    if stage["profile"] == "chat"
+                ),
+                result.get("stages"),
+            )
+            checks.expect(
                 "real k6 calls use every configured tenant/user and overlap across tenants",
                 server.seen == {(tenant, user) for tenant in ("alpha", "beta") for user in ("user_a", "user_b")}
                 and server.overlap,
@@ -259,6 +303,34 @@ def check_campaign(checks: Checks) -> None:
                 ),
             )
 
+            service_tenants = [
+                {**tenant, "actors": [{"name": "service", "credential_command": [sys.executable, str(credential)]}]}
+                for tenant in config["tenants"]
+            ]
+            machine, machine_result, machine_output = invoke(
+                {"profiles": ["read_path"], "tenants": service_tenants}, "machine"
+            )
+            checks.expect(
+                "one service identity per tenant runs without human discovery and reports identities",
+                machine.returncode == 0
+                and machine_result.get("status") == "Pass"
+                and len(machine_result.get("stages", [])) == 3
+                and all(count == 1 for item in machine_result["stages"] for count in item["users"].values())
+                and "authenticated identities" in (machine_output / "report.md").read_text()
+                and machine_result["cleanup"] == {"remaining": 0, "errors": []},
+                machine.stdout + machine.stderr + json.dumps(machine_result),
+            )
+            manifest.write_text(json.dumps(config))
+
+            # Cleanup must also accept reports written before diagnostics were available.
+            legacy = json.loads((output / "campaign.json").read_text())
+            for stage in legacy["stages"]:
+                stage.pop("max_vus", None)
+                for data in [stage["overall"], *stage["tenants"].values()]:
+                    data.pop("failure_reasons", None)
+                    data.pop("run_to_first_text_p95_ms", None)
+            (output / "campaign.json").write_text(json.dumps(legacy))
+
             # Recover a ledger resource written after the last passing report snapshot.
             api = CampaignAPI(Campaign.model_validate(config), output, result["run_id"])
             api.refresh_credentials(["alpha"], 150)
@@ -290,7 +362,7 @@ def check_campaign(checks: Checks) -> None:
             )
 
             server.fail_tenant = "beta"
-            completed, failed, _ = invoke({"profiles": ["chat"]}, "failure")
+            completed, failed, failure_output = invoke({"profiles": ["chat"]}, "failure")
             checks.expect(
                 "one tenant's load failure fails the campaign and stops later stages",
                 completed.returncode == 1
@@ -298,6 +370,21 @@ def check_campaign(checks: Checks) -> None:
                 and len(failed.get("stages", [])) == 2
                 and failed["stages"][-1]["tenants"]["beta"]["failed"] > 0,
                 failed,
+            )
+            failure_logs = "\n".join(path.read_text() for path in failure_output.glob("*.k6.log"))
+            checks.expect(
+                "failure diagnostics classify refusals and retain request correlation without response secrets",
+                all(
+                    stage["tenants"]["beta"]["failure_reasons"].get("database_busy", 0)
+                    == stage["tenants"]["beta"]["failed"]
+                    for stage in failed["stages"]
+                    if "beta" in stage["tenants"]
+                )
+                and "campaign_request_failed" in failure_logs
+                and "load_" in failure_logs
+                and "secret-canary" not in failure_logs
+                and "alpha:user_a" not in failure_logs,
+                failure_logs,
             )
             server.fail_tenant = None
 

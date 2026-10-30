@@ -26,6 +26,15 @@ Both write results under `tests/results/load` (gitignored) and exit non-zero whe
 change provider routing, change admission limits, or delete a tenant/database/bucket. Select an environment set
 aside for load before increasing traffic: tenant data isolation does not isolate shared service capacity.
 
+Machine workloads need only one service identity per tenant; virtual users supply concurrency. Use a normal
+tenant-bound machine token with conversation/chat permissions and return its canonical service owner ID from
+the credential command below. Obtain each environment's tokens through its supported issuer or exchange.
+Conversation and chat calls require `agentflow:conversations` and `agentflow:agent:chat`; cancelling unfinished
+chat during cleanup also requires `agentflow:cancellations`. Without that grant, retry cleanup after owned runs
+finish. The durable fixture ledger retains any incomplete cleanup; the runner does not change client grants.
+The read workload uses conversation APIs; it does not require browser login or human-only agent discovery.
+Supply the intended agent ID explicitly. Conversation creation checks that agent and the authenticated owner.
+
 Copy `campaign.example.json` outside the repository and replace its target, deployed revision/image, agent IDs,
 model, and credential commands. The example latency limits are exercise settings, not product SLOs. Set your
 own limits or omit them to collect measurements with an **Inconclusive** performance verdict.
@@ -47,7 +56,7 @@ The command owns obtaining valid credentials and reporting their authenticated i
 Unix expiry. For a direct tenant identity, use a stable tenant scope key. For mapped runtime sessions, derive
 it from the authenticated product/HQ/account scope path; do not use token generation or expiry as the key.
 The runner checks authenticated API access and the owner returned by conversation creation. It refuses
-duplicate users within a tenant, changed user/scope bindings, and credentials that cannot last through a stage
+duplicate identities within a tenant, changed owner/scope bindings, and credentials that cannot last through a stage
 plus its completion/drain window. It refreshes between stages; it does not renew tokens during a stage.
 No `snc-userid` impersonation header is sent. A local development bypass is not hosted authentication proof.
 
@@ -78,11 +87,11 @@ The first tenant supplies the single-tenant baseline. With two or more tenants, 
 | `multi_same_per_tenant` | The configured rate multiplied by the number of tenants |
 
 One k6 arrival stream rotates through tenants, then their real actors. Virtual-user slots are execution
-capacity, not authenticated users; reports count actors actually observed under load. Read and chat profiles
+capacity, not authenticated identities; reports count actors actually observed under load. Read and chat profiles
 run separately. Each rate gets its own measurement window and original k6 summary. The command stops further
 load after a failed stage or interruption and keeps the completed and partial evidence.
 
-Reads cover agent/conversation lists and an owned conversation's metadata/timeline, with response identity
+Reads cover conversation lists and an owned conversation's metadata/timeline, with response identity
 checks. Fixtures are created through the API. When chat is selected, one preflight turn per actor seeds short
 history and verifies provider routing. Every measured chat gets a fresh, precreated conversation, so fixture
 creation is outside its latency measurement. Those stage conversations are drained/removed before the next
@@ -92,7 +101,7 @@ An incomplete cleanup fails the campaign and names remaining objects in `resourc
 
 The result directory contains:
 
-- `report.md`: global and per-tenant outcomes, latency percentiles, observed users, slowest tenant, and limits.
+- `report.md`: global and per-tenant outcomes, latency percentiles, observed identities, slowest tenant, and limits.
 - `campaign.json`: configuration without credentials, exact stage windows, dataset sizes, configured versus
   observed actors, offered/achieved work, optional ECS/Aurora observations, generator CPU/RSS and cleanup receipts.
 - `stage-*.summary.json` and `stage-*.k6.log`: original k6 evidence for each measured level.
@@ -123,6 +132,27 @@ without any customer credentials, tenants or provider calls:
 ```bash
 uv run python tests/load/campaign_self_check.py
 ```
+
+### Diagnosing overload
+
+Campaign chat timing separates accepted-to-run preparation from run-start-to-first-text. The latter includes
+agent and provider work; neither metric isolates CPU time. Existing server `chat_preparation.duration_ms`
+metrics break preparation down by `step` and `surface`.
+
+Failures are counted by a fixed classification allowlist. Each k6 VU retains at most three safe samples in the
+stage's `.k6.log`, containing the client-generated `X-Request-ID`, actor alias, status and classification.
+Response bodies, arbitrary error text, bearer tokens and server-supplied IDs are never copied to these samples.
+Use the request ID to find server traces/logs. Unknown errors remain `http_error`; classification alone is not a
+root-cause diagnosis. Server streaming refusals may come from local, global, tenant or user capacity.
+
+Set `max_vus` for the concurrent requests that the offered rate and slow turns require. For example, 2 turns/s
+with 30-second turns needs about 60 active requests before adding headroom. Raising this cap does not raise the
+offered arrival rate or the preallocated turn budget. One machine actor per tenant can still encounter a
+fleet-wide per-user stream limit; adding tasks does not raise that limit.
+
+The report records the configured VU cap and dropped arrivals separately from HTTP refusals. Any dropped
+arrivals mean the generator did not sustain the full offered workload; the stage cannot establish a server
+capacity ceiling. Hold scaling experiments through policy evaluation, cooldowns, task startup and recovery.
 
 ## What a run records
 

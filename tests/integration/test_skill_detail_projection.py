@@ -30,7 +30,8 @@ async def test_skill_lookup_is_indexed_name_first_and_preserves_disabled_visibil
         try:
             match = await get_skill(db, str(ids[0]))
             assert match.id == str(ids[1])  # Name match wins over the other row's ID.
-            assert len(queries) == 1 and "id::text =" not in queries[0]
+            assert len(queries) == 2 and "id::text =" not in queries[0]
+            assert "AS receipts" in queries[1] and "scoped_resource_bindings" in queries[1]
             assert match.body == body
         finally:
             event.remove(db.engine.sync_engine, "after_cursor_execute", query)
@@ -72,11 +73,14 @@ async def test_skill_detail_and_content_reads_share_one_connection(monkeypatch, 
         leases = []
         transferred_bodies = []
         file_columns = []
+        ownership_columns = []
 
         def query(conn, cursor, statement, parameters, context, executemany):
             statements.append(statement)
             columns = [field[0] for field in cursor.description]
-            if "FROM skills " in statement:
+            if "FROM skills " in statement and "AS receipts" in statement:
+                ownership_columns.append(set(columns))
+            elif "FROM skills " in statement:
                 transferred_bodies.extend(row[columns.index("body")] for row in cursor._rows)
             if "FROM skill_files" in statement:
                 file_columns.append(set(columns))
@@ -112,7 +116,8 @@ async def test_skill_detail_and_content_reads_share_one_connection(monkeypatch, 
                     assert file_columns == [{"path"}]
                 if path:
                     assert transferred_bodies == [""]
-            assert len(statements) == (3 if kind == "detail" else 2)
+            assert len(statements) == (4 if kind == "detail" else 3)
+            assert ownership_columns == [{"id", "owner_scope", "receipts"}]
             assert len(leases) == 1
             assert db.engine.sync_engine.pool.checkedout() == 0
         finally:
@@ -139,3 +144,13 @@ async def test_single_file_skill_has_empty_detail_files_and_missing_skills_are_4
             await skills.get_skill_details("missing-skill", current_user=principal)
         assert exc.value.status_code == 404 and exc.value.detail == "Skill 'missing-skill' not found"
         assert db.engine.sync_engine.pool.checkedout() == 0
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                text("UPDATE skills SET owner_scope=CAST(:owner AS jsonb) WHERE id=CAST(:id AS uuid)"),
+                {"owner": json.dumps({"provider": "\t", "scope_type": "hq", "scope_id": "one"}), "id": ids[0]},
+            )
+        for read in [skills.get_skill_details, skills.get_skill_content]:
+            with pytest.raises(HTTPException) as invalid:
+                await read(ids[0], current_user=principal)
+            assert invalid.value.status_code == 404
+            assert db.engine.sync_engine.pool.checkedout() == 0
