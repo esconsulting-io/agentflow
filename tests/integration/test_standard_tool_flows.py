@@ -133,6 +133,38 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
     return messages[0]["content"]
 
 
+async def test_new_agent_defaults_include_only_report_and_its_dependencies(custom_agent):
+    from framework.artifacts.defaults import default_artifact_ids_for_new_agents
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+    from framework.services.tool_service import ToolService
+    from framework.skills.defaults import default_skill_ids_for_new_agents
+    from framework.tools.catalog import NEW_AGENT_DEFAULT_TOOL_NAMES
+
+    db, agent, conversation_id, user_id = custom_agent
+    tools = await ToolService.list_tools_by_names(sorted(NEW_AGENT_DEFAULT_TOOL_NAMES))
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(
+            session,
+            agent._db_agent_id,
+            tool_ids=[tool.id for tool in tools],
+            skill_ids=default_skill_ids_for_new_agents(),
+            artifact_ids=default_artifact_ids_for_new_agents(),
+        )
+        await session.commit()
+    resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
+    assert {artifact.name for artifact in resources.artifacts} == {"report"}
+    assert {skill.name for skill in resources.skills} == {"report-preparation"}
+    configured = await AgentFactory.create_from_db(agent._db_agent_id)
+    assert {"load_skill", "load_artifact_spec"} <= set(configured.list_tools())
+    assert "planning" not in configured.list_tools()
+    assert "update_plan" not in configured.list_tools()
+    for name, arguments in [
+        ("load_skill", {"skill_name": "report-preparation"}),
+        ("load_artifact_spec", {"artifact_type": "report"}),
+    ]:
+        assert isinstance(json.loads(await dispatch(configured, conversation_id, user_id, name, arguments)), str)
+
+
 async def test_empty_custom_agent_recovers_current_and_past_conversations_with_memory_off(custom_agent):
     db, agent, conversation_id, user_id = custom_agent
     from framework.services.settings_service import SettingsPatch, SettingsService

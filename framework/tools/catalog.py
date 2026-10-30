@@ -35,7 +35,6 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "get_current_conversation_link",
         "load_wiki",
         "move_wiki",
-        "planning",
         "read_conversation",
         "recall_memory",
         "retrieval",

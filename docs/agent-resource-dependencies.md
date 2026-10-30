@@ -1,7 +1,8 @@
 # Agent resource dependencies
 
-New agents independently preselect **Report only**. The recommended Planning tool also includes Plan and the
-planning playbook; removing Planning releases these unless another independent selection requires them. Existing
+New agents independently preselect **Report only**, together with its required report-preparation playbook and
+loaders. Planning and other optional output producers are not preselected. Selecting Planning explicitly includes
+Plan and its playbook; removing Planning releases these unless another independent selection requires them. Existing
 agents keep their saved artifact selections. This change does not migrate or remove user choices.
 
 Tool, skill, and artifact selections are roots of one dependency graph. Artifact declarations own their required
