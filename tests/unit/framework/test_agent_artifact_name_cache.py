@@ -31,7 +31,10 @@ class _RecordingDb:
 
     def __init__(self, rows_by_agent: dict[str, list[tuple[str, str]]]) -> None:
         self.rows_by_agent = rows_by_agent
-        self.reads: list[str] = []
+        self.owners: dict[str, dict[str, str]] = {}
+        self.metadata_reads: list[str] = []
+        self.ownership_reads: list[list[str]] = []
+        self.catalog_ids = {id for rows in rows_by_agent.values() for id, _name in rows}
         self.failure: Exception | None = None
 
     def async_session_factory(self) -> _RecordingSession:
@@ -51,14 +54,34 @@ class _RecordingSession:
     async def execute(self, _statement, params: dict[str, Any]) -> _RecordingResult:
         if self._db.failure is not None:
             raise self._db.failure
+        if "ids" in params:
+            self._db.ownership_reads.append(params["ids"])
+            return _OwnershipResult(self._db, params["ids"])
         agent_id = params["agent_id"]
-        self._db.reads.append(agent_id)
-        return _RecordingResult(self._db.rows_by_agent.get(agent_id, []))
+        self._db.catalog_ids.update(id for id, _name in self._db.rows_by_agent.get(agent_id, []))
+        self._db.metadata_reads.append(agent_id)
+        return _RecordingResult(self._db.rows_by_agent.get(agent_id, []), self._db.owners)
+
+
+class _OwnershipResult:
+    def __init__(self, db, ids):
+        self.db, self.ids = db, ids
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return [
+            {"id": id, "owner_scope": self.db.owners.get(id), "receipts": []}
+            for id in self.ids
+            if id in self.db.catalog_ids
+        ]
 
 
 class _RecordingResult:
-    def __init__(self, rows: list[tuple[str, str]]) -> None:
+    def __init__(self, rows: list[tuple[str, str]], owners: dict[str, dict[str, str]]) -> None:
         self._rows = rows
+        self._owners = owners
 
     def all(self) -> list[tuple[str, str]]:
         return self._rows
@@ -82,13 +105,53 @@ def _clean_cache():
 
 
 @pytest.mark.asyncio
-async def test_repeat_turns_for_one_agent_read_the_database_once(db: _RecordingDb) -> None:
-    """The whole point: prompt assembly stops queuing on the tenant pool."""
+async def test_repeat_turns_cache_metadata_but_refresh_ownership(db: _RecordingDb) -> None:
+    """Metadata is cached; privacy ownership is freshly resolved each turn."""
     first = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
     second = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
 
     assert first == second == frozenset({"report", "magazine"})
-    assert db.reads == ["agent-1"]
+    assert db.metadata_reads == ["agent-1"]
+    assert len(db.ownership_reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_shared_metadata_cache_refreshes_owner_ceiling_across_scope_switches(db: _RecordingDb):
+    from framework.context.tool_context import set_auth_principal
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    owner = {"provider": "external", "scope_type": "hq", "scope_id": "owned"}
+    db.owners["id-report"] = owner
+    root = {"provider": "external", "scopeType": "product", "scopeId": "product"}
+    local = {"provider": "external", "scopeType": "hq", "scopeId": "owned"}
+    sibling = {"provider": "external", "scopeType": "hq", "scopeId": "sibling"}
+    child = {"provider": "external", "scopeType": "account", "scopeId": "child"}
+    for path, expected in [
+        ((root, local), {"report", "magazine"}),
+        ((root, sibling), {"magazine"}),
+        ((root, local, child), {"report", "magazine"}),
+        ((), {"magazine"}),
+        ((root, local), {"report", "magazine"}),
+    ]:
+        set_auth_principal(
+            authenticated_principal_fixture(
+                user_id="catalog-reader", tenant_name="tenant-a", runtime_provider="external", runtime_scope_path=path
+            )
+        )
+        assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset(expected)
+    assert db.metadata_reads == ["agent-1"]
+
+    db.owners["id-report"] = {"provider": "\t", "scope_type": "hq", "scope_id": "owned"}
+    assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset({"magazine"})
+    assert db.metadata_reads == ["agent-1"]
+    clear_agent_artifact_names_cache()
+    assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset({"magazine"})
+    assert db.metadata_reads == ["agent-1", "agent-1"]
+    db.owners["id-report"] = owner
+    assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset(
+        {"report", "magazine"}
+    )
+    assert db.metadata_reads == ["agent-1", "agent-1"]
 
 
 @pytest.mark.asyncio
@@ -106,7 +169,7 @@ async def test_two_tenants_sharing_an_agent_id_never_share_an_entry(db: _Recordi
 
     assert tenant_a == frozenset({"report"})
     assert tenant_b == frozenset({"tenant_b_only_type"})
-    assert db.reads == ["agent-1", "agent-1"]
+    assert db.metadata_reads == ["agent-1", "agent-1"]
 
 
 @pytest.mark.asyncio
@@ -134,7 +197,7 @@ async def test_two_turns_with_different_scopes_share_one_read_and_differ(db: _Re
     assert narrow == frozenset({"report"})
     assert wide == frozenset({"report", "magazine"})
     assert other == frozenset({"magazine"})
-    assert db.reads == ["agent-1"]
+    assert db.metadata_reads == ["agent-1"]
 
 
 @pytest.mark.asyncio
@@ -186,7 +249,7 @@ async def test_the_entry_expires_so_an_unheard_write_cannot_stick(db: _Recording
     db.rows_by_agent["agent-1"] = [("id-report", "report")]
 
     assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset({"report"})
-    assert db.reads == ["agent-1", "agent-1"]
+    assert db.metadata_reads == ["agent-1", "agent-1"]
 
 
 @pytest.mark.asyncio
@@ -202,7 +265,7 @@ async def test_a_fresh_entry_survives_right_up_to_the_ttl(db: _RecordingDb, cloc
     clock.now = catalog.AGENT_ARTIFACT_NAMES_TTL_SECONDS - 0.001
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
 
-    assert db.reads == ["agent-1"]
+    assert db.metadata_reads == ["agent-1"]
 
 
 @pytest.mark.asyncio
@@ -227,7 +290,7 @@ async def test_an_agent_with_no_assignments_caches_its_empty_answer(db: _Recordi
 
     assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-3") == frozenset()
     assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-3") == frozenset()
-    assert db.reads == ["agent-3"]
+    assert db.metadata_reads == ["agent-3"]
 
 
 @pytest.mark.asyncio
@@ -236,7 +299,7 @@ async def test_a_missing_tenant_falls_through_to_an_uncached_read(db: _Recording
     assert await list_artifact_names(db=db, tenant_id=None, agent_id="agent-1") == frozenset({"report", "magazine"})
     assert await list_artifact_names(db=db, tenant_id="", agent_id="agent-1") == frozenset({"report", "magazine"})
 
-    assert db.reads == ["agent-1", "agent-1"]
+    assert db.metadata_reads == ["agent-1", "agent-1"]
     assert len(catalog._agent_artifact_names_cache) == 0
 
 
@@ -245,16 +308,16 @@ async def test_invalidating_one_tenant_leaves_every_other_tenant_warm(db: _Recor
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-2")
     await list_artifact_names(db=db, tenant_id="tenant-b", agent_id="agent-1")
-    db.reads.clear()
+    db.metadata_reads.clear()
 
     invalidate_agent_artifact_names("tenant-a")
 
     await list_artifact_names(db=db, tenant_id="tenant-b", agent_id="agent-1")
-    assert db.reads == []
+    assert db.metadata_reads == []
 
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-2")
-    assert db.reads == ["agent-1", "agent-2"]
+    assert db.metadata_reads == ["agent-1", "agent-2"]
 
 
 @pytest.mark.asyncio
@@ -262,7 +325,7 @@ async def test_invalidating_a_tenant_clears_every_agent_in_it(db: _RecordingDb) 
     """A renamed, deleted or unavailable artifact type moves every agent at once."""
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-2")
-    db.reads.clear()
+    db.metadata_reads.clear()
 
     invalidate_agent_artifact_names("tenant-a")
     db.rows_by_agent["agent-1"] = []
@@ -395,12 +458,12 @@ async def test_a_write_to_one_tenant_leaves_other_tenants_warm_on_every_replica(
     await _settle_marker_bump()
 
     replicas.use(replicas.b)
-    db.reads.clear()
+    db.metadata_reads.clear()
     await list_artifact_names(db=db, tenant_id="tenant-b", agent_id="agent-1")
-    assert db.reads == []
+    assert db.metadata_reads == []
 
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
-    assert db.reads == ["agent-1"]
+    assert db.metadata_reads == ["agent-1"]
 
 
 @pytest.mark.asyncio
@@ -440,7 +503,7 @@ async def test_redis_being_down_neither_fails_the_turn_nor_disables_the_cache(
     assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset(
         {"report", "magazine"}
     )
-    assert db.reads == ["agent-1"]
+    assert db.metadata_reads == ["agent-1"]
 
 
 @pytest.mark.asyncio

@@ -6,8 +6,10 @@ from dataclasses import dataclass, replace
 import os
 import sys
 import time
+from unittest.mock import patch
 from uuid import uuid4
 
+import asyncpg.connection
 import pytest
 from sqlalchemy import event, text
 
@@ -49,6 +51,8 @@ class PoolCounts:
     active: int = 0
     peak: int = 0
     statements: int = 0
+    ownership_queries: int = 0
+    type_introspections: int = 0
 
     def checkout(self, *_args):
         self.checkouts += 1
@@ -61,14 +65,22 @@ class PoolCounts:
     def connect(self, *_args):
         self.connects += 1
 
-    def query(self, *_args):
+    def query(self, _conn, _cursor, statement, *_args):
         self.statements += 1
+        if "AS receipts" in statement:
+            self.ownership_queries += 1
 
 
 @asynccontextmanager
 async def counted_pool(db):
     counts = PoolCounts()
     engine = db.engine.sync_engine
+    original_introspect = asyncpg.connection.Connection._introspect_types
+
+    async def introspect_types(connection, typeoids, timeout):
+        counts.type_introspections += 1
+        return await original_introspect(connection, typeoids, timeout)
+
     listeners = {
         "checkout": counts.checkout,
         "checkin": counts.checkin,
@@ -78,8 +90,9 @@ async def counted_pool(db):
     for name, callback in listeners.items():
         event.listen(engine, name, callback)
     try:
-        yield counts
-        assert counts.active == 0
+        with patch.object(asyncpg.connection.Connection, "_introspect_types", introspect_types):
+            yield counts
+            assert counts.active == 0
     finally:
         for name, callback in listeners.items():
             event.remove(engine, name, callback)
@@ -205,7 +218,11 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
         async with counted_pool(db) as cold:
             result = await registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True)
         assert cold.checkouts == 9
-        assert cold.statements == 11
+        assert cold.statements == 13
+        assert cold.ownership_queries == 2
+        # SQLAlchemy's statement counter misses driver metadata round trips.
+        # These cold builders must use already-known scalar codecs.
+        assert cold.type_introspections == 0
         assert cold.peak <= 4
         assert cold.connects <= 4
         assert "Visible personal memory" in result["user_memory"]
@@ -217,6 +234,7 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
         async with counted_pool(db) as warm:
             assert await registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True) == result
         assert warm.checkouts == warm.statements == 2  # Only live core memories bypass the prompt cache.
+        assert warm.ownership_queries == 0
         assert warm.connects == 0
         # Stale cache refreshes use the same database budget as foreground
         # live-memory reads from overlapping chats.
@@ -229,7 +247,8 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
             await asyncio.gather(*list(registry._refresh_tasks.values()))
         assert results == [result] * 3
         assert stale.checkouts == 13
-        assert stale.statements == 15
+        assert stale.statements == 17
+        assert stale.ownership_queries == 2
         assert stale.peak <= 4
         # Changing a signed/request allowlist must not reuse the broader cached catalog.
         set_skills([])

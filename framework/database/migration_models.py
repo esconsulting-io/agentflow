@@ -1353,6 +1353,22 @@ class Attachment(Base):
     )
 
 
+_CATALOG_OWNER_SCOPE_CHECK = (
+    "owner_scope IS NULL OR (jsonb_typeof(owner_scope) = 'object' "
+    "AND owner_scope ?& ARRAY['provider', 'scope_type', 'scope_id'] "
+    "AND owner_scope - 'provider' - 'scope_type' - 'scope_id' = '{}'::jsonb "
+    "AND jsonb_typeof(owner_scope->'provider') = 'string' "
+    "AND jsonb_typeof(owner_scope->'scope_type') = 'string' "
+    "AND jsonb_typeof(owner_scope->'scope_id') = 'string' "
+    "AND length(btrim(owner_scope->>'provider')) > 0 "
+    "AND length(btrim(owner_scope->>'scope_type')) > 0 "
+    "AND length(btrim(owner_scope->>'scope_id')) > 0 "
+    "AND owner_scope->>'provider' = btrim(owner_scope->>'provider') "
+    "AND owner_scope->>'scope_type' = btrim(owner_scope->>'scope_type') "
+    "AND owner_scope->>'scope_id' = btrim(owner_scope->>'scope_id'))"
+)
+
+
 class SkillModel(Base):
     """Skill catalog row.
 
@@ -1371,6 +1387,7 @@ class SkillModel(Base):
     required_artifacts = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
+    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     revision = Column(sa.Integer, nullable=False, server_default=sa.text("1"))
@@ -1380,6 +1397,7 @@ class SkillModel(Base):
 
     __table_args__ = (
         sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
+        sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_skills_owner_scope"),
         Index("idx_skills_tags", "tags", postgresql_using="gin"),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
@@ -1485,12 +1503,14 @@ class ArtifactModel(Base):
     mdx_source = Column(Text, nullable=True)
     example_data = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_by_user_id = Column(String(255), nullable=True)
+    owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     available = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
+        sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_artifacts_owner_scope"),
         sa.CheckConstraint("display_mode IN ('panel', 'inline')", name="check_artifacts_display_mode"),
         sa.CheckConstraint(
             "(render_spec IS NULL) = (example_content IS NULL)",
@@ -2943,6 +2963,12 @@ class ScopedResourceBindingModel(Base):
         Index("ix_scoped_resource_bindings_scope", "provider", "scope_type", "scope_id"),
         Index("ix_scoped_resource_bindings_resource", "provider", "resource_type", "resource_id"),
         Index("ix_scoped_resource_bindings_inheritance_policy", "inheritance_policy"),
+        Index(
+            "ix_scoped_resource_bindings_catalog_receipts",
+            "resource_type",
+            "resource_id",
+            postgresql_where=sa.text("binding_document @> '{\"scoped_creation\": true}'::jsonb"),
+        ),
     )
 
 
@@ -4392,3 +4418,28 @@ class ConversationTopicAssignment(Base):
     __tablename__ = "conversation_topic_assignments"
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
     topic_id = Column(Text, ForeignKey("conversation_topics.id"), primary_key=True)
+
+
+class CatalogOwnershipActivation(Base):
+    """Durable per-tenant writer barrier; readers enforce ownership unconditionally."""
+
+    __tablename__ = "catalog_ownership_activation"
+    id = Column(sa.SmallInteger, primary_key=True)
+    state = Column(Text, nullable=False)
+    revision = Column(BigInteger, nullable=False, server_default="0")
+    receipt = Column(JSONB(none_as_null=True), nullable=True)
+    receipt_sha256 = Column(Text, nullable=True)
+    activated_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_catalog_owner_activation_singleton"),
+        CheckConstraint("state IN ('inactive', 'active')", name="ck_catalog_owner_activation_state"),
+        CheckConstraint("revision >= 0", name="ck_catalog_owner_activation_revision"),
+        CheckConstraint(
+            "receipt_sha256 IS NULL OR receipt_sha256 ~ '^[0-9a-f]{64}$'", name="ck_catalog_owner_activation_hash"
+        ),
+        CheckConstraint(
+            "(receipt IS NULL AND receipt_sha256 IS NULL AND activated_at IS NULL AND state = 'inactive') OR "
+            "(receipt IS NOT NULL AND receipt_sha256 IS NOT NULL AND activated_at IS NOT NULL)",
+            name="ck_catalog_owner_activation_receipt",
+        ),
+    )

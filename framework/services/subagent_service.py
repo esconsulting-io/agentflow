@@ -897,12 +897,14 @@ class SubAgentService:
         return child_agent
 
     @staticmethod
-    async def relationship_exists(parent_id: str, child_id: str, *, include_disabled: bool = False) -> bool:
+    async def relationship_exists(
+        parent_id: str, child_id: str, *, include_disabled: bool = False, session: AsyncSession | None = None
+    ) -> bool:
         """Return whether a parent-child relationship exists."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped_session:
             active_clause = "" if include_disabled else " AND is_active = true"
-            result = await session.execute(
+            result = await scoped_session.execute(
                 text(
                     "SELECT 1 FROM agent_subagents "
                     f"WHERE parent_id = :parent_id AND child_id = :child_id{active_clause} LIMIT 1"

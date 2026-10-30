@@ -44,6 +44,7 @@ from framework.agent_request_options import (
     validate_exact_non_empty_string,
     validate_optional_id_list,
 )
+from framework.agents.access import agent_is_accessible
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
@@ -75,7 +76,7 @@ from framework.models.prompt_chips import (
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
-from framework.services.agent_catalog_service import get_active_agent_config
+from framework.services.agent_catalog_service import get_active_agent_config, visible_parent_agent_ids
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
@@ -638,20 +639,33 @@ async def _require_sub_agent_delete_permission(current_user: AuthenticatedPrinci
 async def _require_related_sub_agent(
     parent_agent_id: str,
     subagent_id: str,
+    current_user: AuthenticatedPrincipal,
     *,
     include_disabled: bool = False,
-    allow_unassigned: bool = False,
+    allow_admin_fallback: bool = False,
 ) -> AgentConfig:
-    """Require that a sub-agent belongs to the parent route scope."""
-    try:
-        return await SubAgentService.require_sub_agent(
-            parent_agent_id,
-            subagent_id,
-            include_disabled=include_disabled,
-            **({"allow_unassigned": True} if allow_unassigned else {}),
+    """Admit both active identities before reading their strict relationship."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await get_active_agent_config(parent_agent_id, session=session)
+        child = await get_active_agent_config(subagent_id, session=session)
+        related = await SubAgentService.relationship_exists(
+            parent_agent_id, subagent_id, include_disabled=include_disabled, session=session
         )
-    except LookupError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+        if not related and allow_admin_fallback:
+            await _require_sub_agent_control_plane_admin(current_user)
+            related = await SubAgentService.relationship_exists(
+                parent_agent_id, subagent_id, include_disabled=True, session=session
+            )
+            if not related and not is_main_agent(child):
+                parents = await SubAgentService.list_active_parent_ids_by_child([subagent_id], session=session)
+                related = not parents.get(subagent_id)
+        if not related:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sub-agent '{subagent_id}' is not assigned to parent agent '{parent_agent_id}'",
+            )
+        return child
 
 
 async def _get_parent_and_runtime_sub_agent(parent_agent_id: str, subagent_id: str):
@@ -698,6 +712,9 @@ async def list_sub_agents(
                 for agent in await SubAgentService.list_unassigned_agents(session=session)
                 if agent.id not in listed_ids
             )
+        relationships = [
+            (agent, enabled) for agent, enabled in relationships if agent_is_accessible(agent.name, current_user)
+        ]
         resource_assignments = await _load_list_sub_agent_assignments(
             db, [agent.id for agent, _enabled in relationships], session=session
         )
@@ -816,7 +833,7 @@ async def get_sub_agent(
     """
     await _require_user_or_sub_agent_control_plane_admin(current_user)
     db = await get_database()
-    agent = await _require_related_sub_agent(id, subagent_id)
+    agent = await _require_related_sub_agent(id, subagent_id, current_user)
 
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
     return await _build_sub_agent_response(
@@ -842,7 +859,7 @@ async def update_sub_agent_enabled(
 ):
     """Enable or disable a sub-agent relationship for this parent agent."""
     await _require_sub_agent_control_plane_admin(current_user)
-    agent = await _require_related_sub_agent(id, subagent_id, include_disabled=True)
+    agent = await _require_related_sub_agent(id, subagent_id, current_user, include_disabled=True)
     db = await get_database()
     try:
         updated = await SubAgentService.set_relationship_enabled(id, subagent_id, request.enabled)
@@ -879,24 +896,12 @@ async def get_sub_agent_config(
     Returns detailed configuration including LLM settings, capabilities, and tool assignments.
     """
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    try:
-        agent = await _require_related_sub_agent(id, subagent_id)
-    except HTTPException as exc:
-        if exc.status_code != status.HTTP_404_NOT_FOUND:
-            raise
-        try:
-            agent = await _require_related_sub_agent(id, subagent_id, include_disabled=True)
-        except HTTPException as disabled_exc:
-            if disabled_exc.status_code != status.HTTP_404_NOT_FOUND:
-                raise
-            await _require_sub_agent_control_plane_admin(current_user)
-            agent = await _require_related_sub_agent(id, subagent_id, allow_unassigned=True)
-        await _require_sub_agent_control_plane_admin(current_user)
+    agent = await _require_related_sub_agent(id, subagent_id, current_user, allow_admin_fallback=True)
 
     db = await get_database()
     assignment_ids, parent_ids = await asyncio.gather(
         _load_sub_agent_assignments(db, subagent_id),
-        SubAgentService.list_parent_agent_ids(subagent_id),
+        visible_parent_agent_ids(subagent_id, current_user),
     )
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
 
@@ -928,7 +933,7 @@ async def get_sub_agent_config(
         artifact_ids=artifact_ids,
         guardrail_ids=guardrail_ids,
         tool_count=len(visible_tool_ids),
-        sub_agent_count=len(child_sub_agents),
+        sub_agent_count=sum(agent_is_accessible(child.name, current_user) for child in child_sub_agents),
         parent_ids=parent_ids,
     )
 

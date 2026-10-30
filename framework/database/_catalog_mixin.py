@@ -15,6 +15,7 @@ from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
+from framework.services.catalog_ownership_activation import guard_owned_catalog_write, require_catalog_owner_writes
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.utils.db_session import session_scope
 
@@ -25,7 +26,7 @@ _DB_ARTIFACT_COLUMNS = (
     "in_progress_status, actions, requires_review, review_resolves_on, "
     "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
     "available, is_active, "
-    "created_by_user_id, created_at, updated_at"
+    "created_by_user_id, created_at, updated_at, owner_scope"
 )
 
 
@@ -181,6 +182,10 @@ class _ContentCatalogMixin:
         """
         try:
             async with self.async_session_factory() as session:
+                if creation_scope_path:
+                    await require_catalog_owner_writes(session)
+                else:
+                    await guard_owned_catalog_write(session, "skill", id)
                 await self._upsert_catalog_row(
                     session,
                     table="skills",
@@ -197,10 +202,13 @@ class _ContentCatalogMixin:
                         ),
                         "created_by_user_id": created_by_user_id,
                         "is_system_skill": is_system_skill,
+                        "owner_scope": (
+                            json.dumps(creation_scope_path[-1].model_dump()) if creation_scope_path else None
+                        ),
                         "enabled": True,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"tags", "required_tools", "required_artifacts", "frontmatter"}),
+                    jsonb_fields=frozenset({"tags", "required_tools", "required_artifacts", "frontmatter", "owner_scope"}),
                     update_fields=frozenset(
                         {
                             "name",
@@ -397,6 +405,7 @@ class _ContentCatalogMixin:
 
         try:
             async with self.async_session_factory() as session:
+                await guard_owned_catalog_write(session, "skill", skill_id)
                 if expected_revision is not None:
                     lock = await session.execute(
                         text(
@@ -452,6 +461,7 @@ class _ContentCatalogMixin:
     async def delete_db_skill(self, skill_id: str) -> bool:
         try:
             async with self.async_session_factory() as session:
+                await guard_owned_catalog_write(session, "skill", skill_id)
                 result = await session.execute(
                     text(
                         "UPDATE skills SET is_active = false, updated_at = CURRENT_TIMESTAMP "
@@ -468,6 +478,7 @@ class _ContentCatalogMixin:
     async def set_db_skill_available(self, skill_id: str, available: bool) -> dict[str, Any] | None:
         try:
             async with self.async_session_factory() as session:
+                await guard_owned_catalog_write(session, "skill", skill_id)
                 await session.execute(
                     text(
                         "UPDATE skills SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "
@@ -504,10 +515,15 @@ class _ContentCatalogMixin:
         example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None = None,
         available: bool = True,
+        owner_scope: ScopeRef | None = None,
     ) -> dict[str, Any]:
         """Idempotent upsert of an artifact catalog row."""
         try:
             async with self.async_session_factory() as session:
+                if owner_scope is not None:
+                    await require_catalog_owner_writes(session)
+                else:
+                    await guard_owned_catalog_write(session, "artifact_type", id)
                 await self._upsert_catalog_row(
                     session,
                     table="artifacts",
@@ -532,6 +548,7 @@ class _ContentCatalogMixin:
                         "example_data": json.dumps(example_data) if example_data is not None else None,
                         "created_by_user_id": created_by_user_id,
                         "available": available,
+                        "owner_scope": json.dumps(owner_scope.model_dump()) if owner_scope is not None else None,
                         "is_active": True,
                     },
                     jsonb_fields=frozenset(
@@ -541,6 +558,7 @@ class _ContentCatalogMixin:
                             "render_spec",
                             "example_content",
                             "example_data",
+                            "owner_scope",
                         }
                     ),
                     update_fields=frozenset(
@@ -946,6 +964,7 @@ class _ContentCatalogMixin:
         example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None,
         available: bool,
+        owner_scope: ScopeRef | None = None,
     ) -> dict[str, Any]:
         return await self.upsert_db_artifact(
             id=str(uuid.uuid4()),
@@ -968,6 +987,7 @@ class _ContentCatalogMixin:
             example_data=example_data,
             created_by_user_id=created_by_user_id,
             available=available,
+            owner_scope=owner_scope,
         )
 
     async def _update_db_artifact_in_session(
@@ -992,6 +1012,7 @@ class _ContentCatalogMixin:
         mdx_source: str | None = None,
         example_data: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        await guard_owned_catalog_write(session, "artifact_type", artifact_id)
         sets: list[str] = []
         params: dict[str, Any] = {"id": artifact_id}
         if description is not None:
@@ -1070,6 +1091,7 @@ class _ContentCatalogMixin:
         session: AsyncSession,
         artifact_id: str,
     ) -> bool:
+        await guard_owned_catalog_write(session, "artifact_type", artifact_id)
         result = await session.execute(
             text(
                 """
@@ -1089,6 +1111,7 @@ class _ContentCatalogMixin:
         """Restore an archived artifact definition while retaining its assignments."""
         try:
             async with self.async_session_factory() as session:
+                await guard_owned_catalog_write(session, "artifact_type", artifact_id)
                 result = await session.execute(
                     text(
                         "UPDATE artifacts SET is_active = true, updated_at = CURRENT_TIMESTAMP "
@@ -1107,6 +1130,7 @@ class _ContentCatalogMixin:
     async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
         try:
             async with self.async_session_factory() as session:
+                await guard_owned_catalog_write(session, "artifact_type", artifact_id)
                 await session.execute(
                     text(
                         "UPDATE artifacts SET available = :available, updated_at = CURRENT_TIMESTAMP "
