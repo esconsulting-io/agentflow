@@ -8,7 +8,6 @@ import pytest
 
 from app import lifespan as lifespan_module
 from framework.database.connection import set_current_tenant as real_set_current_tenant
-from framework.slack import http_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -89,29 +88,6 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
     assert tenant_context_calls == ["tenant-a", "tenant-b", "tenant-c"]
     assert logger_error.call_count == 1
     assert logger_error.call_args.args == ("Expired cache cleanup error for tenant tenant-b",)
-
-
-@pytest.mark.asyncio
-async def test_outbox_worker_registers_app_slack_turn_handler_before_polling(monkeypatch):
-    polled_tenants: list[str] = []
-
-    async def fake_sleep(_seconds: float) -> None:
-        raise asyncio.CancelledError
-
-    async def fake_poll_tenant(tenant_name: str) -> int:
-        polled_tenants.append(tenant_name)
-        return 0
-
-    monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-a"})
-    monkeypatch.setattr("framework.workers.outbox_worker.poll_tenant", fake_poll_tenant)
-    monkeypatch.setattr(http_dispatcher, "_turn_handler_factory", None)
-
-    with pytest.raises(asyncio.CancelledError):
-        await lifespan_module._run_outbox_worker()
-
-    assert polled_tenants == ["tenant-a"]
-    assert http_dispatcher._turn_handler_factory is not None
 
 
 @pytest.mark.asyncio

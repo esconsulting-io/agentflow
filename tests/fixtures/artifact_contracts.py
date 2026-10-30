@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
+    "generated_image": {
+        "title": "Mountain landscape",
+        "image_file_id": "image-file-1",
+        "filename": "landscape.png",
+        "content_type": "image/png",
+    },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
     "draft_email": {"to": "alice@example.com", "subject": "Hello", "body": "Hi there"},

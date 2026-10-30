@@ -28,4 +28,6 @@ class GeneratedImageContent(BaseModel):
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """Generated image: use generate_image to create one; never author image artifact XML."""
+    if not content:
+        return {"title": "Generated image", "subtitle": "Generated image", "content_preview": ""}
     return {"title": content["title"], "subtitle": "Generated image", "content_preview": content["filename"]}
