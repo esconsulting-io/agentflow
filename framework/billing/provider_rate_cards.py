@@ -22,7 +22,7 @@ from framework.llm.model_registry import get_canonical_model_id
 
 ProviderBillingScopeKind = Literal["platform", "byo"]
 ProviderPricingAuthorization = Literal["standard_list", "scope_bound"]
-_SUPPORTED_RATE_CARD_OPERATIONS = frozenset({"chat_completion", "embedding", "rerank", "tts"})
+_SUPPORTED_RATE_CARD_OPERATIONS = frozenset({"chat_completion", "embedding", "rerank", "tts", "image_generation"})
 DYNAMIC_PROVIDER_RATE_DIMENSIONS = frozenset({"cache_ttl", "long_context_tier"})
 _PROVIDER_MODEL_ID_PREFIXES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {

@@ -22,7 +22,26 @@ def price_request_reservation(
     input_tokens: int | None = None,
 ) -> AttemptPriceSnapshot:
     if snapshot.operation == "chat_completion":
-        return estimate_chat_reservation(snapshot, input_tokens=input_tokens, request_params=request_params)
+        return estimate_token_reservation(snapshot, input_tokens=input_tokens, request_params=request_params)
+    if snapshot.operation == "image_generation":
+        # This estimate is valid only for the single, fixed output contract in
+        # openai_image_service. It is an admission estimate, never a spend receipt.
+        if (
+            snapshot.provider != "openai"
+            or snapshot.model_name != "openai/gpt-image-1.5"
+            or request_params.get("model") != "gpt-image-1.5"
+            or request_params.get("size") != "1024x1024"
+            or request_params.get("quality") != "medium"
+            or request_params.get("n") != 1
+            or type(request_params.get("n")) is not int
+            or not isinstance(request_params.get("prompt"), str)
+            or not request_params["prompt"]
+        ):
+            raise AuthorityUnavailable("Unsupported image admission request")
+        estimate = image_request_estimate(request_params)
+        return estimate_token_reservation(
+            snapshot, input_tokens=estimate["input_tokens"], request_params={"max_tokens": estimate["output_tokens"]}
+        )
     if snapshot.operation == "rerank":
         if snapshot.provider != "cohere":
             raise AuthorityUnavailable("This rerank provider has no certified admission bound")
@@ -52,6 +71,15 @@ def price_request_reservation(
         raise AuthorityUnavailable("Embedding admission requires a positive captured price ceiling")
     usd_units(ceiling)
     return replace(snapshot, conservative=True, ceiling_usd=ceiling)
+
+
+def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
+    # GPT Image 1.5 medium square output is 1056 image tokens. See the provider's
+    # image-generation guide. Actual response usage always settles the full cost.
+    prompt = request_params.get("prompt")
+    if not isinstance(prompt, str) or not prompt:
+        raise AuthorityUnavailable("Image admission requires a nonempty text prompt")
+    return {"input_tokens": len(prompt.encode("utf-8")), "output_tokens": 1056}
 
 
 def estimate_cohere_rerank_reservation(
@@ -100,10 +128,10 @@ def request_output_limit(request_params: Mapping[str, Any]) -> int:
     return limits[0]
 
 
-def estimate_chat_reservation(
+def estimate_token_reservation(
     snapshot: AttemptPriceSnapshot, *, input_tokens: int | None, request_params: Mapping[str, Any]
 ) -> AttemptPriceSnapshot:
-    if snapshot.operation != "chat_completion":
+    if snapshot.operation not in {"chat_completion", "image_generation"}:
         raise AuthorityUnavailable("This provider operation has no supported admission estimate")
     if type(input_tokens) is not int or input_tokens <= 0:
         raise AuthorityUnavailable("Admission requires a positive input token estimate")
