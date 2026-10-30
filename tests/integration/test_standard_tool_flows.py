@@ -9,9 +9,9 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import set_conversation_id
+from framework.context.tool_context import set_conversation_id, set_tools
 from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, Attachment
+from framework.database.migration_models import Agent, Attachment, SkillModel
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext
@@ -32,6 +32,25 @@ async def custom_agent(requires_database):
     import_tool_modules()
     db = await get_database()
     await TenantToolState().sync_system_tools_to_db(db)
+    from framework.skills.defaults import load_skill_defaults
+
+    seeded_skill_ids = []
+    async with db.async_session_factory() as session:
+        for skill in load_skill_defaults():
+            if skill.name not in {"goal-management", "html-canvas", "motion-html-canvas", "html-template-registry"}:
+                continue
+            if await session.get(SkillModel, skill.id) is None:
+                session.add(
+                    SkillModel(
+                        id=skill.id,
+                        name=skill.name,
+                        description=skill.description,
+                        body=skill.body,
+                        required_tools=skill.required_tools,
+                    )
+                )
+                seeded_skill_ids.append(skill.id)
+        await session.commit()
     agent_id = f"standard-flow-{uuid4()}"
     user_id = canonical_test_user_id(agent_id)
     set_full_context_fixture(bearer_token=None, tenant_id=get_current_tenant(), user_id=user_id, agent_id=agent_id)
@@ -52,12 +71,15 @@ async def custom_agent(requires_database):
             )
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
             await session.execute(text("DELETE FROM user_settings WHERE user_id = :id"), {"id": user_id})
+            for skill_id in seeded_skill_ids:
+                await session.execute(text("DELETE FROM skills WHERE id = CAST(:id AS uuid)"), {"id": skill_id})
             await session.commit()
 
 
 async def dispatch(agent, conversation_id, user_id, name, arguments, request_context=None):
     names = agent.resolve_selected_tool_names(None, request_context=request_context)
     assert name in names
+    set_tools(names)
     executor = ToolExecutor(
         tool_manager=agent.tool_manager,
         memory_manager=agent.memory_manager,
@@ -82,7 +104,7 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
     calls = [
         {"id": f"tool-{uuid4()}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
     ]
-    async for _ in executor.execute(tool_calls=calls, context=context):
+    async for _ in executor.execute(tool_calls=calls, context=context, request_context=request_context):
         pass
     messages = [item for item in context.conversation_history if item.get("role") == "tool"]
     assert len(messages) == 1
@@ -185,6 +207,30 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
     prepared = await agent.with_runtime_tool_catalog()
     context = RuntimeContext(goal_mode_active=True)
     names = prepared.resolve_selected_tool_names(None, request_context=context)
+    assert "load_skill" in names
+    from framework.skills.skill import list_runtime_skills
+
+    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+    loaded = await dispatch(
+        prepared, conversation_id, user_id, "load_skill", {"skill_name": "goal-management"}, context
+    )
+    from framework.skills.skill import get_skill
+
+    goal_skill = await get_skill(db, "goal-management")
+    assert goal_skill is not None
+    assert json.loads(loaded) == goal_skill.body
+    assert [
+        skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id, goal_mode_active=True)
+    ] == ["goal-management"]
+    with pytest.raises(ValueError, match="scope excludes"):
+        await list_runtime_skills(db=db, agent_id=agent._db_agent_id, goal_mode_active=True, scope=[])
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM agent_skills WHERE agent_id = :id"), {"id": agent._db_agent_id}
+            )
+            == 0
+        )
     assert "update_goal_journal" in names
     assert "update_goal_journal" not in agent.list_tools()
     assert "update_goal_journal" not in prepared.resolve_selected_tool_names(None, request_context=RuntimeContext())
@@ -265,3 +311,51 @@ async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(
     prepared = await assigned.with_runtime_tool_catalog()
     with pytest.raises(ValueError, match="excluded by selected_tools"):
         prepared.resolve_selected_tool_names([], request_context=RuntimeContext(goal_mode_active=True))
+
+
+async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choices(custom_agent):
+    from framework.skills.defaults import skill_id_for
+    from framework.skills.skill import list_runtime_skills
+
+    db, agent, conversation_id, user_id = custom_agent
+    canvas = skill_id_for("html-canvas")
+    motion = skill_id_for("motion-html-canvas")
+    template = skill_id_for("html-template-registry")
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[canvas])
+        await session.commit()
+    assert {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
+        "html-canvas",
+        "html-template-registry",
+    }
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[canvas, motion])
+        await session.commit()
+    assigned_agent = await AgentFactory.create_from_db(agent._db_agent_id)
+    skills = await list_runtime_skills(db=db, agent_id=agent._db_agent_id)
+    assert {skill.name for skill in skills} == {"html-canvas", "motion-html-canvas", "html-template-registry"}
+    content = await dispatch(
+        assigned_agent, conversation_id, user_id, "load_skill", {"skill_name": "html-template-registry"}
+    )
+    from framework.skills.skill import get_skill
+
+    template_skill = await get_skill(db, "html-template-registry")
+    assert template_skill is not None
+    assert json.loads(content) == template_skill.body
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[motion])
+        await session.commit()
+    assert {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
+        "motion-html-canvas",
+        "html-template-registry",
+    }
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[])
+        await session.commit()
+    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[template])
+        await session.commit()
+    assert [skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)] == [
+        "html-template-registry"
+    ]

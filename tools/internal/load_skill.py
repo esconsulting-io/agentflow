@@ -7,12 +7,13 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from framework import tool
-from framework.context.tool_context import get_agent_id, get_auth_principal, get_skills, get_tools
+from framework.context.tool_context import get_agent_id, get_auth_principal, get_skills, get_tools, is_goal_mode_active
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.services.brand_profile_service import render_runtime_brand_skill
-from framework.skills import Skill, filter_skills_for_available_tools, get_skill, list_skills
+from framework.skills import Skill, filter_skills_for_available_tools, get_skill
+from framework.skills.skill import list_runtime_skills
 
 SkillLoadAction = Literal["read", "list", "search"]
 SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
@@ -188,7 +189,9 @@ async def load_skill(
 
     db = await get_database()
     # Exact name match against the agent's bound catalog only — no aliases.
-    bound_skills = await list_skills(db=db, agent_id=agent_id, scope=get_skills())
+    bound_skills = await list_runtime_skills(
+        db=db, agent_id=agent_id, scope=get_skills(), goal_mode_active=is_goal_mode_active()
+    )
     principal = get_auth_principal()
     bound_skills = [
         skill

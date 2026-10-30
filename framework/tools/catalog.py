@@ -64,7 +64,7 @@ GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}
 RUN_RESOURCE_TOOL_LABELS = {
     "retrieval": ("Run knowledge bases",),
     "read_kb_document": ("Run knowledge bases",),
-    "load_skill": ("Run skills",),
+    "load_skill": ("Run skills", "Active goal"),
     "load_artifact_spec": ("Run artifacts",),
     **dict.fromkeys(GOAL_RUNTIME_TOOL_NAMES, ("Active goal",)),
 }

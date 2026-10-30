@@ -61,15 +61,7 @@ _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # across processes and tenants.
 _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
 
-DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
-    "brand",
-    "goal-management",
-    "html-canvas",
-    "html-template-registry",
-    "motion-html-canvas",
-    "podcast-production",
-    "report-preparation",
-)
+DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = ()
 
 
 def skill_id_for(name: str) -> str:

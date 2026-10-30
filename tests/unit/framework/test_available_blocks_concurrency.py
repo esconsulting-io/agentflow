@@ -98,13 +98,13 @@ class TestAvailableSkillsConcurrency:
 
         observed_scopes: list[list[str] | None] = []
 
-        async def _list_skills(*, db, agent_id, scope):
+        async def _list_skills(*, db, agent_id, scope, goal_mode_active=False):
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 
         captured: dict[str, list] = {}
         with (
-            patch.object(block_module, "list_skills", side_effect=_list_skills),
+            patch.object(block_module, "list_runtime_skills", side_effect=_list_skills),
             patch.object(catalog_block, "get_database", return_value=object()),
         ):
             await asyncio.gather(
@@ -142,7 +142,7 @@ class TestAvailableSkillsConcurrency:
 
         # No set_agent_id() — block must signal empty without touching the DB.
         with (
-            patch.object(block_module, "list_skills", side_effect=AssertionError("DB must not be hit")),
+            patch.object(block_module, "list_runtime_skills", side_effect=AssertionError("DB must not be hit")),
             pytest.raises(PromptBlockEmpty),
         ):
             await block_module.render()

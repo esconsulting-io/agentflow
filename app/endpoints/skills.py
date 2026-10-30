@@ -38,6 +38,7 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.skills import Skill, default_skill_ids_for_new_agents, get_skill, list_skill_file_entries, list_skills
+from framework.skills.catalog import SKILL_COMPANIONS
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import (
@@ -249,6 +250,7 @@ def _skill_to_dict(
         "description": skill.description,
         "tags": list(skill.tags),
         "required_tools": sorted(skill.required_tools),
+        "required_skills": list(SKILL_COMPANIONS.get(skill.name, ())),
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
         "registered_to_agent": skill.is_registered_to_agent,

@@ -14,7 +14,6 @@ from starlette.requests import Request
 from app.endpoints import skills as skills_endpoint
 from framework.skills import Skill
 from framework.skills.defaults import (
-    DEFAULT_NEW_AGENT_SKILL_NAMES,
     default_skill_ids_for_new_agents,
     skill_id_for,
 )
@@ -53,6 +52,7 @@ def _expected_skill_fields(
     )
     return {
         "required_tools": sorted(skill.required_tools),
+        "required_skills": [],
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
         "registered_to_agent": skill.is_registered_to_agent,
@@ -172,19 +172,9 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
 
 @pytest.mark.asyncio
 async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    expected = (
-        "brand",
-        "goal-management",
-        "html-canvas",
-        "html-template-registry",
-        "motion-html-canvas",
-        "podcast-production",
-        "report-preparation",
-    )
-    assert expected == DEFAULT_NEW_AGENT_SKILL_NAMES
-    assert default_skill_ids_for_new_agents() == [skill_id_for(name) for name in expected]
+    from framework.skills.defaults import load_skill_defaults
 
-    skills = [_skill(id=skill_id_for(name), name=name) for name in (*expected, "meeting-recap")]
+    skills = [_skill(id=skill.id, name=skill.name) for skill in load_skill_defaults()]
 
     async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         return skills
@@ -195,7 +185,7 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
 
     response = await skills_endpoint.get_skills(current_user=_current_user())
 
-    assert {item["name"] for item in response if item["default_for_new_agent"]} == set(expected)
+    assert {item["name"] for item in response if item["default_for_new_agent"]} == set()
 
 
 @pytest.mark.asyncio

@@ -149,6 +149,24 @@ description: How to prepare for a customer QBR
 ...
 ```
 
+New agents have no core skills preselected. Extension-contributed new-agent defaults remain explicit
+installation choices; bundled agents retain their purpose-specific skill assignments. Standard describes
+where a skill comes from, not whether it must be assigned.
+
+Bundled canvas playbooks declare their shared dependencies in `framework/skills/catalog.py`:
+`html-canvas` and `motion-html-canvas` make `html-template-registry` available to the run. These
+playbooks are derived from the selected roots, not persisted as extra `agent_skills` rows. Removing the
+last canvas root releases the implicit template access; an explicit template assignment remains intact.
+The skills API exposes `required_skills` so editors can show what a selection includes. This is a
+bundled playbook composition contract, not an editable arbitrary-skill permission field.
+
+`goal-management` is run-only: active goal turns and background goal follow-ups receive the skill and
+`load_skill` automatically, even with no saved skills. Ordinary turns do not expose it, including when
+an older saved assignment exists. Catalog disablement, runtime policy, and explicit skill allowlists
+still apply. The prompt cache includes goal mode so a goal catalog cannot leak into ordinary turns.
+Resolving run playbooks uses one assigned-skill query plus at most one bulk dependency query, with no
+per-skill round trips or assignment writes. Missing or disabled required playbooks fail explicitly.
+
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
 
 ## Adding a tool

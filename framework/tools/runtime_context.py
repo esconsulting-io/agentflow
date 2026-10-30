@@ -312,7 +312,9 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
 
     original_request_cache = current_request_cache.get()
     request_cache = original_request_cache if original_request_cache is not None else {}
-    scoped_keys = frozenset({"scoped_knowledge_bases", "scoped_skills", "scoped_artifacts", "tool_approval_policies"})
+    scoped_keys = frozenset(
+        {"scoped_knowledge_bases", "scoped_skills", "scoped_artifacts", "tool_approval_policies", "goal_mode_active"}
+    )
     original_scoped_values = {key: (key in request_cache, request_cache.get(key)) for key in scoped_keys}
     for key in scoped_keys:
         request_cache.pop(key, None)
@@ -328,6 +330,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
             {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
         )
 
+    request_cache["goal_mode_active"] = runtime.client.goal_mode_active
     cache_token = current_request_cache.set(request_cache)
     interactive_token = current_interactive_client.set(runtime.client.interactive)
     agent_token = current_agent_id.set(runtime.identity.agent_id)

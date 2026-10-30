@@ -1,7 +1,5 @@
 ---
 description: Use this skill for active-goal work that may span multiple turns or require professional judgment, especially real-world timing, external people, customer impact, waits, user review, artifact approval, or balancing literal criteria against the user's higher-level objective.
-agents:
-  - MainAgent
 tags:
   - goals
   - workflow

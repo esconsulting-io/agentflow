@@ -7,11 +7,12 @@ the per-call ``get_skills()`` scope contextvar.
 
 from __future__ import annotations
 
-from framework.context.tool_context import get_skills, get_tools
+from framework.context.tool_context import get_skills, get_tools, is_goal_mode_active
 from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_enabled
 from framework.prompts.resource_catalogs import render_skill_catalog
-from framework.skills import filter_skills_for_available_tools, list_skills
+from framework.skills import filter_skills_for_available_tools
+from framework.skills.skill import list_runtime_skills
 
 _skills_resource_scope_key = make_scope_key(get_skills, get_tools)
 # The skill catalog is only actionable through ``load_skill``.
@@ -19,7 +20,7 @@ _load_skill_scope_key = make_tool_scope_key("load_skill")
 
 
 def _skills_scope_key() -> str:
-    return f"{_skills_resource_scope_key()}|{_load_skill_scope_key()}"
+    return f"{_skills_resource_scope_key()}|{_load_skill_scope_key()}|goal={is_goal_mode_active()}"
 
 
 @prompt_block(
@@ -34,7 +35,9 @@ async def render() -> str:
         raise SkipPromptBlockCache("", reason="load_skill unavailable")
 
     async def _list_available_skills(*, db, agent_id, scope):
-        skills = await list_skills(db=db, agent_id=agent_id, scope=scope)
+        skills = await list_runtime_skills(
+            db=db, agent_id=agent_id, scope=scope, goal_mode_active=is_goal_mode_active()
+        )
         available_tool_names = get_tools()
         if available_tool_names is None:
             return skills

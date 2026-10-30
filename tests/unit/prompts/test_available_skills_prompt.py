@@ -42,11 +42,11 @@ def test_load_skill_gate_reads_bound_tool_contextvar() -> None:
 async def test_renders_catalog_when_load_skill_bound() -> None:
     set_tools(["load_skill"])
 
-    async def _list_skills(*, db, agent_id, scope):  # noqa: ARG001
+    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False):  # noqa: ARG001
         return [Skill(id="s1", name="brand", description="Brand guidance.", body="Brand body.")]
 
     with (
-        patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
+        patch.object(available_skills_prompt, "list_runtime_skills", side_effect=_list_skills),
         patch.object(catalog_block, "get_database", return_value=object()),
     ):
         rendered = await available_skills_prompt.render()
@@ -94,14 +94,14 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
         auth_principal=principal,
     )
 
-    async def _list_skills(*, db, agent_id, scope):  # noqa: ARG001
+    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False):  # noqa: ARG001
         return [
             Skill(id="s-denied", name="denied", description="Must stay hidden.", body=""),
             Skill(id="s-allowed", name="allowed", description="May render.", body=""),
         ]
 
     with (
-        patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
+        patch.object(available_skills_prompt, "list_runtime_skills", side_effect=_list_skills),
         patch.object(catalog_block, "get_database", return_value=object()),
     ):
         account_key = available_skills_prompt._skills_scope_key()
@@ -135,7 +135,7 @@ async def test_admin_and_customer_authoring_catalogs_do_not_share_cache_entries(
         ]
 
     with (
-        patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
+        patch.object(available_skills_prompt, "list_runtime_skills", side_effect=_list_skills),
         patch.object(catalog_block, "get_database", return_value=object()),
     ):
         set_auth_principal(admin)
@@ -151,7 +151,7 @@ async def test_skips_cache_when_load_skill_not_bound() -> None:
     set_tools([])
     list_skills = AsyncMock(side_effect=AssertionError("disabled skills must not query the catalog"))
 
-    with patch.object(available_skills_prompt, "list_skills", list_skills), pytest.raises(SkipPromptBlockCache):
+    with patch.object(available_skills_prompt, "list_runtime_skills", list_skills), pytest.raises(SkipPromptBlockCache):
         await available_skills_prompt.render()
 
     list_skills.assert_not_awaited()
@@ -163,7 +163,7 @@ async def test_listing_failure_raises_skip_instead_of_caching_empty() -> None:
     listing_error = RuntimeError("skills catalog unavailable")
 
     with (
-        patch.object(available_skills_prompt, "list_skills", side_effect=listing_error),
+        patch.object(available_skills_prompt, "list_runtime_skills", side_effect=listing_error),
         patch.object(catalog_block, "get_database", return_value=object()),
         pytest.raises(SkipPromptBlockCache) as excinfo,
     ):
@@ -189,14 +189,14 @@ async def test_available_skills_hides_skill_when_required_tool_is_deselected(mon
         captured["skills"] = await list_func(db=object(), agent_id="agent-main", scope=None)
         return "<available_skills />"
 
-    monkeypatch.setattr(available_skills_prompt, "list_skills", list_skills)
+    monkeypatch.setattr(available_skills_prompt, "list_runtime_skills", list_skills)
     monkeypatch.setattr(available_skills_prompt, "render_catalog_block", _render_catalog_block)
     set_tools({"load_skill"})
 
     await available_skills_prompt.render()
 
     assert [skill.name for skill in captured["skills"]] == ["general"]
-    list_skills.assert_awaited_once_with(db=ANY, agent_id="agent-main", scope=None)
+    list_skills.assert_awaited_once_with(db=ANY, agent_id="agent-main", scope=None, goal_mode_active=False)
 
 
 @pytest.mark.asyncio
@@ -214,7 +214,7 @@ async def test_available_skills_keeps_skill_when_required_tool_is_selected(monke
         captured["skills"] = await list_func(db=object(), agent_id="agent-main", scope=None)
         return "<available_skills />"
 
-    monkeypatch.setattr(available_skills_prompt, "list_skills", AsyncMock(return_value=[podcast]))
+    monkeypatch.setattr(available_skills_prompt, "list_runtime_skills", AsyncMock(return_value=[podcast]))
     monkeypatch.setattr(available_skills_prompt, "render_catalog_block", _render_catalog_block)
     set_tools({"load_skill", "create_podcast_episode"})
 
@@ -233,6 +233,19 @@ def test_scope_key_separates_tool_availability_states() -> None:
     disabled_key = available_skills_prompt._skills_scope_key()
 
     assert enabled_key != filtered_key
-    assert filtered_key.endswith("|load_skill:enabled")
-    assert disabled_key.endswith("|load_skill:disabled")
+    assert filtered_key.endswith("|load_skill:enabled|goal=False")
+    assert disabled_key.endswith("|load_skill:disabled|goal=False")
     assert enabled_key != disabled_key
+
+
+def test_scope_key_isolates_goal_catalog_from_ordinary_turns() -> None:
+    from framework.context.tool_context import bind_resource_scopes_from_request_context
+    from framework.execution.runtime_context import RuntimeContext
+
+    set_tools(["load_skill"])
+    bind_resource_scopes_from_request_context(RuntimeContext())
+    ordinary = available_skills_prompt._skills_scope_key()
+    bind_resource_scopes_from_request_context(RuntimeContext(goal_mode_active=True))
+    assert available_skills_prompt._skills_scope_key() != ordinary
+    bind_resource_scopes_from_request_context(RuntimeContext())
+    assert available_skills_prompt._skills_scope_key() == ordinary

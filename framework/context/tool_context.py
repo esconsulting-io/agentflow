@@ -477,11 +477,18 @@ def _clear_request_cache_value(key: str) -> None:
             current_request_cache.set(next_cache)
 
 
+def is_goal_mode_active() -> bool:
+    """Return the goal scope bound by the executing agent, never catalog state."""
+    cache = current_request_cache.get()
+    return cache is not None and cache.get("goal_mode_active") is True
+
+
 def bind_resource_scopes_from_request_context(request_context: Any) -> None:
     """Restore serialized resource allowlists carried by background jobs."""
     if request_context is None:
         return
 
+    _set_request_cache_value("goal_mode_active", _request_context_value(request_context, "goal_mode_active") is True)
     knowledge_bases = _request_context_value(request_context, REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY)
     if knowledge_bases is not None:
         set_knowledge_bases(knowledge_bases)
