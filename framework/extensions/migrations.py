@@ -88,7 +88,12 @@ def _extension_environment_root() -> Path:
 
 
 def _core_config() -> Config:
-    return Config(str(_repo_root() / "alembic.ini"))
+    # Resolve migrations beside the installed modules, independently of the
+    # caller's working directory. A wheel has no repository-level alembic.ini.
+    config = Config()
+    config.set_main_option("script_location", str(_repo_root() / "migrations"))
+    config.set_main_option("path_separator", "os")
+    return config
 
 
 def _extension_config(target: MigrationTarget) -> Config:

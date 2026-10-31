@@ -12,6 +12,7 @@ license = "LicenseRef-Proprietary"
 authors = [{ name = "AgentFlow", email = "engineering@useagentflow.co" }]
 keywords = ["agentflow", "agents", "llm", "backend"]
 classifiers = [
+    "Private :: Do Not Upload",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -62,7 +63,7 @@ dependencies = [
     "pydantic-settings>=2.0.0",
     "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.21.2",
+    "pypdf>=6.21.4",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -93,6 +94,10 @@ dependencies = [
 [project.urls]
 Documentation = "https://docs.useagentflow.co"
 Source = "https://github.com/esconsulting-io/agentflow"
+
+[project.scripts]
+agentflow-serve = "framework.cli:serve"
+agentflow-migrate-tenants = "scripts.migrate_tenants:main"
 
 [tool.uv]
 default-groups = ["dev"]
@@ -145,23 +150,30 @@ include = [
     "artifacts*",
     "clients*",
     "config*",
+    "catalog_migrations*",
+    "content_packs*",
     "framework*",
     "knowledge_bases*",
     "migrations*",
     "prompts*",
+    "sandbox*",
+    "scripts*",
     "skills*",
     "toolkits*",
     "tools*",
 ]
-exclude = ["tests*", "scripts*"]
+exclude = ["tests*"]
 
 [tool.setuptools.package-data]
+config = ["*.json", "*.yaml"]
+content_packs = ["**/*.md", "**/*.yaml", "**/*.j2"]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
-framework = ["mcp/catalog_manifests/*.yaml", "llm/catalog/*.json", "llm/catalog/*.md", "llm/catalog/PI_LICENSE"]
+framework = ["**/*.yaml", "**/*.json", "**/*.md", "llm/catalog/PI_LICENSE"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
-skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
+skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
+sandbox = ["**/*.ts", "**/*.json"]
 
 [dependency-groups]
 dev = [

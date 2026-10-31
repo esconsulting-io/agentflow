@@ -4,6 +4,33 @@ FastAPI backend for a production AI agent framework. Modular agents with
 tool sharing, knowledge bases (RAG with PGVector), SSE streaming,
 database-per-tenant isolation, and cooperative cancellation.
 
+## Package consumption pilot
+
+The `agentflow-backend` wheel includes the ASGI application, runtime content, Jinja skill templates, logging and
+search configuration, core/catalog/extension migration modules, operational Python scripts, and the Deno runner
+source and SDK. `agentflow-serve` starts the installed API with its packaged logging configuration.
+`agentflow-migrate-tenants` runs the existing tenant migration orchestrator, including configured extension lineages.
+Configure database, Redis, authentication, service credentials and a Deno 2.8.3 binary separately, as for the source
+image. Database migrations are explicit operations, not an installation side effect.
+
+```bash
+# In a consumer environment, after installing an exact private wheel version:
+export AGENTFLOW_EXTENSION_MODULES=your_extension.module
+agentflow-serve --host 0.0.0.0 --port 8000
+```
+
+The Package runtime workflow builds candidate distributions and installs the wheel into a clean environment
+outside the checkout. It verifies startup/discovery, migration planning, templated skills, logging, sandbox assets
+and the server command. It uploads private CI artifacts, and does not publish a registry release or deploy a service.
+Version 0.2.0 remains the existing project version until the release workflow assigns a new immutable version.
+Candidate artifacts are identified by their CI commit and file hash and are not stable-release evidence.
+
+Syncly extensions can use this through their separate opt-in package environment. Source-based consumption remains
+supported: the same workflow separately verifies startup/discovery from the checkout, the existing `main:app`
+Uvicorn entry point and `alembic.ini` migration lineage. Existing source-based Docker images, fork synchronization,
+and Xplor composition are unchanged by this pilot. Xplor can retain its current core source pin and adopt packages
+in a separate consumer PR when ready; registry access is not required by the source path.
+
 ## Quick start (health/docs only)
 
 The fastest way to get a server up. Requires Python 3.11 or 3.12 and

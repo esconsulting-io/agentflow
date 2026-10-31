@@ -1,0 +1,65 @@
+name: Package runtime
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.13.4"
+      - name: Build the wheel and source distribution
+        run: |
+          uv build
+          sha256sum dist/*.whl dist/*.tar.gz > dist/SHA256SUMS
+      - name: Install the wheel outside the checkout
+        shell: bash
+        run: |
+          uv export --locked --no-dev --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/core-requirements.txt"
+          uv venv "$RUNNER_TEMP/package-env"
+          uv pip install --python "$RUNNER_TEMP/package-env/bin/python" -r "$RUNNER_TEMP/core-requirements.txt" dist/*.whl
+      - name: Verify package-only runtime
+        working-directory: ${{ runner.temp }}
+        env:
+          AGENTFLOW_ALLOW_NO_DATABASE: "true"
+          AGENTFLOW_STRICT_DISCOVERY: "true"
+          CUSTOMER_TOOLKITS_ENABLED: "false"
+          DD_TRACE_ENABLED: "false"
+          ENVIRONMENT: development
+          MODEL_CATALOG_AUTO_REFRESH: "false"
+          LITELLM_LOCAL_MODEL_COST_MAP: "true"
+        run: |
+          "$RUNNER_TEMP/package-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"
+      - name: Verify existing source runtime
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          PYTHON_DOTENV_DISABLED: "1"
+          AGENTFLOW_ALLOW_NO_DATABASE: "true"
+          AGENTFLOW_STRICT_DISCOVERY: "true"
+          CUSTOMER_TOOLKITS_ENABLED: "false"
+          DD_TRACE_ENABLED: "false"
+          ENVIRONMENT: development
+          MODEL_CATALOG_AUTO_REFRESH: "false"
+          LITELLM_LOCAL_MODEL_COST_MAP: "true"
+        run: |
+          "$RUNNER_TEMP/package-env/bin/python" tests/package_runtime.py --source
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agentflow-package-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
