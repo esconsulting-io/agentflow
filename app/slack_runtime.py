@@ -76,6 +76,7 @@ class AgentFlowSlackRuntimeService:
             context_refs=request.context_refs,
             session_context=request.session_context,
             stream=request.stream,
+            verbose=True,
             regenerate_after_user_part_id=request.regenerate_after_user_part_id,
         )
         response = await self._agent_chat_func(

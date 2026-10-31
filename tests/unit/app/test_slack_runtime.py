@@ -75,6 +75,7 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
     assert budget.actor_subject.subject_id == _PRINCIPAL_USER_ID
     payload = captured["request"]
     assert payload.stream is True
+    assert payload.verbose is True
     assert payload.conversation_id == "conv-existing"
     assert payload.origin_type == "slack_thread"
     assert payload.origin_id == "slack:T123:C123:171.123"

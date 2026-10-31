@@ -10,8 +10,10 @@ Slack is a transport into the normal agent runtime. Tools, instructions, memory,
 2. Before acknowledging, ingress saves a durable request. HTTP events/interactions use the existing outbox to hand off; slash commands queue directly. Both transports use the existing leased batch worker's `slack_turn` operation for agent execution.
 3. The worker rechecks the Slack user link and installation, then invokes `AgentFlowSlackRuntimeService` and the standard chat execution path under the linked human identity. Receipt and job identities prevent duplicate callbacks from starting another turn.
 4. New Slack threads use the bound agent. Existing threads retain their original conversation and agent after a binding is edited. Conversation origins and message IDs include the bot ID.
-5. Replies stream into Slack threads. Slash-command replies are buffered and posted to the invoking channel. Commands require the bot to be in the channel; the private progress message verifies that before paid execution.
+5. Replies stream into Slack threads. Slash-command replies are buffered and posted to the invoking channel. Commands require the bot to be in the channel; the temporary progress message verifies that before paid execution.
 6. Server-managed files and surrounding text are queued as an ordered response on the existing persistence outbox. Each upload checkpoints its reserved Slack file ID before proceeding to the next file. Files are finalized privately, then posted together with native Markdown and inline image blocks in the agent's presentation order. Other file formats use Slack file permalinks. The share step checks existing file shares after an uncertain post response. Delivery retries reuse the saved attachment and reserved uploads; they never invoke the agent or regenerate media.
+
+Image generation uses a Slack loading card for any agent calling `generate_image`. Slack requests include existing tool lifecycle events; nested tool/sub-agent text is excluded from the reply. The card shows **Generating image…**, then **Uploading image…**, and the existing outbox replaces that same message with the ordered image/text response. Slash commands reuse their initial progress message. Failed execution or queueing removes the card; a lost final-update acknowledgement retries the same message without reposting or regenerating the image. This is a Slack-native card, not a progressive image preview.
 
 Slash-command progress uses a temporary bot message in the channel. Its timestamp follows file responses through the outbox, which removes progress only after the final response is shared. Cleanup retries reconcile the existing file share and never repost the answer. Text responses and synchronous failures clear progress when execution returns. Slack's `chat.postEphemeral` messages cannot be deleted through the Web API, so older private progress notices disappear when the client reloads.
 
@@ -72,7 +74,7 @@ The result includes `artifact_ids`, `image_file_id`, actual dimensions, model, a
 
 `generate_image` is not automatically attached to every new agent. Assign it and the `generated_image` artifact through the existing agent catalog, or declare initial assignments in an extension manifest. Pic's assignments and prompt live in the Syncly extension.
 
-Slack's native Markdown rendering handles bold, lists, links, and code in buffered replies as well as streamed replies. Native Markdown payloads follow Slack's documented 12,000-character limit; the complete answer remains in AgentFlow. Streamed text before the first file can appear immediately; subsequent text stays with the file delivery to preserve order.
+Slack's native Markdown rendering handles bold, lists, links, and code in buffered replies as well as streamed replies. Native Markdown payloads follow Slack's documented 12,000-character limit; the complete answer remains in AgentFlow. Text replies stream normally. Once image generation starts, following response text stays buffered with the image so an introduction is not shown while its image is still uploading.
 
 ## Workers and configuration
 
@@ -93,3 +95,5 @@ Use a **strict maintenance** deployment: pause/drain old web, Socket Mode, and b
 A populated database cannot downgrade this migration by dropping bot data. Disable new bindings to stop use, preserve the database, and roll forward a correction. Test the upgrade against populated state before promotion.
 
 Release verification covers separate text/image bots in the same workspace, duplicate commands, linked/unlinked users, disabled bots, existing-thread agent continuity, ordinary web-chat image generation, and upload retries that reuse stored media.
+
+Image-loading regressions cover visibility before the provider wait, buffering of introductory prose, suppression of nested tool text, cleanup on failed or text-only execution, command-message reuse, and idempotent replacement after a lost Slack update acknowledgement.

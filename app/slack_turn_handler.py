@@ -336,7 +336,7 @@ class SlackAgentTurnHandler:
         *,
         progress_ts: str | None = None,
     ):
-        async def deliver(content: str) -> bool:
+        async def deliver(content: str, message_ts: str | None) -> bool:
             conversation_id = runtime.last_conversation_id
             if conversation_id is None:
                 raise RuntimeError("Slack output has no persisted conversation.")
@@ -376,6 +376,7 @@ class SlackAgentTurnHandler:
                     parts=parts,
                     file_ids=list(file_ids),
                     progress_ts=progress_ts,
+                    message_ts=message_ts,
                 )
             )
             return True
@@ -406,9 +407,9 @@ class SlackAgentTurnHandler:
             runtime = self._build_runtime(context)
             deliver_files = self._artifact_delivery_callback(turn, context, runtime, progress_ts=progress_ts)
 
-            async def deliver(content: str) -> bool:
+            async def deliver(content: str, message_ts: str | None) -> bool:
                 nonlocal queued_files
-                queued_files = await deliver_files(content)
+                queued_files = await deliver_files(content, message_ts)
                 return queued_files
 
             await SlackAgentBridge(
@@ -416,6 +417,7 @@ class SlackAgentTurnHandler:
                 slack_client=context.slack_client,
                 agent_ref=agent_id,
                 streaming_enabled=False,
+                progress_message_ts=progress_ts,
                 artifact_callback=deliver,
             ).handle_turn(self._runtime_turn(turn))
         finally:

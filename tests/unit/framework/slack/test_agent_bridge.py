@@ -825,7 +825,7 @@ async def test_file_response_keeps_following_text_with_artifact_and_preserves_qu
             await bridge.handle_turn(turn)
     else:
         assert await bridge.handle_turn(turn) == (intro + tail).strip()
-    delivered.assert_awaited_once_with(("" if streaming_enabled else intro) + marker + tail)
+    delivered.assert_awaited_once_with(("" if streaming_enabled else intro) + marker + tail, None)
     posts = [call.kwargs["markdown_text"] for call in client.chat_postMessage.call_args_list]
     expected = [intro.strip()] if streaming_enabled else []
     if delivery_fails:
@@ -834,3 +834,67 @@ async def test_file_response_keeps_following_text_with_artifact_and_preserves_qu
             "Open the conversation in AgentFlow to retrieve them."
         )
     assert posts == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["queued", "failed", "text_only"])
+@pytest.mark.parametrize("existing_progress", [None, "command-progress"])
+async def test_image_placeholder_is_handed_to_delivery_or_removed_on_failure(outcome, existing_progress):
+    from unittest.mock import AsyncMock
+
+    from framework.slack.agent_bridge import SlackOutputDeliveryError
+
+    marker = (
+        '<artifact-marker type="generated_image" id="art_image123" '
+        'stream_status="complete" has_renderable_payload="true" />'
+    )
+    client = type(
+        "Client",
+        (),
+        {
+            "chat_postMessage": AsyncMock(return_value={"ok": True, "ts": "image-placeholder"}),
+            "chat_update": AsyncMock(return_value={"ok": True}),
+            "chat_delete": AsyncMock(return_value={"ok": True}),
+        },
+    )()
+    delivered = AsyncMock(
+        return_value=True, side_effect=RuntimeError("Queue unavailable") if outcome == "failed" else None
+    )
+    placeholder_ts = existing_progress or "image-placeholder"
+
+    class Runtime:
+        async def stream_turn(self, request):
+            yield {"type": "start", "content": {"name": "generate_image", "role": "tool"}, "parent_call_id": "root"}
+            yield {"type": "delta", "parent_call_id": "image-call", "content": "Private tool output"}
+            yield {"type": "end", "parent_call_id": "image-call", "content": {"result": "Private tool result"}}
+            # The card must be visible before waiting for paid image generation.
+            if existing_progress:
+                assert client.chat_update.call_args.kwargs["text"] == "Generating image…"
+            else:
+                assert client.chat_postMessage.call_args.kwargs["text"] == "Generating image…"
+            yield {"type": "delta", "content": "Here it is: "}
+            assert client.chat_postMessage.await_count == (0 if existing_progress else 1)
+            if outcome != "text_only":
+                yield {"type": "delta", "content": marker}
+
+    bridge = SlackAgentBridge(
+        runtime_service=Runtime(),
+        slack_client=client,
+        agent_ref="AnyUserCreatedAgent",
+        progress_message_ts=existing_progress,
+        artifact_callback=delivered,
+    )
+    if outcome == "failed":
+        with pytest.raises(SlackOutputDeliveryError):
+            await bridge.handle_turn(_im_turn())
+    else:
+        assert await bridge.handle_turn(_im_turn()) == "Here it is:"
+    if outcome != "text_only":
+        delivered.assert_awaited_once_with("Here it is: " + marker, placeholder_ts)
+        assert client.chat_update.call_args.kwargs["text"] == "Uploading image…"
+    else:
+        delivered.assert_not_awaited()
+    if outcome == "queued" or existing_progress:
+        client.chat_delete.assert_not_awaited()
+    else:
+        client.chat_delete.assert_awaited_once_with(channel="D123", ts=placeholder_ts)

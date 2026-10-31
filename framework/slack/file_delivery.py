@@ -52,6 +52,7 @@ class SlackResponseDelivery(BaseModel):
     file_ids: list[str] = Field(min_length=1)
     uploads: dict[str, SlackUploadedFile] = Field(default_factory=dict)
     progress_ts: str | None = None
+    message_ts: str | None = None
 
     @model_validator(mode="after")
     def validate_file_references(self) -> "SlackResponseDelivery":
@@ -134,7 +135,7 @@ async def share_file(payload: dict[str, Any]) -> None:
                     raise RuntimeError("Slack did not return valid file metadata.")
                 infos[file_id] = file_info
                 shares = file_info.get("shares", {})
-                if any(
+                if delivery.message_ts is None and any(
                     share.get("thread_ts") == delivery.thread_ts
                     for visibility in ("public", "private")
                     for share in shares.get(visibility, {}).get(delivery.channel_id, [])
@@ -168,13 +169,17 @@ async def share_file(payload: dict[str, Any]) -> None:
         fallback = "\n".join(
             part.value if part.kind == "text" else delivery.uploads[part.value].filename for part in delivery.parts
         )
-        await client.chat_postMessage(
-            channel=delivery.channel_id,
-            thread_ts=delivery.thread_ts,
-            text=markdown_text_block(fallback)["text"],
-            blocks=blocks,
-        )
-        if delivery.progress_ts is not None:
+        payload = {
+            "channel": delivery.channel_id,
+            "text": markdown_text_block(fallback)["text"],
+            "blocks": blocks,
+        }
+        if delivery.message_ts is not None:
+            # Updating a known message is safe to repeat after a lost acknowledgement.
+            await client.chat_update(ts=delivery.message_ts, **payload)
+        else:
+            await client.chat_postMessage(thread_ts=delivery.thread_ts, **payload)
+        if delivery.progress_ts is not None and delivery.progress_ts != delivery.message_ts:
             await delete_slack_message(client, channel_id=delivery.channel_id, ts=delivery.progress_ts)
 
 
