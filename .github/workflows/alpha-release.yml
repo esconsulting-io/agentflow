@@ -1,0 +1,97 @@
+name: Core alpha package
+
+on:
+  push:
+    tags: ['v*.*.*a*']
+  pull_request:
+    paths:
+      - '.github/workflows/alpha-release.yml'
+      - 'scripts/build_alpha.py'
+      - 'tests/release/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-alpha-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: '0.13.4'
+      - name: Check release artifact contracts
+        run: python -m unittest discover -s tests/release -v
+      - name: Build exact tagged commit (PRs build an unpublished sample)
+        env:
+          ALPHA_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.3.0a1' }}
+        run: python scripts/build_alpha.py --tag "$ALPHA_TAG" --commit "$GITHUB_SHA" --output dist/alpha
+      - name: Install outside the core checkout
+        run: |
+          uv venv "$RUNNER_TEMP/alpha-env"
+          uv pip install --python "$RUNNER_TEMP/alpha-env/bin/python" -r dist/alpha/core-requirements.txt dist/alpha/*.whl
+          uv pip check --python "$RUNNER_TEMP/alpha-env/bin/python"
+      - name: Verify installed runtime
+        working-directory: ${{ runner.temp }}
+        env:
+          AGENTFLOW_ALLOW_NO_DATABASE: 'true'
+          AGENTFLOW_STRICT_DISCOVERY: 'true'
+          CUSTOMER_TOOLKITS_ENABLED: 'false'
+          DD_TRACE_ENABLED: 'false'
+          ENVIRONMENT: development
+          MODEL_CATALOG_AUTO_REFRESH: 'false'
+          LITELLM_LOCAL_MODEL_COST_MAP: 'true'
+        run: '"$RUNNER_TEMP/alpha-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-alpha-${{ github.sha }}
+          path: dist/alpha/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'esconsulting-io/agentflow'
+    needs: build
+    runs-on: ubicloud-standard-2
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-alpha-${{ github.sha }}
+          path: dist/alpha
+      - name: Publish a new private prerelease without replacing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ALPHA_TAG: ${{ github.ref_name }}
+          RELEASES_ENABLED: ${{ vars.CORE_ALPHA_RELEASES_ENABLED }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RELEASES_ENABLED" != true ]; then
+            echo '::error::Enable immutable releases, then set CORE_ALPHA_RELEASES_ENABLED=true before publishing.'
+            exit 1
+          fi
+          expected_sha="$(jq -r .source_sha dist/alpha/core-release.json)"
+          actual_sha="$(gh api "repos/$GH_REPO/commits/$ALPHA_TAG" --jq .sha)"
+          test "$actual_sha" = "$expected_sha"
+          # create fails if a release already exists; never use upload --clobber.
+          # Enable immutable releases in repository settings before the first tag.
+          gh release create "$ALPHA_TAG" dist/alpha/* --verify-tag --draft --prerelease --latest=false \
+            --title "Core $ALPHA_TAG" --notes "Experimental core package from $GITHUB_SHA. Consumer deployment is separate."
+          gh release edit "$ALPHA_TAG" --draft=false
+          immutable="$(gh api "repos/$GH_REPO/releases/tags/$ALPHA_TAG" --jq '.immutable')"
+          if [ "$immutable" != true ]; then
+            echo '::error::Enable immutable releases in repository settings. Consumers reject mutable releases.'
+            exit 1
+          fi
