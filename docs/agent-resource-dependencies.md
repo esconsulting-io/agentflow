@@ -86,6 +86,8 @@ reconcile consumers too. Shared and explicit tool owners remain intact throughou
 Skill requirement edits, availability changes, archive/restore, and deletion converge all affected agents atomically.
 A missing required tool rolls back the metadata, files, revision, and grants together. Metadata dependency writers
 serialize before locking resource rows; ordinary assignments use compatible shared resource locks and stay parallel.
+Skill and artifact writers first hold the ownership activation guard, so operator deactivation waits for queued
+metadata edits and denied writes do not acquire the dependency mutex.
 The locks cover transitive producer and playbook dependencies before agent assignment locks. Consumer reconciliation
 uses bulk queries rather than one transaction per agent. It includes inactive resource owners so reactivation cannot
 restore stale grants; tenant-wide default scans still target active agents only. KB deletion locks its owners before

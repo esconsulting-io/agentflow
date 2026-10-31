@@ -217,11 +217,11 @@ class _ContentCatalogMixin:
         """
         try:
             async with self.async_session_factory() as session:
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 if creation_scope_path:
                     await require_catalog_owner_writes(session)
                 else:
                     await guard_owned_catalog_write(session, "skill", id)
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await lock_catalog_resource_assignments(session, tool_names=required_tools or ())
                 await self._upsert_catalog_row(
                     session,
@@ -439,9 +439,9 @@ class _ContentCatalogMixin:
 
         try:
             async with self.async_session_factory() as session:
+                await guard_owned_catalog_write(session, "skill", skill_id)
                 if required_tools is not None:
                     await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-                await guard_owned_catalog_write(session, "skill", skill_id)
                 if expected_revision is not None or required_tools is not None:
                     lock = await session.execute(
                         text(
@@ -502,8 +502,8 @@ class _ContentCatalogMixin:
     async def delete_db_skill(self, skill_id: str) -> bool:
         try:
             async with self.async_session_factory() as session:
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "skill", skill_id)
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
                 result = await session.execute(
                     text(
@@ -522,8 +522,8 @@ class _ContentCatalogMixin:
     async def set_db_skill_available(self, skill_id: str, available: bool) -> dict[str, Any] | None:
         try:
             async with self.async_session_factory() as session:
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "skill", skill_id)
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
                 await session.execute(
                     text(
@@ -567,11 +567,11 @@ class _ContentCatalogMixin:
         """Idempotent upsert of an artifact catalog row."""
         try:
             async with self.async_session_factory() as session:
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 if owner_scope is not None:
                     await require_catalog_owner_writes(session)
                 else:
                     await guard_owned_catalog_write(session, "artifact_type", id)
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", id)
                 await self._upsert_catalog_row(
                     session,
@@ -1141,8 +1141,8 @@ class _ContentCatalogMixin:
         session: AsyncSession,
         artifact_id: str,
     ) -> bool:
-        await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
         await guard_owned_catalog_write(session, "artifact_type", artifact_id)
+        await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
         agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
         result = await session.execute(
             text(
@@ -1166,8 +1166,8 @@ class _ContentCatalogMixin:
         """Restore an archived artifact definition while retaining its assignments."""
         try:
             async with self.async_session_factory() as session:
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "artifact_type", artifact_id)
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
                 result = await session.execute(
                     text(
@@ -1189,8 +1189,8 @@ class _ContentCatalogMixin:
     async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
         try:
             async with self.async_session_factory() as session:
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "artifact_type", artifact_id)
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
                 await session.execute(
                     text(

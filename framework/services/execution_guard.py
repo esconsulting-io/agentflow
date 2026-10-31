@@ -18,6 +18,8 @@ from framework.services.agent_tool_assignment_service import require_active_agen
 
 # Rare dependency-definition mutations serialize with each other; assignments
 # instead share-lock their concrete resource rows and remain concurrent.
+# Catalog writers hold the ownership activation SHARE guard before this mutex,
+# so an operator drain cannot overtake writers queued for dependency edits.
 RESOURCE_DEPENDENCY_EDIT_LOCK = "resource-dependency-edit"
 
 
