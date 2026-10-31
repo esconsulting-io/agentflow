@@ -433,7 +433,7 @@ async def _consume_detached_chat_stream(
         note_progress_func=detached_run_note_progress,
         finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
         error_event_factory=_detached_stream_error_payload,
-        finish_run_func=agent_chat_runtime.finish_conversation_run_best_effort,
+        finish_run_func=agent_chat_runtime.settle_conversation_run,
         schedule_memory_func=schedule_memory_creation,
         record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
     )
@@ -544,7 +544,7 @@ async def _fail_preflight_detached_stream(
         await relay.publish(_detached_stream_error_payload(root_call_id, error_info))
         try:
             finalization = [
-                agent_chat_runtime.finish_conversation_run_best_effort(
+                agent_chat_runtime.settle_conversation_run(
                     run_id=conversation_run_id,
                     status="failed",
                     error_info=error_info,
@@ -573,7 +573,7 @@ async def _cancel_preflight_detached_stream(
 ) -> None:
     try:
         async with asyncio.timeout(PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS):
-            await agent_chat_runtime.finish_conversation_run_best_effort(
+            await agent_chat_runtime.settle_conversation_run(
                 run_id=conversation_run_id,
                 status="cancelled",
                 error_info=None,

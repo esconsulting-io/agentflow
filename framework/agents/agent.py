@@ -148,6 +148,7 @@ from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import artifact_creator_part_id
+from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
@@ -4284,6 +4285,8 @@ class Agent(PromptMixin, Executable):
         conversation_part_ids_appended_as_continuations: set[str] = set()
 
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
+            # A turn that lost its root-turn authority must not start another model call.
+            check_current_root_turn()
             outcome = TurnOutcome.CONTINUE
             async with contextlib.aclosing(
                 self._run_turn(
@@ -4351,6 +4354,7 @@ class Agent(PromptMixin, Executable):
         if not ts.completed and run_state.turn_budget.is_exhausted(ts.turn):
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
+            check_current_root_turn()
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
             if ts.completed:

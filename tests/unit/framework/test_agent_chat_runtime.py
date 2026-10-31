@@ -97,7 +97,7 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "finalize_run", finalize_run)
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
 
-    await agent_chat_runtime.finish_conversation_run_best_effort(
+    await agent_chat_runtime.settle_conversation_run(
         run_id="run_123",
         status="failed",
         error_info={"error_type": "ToolError"},
@@ -666,7 +666,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         started_spans.append((args, kwargs))
         return _SpanHandle()
 
-    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", schedule_memory)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
@@ -756,7 +756,7 @@ async def test_consume_agent_chat_stream_publishes_approval_when_marker_projecti
 
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "project_marker_and_run_status", marker_projection)
     monkeypatch.setattr(agent_chat_runtime.logger, "warning", logger_warning)
-    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
     monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", lambda *_args, **_kwargs: span)
@@ -1131,7 +1131,7 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
     refresh_run_activity = AsyncMock(return_value=None)
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "refresh_run_activity", refresh_run_activity)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
-    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
 
@@ -1179,7 +1179,7 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
     monkeypatch.setattr(agent_chat_runtime, "refresh_conversation_run_activity_best_effort", hung_refresh_run_activity)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS", 0.001)
-    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
 
@@ -1216,7 +1216,7 @@ async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) 
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
 
@@ -1285,7 +1285,7 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
     mistaken for idle, even though no events flow during the gap.
     """
     monkeypatch.setattr(agent_chat_runtime, "_detached_progress_heartbeat_seconds", lambda: 0.01)
-    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
 
     progress_calls: list[str] = []

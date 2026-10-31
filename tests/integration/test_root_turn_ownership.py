@@ -1,0 +1,452 @@
+"""Real PostgreSQL/Redis proof of root-turn ownership: orphans, renewal, inherited work and run settlement."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from types import SimpleNamespace
+
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints import conversation_title_generation
+from app.endpoints.execution import _schedule_auto_title_if_needed
+from framework.database.connection import get_async_session, get_database
+from framework.models.agent_models import AgentConfig
+from framework.services import root_agent_follow_up_service
+from framework.services.agent_chat_runtime import start_conversation_run
+from framework.services.conversation_root_turn_service import (
+    RootTurnAuthorityLost,
+    RootTurnAuthorityUnavailable,
+    acquire_root_turn,
+    bind_root_turn,
+    release_root_turn,
+)
+from framework.services.conversation_service import ConversationService
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from framework.utils import async_tasks, conversation_serializer, redis_pool
+from framework.utils.conversation_serializer import hold_root_turn
+from framework.utils.run_callback_registry import read_run_callback, register_run_callback
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.utils.real_data_factory import RealTestDataFactory
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+OWNER = canonical_test_user_id("root-turn-owner")
+
+
+@pytest.fixture
+async def conversation(processing_tenant):
+    set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=OWNER)
+    db = await get_database()
+    agent_id = RealTestDataFactory.create_unique_id("root-turn-agent")
+    await db.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    created = await ConversationService.create_conversation(owner_user_id=OWNER, title="original", agent_id=agent_id)
+    yield created
+    await db.delete_conversation(created.id)
+    await db.delete_agent(agent_id)
+
+
+@pytest.fixture
+async def shared_redis(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setattr(config_settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
+    redis_pool.reset_shared_redis()
+    yield
+    await redis_pool.close_shared_redis()
+
+
+async def _start_run(conversation, label: str) -> str:
+    return await start_conversation_run(
+        conversation_id=conversation.id,
+        message_id=RealTestDataFactory.create_unique_id(f"{label}-message"),
+        root_call_id=RealTestDataFactory.create_unique_id(f"{label}-root"),
+        user_id=OWNER,
+        agent_id=conversation.agent_id,
+        stream=False,
+        origin_type="goal_started",
+    )
+
+
+async def _expire(conversation_id: str) -> None:
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_root_turn_leases SET expires_at=clock_timestamp()-interval '1 second' "
+                "WHERE conversation_id=:id"
+            ),
+            {"id": conversation_id},
+        )
+
+
+async def test_takeover_reaps_dead_owner_run_through_service_settlement(conversation, processing_tenant, shared_redis):
+    run_id = await _start_run(conversation, "dead-owner")
+    grant = await acquire_root_turn(conversation.id, "dead-owner", run_id=run_id)
+    assert grant is not None
+    await register_run_callback(run_id, url="https://callbacks.example.test/run", secret="callback-secret")
+    assert await read_run_callback(run_id) is not None
+    await _expire(conversation.id)
+
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+        assert lease.authority.generation == grant.authority.generation + 1
+        reaped = await ConversationService.get_run(run_id)
+
+    assert reaped is not None and reaped.status == "failed"
+    assert reaped.error_info == {
+        "error_type": "OrphanedConversationRun",
+        "error_message": "Conversation run lost its owner before it settled.",
+        "terminal_outcome": "incomplete",
+        "recovered": True,
+    }
+    assert reaped.metadata["orphan_recovered"] is True
+    # Settlement went through the service path: the registered completion callback was consumed for delivery.
+    assert await read_run_callback(run_id) is None
+
+
+async def test_clean_release_is_not_a_dead_owner(conversation, processing_tenant):
+    run_id = await _start_run(conversation, "released-owner")
+    grant = await acquire_root_turn(conversation.id, "released-owner", run_id=run_id)
+    assert grant is not None
+    await release_root_turn(grant.authority)
+
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id):
+        pass
+
+    run = await ConversationService.get_run(run_id)
+    assert run is not None and run.status == "running"
+
+
+async def test_live_owner_run_is_never_reaped_even_without_heartbeat(conversation):
+    run_id = await _start_run(conversation, "live-owner")
+    grant = await acquire_root_turn(conversation.id, "live-owner", run_id=run_id)
+    assert grant is not None
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            sa.text("UPDATE conversation_runs SET updated_at = updated_at - interval '1 day' WHERE id=:id"),
+            {"id": run_id},
+        )
+    stale = await ConversationService.get_run(run_id)
+    assert stale is not None
+    assert await ConversationService.reap_orphaned_run(stale) is None
+    await _expire(conversation.id)
+    assert (await ConversationService.reap_orphaned_run(stale)).status == "failed"
+
+
+async def test_unbound_run_is_reaped_only_after_it_stops_heartbeating(conversation):
+    run_id = await _start_run(conversation, "unbound")
+    fresh = await ConversationService.get_run(run_id)
+    assert fresh is not None
+    assert await ConversationService.reap_orphaned_run(fresh) is None
+    async with get_async_session() as session, session.begin():
+        await session.execute(
+            sa.text("UPDATE conversation_runs SET updated_at = updated_at - interval '1 day' WHERE id=:id"),
+            {"id": run_id},
+        )
+    stale = await ConversationService.get_run(run_id)
+    assert stale is not None
+    assert (await ConversationService.reap_orphaned_run(stale)).error_info["error_type"] == "OrphanedConversationRun"
+
+
+def _fast_renewal(monkeypatch, *, lease_seconds: float = 60.0) -> None:
+    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_RENEWAL_SECONDS", 0.05)
+    monkeypatch.setattr(conversation_serializer, "_RENEW_RETRY_INITIAL_SECONDS", 0.02)
+    monkeypatch.setattr(conversation_serializer, "_RENEW_RETRY_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_LEASE_SECONDS", lease_seconds)
+
+
+async def _lease_expiry(conversation_id: str):
+    async with get_async_session() as session:
+        return await session.scalar(
+            sa.text("SELECT expires_at FROM conversation_root_turn_leases WHERE conversation_id=:id"),
+            {"id": conversation_id},
+        )
+
+
+async def test_renewal_retries_transient_failures_and_keeps_authority(conversation, processing_tenant, monkeypatch):
+    _fast_renewal(monkeypatch)
+    real_renew = conversation_serializer.renew_root_turn
+    attempts: list[str] = []
+
+    async def flaky_renew(authority):
+        attempts.append("attempt")
+        if len(attempts) <= 2:
+            # Fault injection at the database boundary: the first two renewals cannot reach PostgreSQL.
+            raise RootTurnAuthorityUnavailable("Root-turn database authority is unavailable")
+        await real_renew(authority)
+
+    monkeypatch.setattr(conversation_serializer, "renew_root_turn", flaky_renew)
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+        acquired_expiry = await _lease_expiry(conversation.id)
+        async with asyncio.timeout(5):
+            while len(attempts) < 3:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert lease.lost is None
+        assert await _lease_expiry(conversation.id) > acquired_expiry
+        with bind_root_turn(lease):
+            await ConversationService.update_conversation(conversation.id, title="still owned")
+    assert (await ConversationService.get_conversation(conversation.id)).title == "still owned"
+
+
+async def test_renewal_revokes_only_after_validity_is_exhausted(conversation, processing_tenant, monkeypatch):
+    _fast_renewal(monkeypatch, lease_seconds=0.6)
+    monkeypatch.setattr(conversation_serializer, "_RENEW_EXPIRY_MARGIN_SECONDS", 0.1)
+    attempts: list[float] = []
+
+    async def unavailable_renew(_authority):
+        attempts.append(asyncio.get_running_loop().time())
+        raise RootTurnAuthorityUnavailable("Root-turn database authority is unavailable")
+
+    monkeypatch.setattr(conversation_serializer, "renew_root_turn", unavailable_renew)
+    with pytest.raises(RootTurnAuthorityLost):
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+            with bind_root_turn(lease):
+                await asyncio.sleep(5)
+    assert len(attempts) > 1
+    assert isinstance(lease.lost, RootTurnAuthorityUnavailable)
+
+
+async def test_replaced_owner_is_revoked_on_first_renewal(conversation, processing_tenant, monkeypatch):
+    _fast_renewal(monkeypatch)
+    with pytest.raises(RootTurnAuthorityLost):
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+            with bind_root_turn(lease):
+                await _expire(conversation.id)
+                successor = await acquire_root_turn(conversation.id, "successor")
+                assert successor is not None
+                await asyncio.sleep(5)
+    assert isinstance(lease.lost, RootTurnAuthorityLost)
+
+
+async def test_work_spawned_in_a_turn_writes_after_clean_release_and_fails_after_loss(conversation, processing_tenant):
+    go = asyncio.Event()
+
+    async def late_title(title: str) -> None:
+        await go.wait()
+        await ConversationService.update_conversation(conversation.id, title=title)
+
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+        with bind_root_turn(lease):
+            released_write = asyncio.create_task(late_title("written after release"))
+    go.set()
+    await released_write
+    assert (await ConversationService.get_conversation(conversation.id)).title == "written after release"
+
+    go.clear()
+    with pytest.raises(RootTurnAuthorityLost):
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+            with bind_root_turn(lease):
+                lost_write = asyncio.create_task(late_title("written after loss"))
+                lease.revoke(RootTurnAuthorityLost("Root-turn lease was expired or replaced"))
+    go.set()
+    with pytest.raises(RootTurnAuthorityLost):
+        await lost_write
+    assert (await ConversationService.get_conversation(conversation.id)).title == "written after release"
+
+
+async def test_auto_title_scheduled_in_turn_persists_after_turn_release(conversation, processing_tenant):
+    prepared_run = SimpleNamespace(
+        should_auto_title=True,
+        capability_query="Quarterly pipeline review for Acme",
+        request_context=SimpleNamespace(budget_context=None),
+    )
+    await ConversationService.update_conversation(conversation.id, title="New Conversation")
+    pending = await ConversationService.get_conversation(conversation.id)
+    title_service = conversation_title_generation.title_service
+    already_running = set(async_tasks._background_tasks)
+    # Hold the title service's admission so the title runs only after the turn released.
+    async with (
+        title_service._inflight_lock,
+        hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease,
+    ):
+        with bind_root_turn(lease):
+            _schedule_auto_title_if_needed(prepared_run, conversation=pending)
+    (title_task,) = set(async_tasks._background_tasks) - already_running
+    await asyncio.wait_for(title_task, timeout=30)
+    persisted = await ConversationService.get_conversation(conversation.id)
+    assert persisted.title == title_service.get_fallback_title("Quarterly pipeline review for Acme", 60)
+
+
+async def _run_status(run_id: str) -> str:
+    run = await ConversationService.get_run(run_id)
+    assert run is not None
+    return run.status
+
+
+async def _follow_up(conversation, run_id: str, turn) -> AgentFollowUpResult:
+    seed = RealTestDataFactory.create_unique_id("seed")
+
+    async def fake_turn(**_kwargs) -> AgentFollowUpResult:
+        return await turn(seed)
+
+    original = root_agent_follow_up_service._run_follow_up_turn
+    root_agent_follow_up_service._run_follow_up_turn = fake_turn
+    try:
+        return await trigger_agent_follow_up(
+            conversation_id=conversation.id,
+            prompt="Continue the goal.",
+            seed_part_id=seed,
+            trigger_type="goal_started",
+            trigger_display="Goal started",
+            call_id_prefix="goal_start",
+            conversation_run_id=run_id,
+            run_user_id=OWNER,
+        )
+    finally:
+        root_agent_follow_up_service._run_follow_up_turn = original
+
+
+@pytest.fixture
+def status_at_release(monkeypatch):
+    observed: list[str] = []
+    real_release = conversation_serializer.release_root_turn
+
+    def observe(run_id: str):
+        async def release(authority):
+            observed.append(await _run_status(run_id))
+            await real_release(authority)
+
+        monkeypatch.setattr(conversation_serializer, "release_root_turn", release)
+        return observed
+
+    return observe
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [("success", "completed"), ("reported_error", "failed"), ("skipped", "completed")],
+)
+async def test_follow_up_settles_its_run_before_releasing_the_turn(conversation, status_at_release, outcome, expected):
+    run_id = await _start_run(conversation, f"follow-up-{outcome}")
+    observed = status_at_release(run_id)
+
+    async def turn(seed: str) -> AgentFollowUpResult:
+        assert await _run_status(run_id) == "running"
+        if outcome == "skipped":
+            return AgentFollowUpResult(seed_part_id=seed, skipped=True)
+        error = {"error_type": "ProviderError", "error_message": "failed"} if outcome == "reported_error" else None
+        return AgentFollowUpResult(seed_part_id=seed, skipped=False, error=error, root_call_id="root")
+
+    await _follow_up(conversation, run_id, turn)
+    assert observed == [expected]
+    # A later owner acquiring the released turn leaves the settled outcome alone.
+    assert (await acquire_root_turn(conversation.id, "next-owner")) is not None
+    assert await _run_status(run_id) == expected
+
+
+async def test_follow_up_raising_after_lease_loss_keeps_its_exception_and_fails_its_run(conversation):
+    run_id = await _start_run(conversation, "follow-up-lost")
+
+    async def turn(_seed: str) -> AgentFollowUpResult:
+        await _expire(conversation.id)
+        raise RuntimeError("model provider crashed")
+
+    with pytest.raises(RuntimeError, match="model provider crashed"):
+        await _follow_up(conversation, run_id, turn)
+    run = await ConversationService.get_run(run_id)
+    assert run is not None and run.status == "failed"
+    assert run.error_info["requested_status"] == "failed"
+    assert run.error_info["terminal_outcome"] == "incomplete"
+
+
+async def test_follow_up_that_cannot_acquire_still_settles_its_run(conversation, monkeypatch):
+    run_id = await _start_run(conversation, "follow-up-busy")
+    holder = await acquire_root_turn(conversation.id, "busy-holder")
+    assert holder is not None
+    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", 0.3)
+
+    async def turn(_seed: str) -> AgentFollowUpResult:
+        raise AssertionError("the turn must not run without ownership")
+
+    with pytest.raises(conversation_serializer.RootTurnBusy):
+        await _follow_up(conversation, run_id, turn)
+    run = await ConversationService.get_run(run_id)
+    assert run is not None and run.status == "failed"
+    assert run.error_info["error_type"] == "RootTurnBusy"
+
+
+async def test_rolling_deploy_turns_exclude_redis_only_holders(conversation, processing_tenant, shared_redis):
+    redis = await redis_pool.get_shared_redis()
+    key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
+    # A pod on the Redis-only protocol is running this conversation's turn.
+    await redis.set(key, "redis-only-pod", px=60_000)
+    waited = asyncio.Event()
+
+    async def announce_wait() -> None:
+        waited.set()
+
+    async def turn() -> None:
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, on_wait=announce_wait):
+            held = await redis.get(key)
+            assert held is not None and held != "redis-only-pod"
+
+    owner = asyncio.create_task(turn())
+    await asyncio.wait_for(waited.wait(), timeout=5)
+    async with get_async_session() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT owner_id FROM conversation_root_turn_leases WHERE conversation_id=:id"),
+                {"id": conversation.id},
+            )
+            is None
+        )
+    await redis.delete(key)
+    await asyncio.wait_for(owner, timeout=5)
+    assert await redis.get(key) is None
+
+
+class _RecordingSink:
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def publish(self, event) -> None:
+        self.events.append(event)
+
+    async def finish(self) -> None:
+        return None
+
+
+async def test_turn_whose_finalization_fails_settles_failed_without_success_memory(conversation, processing_tenant):
+    from framework.services.agent_chat_runtime import consume_agent_chat_stream
+
+    run_id = await _start_run(conversation, "finalization-fails")
+    root_call_id = (await ConversationService.get_run(run_id)).root_call_id
+    sink = _RecordingSink()
+    memory_scheduled: list[str] = []
+
+    async def completed_turn():
+        yield {"type": "end", "call_id": root_call_id, "root_call_id": root_call_id, "content": {"result": "done"}}
+        # The owner dies after END reached the client but before the run is finalized.
+        await _expire(conversation.id)
+
+    async def no_goal_review(**_kwargs) -> None:
+        return None
+
+    with pytest.raises(RootTurnAuthorityLost):
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
+            with bind_root_turn(lease):
+                result = await consume_agent_chat_stream(
+                    event_generator=completed_turn(),
+                    sink=sink,
+                    conversation_id=conversation.id,
+                    user_id=OWNER,
+                    tenant_name=processing_tenant,
+                    agent_id=conversation.agent_id,
+                    root_call_id=root_call_id,
+                    lock_lease=None,
+                    conversation_run_id=run_id,
+                    error_event_factory=lambda call_id, info: {"type": "error", "call_id": call_id, "content": info},
+                    schedule_memory_func=lambda conversation_id, *_args, **_kwargs: memory_scheduled.append(
+                        conversation_id
+                    ),
+                    review_goal_after_run_func=no_goal_review,
+                )
+
+    assert result.status == "failed"
+    run = await ConversationService.get_run(run_id)
+    assert run is not None and run.status == "failed"
+    assert run.error_info["requested_status"] == "completed"
+    assert result.error_info == run.error_info
+    assert [event["type"] for event in sink.events] == ["end", "error"]
+    assert memory_scheduled == []

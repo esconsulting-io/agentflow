@@ -4,7 +4,7 @@ Conversation service for managing conversations, messages, and chat history.
 
 import asyncio
 from collections.abc import Collection, Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 from typing import Any
@@ -25,6 +25,7 @@ from framework.database.base import (
     CONVERSATION_MARKER_SOURCE_TYPES,
     CONVERSATION_MARKER_STATES,
     CONVERSATION_ORIGIN_TYPES,
+    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
@@ -58,12 +59,15 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_RECORD_TYPE_KEY,
     AGENT_LAB_SESSION_RECORD_TYPE,
 )
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
 SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
+# A run without a live owner that stopped heartbeating this long ago is orphaned.
+STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 _ACCESS_GRANT_INPUT_FIELDS = frozenset(
     {
         "grantee_type",
@@ -1051,22 +1055,46 @@ class ConversationService:
         return settled
 
     @staticmethod
-    async def fail_stale_run(run: ConversationRunData) -> ConversationRunData | None:
-        """Fail only the exact in-flight run revision read by stale detection."""
+    async def reap_orphaned_run(run: ConversationRunData) -> ConversationRunData | None:
+        """Fail one in-flight run that no live root-turn owner can still settle.
+
+        This is the only orphan recovery path: takeover, admission and stream
+        stale detection all settle through it, so completion callbacks and
+        stream notifications always fire.
+        """
+        from framework.services.conversation_root_turn_service import detached_root_turn
+
         db = await get_database()
-        settled = await db.fail_conversation_run_if_stale(
-            run.id,
-            expected_status=run.status,
-            expected_updated_at=run.updated_at,
-            error_info={
-                "error_type": "StaleConversationRun",
-                "error_message": "Conversation run was marked failed after exceeding the stale-run timeout.",
-                "recovered": True,
-            },
-            metadata={"stale_recovered": True},
-        )
-        await _notify_run_terminal(settled)
+        with detached_root_turn():
+            settled = await db.fail_orphaned_conversation_run(
+                run.id,
+                expected_status=run.status,
+                expected_updated_at=run.updated_at,
+                stale_before=utc_now_naive() - STALE_CONVERSATION_RUN_AFTER,
+                error_info={
+                    "error_type": "OrphanedConversationRun",
+                    "error_message": "Conversation run lost its owner before it settled.",
+                    "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
+                    "recovered": True,
+                },
+            )
+            await _notify_run_terminal(settled)
         return settled
+
+    @staticmethod
+    async def reap_orphaned_runs(conversation_id: str) -> list[ConversationRunData]:
+        """Reap every orphaned in-flight run on a conversation."""
+        runs = await ConversationService.list_runs(
+            conversation_id,
+            statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+            limit=None,
+        )
+        reaped: list[ConversationRunData] = []
+        for run in runs:
+            settled = await ConversationService.reap_orphaned_run(run)
+            if settled is not None:
+                reaped.append(settled)
+        return reaped
 
     @staticmethod
     async def update_guardrail_evaluation_if_status(
@@ -1518,6 +1546,33 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation marker source_type: {source_type}")
 
     # ── conversation_parts read/write methods ──
+
+    @staticmethod
+    async def complete_admitted_user_message(
+        *,
+        conversation_id: str,
+        message_id: str,
+        seq: int,
+        enrichment_data: dict[str, Any] | None,
+        turn_input: dict[str, Any],
+    ) -> None:
+        """Enrich admitted human input under its turn's root-turn ownership."""
+        extract_turn_input_content(turn_input)
+        metadata = dict(json_object_arg(enrichment_data, "enrichment_data")) if enrichment_data is not None else {}
+        metadata[TURN_INPUT_ENRICHMENT_KEY] = turn_input
+        db = await get_database()
+        async with db.async_session_factory() as session, session.begin():
+            part = await db.get_conversation_part(message_id, conversation_id=conversation_id, session=session)
+            if (
+                part is None
+                or part.part_type != "user"
+                or part.parent_call_id is not None
+                or part.seq != seq
+                or part.replaced_at is not None
+            ):
+                raise ValueError("Admitted user message no longer matches its preparation")
+            await db.update_conversation_part(message_id, {"enrichment_data": metadata}, session=session)
+        await notify_conversation_stream_changed(conversation_id)
 
     @staticmethod
     async def add_user_message_part(
@@ -1980,12 +2035,15 @@ class ConversationService:
     async def mark_parts_replaced_from_seq(
         conversation_id: str,
         from_seq: int,
+        *,
+        preserve_part_id: str | None = None,
     ) -> int:
         """Cascade-mark active parts at or above ``from_seq`` as replaced.
 
         Used by the chat regenerate flow to supersede a user message and
         every part that followed it in the same turn (and any subsequent
-        turns) before the new user message is persisted. Also strips the
+        turns), except ``preserve_part_id`` (an already admitted new user
+        message). Also strips the
         cached LLM ``last_response_id`` from the conversation row in the
         same transaction so a failed regenerate never leaves a stale
         response_id pointing at a now-replaced response.
@@ -2000,6 +2058,7 @@ class ConversationService:
         replaced_parts = await db.mark_conversation_parts_replaced(
             conversation_id,
             from_seq,
+            preserve_part_id=preserve_part_id,
             clear_metadata_keys=(
                 ConversationService.LAST_RESPONSE_ID_METADATA_KEY,
                 ConversationService.SCOPED_LAST_RESPONSE_IDS_METADATA_KEY,

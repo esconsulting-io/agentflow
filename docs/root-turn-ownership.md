@@ -1,0 +1,56 @@
+# Root-turn ownership
+
+One owner at a time runs a conversation's root turn: a foreground `/chat` turn
+or a background follow-up (goal start, goal wake, goal progress, artifact
+action, background completion, child-message wake). Ownership is the
+PostgreSQL lease in `conversation_root_turn_leases`
+(`framework/services/conversation_root_turn_service.py`), held through
+`hold_root_turn` (`framework/utils/conversation_serializer.py`).
+
+## Contract
+
+- **Order.** A chat turn admits its input (the user part is committed), starts
+  its run, then waits for the lease, then prepares history. A cancel or timeout
+  while waiting settles the run and keeps the input. Admission still rejects a
+  second foreground turn with `409 turn_in_flight`.
+- **Capacity first.** Worker capacity (SSE slot, batch worker slot,
+  interim-wake slot) is acquired before the lease. No code waits for capacity
+  while holding a lease.
+- **Lease.** 60 s validity, renewed every 20 s. A failed renewal retries with
+  backoff until 10 s before the conservative expiry; only a replaced owner or
+  exhausted validity revokes authority and cancels the owning task.
+- **Fencing.** Root-history writes (parts, seq reservation, conversation
+  metadata, memory checkpoints, run create/finalize, guardrail evaluations)
+  made inside a bound turn take `FOR SHARE` on the lease row in their own
+  transaction and verify owner, generation and expiry. The lock wait is bounded
+  to 5 s for that statement only. Writers outside a bound turn (input
+  admission, outbox, background children) are not fenced.
+- **Settlement before release.** Every run bound to a lease is finalized
+  before the lease is released. If finalization fails, the run is still settled
+  as failed (`settle_conversation_run`) and the turn reports failure; success
+  memory is scheduled only for a run that settled as completed.
+- **Inherited tasks.** Tasks spawned inside a turn inherit its lease and are
+  fenced while the turn is live. Once the owner releases cleanly they write as
+  independent writers; after authority loss their fenced writes fail.
+- **Orphans.** `ConversationService.reap_orphaned_run` is the only recovery
+  path. It fails an in-flight run whose lease generation was superseded or
+  whose owner expired, or a run without a live owner that stopped
+  heartbeating for 15 minutes. It runs on takeover of an expired owner, when a
+  run blocks admission, and from conversation stream stale detection, and
+  always fires the run's completion callback and stream notification. A
+  cleanly released lease is never treated as a dead owner.
+- **Busy.** A chat turn that cannot acquire the lease within 960 s fails its
+  run and returns `503 root_turn_busy` with `Retry-After`.
+
+## Rolling deploys
+
+Pods built before this contract serialize root turns only through the Redis key
+`agentflow_conversation_follow_up_lock:{tenant}:{conversation}` (960 s TTL).
+Pods on this contract claim that same key before acquiring the PostgreSQL lease
+and hold it until release, so a rolling deploy never interleaves turns between
+the two protocols. When Redis is unavailable a pod continues under the
+PostgreSQL lease alone, matching the Redis-only protocol's local fallback.
+
+The Redis key claim is removed in the release after every API and worker
+replica runs this contract. Before that release ships, confirm no replica runs
+an image older than this contract.

@@ -152,7 +152,6 @@ if parent_dir not in sys.path:
 from framework.batch import wake_throttle as _wake_throttle  # noqa: E402 — must follow sys.path setup above
 from framework.database import connection as _db_connection  # noqa: E402 — must follow sys.path setup above
 from framework.utils import (  # noqa: E402 — must follow sys.path setup above
-    conversation_serializer as _conversation_serializer,
     detached_run_state as _detached_run_state,
     redis_pool as _redis_pool,
     request_dedup as _request_dedup,
@@ -199,7 +198,6 @@ def _prepare_clean_test_environment() -> None:
     clear_context()
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
-    _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
 
@@ -212,7 +210,6 @@ def _finish_clean_test_environment() -> None:
         TestServiceFactory.cleanup_test_environment()
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
-    _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
 

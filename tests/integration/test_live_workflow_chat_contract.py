@@ -366,7 +366,7 @@ async def test_tenant_viewer_attaches_mid_run_and_streams_durable_checkpoints():
             content="Reviewing the journey signals: usage is up 14% week-over-week. Recommend an expansion call.",
             stream_state="completed",
         )
-        await agent_chat_runtime.finish_conversation_run_best_effort(run_id=run_id, status="completed")
+        await agent_chat_runtime.settle_conversation_run(run_id=run_id, status="completed")
 
         final = await _wait_for_assistant_content(events, content="Recommend an expansion call.")
         assert final["metadata"].get("partial") is not True

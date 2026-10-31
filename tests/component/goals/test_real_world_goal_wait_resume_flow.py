@@ -205,7 +205,6 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     mark_completed = AsyncMock(return_value=True)
     mark_failed = AsyncMock(return_value=True)
     create_run = AsyncMock(return_value="run_1")
-    finish_run = AsyncMock()
     processor_logger = Mock()
 
     monkeypatch.setattr(processor_module, "mark_processing", mark_processing)
@@ -226,7 +225,6 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         AsyncMock(return_value=_follow_up_context(record.snapshot)),
     )
     monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", create_run)
-    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "review_goal_turn_best_effort", review_goal)
     monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
@@ -260,7 +258,6 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     )
     enforce_contract.assert_awaited_once_with("goal_1", "root_after_calendar_acceptance")
     complete_continuation.assert_awaited_once()
-    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
     save_results.assert_awaited_once()
     saved_result = save_results.await_args.args[1][0]["result"]
     assert saved_result == {

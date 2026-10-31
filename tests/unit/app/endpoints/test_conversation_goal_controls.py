@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,96 +10,17 @@ import pytest
 from app.endpoints import cancellation, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalActionRequest
-from framework import cancellation as cancellation_registry
-from framework.cancellation import OperationCancelled
 from framework.goals.feature_policy import GoalFeatureDisabledError
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.models.question_models import QuestionItem, QuestionRequest
-from framework.services import question_manager as question_manager_module
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.question_manager import QuestionManager
-from framework.utils import conversation_serializer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.ask_question import _wait_for_response_or_cancellation
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 CONVERSATION_ID = RealTestDataFactory.create_unique_id("goal-control-conversation")
 GOAL_ID = RealTestDataFactory.create_unique_id("goal-control")
 USER_ID = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('goal-controller')}")
-
-
-async def test_cancelling_waiting_question_releases_waiter_and_conversation_mutex(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = RealTestDataFactory.create_unique_id("question-root")
-    monkeypatch.setattr(cancellation_registry, "_write_distributed_active_call", AsyncMock(return_value=False))
-    monkeypatch.setattr(cancellation_registry, "_read_distributed_active_call", AsyncMock(return_value=None))
-    monkeypatch.setattr(cancellation_registry, "_delete_distributed_active_call", AsyncMock())
-    monkeypatch.setattr(cancellation_registry, "_set_distributed_cancel", AsyncMock(return_value=False))
-    monkeypatch.setattr(conversation_serializer, "get_shared_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(question_manager_module, "get_shared_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(cancellation, "_safe_mark_children_cancelled", AsyncMock())
-
-    async def list_runs(_conversation_id, *, statuses):
-        if "waiting_for_user" not in statuses:
-            return []
-        return [SimpleNamespace(root_call_id=root, status="waiting_for_user", metadata={})]
-
-    monkeypatch.setattr(cancellation.ConversationService, "list_runs", list_runs)
-    manager = QuestionManager()
-    request = QuestionRequest(
-        tool_name="ask_question",
-        user_id=USER_ID,
-        conversation_id=CONVERSATION_ID,
-        questions=[QuestionItem(id="when", prompt="When should it run?", allow_freeform=True)],
-    )
-    future = manager.register_request(request)
-    entered = asyncio.Event()
-    token = await cancellation_registry.register_call(root, tenant="syncly", user_id=USER_ID)
-
-    async def original_turn():
-        try:
-            async with conversation_serializer.serialize_conversation_follow_up(
-                tenant_id="syncly",
-                conversation_id=CONVERSATION_ID,
-            ):
-                entered.set()
-                await _wait_for_response_or_cancellation(
-                    response_future=future,
-                    cancellation_token=token,
-                    manager=manager,
-                    request_id=request.id,
-                    call_id=root,
-                )
-        finally:
-            await cancellation_registry.deregister_call(root)
-
-    task = asyncio.create_task(original_turn())
-    try:
-        await entered.wait()
-        cancelled = await cancellation.cancel_active_runs_for_conversation(
-            CONVERSATION_ID,
-            tenant="syncly",
-            user_id=USER_ID,
-            require_settled=True,
-        )
-        assert cancelled == [root]
-        with pytest.raises(OperationCancelled):
-            await task
-        assert future.cancelled()
-        assert manager._pending_questions == {}
-        async with conversation_serializer.serialize_conversation_follow_up(
-            tenant_id="syncly",
-            conversation_id=CONVERSATION_ID,
-            wait_seconds=0,
-        ):
-            assert token.is_set()
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        await manager.cancel_request(request.id)
 
 
 @pytest.mark.parametrize("origin_type", [None, "goal_progress"])

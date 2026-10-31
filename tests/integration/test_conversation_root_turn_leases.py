@@ -22,6 +22,7 @@ from framework.services.conversation_root_turn_service import (
     RootTurnAuthorityLost,
     RootTurnAuthorityUnavailable,
     acquire_root_turn,
+    fence_root_turn_transaction,
     guard_root_turn_transaction,
     release_root_turn,
     renew_root_turn,
@@ -78,9 +79,9 @@ async def write_title(session, conversation_id, value):
 
 
 async def owner(conversation_id, run_id):
-    authority = await acquire_root_turn(conversation_id, run_id)
-    assert authority is not None
-    return authority
+    grant = await acquire_root_turn(conversation_id, run_id)
+    assert grant is not None
+    return grant.authority
 
 
 async def test_takeover_rejects_stale_write_renew_and_release(turn):
@@ -141,7 +142,7 @@ async def test_simultaneous_lazy_acquisition_and_release_generation(turn):
     tasks = [asyncio.create_task(acquire(RealTestDataFactory.create_unique_id("attempt"))) for _ in range(2)]
     ready.set()
     results = await asyncio.gather(*tasks)
-    winners = [result for result in results if result is not None]
+    winners = [result.authority for result in results if result is not None]
     assert len(winners) == 1 and results.count(None) == 1
     a = winners[0]
     await release_root_turn(a)
@@ -186,7 +187,7 @@ async def test_invalid_authority_rejects_persisted_mutations(turn, field, value,
     assert await title(turn[0]) == "original"
 
 
-async def test_expiry_checked_after_lock_wait_and_takeover_waits_for_commit(turn):
+async def test_expiry_checked_after_lock_wait_and_busy_takeover_queues_no_lock(turn):
     a = await owner(*turn)
     waiter_pid = None
     async with get_async_session() as holder, guard_root_turn_transaction(holder, a):
@@ -220,29 +221,20 @@ async def test_expiry_checked_after_lock_wait_and_takeover_waits_for_commit(turn
             ):
                 await asyncio.sleep(0)
         assert not waiting.done()
-        takeover = asyncio.create_task(acquire_root_turn(turn[0], RealTestDataFactory.create_unique_id("takeover")))
-        async with asyncio.timeout(4), get_async_session() as observer:
-            while not await observer.scalar(
-                sa.text(
-                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
-                    "WHERE query LIKE 'INSERT INTO conversation_root_turn_leases%' "
-                    "AND cardinality(pg_blocking_pids(pid)) > 0)"
-                )
-            ):
-                await observer.rollback()
-                await asyncio.sleep(0)
-        assert not takeover.done()
+        # A busy check reads committed state and queues no row lock ahead of the owner's fenced writes.
+        assert await acquire_root_turn(turn[0], RealTestDataFactory.create_unique_id("early-takeover")) is None
     await waiting
-    b = await takeover
-    assert b is not None and b.generation == a.generation + 1
+    b = await acquire_root_turn(turn[0], RealTestDataFactory.create_unique_id("takeover"))
+    assert b is not None and b.authority.generation == a.generation + 1 and b.replaced_expired_owner
     assert await title(turn[0]) == "linearized before takeover"
 
 
-async def test_transaction_timeouts_abort_writes_and_owner_cannot_continue(turn):
+async def test_fence_bounds_only_its_own_lock_wait_and_aborted_writes_roll_back(turn):
     a = await owner(*turn)
     async with get_async_session() as session:
         with pytest.raises(RootTurnAuthorityUnavailable):
             async with guard_root_turn_transaction(session, a):
+                # The fence's 5s lock bound applies to its own statement; the caller's settings stay intact.
                 bounds = (
                     await session.execute(
                         sa.text(
@@ -251,7 +243,7 @@ async def test_transaction_timeouts_abort_writes_and_owner_cannot_continue(turn)
                         )
                     )
                 ).one()
-                assert tuple(bounds) == ("5s", "10s", "10s")
+                assert tuple(bounds) == ("0", "0", "0")
                 await write_title(session, turn[0], "must roll back")
                 await session.execute(sa.text("SET LOCAL statement_timeout='1ms'"))
                 await session.execute(sa.text("SELECT pg_sleep(10)"))
@@ -406,7 +398,7 @@ async def test_database_connection_failure_is_unavailable_and_preserves_owner(
     assert await title(turn[0]) == "recovered owner"
 
 
-async def test_lock_timeout_cannot_take_over_or_write(turn):
+async def test_uncommitted_expiry_cannot_be_taken_over(turn):
     a = await owner(*turn)
     async with get_async_session() as session, guard_root_turn_transaction(session, a):
         await session.execute(
@@ -416,8 +408,8 @@ async def test_lock_timeout_cannot_take_over_or_write(turn):
             ),
             {"id": turn[0]},
         )
-        with pytest.raises(RootTurnAuthorityUnavailable):
-            await acquire_root_turn(turn[0], RealTestDataFactory.create_unique_id("timed-out"))
+        # The expiry is not committed: the owner is still live to every other session.
+        assert await acquire_root_turn(turn[0], RealTestDataFactory.create_unique_id("early")) is None
         await write_title(session, turn[0], "retained until commit")
     assert await title(turn[0]) == "retained until commit"
     assert (await owner(*turn)).generation == a.generation + 1
@@ -428,27 +420,45 @@ async def test_guard_retains_lease_lock_until_protected_commit(turn):
     async with get_async_session() as holder, guard_root_turn_transaction(holder, a):
         await write_title(holder, turn[0], "protected commit")
         # Do not update the lease in this fixture: only the production guard may lock it.
-        acquisition = asyncio.create_task(
-            acquire_root_turn(turn[0], RealTestDataFactory.create_unique_id("blocked-acquirer"))
-        )
+        release = asyncio.create_task(release_root_turn(a))
         try:
             async with asyncio.timeout(4), get_async_session() as observer:
                 while not await observer.scalar(
                     sa.text(
                         "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
-                        "WHERE query LIKE 'INSERT INTO conversation_root_turn_leases%' "
+                        "WHERE query LIKE 'UPDATE conversation_root_turn_leases%' "
                         "AND cardinality(pg_blocking_pids(pid)) > 0)"
                     )
                 ):
                     await observer.rollback()
                     await asyncio.sleep(0)
-            assert not acquisition.done()
+            assert not release.done()
         except BaseException:
-            acquisition.cancel()
-            await asyncio.gather(acquisition, return_exceptions=True)
+            release.cancel()
+            await asyncio.gather(release, return_exceptions=True)
             raise
-    assert await acquisition is None
+    await release
     assert await title(turn[0]) == "protected commit"
+
+
+async def test_concurrent_fences_of_one_owner_do_not_serialize(turn):
+    a = await owner(*turn)
+    async with (
+        get_async_session() as first,
+        guard_root_turn_transaction(first, a),
+        get_async_session() as second,
+        asyncio.timeout(2),
+        guard_root_turn_transaction(second, a),
+    ):
+        await write_title(second, turn[0], "second writer")
+
+
+async def test_fence_restores_the_callers_lock_timeout(turn):
+    a = await owner(*turn)
+    async with get_async_session() as session, session.begin():
+        await session.execute(sa.text("SET LOCAL lock_timeout='7s'"))
+        await fence_root_turn_transaction(session, a)
+        assert await session.scalar(sa.text("SELECT current_setting('lock_timeout')")) == "7s"
 
 
 async def test_renewal_rechecks_expiry_after_unchanged_row_lock_wait(turn):

@@ -10,7 +10,7 @@ from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalSna
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
+from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
@@ -94,20 +94,10 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
             run_user_id=context.snapshot.goal.created_by_user_id,
         )
     except Exception as exc:
-        error = error_payload_from_exception(exc)
-        await finish_conversation_run_best_effort(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info=error,
-        )
-        await _record_follow_up_failure(record, error)
+        await _record_follow_up_failure(record, error_payload_from_exception(exc))
         raise GoalWakeFollowUpError("Goal continuation follow-up run failed") from exc
+    # trigger_agent_follow_up settled the run under its root-turn lease.
     if follow_up.failed:
-        await finish_conversation_run_best_effort(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info=follow_up.error,
-        )
         logger.error(
             "Goal continuation follow-up run failed",
             data={
@@ -120,22 +110,17 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
         await _record_follow_up_failure(record, follow_up.error)
         raise GoalWakeFollowUpError("Goal continuation follow-up run failed")
     if follow_up.skipped:
-        await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
         contract_root_call_id = root_call_id
     elif follow_up.root_call_id is None:
-        error = {
-            "error_type": "MissingRootCallId",
-            "error_message": "Goal continuation follow-up did not produce a root call id.",
-        }
-        await finish_conversation_run_best_effort(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info=error,
+        await _record_follow_up_failure(
+            record,
+            {
+                "error_type": "MissingRootCallId",
+                "error_message": "Goal continuation follow-up did not produce a root call id.",
+            },
         )
-        await _record_follow_up_failure(record, error)
         raise GoalWakeFollowUpError("Goal continuation follow-up did not produce a root call id")
     else:
-        await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
         contract_root_call_id = follow_up.root_call_id
         await review_goal_turn_best_effort(
             conversation_id=context.snapshot.goal.conversation_id,

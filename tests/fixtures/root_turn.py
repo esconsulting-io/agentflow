@@ -1,0 +1,53 @@
+"""Root-turn ownership seam for endpoint tests that stub the database."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+import contextlib
+import time
+from typing import Any
+import uuid
+
+from framework.services.conversation_root_turn_service import RootTurnAuthority, RootTurnLease
+
+
+@contextlib.asynccontextmanager
+async def owned_root_turn(
+    *, tenant_id: str | None, conversation_id: str, **_kwargs: Any
+) -> AsyncIterator[RootTurnLease]:
+    """Grant the turn immediately and release it like the real holder; the lease is covered by integration tests."""
+    lease = RootTurnLease(
+        RootTurnAuthority(conversation_id, uuid.uuid4(), 1, "endpoint-test", tenant_id or "endpoint-test-tenant"),
+        time.monotonic() + 60,
+    )
+    try:
+        yield lease
+    finally:
+        lease.released = True
+
+
+def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any) -> None:
+    """Replace the lease, its conversation reload and admitted-input enrichment in stubbed chat tests."""
+    resolved: dict[str, Any] = {}
+    resolve_chat_conversation = exec_mod._resolve_chat_conversation
+
+    async def remember_resolved_conversation(**kwargs: Any) -> Any:
+        result = await resolve_chat_conversation(**kwargs)
+        resolve_result, _origin_sync_pending = result
+        resolved[resolve_result.conversation.id] = resolve_result.conversation
+        return result
+
+    async def reload_resolved_conversation(conversation_id: str, **_kwargs: Any) -> Any:
+        return resolved[conversation_id]
+
+    async def complete_admitted_user_message(**_kwargs: Any) -> None:
+        return None
+
+    async def no_orphaned_run(_run: Any) -> None:
+        return None
+
+    monkeypatch.setattr(exec_mod, "hold_root_turn", owned_root_turn)
+    monkeypatch.setattr(exec_mod.ConversationService, "reap_orphaned_run", no_orphaned_run)
+    monkeypatch.setattr(exec_mod, "_resolve_chat_conversation", remember_resolved_conversation)
+    monkeypatch.setattr(exec_mod, "_reload_chat_conversation_for_turn", reload_resolved_conversation)
+    monkeypatch.setattr(exec_mod.ConversationService, "complete_admitted_user_message", complete_admitted_user_message)

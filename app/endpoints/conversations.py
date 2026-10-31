@@ -120,7 +120,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
 from framework.services.conversation_info_service import get_conversation_info
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import STALE_CONVERSATION_RUN_AFTER, ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
@@ -158,7 +158,6 @@ _T = TypeVar("_T")
 CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT = 500
-STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 STALE_GUARDRAIL_SETTLEMENT_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
@@ -1435,7 +1434,7 @@ def _is_stale_conversation_run(run: ConversationRunData) -> bool:
 
 
 async def _mark_conversation_run_stale(run: ConversationRunData) -> None:
-    await ConversationService.fail_stale_run(run)
+    await ConversationService.reap_orphaned_run(run)
 
 
 async def _build_conversation_stream_change_state(conversation_id: str, user_id: str) -> dict[str, Any]:

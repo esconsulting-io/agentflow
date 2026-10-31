@@ -43,6 +43,7 @@ from framework.services.conversation_service import ConversationService
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -153,6 +154,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         "auto_skip_calls": [],
         "events": [],
         "cleared_response_chains": [],
+        "retired_parts": [],
     }
 
     async def _override_principal() -> AuthenticatedPrincipal:
@@ -179,9 +181,15 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
             conversation=_make_conversation(metadata=captured["conversation_metadata"]),
         )
 
-    async def _stub_mark_parts_replaced(conversation_id: str, from_seq: int) -> int:
+    async def _stub_mark_parts_replaced(conversation_id: str, from_seq: int, *, preserve_part_id: str | None) -> int:
+        # The admitted regenerate message is newer than the target and must survive the cascade.
+        assert preserve_part_id == "msg-new-1"
         captured["marked_replaced_calls"].append((conversation_id, from_seq))
         return captured["marked_replaced_return"]
+
+    async def _stub_mark_conversation_part_replaced(conversation_id: str, part_id: str) -> bool:
+        captured["retired_parts"].append((conversation_id, part_id))
+        return True
 
     async def _stub_cancel_active_runs(conversation_id: str, **kwargs: Any) -> list[str]:
         captured["cancel_active_runs_calls"].append((conversation_id, kwargs))
@@ -254,8 +262,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_release_request_lock(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    async def _stub_start_conversation_run(**_kwargs: Any) -> tuple[None, None]:
-        return None, None
+    async def _stub_start_conversation_run(**_kwargs: Any) -> str:
+        return "run-regenerate-test"
 
     async def _stub_finish_conversation_run(**_kwargs: Any) -> None:
         return None
@@ -319,9 +327,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         "start_conversation_run_best_effort",
         _stub_start_conversation_run,
     )
+    monkeypatch.setattr(execution_module.agent_chat_runtime, "start_conversation_run", _stub_start_conversation_run)
+    patch_root_turn_ownership(monkeypatch, execution_module)
     monkeypatch.setattr(
         execution_module.agent_chat_runtime,
-        "finish_conversation_run_best_effort",
+        "settle_conversation_run",
         _stub_finish_conversation_run,
     )
     monkeypatch.setattr(
@@ -340,9 +350,13 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(execution_module, "_conversation_needs_auto_title", lambda _conversation: False)
     monkeypatch.setattr(execution_module, "fire_and_forget", _stub_fire_and_forget)
     monkeypatch.setattr(prep_mod, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
+    monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
     monkeypatch.setattr(ConversationService, "get_conversation_part", staticmethod(_stub_get_conversation_part))
     monkeypatch.setattr(ConversationService, "get_conversation_parts", staticmethod(_stub_get_conversation_parts))
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
+    monkeypatch.setattr(
+        ConversationService, "mark_conversation_part_replaced", staticmethod(_stub_mark_conversation_part_replaced)
+    )
     monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
     monkeypatch.setattr(ConversationService, "clear_last_response_id", staticmethod(_stub_clear_last_response_id))
     monkeypatch.setattr(
@@ -620,8 +634,8 @@ def test_regenerate_returns_409_when_concurrent_request_won_cascade(regenerate_c
     assert response.status_code == 409
     assert "concurrently replaced by another request" in response.text
     assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
-    # Race loser must NOT persist a new user message turn.
-    assert captured.get("persist_calls", []) == []
+    # The race loser's admitted message is retired rather than left under the superseded ancestor.
+    assert captured["retired_parts"] == [(_CONVERSATION_ID, "msg-new-1")]
     assert captured["agent_run_calls"] == []
 
 
@@ -662,12 +676,12 @@ def test_regenerate_cancels_active_runs_before_cascade(regenerate_client, monkey
         captured["cancel_active_runs_calls"].append((conversation_id, _kwargs))
         return []
 
-    async def _ordered_mark(conversation_id: str, from_seq: int) -> int:
+    async def _ordered_mark(conversation_id: str, from_seq: int, *, preserve_part_id: str | None) -> int:
         events.append("mark_parts_replaced")
         captured["marked_replaced_calls"].append((conversation_id, from_seq))
         return captured["marked_replaced_return"]
 
-    monkeypatch.setattr(prep_mod, "cancel_active_runs_for_conversation", _ordered_cancel)
+    monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _ordered_cancel)
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_ordered_mark))
 
     response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
@@ -683,7 +697,7 @@ def test_regenerate_preserves_question_history_when_cancellation_is_unconfirmed(
     client, captured = regenerate_client
     captured["target_part"] = _make_part(seq=5)
     monkeypatch.setattr(
-        prep_mod,
+        execution_module,
         "cancel_active_runs_for_conversation",
         AsyncMock(
             side_effect=HTTPException(status_code=409, detail="Previous turn cancellation is not confirmed."),
@@ -706,7 +720,7 @@ def test_regenerate_preserves_history_for_unregistered_queued_run(
     captured["target_part"] = _make_part(seq=5)
     root = RealTestDataFactory.create_unique_id("queued-root") if has_cancellation_handle else None
     monkeypatch.setattr(
-        prep_mod, "cancel_active_runs_for_conversation", cancellation.cancel_active_runs_for_conversation
+        execution_module, "cancel_active_runs_for_conversation", cancellation.cancel_active_runs_for_conversation
     )
     monkeypatch.setattr(
         ConversationService,

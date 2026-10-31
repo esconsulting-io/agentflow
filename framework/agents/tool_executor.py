@@ -86,6 +86,7 @@ from framework.prompts.system_context import named_context_block
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
+from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
@@ -3089,6 +3090,7 @@ class ToolExecutor:
         batch: _ToolCallBatch,
     ) -> None:
         """Execute a single tool call, emitting events to ``batch.event_queue``."""
+        check_current_root_turn()
         context = batch.context
         raw_tool_name = (tool_call.get("function") or {}).get("name")
         raw_tool_call_id = tool_call.get("id")

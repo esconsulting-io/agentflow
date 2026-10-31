@@ -345,15 +345,23 @@ async def test_abandoning_the_merged_stream_cancels_the_variant_pumps():
     assert cancelled.is_set()
 
 
+async def _turn_fan_out(slots: list, runs: _FakeVariantRuns):
+    """Register the turn's handle the way a chat turn does before it waits for ownership."""
+    return _compare_variant_fan_out(
+        slots=slots,
+        turn_root_call_id=TURN_ROOT_CALL_ID,
+        base_kwargs={},
+        build_run=runs.build,
+        turn_cancellation_token=await register_call(TURN_ROOT_CALL_ID),
+    )
+
+
 @pytest.mark.asyncio
 async def test_cancelling_the_turn_cancels_every_variant():
     """The client can only cancel the turn's handle — that has to stop the fan-out."""
     runs = _FakeVariantRuns()
-    fan_out = _compare_variant_fan_out(
-        slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1"), _slot(2, "call_root__v2")],
-        turn_root_call_id=TURN_ROOT_CALL_ID,
-        base_kwargs={},
-        build_run=runs.build,
+    fan_out = await _turn_fan_out(
+        [_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1"), _slot(2, "call_root__v2")], runs
     )
 
     async with contextlib.aclosing(fan_out) as stream:
@@ -365,19 +373,13 @@ async def test_cancelling_the_turn_cancels_every_variant():
         assert await _drain(stream) == []
 
     assert sorted(runs.cancelled) == [TURN_ROOT_CALL_ID, "call_root__v1", "call_root__v2"]
-    assert await is_call_active(TURN_ROOT_CALL_ID) is False
 
 
 @pytest.mark.asyncio
 async def test_the_turn_stays_cancellable_after_variant_zero_finishes():
     """A stop that lands once the fastest variant is done must still reach the rest."""
     runs = _FakeVariantRuns(finish_immediately={TURN_ROOT_CALL_ID})
-    fan_out = _compare_variant_fan_out(
-        slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")],
-        turn_root_call_id=TURN_ROOT_CALL_ID,
-        base_kwargs={},
-        build_run=runs.build,
-    )
+    fan_out = await _turn_fan_out([_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")], runs)
 
     async with contextlib.aclosing(fan_out) as stream:
         for _ in range(2):
@@ -395,12 +397,7 @@ async def test_the_turn_stays_cancellable_after_variant_zero_finishes():
 @pytest.mark.asyncio
 async def test_variant_zero_shares_the_turn_handle_while_siblings_keep_their_own():
     runs = _FakeVariantRuns()
-    fan_out = _compare_variant_fan_out(
-        slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")],
-        turn_root_call_id=TURN_ROOT_CALL_ID,
-        base_kwargs={},
-        build_run=runs.build,
-    )
+    fan_out = await _turn_fan_out([_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")], runs)
 
     async with contextlib.aclosing(fan_out) as stream:
         for _ in range(2):
@@ -415,23 +412,18 @@ async def test_variant_zero_shares_the_turn_handle_while_siblings_keep_their_own
         assert await cancel_call(TURN_ROOT_CALL_ID) is True
         assert await _drain(stream) == []
 
-    assert await is_call_active(TURN_ROOT_CALL_ID) is False
     assert await is_call_active("call_root__v1") is False
 
 
 @pytest.mark.asyncio
-async def test_the_turn_handle_is_released_when_the_fan_out_ends():
+async def test_the_turn_keeps_its_handle_after_the_fan_out_ends():
+    """The turn owns its handle until it settles; the fan-out never releases it."""
     runs = _FakeVariantRuns(finish_immediately={TURN_ROOT_CALL_ID, "call_root__v1"})
-    fan_out = _compare_variant_fan_out(
-        slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")],
-        turn_root_call_id=TURN_ROOT_CALL_ID,
-        base_kwargs={},
-        build_run=runs.build,
-    )
+    fan_out = await _turn_fan_out([_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")], runs)
 
     assert len(await _drain(fan_out)) == 2
 
-    assert await is_call_active(TURN_ROOT_CALL_ID) is False
+    assert await is_call_active(TURN_ROOT_CALL_ID) is True
 
 
 def test_variant_zero_reuses_the_turn_cancellation_handle():

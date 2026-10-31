@@ -16,6 +16,7 @@ from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
@@ -678,10 +679,11 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
         return None
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
-        return 6, None
+        # The admitted message takes seq 6, after the rebuilt history.
+        return 7, None
 
     async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
-        return 6
+        return 7
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
@@ -736,12 +738,13 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
-        "start_conversation_run_best_effort",
+        "start_conversation_run",
         AsyncMock(return_value="run-rollout"),
     )
+    patch_root_turn_ownership(monkeypatch, exec_mod)
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
-        "finish_conversation_run_best_effort",
+        "settle_conversation_run",
         AsyncMock(return_value=None),
     )
 
@@ -766,7 +769,7 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
     assert scheduled_tasks == ["background conversation summarization"]
     assert len(fake_llm.prompts) == 1
     assert "u1" in fake_llm.prompts[0]
-    start_run_kwargs = exec_mod.agent_chat_runtime.start_conversation_run_best_effort.await_args.kwargs
+    start_run_kwargs = exec_mod.agent_chat_runtime.start_conversation_run.await_args.kwargs
     assert getattr(fake_llm.contexts[0], "call_id", None) == start_run_kwargs["root_call_id"]
     assert getattr(fake_llm.contexts[0], "root_call_id", None) == start_run_kwargs["root_call_id"]
     assert checkpoint_store["conv_test"]["summary_text"] == "cold-start summary"
@@ -914,9 +917,10 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         "start_conversation_run",
         AsyncMock(return_value="run-stream-dedup"),
     )
+    patch_root_turn_ownership(monkeypatch, exec_mod)
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
-        "finish_conversation_run_best_effort",
+        "settle_conversation_run",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)

@@ -31,6 +31,7 @@ from config.settings import (
     GOAL_REMINDER_USER_TURN_INTERVAL,
 )
 from framework.agents.conversation_memory import MemoryCheckpoint, is_memory_checkpoint_compatible
+from framework.agents.message_seq import message_seq
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     ensure_request_cache,
@@ -1124,6 +1125,111 @@ class ChatRunPreparation(NamedTuple):
     regenerated_root_agent_event: ConversationPartData | None = None
 
 
+class AdmittedChatInput(NamedTuple):
+    """Human input committed before its turn waits for root-turn ownership."""
+
+    conversation_id: str
+    message_id: str
+    root_call_id: str
+    content: str
+    initial_seq: int
+    started_at: datetime | None
+    file_contents: list[dict[str, Any]]
+    retrieval_mode: str
+
+
+async def admit_agent_chat_input(
+    *,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    agent: Any,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    eval_fixture_set: str | None = None,
+) -> AdmittedChatInput:
+    """Commit human input before its response can wait or be interrupted.
+
+    Preparation later enriches the same row under root-turn ownership.
+    """
+    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    file_contents = await gather_authorized_attachment_contents(
+        request.attachment_ids,
+        current_user,
+        include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
+    )
+    if request.attachment_ids and not file_contents:
+        raise HTTPException(status_code=400, detail="No valid attachments found")
+    replay_text, user_turn_metadata, has_images = _prepare_enriched_llm_input(
+        request,
+        message=request.message,
+        kb_results=None,
+        file_contents=file_contents,
+        all_entities=[],
+        unavailable=[],
+    )
+    initial_seq, started_at = await _reserve_seq_and_persist_user_message(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        content=request.message,
+        log_label="admitted chat",
+        root_call_id=root_call_id,
+        user_turn_metadata=user_turn_metadata,
+        extra_metadata={"retrieval_mode": retrieval_mode},
+        turn_input=build_turn_input_artifact(
+            build_user_content(
+                enriched_text=replay_text,
+                file_contents=file_contents,
+                model=request.model,
+                image_detail=request.image_detail,
+                has_images=has_images,
+            )
+        ),
+        attachment_ids=request.attachment_ids,
+        eval_fixture_set=eval_fixture_set,
+    )
+    return AdmittedChatInput(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        root_call_id=root_call_id,
+        content=request.message,
+        initial_seq=initial_seq,
+        started_at=started_at,
+        file_contents=file_contents,
+        retrieval_mode=retrieval_mode,
+    )
+
+
+async def validate_regenerate_target(
+    target_part_id: str,
+    *,
+    conversation_id: str,
+    is_new_conversation: bool,
+) -> ConversationPartData:
+    if is_new_conversation:
+        raise HTTPException(
+            status_code=404,
+            detail="Cannot regenerate in a new conversation: the target user message does not exist.",
+        )
+    target_part = await ConversationService.get_conversation_part(target_part_id)
+    if target_part is None or target_part.conversation_id != conversation_id:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"Regenerate target part not found: {target_part_id}"),
+        )
+    if target_part.part_type != "user":
+        raise HTTPException(
+            status_code=400,
+            detail="Regenerate target must be a user message.",
+        )
+    if target_part.replaced_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Regenerate target has already been replaced.",
+        )
+    return target_part
+
+
 def _resolve_checkpoint_window(
     agent: Any,
     conversation: Any,
@@ -1164,6 +1270,7 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     origin_type: str,
     current_user: AuthenticatedPrincipal,
+    admitted_input: AdmittedChatInput | None = None,
 ) -> tuple[Any, tuple[str, str, str] | None, str | None, bool, ConversationPartData | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
@@ -1182,44 +1289,30 @@ async def _rebuild_chat_history_for_request(
         conversation_metadata = {}
     regenerate_after_user_part_id = request.regenerate_after_user_part_id
     if regenerate_after_user_part_id:
-        if is_new_conversation:
-            raise HTTPException(
-                status_code=404,
-                detail="Cannot regenerate in a new conversation: the target user message does not exist.",
-            )
-        target_part = await ConversationService.get_conversation_part(regenerate_after_user_part_id)
-        if target_part is None or target_part.conversation_id != conversation_id:
-            raise HTTPException(
-                status_code=404,
-                detail=(f"Regenerate target part not found: {regenerate_after_user_part_id}"),
-            )
-        if target_part.part_type != "user":
-            raise HTTPException(
-                status_code=400,
-                detail="Regenerate target must be a user message.",
-            )
-        if target_part.replaced_at is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="Regenerate target has already been replaced.",
-            )
-
-        # Flip the cancel token on any in-flight run for this conversation BEFORE
-        # the cascade, so the prior turn stops streaming into rows being replaced.
-        cancelled_root_call_ids = await cancel_active_runs_for_conversation(
-            conversation_id,
-            tenant=current_user.tenant_name,
-            user_id=current_user.user_id,
-            require_settled=True,
+        target_part = await validate_regenerate_target(
+            regenerate_after_user_part_id,
+            conversation_id=conversation_id,
+            is_new_conversation=is_new_conversation,
         )
-        if cancelled_root_call_ids:
-            logger.info(
-                "Regenerate cancelled in-flight runs before cascade",
-                data={
-                    "conversation_id": conversation_id,
-                    "cancelled_root_call_ids": cancelled_root_call_ids,
-                },
+
+        # Admitted chat input settled the superseded turn before it took root-turn
+        # ownership. Other callers flip the cancel token on any in-flight run here,
+        # BEFORE the cascade, so the prior turn stops streaming into replaced rows.
+        if admitted_input is None:
+            cancelled_root_call_ids = await cancel_active_runs_for_conversation(
+                conversation_id,
+                tenant=current_user.tenant_name,
+                user_id=current_user.user_id,
+                require_settled=True,
             )
+            if cancelled_root_call_ids:
+                logger.info(
+                    "Regenerate cancelled in-flight runs before cascade",
+                    data={
+                        "conversation_id": conversation_id,
+                        "cancelled_root_call_ids": cancelled_root_call_ids,
+                    },
+                )
 
         regenerated_root_agent_event = await load_regenerated_root_agent_event_best_effort(
             source_user=target_part, target_agent_id=agent._db_agent_id
@@ -1227,6 +1320,7 @@ async def _rebuild_chat_history_for_request(
         replaced_count = await ConversationService.mark_parts_replaced_from_seq(
             conversation_id=conversation_id,
             from_seq=target_part.seq,
+            preserve_part_id=admitted_input.message_id if admitted_input is not None else None,
         )
         logger.info(
             "Regenerate marked conversation parts replaced",
@@ -1241,6 +1335,9 @@ async def _rebuild_chat_history_for_request(
         # with different message_ids can run in parallel. The loser sees no rows
         # replaced and must bail before persisting under a superseded ancestor.
         if replaced_count == 0:
+            if admitted_input is not None:
+                # The losing regenerate's admitted message must not linger under the superseded ancestor.
+                await ConversationService.mark_conversation_part_replaced(conversation_id, admitted_input.message_id)
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -1362,8 +1459,20 @@ async def _prepare_agent_chat_run(
     preflight_started_at: float | None = None,
     preflight_timings_ms: Mapping[str, float] | None = None,
     eval_fixture_set: str | None = None,
+    admitted_input: AdmittedChatInput | None = None,
 ) -> ChatRunPreparation:
-    """Gather turn context, build agent input, and persist the user message."""
+    """Gather turn context, build agent input, and persist the user message.
+
+    With ``admitted_input`` the user message is already committed: preparation
+    enriches that row instead of inserting one.
+    """
+    if admitted_input is not None and (
+        admitted_input.conversation_id != conversation_id
+        or admitted_input.message_id != message_id
+        or admitted_input.root_call_id != root_call_id
+        or admitted_input.content != request.message
+    ):
+        raise ValueError("Admitted chat input does not match its preparation")
 
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
@@ -1431,7 +1540,11 @@ async def _prepare_agent_chat_run(
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
-    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    retrieval_mode = (
+        admitted_input.retrieval_mode
+        if admitted_input is not None
+        else resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    )
     request.retrieval_mode = retrieval_mode
     if retrieval_mode == "tool_calls" and allowed_kb_ids:
         try:
@@ -1446,10 +1559,13 @@ async def _prepare_agent_chat_run(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
-    seq_reservation_task = create_preparation_task(
-        "seq_reservation",
-        ConversationService.reserve_conversation_part_seq_block(conversation_id),
-    )
+
+    async def _reserve_input_seq() -> int:
+        if admitted_input is not None:
+            return admitted_input.initial_seq
+        return await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+
+    seq_reservation_task = create_preparation_task("seq_reservation", _reserve_input_seq())
 
     preflight_active_goal = prepared_active_goal
 
@@ -1496,7 +1612,7 @@ async def _prepare_agent_chat_run(
 
     async def _rebuild_history_after_auto_skip():
         await _auto_skip_pending_questions()
-        return await timed_preparation_step(
+        history, *rest = await timed_preparation_step(
             "history",
             _rebuild_chat_history_for_request(
                 request=request,
@@ -1506,22 +1622,30 @@ async def _prepare_agent_chat_run(
                 is_new_conversation=is_new_conversation,
                 origin_type=origin_type,
                 current_user=current_user,
+                admitted_input=admitted_input,
             ),
         )
+        if admitted_input is not None:
+            # The run supplies the admitted message as its input; history must not repeat it.
+            admitted_seq = admitted_input.initial_seq - 1
+            history = [message for message in history if message_seq(message) != admitted_seq]
+        return (history, *rest)
 
     history_task = asyncio.create_task(_rebuild_history_after_auto_skip(), name=f"{gather_label}_history")
 
-    file_contents_task = create_preparation_task(
-        "attachments",
-        gather_authorized_attachment_contents(
+    async def _load_file_contents() -> list[dict[str, Any]]:
+        if admitted_input is not None:
+            return admitted_input.file_contents
+        return await gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
             include_vision_image=lambda attachment_metadata: _select_chat_vision_payload_inclusion(
                 request,
                 attachment_metadata,
             ),
-        ),
-    )
+        )
+
+    file_contents_task = create_preparation_task("attachments", _load_file_contents())
 
     async def _image_contents_for_kb_search() -> list[dict[str, Any]] | None:
         """Image attachments for caption-first KB search.
@@ -1898,19 +2022,29 @@ async def _prepare_agent_chat_run(
     request_context.set_context_snapshots(context_snapshot_map)
 
     step_start = time.perf_counter()
-    initial_seq, user_turn_started_at = await _reserve_seq_and_persist_user_message(
-        conversation_id=conversation_id,
-        message_id=message_id,
-        content=request.message,
-        log_label=log_label,
-        root_call_id=root_call_id,
-        user_turn_metadata=user_turn_metadata,
-        turn_input=persisted_turn_input,
-        extra_metadata={"retrieval_mode": retrieval_mode},
-        attachment_ids=request.attachment_ids,
-        reserved_seq_task=seq_reservation_task,
-        eval_fixture_set=request_context.eval_fixture_set,
-    )
+    if admitted_input is None:
+        initial_seq, user_turn_started_at = await _reserve_seq_and_persist_user_message(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            content=request.message,
+            log_label=log_label,
+            root_call_id=root_call_id,
+            user_turn_metadata=user_turn_metadata,
+            turn_input=persisted_turn_input,
+            extra_metadata={"retrieval_mode": retrieval_mode},
+            attachment_ids=request.attachment_ids,
+            reserved_seq_task=seq_reservation_task,
+            eval_fixture_set=request_context.eval_fixture_set,
+        )
+    else:
+        await ConversationService.complete_admitted_user_message(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            seq=admitted_input.initial_seq - 1,
+            enrichment_data=user_turn_metadata,
+            turn_input=persisted_turn_input,
+        )
+        initial_seq, user_turn_started_at = admitted_input.initial_seq, admitted_input.started_at
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)
     request_context.preparation_timings_ms = preparation_timings_ms

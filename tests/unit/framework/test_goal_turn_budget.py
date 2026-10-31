@@ -205,7 +205,7 @@ async def test_queued_goal_start_rechecks_budget_before_triggering_turn(monkeypa
     )
     monkeypatch.setattr(goal_start_follow_up, "ensure_goal_background_run_slot", AsyncMock())
     monkeypatch.setattr(goal_start_follow_up, "enforce_goal_background_turn_budget", enforce_budget)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
 
     result = await run_goal_start_follow_up(

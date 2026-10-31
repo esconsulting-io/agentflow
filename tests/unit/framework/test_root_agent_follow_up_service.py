@@ -16,6 +16,7 @@ from framework.models.executable import Event, EventType
 from framework.services import root_agent_follow_up_service
 from framework.services.conversation_service import is_duplicate_conversation_part_error
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from tests.fixtures.root_turn import owned_root_turn
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -23,6 +24,11 @@ pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 # ``<sent_at/>`` anchor from this exact value so the anchor a later rebuild
 # renders from the same row is byte-identical.
 _SEED_STARTED_AT = datetime(2026, 4, 20, 9, 0, 0)
+
+
+@pytest.fixture(autouse=True)
+def _owned_root_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(root_agent_follow_up_service, "hold_root_turn", owned_root_turn)
 
 
 @pytest.fixture(autouse=True)
@@ -788,59 +794,6 @@ async def _run_follow_up(*, conversation_id: str, seed_part_id: str):
         call_id_prefix="agent_bg_follow_up",
         run_on_duplicate_seed=True,
     )
-
-
-@pytest.mark.asyncio
-async def test_concurrent_follow_ups_on_one_conversation_serialize():
-    """Two background completions firing at once on ONE conversation must run
-    one follow-up turn fully before the next starts — no interleaved seq
-    reservation, seed insert, or agent run. Both seeds are applied."""
-    events: list[str] = []
-
-    async with _serialization_patches(events):
-        results = await asyncio.gather(
-            _run_follow_up(conversation_id="conv-1", seed_part_id="msg_bg_a"),
-            _run_follow_up(conversation_id="conv-1", seed_part_id="msg_bg_b"),
-        )
-
-    assert all(result.skipped is False for result in results)
-    # Both follow-ups ran their full critical section.
-    assert sorted(e for e in events if e.startswith("seed-")) == ["seed-a", "seed-b"]
-    # No interleaving: each run-enter is immediately followed by its run-exit,
-    # and a whole reserve/seed/run block completes before the next begins.
-    first_seed = next(e for e in events if e.startswith("seed-"))
-    first_tag = first_seed.split("-")[-1]
-    second_tag = "b" if first_tag == "a" else "a"
-    assert events == [
-        "reserve",
-        f"seed-{first_tag}",
-        f"run-enter-{first_tag}",
-        f"run-exit-{first_tag}",
-        "reserve",
-        f"seed-{second_tag}",
-        f"run-enter-{second_tag}",
-        f"run-exit-{second_tag}",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_follow_ups_on_different_conversations_are_not_blocked():
-    """The lock is per-conversation: two different conversations overlap."""
-    events: list[str] = []
-
-    async with _serialization_patches(events):
-        await asyncio.gather(
-            _run_follow_up(conversation_id="conv-1", seed_part_id="msg_bg_a"),
-            _run_follow_up(conversation_id="conv-2", seed_part_id="msg_bg_b"),
-        )
-
-    # Both runs are in-flight simultaneously: a run-enter appears before the
-    # other's run-exit (impossible under a shared lock).
-    enter_a = events.index("run-enter-a")
-    enter_b = events.index("run-enter-b")
-    exit_a = events.index("run-exit-a")
-    exit_b = events.index("run-exit-b")
-    assert enter_b < exit_a or enter_a < exit_b
 
 
 @pytest.mark.asyncio

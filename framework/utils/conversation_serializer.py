@@ -1,162 +1,238 @@
-"""Per-conversation serialization mutex for root-agent turns.
+"""Hold the PostgreSQL root-turn lease for one root turn of a conversation.
 
-Background sub-agent completions push a follow-up root-agent turn onto the
-parent conversation (``framework/services/root_agent_follow_up_service.py``). When two
-background children of the same conversation finish near-simultaneously, two
-follow-up turns would otherwise call ``Agent.run`` at root scope concurrently —
-each reserves a seq block and rebuilds/appends root history independently,
-interleaving the timeline. The ``/chat`` request lock is keyed on
-``(tenant, conversation, message)`` and only dedups duplicate client
-submissions; it is not a per-conversation mutex and the follow-up path bypasses
-it entirely.
+Foreground chat turns and background follow-ups take the same lease, so turns
+on one conversation run one at a time while different conversations proceed in
+parallel. The lease renews while its holder runs; protected root writes fence
+their transaction against it (``conversation_root_turn_service``).
 
-This helper gives the follow-up path a real, blocking, per-conversation mutex:
-concurrent follow-ups on one conversation run one at a time, while different
-conversations proceed in parallel.
+Callers acquire any worker capacity before entering ``hold_root_turn`` and
+finalize every run they bound before it exits: a released lease means the turn
+is settled, and only an expired owner is ever reaped.
 
-Design
-------
-Reuses the shared Redis client and the ``SET NX PX`` + compare-and-delete
-release idiom already used by ``request_dedup`` and ``mcp/token_refresh``. The
-acquire is *blocking* (polls until the holder releases or the deadline elapses),
-not a try-and-reject — follow-ups must serialize and each still run its own
-turn, so a contended caller waits rather than being dropped.
-
-Every held key carries a TTL so a crashed holder cannot deadlock the
-conversation: a waiter acquires once the dead holder's key expires. Release is a
-compare-and-delete so a caller only ever drops its own key, never a later
-holder's.
-
-When Redis is unavailable, falls back to a process-local ``asyncio.Lock`` keyed
-on the conversation — correct for a single worker, best-effort across workers.
+Rolling deploys run this protocol beside pods that serialize root turns only
+through a Redis key. Each holder therefore also holds that key, so both
+protocols exclude each other (docs/root-turn-ownership.md).
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 import time
 from typing import Any
 import uuid
 
+from framework.database.connection import resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
+from framework.services.conversation_root_turn_service import (
+    ROOT_TURN_LEASE_SECONDS,
+    ROOT_TURN_RENEWAL_SECONDS,
+    RootTurnAuthorityLost,
+    RootTurnLease,
+    acquire_root_turn,
+    release_root_turn,
+    renew_root_turn,
+)
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()
 
-# The held-lock TTL must exceed the longest turn a holder can legitimately run
-# while holding it, or the key expires mid-turn and a queued follow-up proceeds
-# concurrently — exactly the interleave this mutex exists to prevent. The
-# background job/turn ceiling is BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS (900s) and
-# a live /chat root turn can run at least as long, so the TTL sits above that
-# ceiling with margin. It stays bounded so a crashed holder still expires and a
-# waiter eventually proceeds (crash recovery is the TTL, not forever).
-_DEFAULT_TTL_SECONDS = 960.0
-_DEFAULT_WAIT_SECONDS = 960.0
-_POLL_INTERVAL_SECONDS = 0.1
-_MAX_LOCAL_LOCKS = 10_000
-
-# Process-local fallback locks keyed on the conversation key. LRU-bounded so a
-# long-lived process can't accumulate one lock per conversation forever.
-_local_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
+ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS = 960.0
+_WAIT_STATUS_AFTER_SECONDS = 1.0
+_POLL_INITIAL_SECONDS = 0.1
+_POLL_MAX_SECONDS = 1.0
+_RENEW_RETRY_INITIAL_SECONDS = 0.5
+_RENEW_RETRY_MAX_SECONDS = 4.0
+# Stop retrying while a renewal can still land before the conservative expiry.
+_RENEW_EXPIRY_MARGIN_SECONDS = 10.0
 
 
-def _build_key(tenant_id: str | None, conversation_id: str) -> str:
-    """Compose a Redis key that isolates the mutex by (tenant, conversation)."""
-    tenant = redis_key_segment(tenant_id)
-    return f"agentflow_conversation_follow_up_lock:{tenant}:{conversation_id}"
+_LEGACY_TURN_KEY_TTL_MS = 960_000
 
 
-def _get_local_lock(key: str) -> asyncio.Lock:
-    lock = _local_locks.get(key)
-    if lock is not None:
-        _local_locks.move_to_end(key)
-        return lock
-    while len(_local_locks) >= _MAX_LOCAL_LOCKS:
-        _local_locks.popitem(last=False)
-    lock = asyncio.Lock()
-    _local_locks[key] = lock
-    return lock
+class _LegacyTurnKey:
+    """The Redis key that pods on the Redis-only protocol hold for a root turn."""
+
+    def __init__(self, tenant_id: str | None, conversation_id: str) -> None:
+        self.key = f"agentflow_conversation_follow_up_lock:{redis_key_segment(tenant_id)}:{conversation_id}"
+        self.token = uuid.uuid4().hex
+        self._redis: Any | None = None
+
+    async def claim(self) -> bool:
+        """Return False only while a Redis-only pod holds the turn."""
+        redis = await get_shared_redis()
+        if redis is None:
+            return True
+        try:
+            claimed = bool(await redis.set(self.key, self.token, px=_LEGACY_TURN_KEY_TTL_MS, nx=True))
+        except Exception as exc:  # noqa: BLE001 - the PostgreSQL lease alone still orders this protocol's turns
+            logger.warning(
+                "Legacy root-turn key unavailable; continuing under the PostgreSQL lease",
+                event="root_turn.legacy_key_unavailable",
+                data={"error_type": type(exc).__name__},
+            )
+            return True
+        if claimed:
+            self._redis = redis
+        return claimed
+
+    async def release(self) -> None:
+        redis, self._redis = self._redis, None
+        if redis is None:
+            return
+        try:
+            await redis.eval(
+                "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+                1,
+                self.key,
+                self.token,
+            )
+        except Exception as exc:  # noqa: BLE001 - the key's TTL bounds a missed release
+            logger.warning(
+                "Legacy root-turn key release failed; it expires on its own",
+                event="root_turn.legacy_key_release_failed",
+                data={"error_type": type(exc).__name__},
+            )
 
 
-async def _release_redis(redis_client: Any, key: str, owner_token: str) -> None:
-    """Compare-and-delete release so we only ever drop our own key."""
-    try:
-        await redis_client.eval(
-            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-            1,
-            key,
-            owner_token,
-        )
-    except Exception as exc:  # noqa: BLE001 — release is best-effort; TTL covers a missed delete
-        logger.debug(f"Conversation follow-up lock release failed ({key}): {exc}")
+class RootTurnBusy(TimeoutError):
+    """Another owner kept the conversation's root turn for the whole acquisition window."""
+
+    def __init__(self, conversation_id: str, waited_seconds: float) -> None:
+        super().__init__(f"Timed out acquiring the root turn of conversation {conversation_id}")
+        self.conversation_id = conversation_id
+        self.waited_seconds = waited_seconds
+
+
+async def _renew_lease(lease: RootTurnLease) -> None:
+    while True:
+        await asyncio.sleep(ROOT_TURN_RENEWAL_SECONDS)
+        delay = _RENEW_RETRY_INITIAL_SECONDS
+        while True:
+            started = time.monotonic()
+            try:
+                await renew_root_turn(lease.authority)
+            except RootTurnAuthorityLost as exc:
+                lease.revoke(exc)
+                return
+            except Exception as exc:  # noqa: BLE001 - transient renewal failures retry until validity runs out
+                if time.monotonic() + delay >= lease.valid_until - _RENEW_EXPIRY_MARGIN_SECONDS:
+                    lease.revoke(exc)
+                    return
+                logger.warning(
+                    "Root-turn renewal failed; retrying",
+                    event="root_turn.renewal_retry",
+                    data={
+                        "conversation_id": lease.authority.conversation_id,
+                        "generation": lease.authority.generation,
+                        "error_type": type(exc).__name__,
+                        "retry_in_seconds": delay,
+                    },
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _RENEW_RETRY_MAX_SECONDS)
+                continue
+            # Request start is a conservative bound on the database's expiry.
+            lease.valid_until = started + ROOT_TURN_LEASE_SECONDS
+            break
 
 
 @contextlib.asynccontextmanager
-async def serialize_conversation_follow_up(
+async def hold_root_turn(
     *,
     tenant_id: str | None,
     conversation_id: str,
-    ttl_seconds: float = _DEFAULT_TTL_SECONDS,
-    wait_seconds: float = _DEFAULT_WAIT_SECONDS,
-) -> AsyncIterator[None]:
-    """Serialize root-agent follow-up turns for one conversation.
+    run_id: str | None = None,
+    on_wait: Callable[[], Awaitable[None]] | None = None,
+) -> AsyncIterator[RootTurnLease]:
+    """Acquire exact root authority; callers bind it in the consuming task.
 
-    Blocks until the per-conversation mutex is acquired, runs the wrapped body,
-    then releases in a ``finally``. Concurrent callers on the same conversation
-    run one at a time; different conversations are independent.
-
-    The Redis key carries ``ttl_seconds`` so a crashed holder cannot deadlock
-    the conversation. ``wait_seconds`` bounds how long a contended caller waits
-    before proceeding anyway (rather than blocking forever); the bound is large
-    enough to cover a normal follow-up turn and matches the holder TTL so a
-    waiter that gives up does so only after the holder's key would have expired.
+    ``run_id`` is bound to the acquired generation. ``on_wait`` runs once when
+    acquisition has waited ``_WAIT_STATUS_AFTER_SECONDS`` behind another owner.
     """
+    # The lease always acts on the resolved tenant database; a named tenant must be that one.
+    if tenant_id is not None and tenant_id != resolved_tenant_name():
+        raise ValueError("Root-turn ownership requires the exact canonical tenant")
     if not conversation_id:
-        yield
-        return
-
-    key = _build_key(tenant_id, conversation_id)
-    redis_client = await get_shared_redis()
-
-    if redis_client is not None:
-        owner_token = uuid.uuid4().hex
-        ttl_ms = max(1, int(round(ttl_seconds * 1000)))
-        deadline = time.monotonic() + wait_seconds
-        acquired = False
-        redis_failed = False
-        while True:
+        raise ValueError("Root-turn ownership requires a conversation")
+    began = time.monotonic()
+    deadline = began + ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS
+    attempt_id = uuid.uuid4().hex
+    legacy_key = _LegacyTurnKey(tenant_id, conversation_id)
+    poll = _POLL_INITIAL_SECONDS
+    waiting_announced = False
+    while True:
+        started = time.monotonic()
+        grant = None
+        if await legacy_key.claim():
             try:
-                acquired = bool(await redis_client.set(key, owner_token, px=ttl_ms, nx=True))
-            except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; fall back to local lock
-                logger.warning(f"Conversation follow-up lock acquire failed ({key}), using local lock: {exc}")
-                redis_failed = True
-                break
-            if acquired:
-                break
-            if time.monotonic() >= deadline:
-                logger.warning(f"Conversation follow-up lock wait timed out ({key}); proceeding without the lock held.")
-                break
-            await asyncio.sleep(_POLL_INTERVAL_SECONDS)
-
-        if not redis_failed:
-            try:
-                yield
+                grant = await acquire_root_turn(conversation_id, attempt_id, run_id=run_id)
             finally:
-                if acquired:
-                    await _release_redis(redis_client, key, owner_token)
-            return
+                if grant is None:
+                    await legacy_key.release()
+        if grant is not None:
+            break
+        now = time.monotonic()
+        if now >= deadline:
+            raise RootTurnBusy(conversation_id, now - began)
+        sleep_for = min(poll, deadline - now)
+        if on_wait is not None and not waiting_announced:
+            if now - began >= _WAIT_STATUS_AFTER_SECONDS:
+                waiting_announced = True
+                await on_wait()
+            else:
+                # Retry exactly at the threshold so a real wait is announced on time.
+                sleep_for = min(sleep_for, began + _WAIT_STATUS_AFTER_SECONDS - now)
+        await asyncio.sleep(sleep_for)
+        poll = min(poll * 2, _POLL_MAX_SECONDS)
+    lease = RootTurnLease(grant.authority, started + ROOT_TURN_LEASE_SECONDS)
+    heartbeat = asyncio.create_task(_renew_lease(lease), name=f"root_turn_renew_{conversation_id}")
+    try:
+        if grant.replaced_expired_owner:
+            from framework.services.conversation_service import ConversationService
 
-    lock = _get_local_lock(key)
-    async with lock:
-        yield
+            await ConversationService.reap_orphaned_runs(conversation_id)
+        lease.check()
+        yield lease
+        lease.check()
+    except asyncio.CancelledError:
+        if lease.lost is not None:
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()
+            raise RootTurnAuthorityLost("Root turn cancelled after authority loss") from lease.lost
+        raise
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+        try:
+            await _release(lease)
+        finally:
+            await legacy_key.release()
 
 
-def _reset_for_testing() -> None:
-    """Drop process-local fallback state. Tests call this between cases."""
-    _local_locks.clear()
+async def _release(lease: RootTurnLease) -> None:
+    """Release without masking the turn's outcome; a failed release expires with the lease."""
+    try:
+        # Release even after a local revocation: the database may still name this owner.
+        await release_root_turn(lease.authority)
+    except RootTurnAuthorityLost as exc:
+        # A successor's generation must never be released by this owner.
+        lease.revoke(exc)
+    except Exception as exc:  # noqa: BLE001 - the turn is settled; an unreleased lease expires on its own
+        logger.warning(
+            "Root-turn release failed; the lease will expire",
+            event="root_turn.release_failed",
+            data={
+                "conversation_id": lease.authority.conversation_id,
+                "generation": lease.authority.generation,
+                "error_type": type(exc).__name__,
+            },
+        )
+    finally:
+        if lease.lost is None:
+            lease.released = True
 
 
-__all__ = ["serialize_conversation_follow_up"]
+__all__ = ["ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", "RootTurnBusy", "hold_root_turn"]
