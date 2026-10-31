@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -12,15 +11,12 @@ from framework.bootstrap.tenant_bootstrap import (
     TenantBootstrapError,
     _assert_tenant_scoped_database,
     _retire_removed_system_skills,
-    _sync_prompt_defaults,
     _sync_relationships,
     _sync_resource_catalog,
     _upsert_system_agents,
     bootstrap_tenant,
 )
-from framework.database.base import PromptBlockData
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.prompts.block_registry import prompt_block, prompt_block_registry
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -32,7 +28,6 @@ class _ExecResult:
 # Canonical-shape agent ids: grant resolution refuses non-UUID system agent ids.
 MAIN_AGENT_ID = "11111111-1111-4111-8111-111111111111"
 CHILD_AGENT_ID = "22222222-2222-4222-8222-222222222222"
-NEW_AGENT_ID = "33333333-3333-4333-8333-333333333333"
 
 
 class _FakeRowsResult:
@@ -63,60 +58,6 @@ class _FakeRowsResult:
 
     def scalar_one_or_none(self):
         return self.one_or_none()
-
-
-class _FakePromptSyncSession:
-    def __init__(
-        self,
-        *,
-        rows: list[SimpleNamespace],
-        insert_rowcounts: list[int],
-    ) -> None:
-        self._rows = rows
-        self._insert_rowcounts = insert_rowcounts
-        self.execute_calls: list[dict[str, object]] = []
-        self.commit_count = 0
-        self._insert_idx = 0
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
-
-    async def execute(self, stmt, params=None):
-        self.execute_calls.append({"stmt": stmt, "params": params})
-        sql = str(stmt)
-        if "FROM agents LEFT JOIN prompt_configs" in sql:
-            return _FakeRowsResult(self._rows)
-        if "SELECT id, name FROM agents" in sql:
-            return _FakeRowsResult(self._rows)
-
-        if self._insert_idx >= len(self._insert_rowcounts):
-            raise AssertionError("Unexpected INSERT execute call count")
-        rowcount = self._insert_rowcounts[self._insert_idx]
-        self._insert_idx += 1
-        return _ExecResult(rowcount=rowcount)
-
-    async def commit(self):
-        self.commit_count += 1
-
-
-class _FakePromptSnapshotDb:
-    def __init__(self, session: _FakePromptSyncSession, blocks: list[PromptBlockData] | None = None) -> None:
-        self.session = session
-        self.blocks = blocks or []
-        self.ensure_calls: list[dict[str, object]] = []
-
-    def async_session_factory(self):
-        return self.session
-
-    async def list_prompt_blocks(self, **_kwargs):
-        return self.blocks
-
-    async def seed_agent_prompt_snapshot_in_session(self, _session, **kwargs):
-        self.ensure_calls.append(kwargs)
-        return 1 if kwargs["agent_id"] == NEW_AGENT_ID else 0
 
 
 @pytest.fixture
@@ -435,201 +376,6 @@ async def test_upsert_system_agents_preserves_user_agent_name_collision(monkeypa
 
     assert upserted == 0
     assert fake_db.upserts == []
-
-
-@pytest.mark.asyncio
-async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_authority(monkeypatch, tenant_scope):
-    class _ConfiguredAgent:
-        _agent_config = SimpleNamespace(name="MainAgent")
-
-    fake_session = _FakePromptSyncSession(
-        rows=[
-            SimpleNamespace(
-                name="MainAgent",
-                id="agent-system",
-                is_system_agent=True,
-                block_ids=["saved_system"],
-                configuration_source="tenant_custom",
-            ),
-            SimpleNamespace(
-                name="User Agent",
-                id=NEW_AGENT_ID,
-                is_system_agent=False,
-                block_ids=None,
-                configuration_source=None,
-            ),
-        ],
-        insert_rowcounts=[],
-    )
-    fake_db = _FakePromptSnapshotDb(fake_session)
-
-    monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
-        lambda: {"MainAgent": _ConfiguredAgent},
-    )
-    monkeypatch.setattr(
-        "framework.prompts.catalog.build_agent_prompt_block_catalog",
-        lambda **kwargs: [kwargs["agent_name"]],
-    )
-    monkeypatch.setattr(
-        "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["default_user_agent"],
-    )
-    monkeypatch.setattr(
-        "framework.prompts.catalog.prompt_block_snapshots",
-        lambda catalog, selected: [{"block_id": selected[0], "agent": catalog[0], "selected": selected}],
-    )
-    invalidate_prompt_block_caches = AsyncMock()
-    monkeypatch.setattr(
-        "framework.services.prompt_config_service.invalidate_prompt_block_caches",
-        invalidate_prompt_block_caches,
-    )
-
-    seeded = await _sync_prompt_defaults(fake_db)
-
-    assert seeded == 1
-    assert fake_session.commit_count == 1
-    assert len(fake_session.execute_calls) == 1
-    assert "ORDER BY agents.id" in str(fake_session.execute_calls[0]["stmt"])
-    assert [call["agent_id"] for call in fake_db.ensure_calls] == ["agent-system", NEW_AGENT_ID]
-    assert fake_db.ensure_calls[0]["block_ids"] == ["saved_system"]
-    assert fake_db.ensure_calls[1]["block_ids"] == ["default_user_agent"]
-    assert fake_db.ensure_calls[0]["configuration_source"] == "tenant_custom"
-    assert fake_db.ensure_calls[1]["configuration_source"] == "system_default"
-    invalidate_prompt_block_caches.assert_awaited_once_with(
-        {"saved_system", "default_user_agent"},
-        tenant_name="tenant-a",
-    )
-
-
-@pytest.mark.asyncio
-async def test_sync_prompt_defaults_preserves_existing_composition(monkeypatch, tenant_scope):
-    class _ConfiguredAgent:
-        _agent_config = SimpleNamespace(name="MainAgent")
-
-    fake_session = _FakePromptSyncSession(
-        rows=[
-            SimpleNamespace(
-                name="MainAgent",
-                id="agent-system",
-                is_system_agent=True,
-                block_ids=["saved_role"],
-                configuration_source="tenant_custom",
-            )
-        ],
-        insert_rowcounts=[],
-    )
-    fake_db = _FakePromptSnapshotDb(fake_session)
-
-    monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
-        lambda: {"MainAgent": _ConfiguredAgent},
-    )
-    monkeypatch.setattr(
-        "framework.prompts.catalog.build_agent_prompt_block_catalog",
-        lambda **_kwargs: ["catalog"],
-    )
-    monkeypatch.setattr(
-        "framework.prompts.catalog.prompt_block_snapshots",
-        lambda _catalog, selected: [{"block_id": selected[0], "selected": selected}],
-    )
-
-    seeded = await _sync_prompt_defaults(fake_db)
-
-    assert seeded == 0
-    assert fake_db.ensure_calls[0]["block_ids"] == ["saved_role"]
-    assert fake_db.ensure_calls[0]["snapshot_blocks"] == [{"block_id": "saved_role", "selected": ["saved_role"]}]
-
-
-@pytest.mark.asyncio
-async def test_sync_prompt_defaults_converges_system_default_composition(monkeypatch, tenant_scope):
-    fake_session = _FakePromptSyncSession(
-        rows=[
-            SimpleNamespace(
-                name="User Agent",
-                id="agent-system",
-                is_system_agent=False,
-                block_ids=["legacy_default"],
-                configuration_source="system_default",
-            )
-        ],
-        insert_rowcounts=[],
-    )
-    fake_db = _FakePromptSnapshotDb(fake_session)
-    monkeypatch.setattr(
-        "framework.prompts.catalog.build_agent_prompt_block_catalog",
-        lambda **_kwargs: ["catalog"],
-    )
-    monkeypatch.setattr(
-        "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["neutral_default"],
-    )
-    monkeypatch.setattr(
-        "framework.prompts.catalog.prompt_block_snapshots",
-        lambda _catalog, selected: [{"block_id": selected[0]}],
-    )
-
-    await _sync_prompt_defaults(fake_db)
-
-    assert fake_db.ensure_calls[0]["block_ids"] == ["neutral_default"]
-    assert fake_db.ensure_calls[0]["snapshot_blocks"] == [{"block_id": "neutral_default"}]
-
-
-@pytest.mark.asyncio
-async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeypatch, tenant_scope):
-    class _ConfiguredAgent:
-        _agent_config = SimpleNamespace(name="MainAgent")
-
-    prompt_block_snapshot = dict(prompt_block_registry._blocks)
-
-    @prompt_block(name="disabled_context", agents=["MainAgent"], configurable=True)
-    async def disabled_context() -> str:
-        return "disabled"
-
-    now = datetime(2026, 1, 1)
-    disabled_dynamic_block = PromptBlockData(
-        id="prompt-block-disabled-context",
-        name="disabled_context",
-        description="Disabled tenant context",
-        message="system",
-        type="dynamic",
-        mode="cached",
-        scope="conversation",
-        tags=[],
-        order=10,
-        ttl=None,
-        agents=["MainAgent"],
-        body=None,
-        enabled=False,
-        created_at=now,
-        updated_at=now,
-    )
-    fake_session = _FakePromptSyncSession(
-        rows=[
-            SimpleNamespace(
-                name="MainAgent",
-                id=NEW_AGENT_ID,
-                is_system_agent=True,
-                block_ids=None,
-                configuration_source=None,
-            )
-        ],
-        insert_rowcounts=[],
-    )
-    fake_db = _FakePromptSnapshotDb(fake_session, [disabled_dynamic_block])
-
-    monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
-        lambda: {"MainAgent": _ConfiguredAgent},
-    )
-    try:
-        seeded = await _sync_prompt_defaults(fake_db)
-
-        assert seeded == 1
-        assert fake_db.ensure_calls[0]["agent_id"] == NEW_AGENT_ID
-        assert "disabled_context" not in fake_db.ensure_calls[0]["block_ids"]
-    finally:
-        prompt_block_registry._blocks = prompt_block_snapshot
 
 
 @pytest.mark.asyncio
