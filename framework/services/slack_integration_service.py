@@ -455,14 +455,26 @@ class SlackIntegrationService:
             agent = await session.get(Agent, agent_id)
             if agent is None or not bool(agent.is_active):
                 raise ValueError("Select an active agent in this tenant.")
-            bot = await session.get(SlackBot, self.bot_id)
+            bot = await session.get(SlackBot, self.bot_id, with_for_update=True)
+            required_scopes = [scope for scope in bot_scopes if scope != "commands" or commands]
+            if commands and "commands" not in required_scopes:
+                required_scopes.append("commands")
             if bot is None:
                 bot = SlackBot(id=self.bot_id, created_by_user_id=updated_by_user_id)
                 session.add(bot)
+            elif (bot.name, bot.commands, bot.bot_scopes) != (name, commands, required_scopes):
+                metadata = _credentials_dict(bot.credentials_metadata)
+                if PROVISIONING_KEY in metadata:
+                    provisioning = SlackProvisioningStatus.model_validate(metadata[PROVISIONING_KEY])
+                    if provisioning.stage == "creating":
+                        raise ValueError("Slack app creation is in progress; wait before editing its configuration.")
+                    if provisioning.stage == "configured":
+                        metadata[PROVISIONING_KEY] = provisioning.model_copy(update={"stage": "created"}).model_dump()
+                        cast(Any, bot).credentials_metadata = metadata
             bot.agent_id = agent_id
             bot.name = name
             bot.commands = commands
-            bot.bot_scopes = bot_scopes
+            bot.bot_scopes = required_scopes
             bot.is_active = is_active
             bot.updated_by_user_id = updated_by_user_id
             await session.commit()

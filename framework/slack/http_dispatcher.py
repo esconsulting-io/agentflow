@@ -148,6 +148,11 @@ class SlackHttpDispatcher:
             )
             return
 
+        if turn.route == "app_mention":
+            bot = await self._integration_service.require_bot(tenant_id=resolved_tenant_id)
+            if "app_mentions:read" not in bot.bot_scopes:
+                return
+
         return turn, resolved_tenant_id
 
     async def _validated_interactivity(

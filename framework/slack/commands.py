@@ -18,7 +18,7 @@ class SlackCommand(BaseModel):
     team_id: str = Field(pattern=r"^T[A-Z0-9]+$", max_length=64)
     channel_id: str = Field(pattern=r"^[CDG][A-Z0-9]+$", max_length=64)
     user_id: str = Field(pattern=r"^[UW][A-Z0-9]+$", max_length=64)
-    command: str = Field(pattern=r"^/[a-z0-9_-]{1,32}$")
+    command: str = Field(pattern=r"^/[a-z0-9_-]{1,31}$")
     text: str
 
     def to_turn(self) -> SlackTurn:

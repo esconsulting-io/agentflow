@@ -32,7 +32,7 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
 )
 from framework.slack.principal import linked_user_principal_id
-from framework.slack.provisioning_models import SlackProvisioningStatus
+from framework.slack.provisioning_models import SlackBotUsername, SlackProvisioningStatus
 
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
 
@@ -94,7 +94,7 @@ class SlackBotRequest(BaseModel):
 
     agent_id: str = Field(min_length=1, max_length=255)
     name: str = Field(min_length=1, max_length=255)
-    commands: list[Annotated[str, Field(pattern=r"^/[a-z0-9_-]{1,32}$")]] = Field(default_factory=list)
+    commands: list[Annotated[str, Field(pattern=r"^/[a-z0-9_-]{1,31}$")]] = Field(default_factory=list)
     bot_scopes: list[Annotated[str, Field(pattern=r"^[a-z_]+(?::[a-z_.]+)*$")]] = Field(min_length=1)
     is_active: bool = True
 
@@ -743,6 +743,7 @@ class SlackProvisionerResponse(BaseModel):
 class SlackBotProvisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    bot_username: SlackBotUsername
     redirect_uri: str = Field(min_length=1, max_length=2048)
 
 
@@ -803,6 +804,12 @@ async def provision_slack_bot(
             bot_id=bot_id,
             user_id=current_user.user_id,
             redirect_uri=body.redirect_uri,
+            bot_username=body.bot_username,
+            event_request_url=str(
+                request.url_for("receive_tenant_slack_event", tenant_id=current_user.tenant_name).include_query_params(
+                    bot_id=str(bot_id)
+                )
+            ),
             command_request_url=str(
                 request.url_for(
                     "receive_tenant_slack_command", tenant_id=current_user.tenant_name

@@ -57,6 +57,8 @@ def provision_args(tenant_id, bot_id):
         "bot_id": bot_id,
         "user_id": "verified-admin",
         "redirect_uri": "http://localhost:8081/slack/oauth/callback",
+        "bot_username": "research",
+        "event_request_url": f"https://agents.example.test/slack/events?bot_id={bot_id}",
         "command_request_url": f"https://agents.example.test/slack/commands?bot_id={bot_id}",
         "interactivity_request_url": f"https://agents.example.test/slack/interactivity?bot_id={bot_id}",
     }
@@ -222,6 +224,19 @@ async def test_concurrent_and_uncertain_creation_never_create_another_app(proces
     try:
         with pytest.raises(SlackAppCreationUncertainError, match="pending or uncertain"):
             await service.provision_bot(**provision_args(processing_tenant, bot_id))
+        if failure == "timeout":
+            bot_service = SlackIntegrationService(bot_id=bot_id)
+            bot = await bot_service.require_bot(tenant_id=processing_tenant)
+            with pytest.raises(ValueError, match="creation is in progress"):
+                await bot_service.save_bot(
+                    tenant_id=processing_tenant,
+                    agent_id=bot.agent_id,
+                    name="Changed during creation",
+                    commands=bot.commands,
+                    bot_scopes=bot.bot_scopes,
+                    is_active=True,
+                    updated_by_user_id="other-admin",
+                )
     finally:
         if failure == "cancel":
             first.cancel()
@@ -396,3 +411,147 @@ async def test_explicit_replacement_fences_stale_rotation_completion(processing_
         assert (state.access_token, state.refresh_token) == ("opaque-access-secret-3", "opaque-refresh-secret-3")
         assert row.updated_by_user_id == "other-admin"
     assert rotations == 3
+
+
+@pytest.mark.parametrize("slash", [False, True], ids=["mention-only", "slash-and-mention"])
+async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_invocation(
+    processing_tenant, slash, monkeypatch
+):
+    bot_id = await create_bot()
+    bot_service = SlackIntegrationService(bot_id=bot_id)
+    async with get_async_session() as session:
+        agent_id = (await session.get(SlackBot, bot_id)).agent_id
+    await bot_service.save_bot(
+        tenant_id=processing_tenant,
+        agent_id=agent_id,
+        name="Design assistant",
+        commands=["/design"] if slash else [],
+        bot_scopes=["commands", "chat:write", "app_mentions:read"],
+        is_active=True,
+        updated_by_user_id="verified-admin",
+    )
+    methods = Counter()
+    updates = []
+    created_app_id = f"A{bot_id.hex.upper()}"
+
+    async def slack(request):
+        method = request.url.path.split("/")[-1]
+        methods[method] += 1
+        if method == "tooling.tokens.rotate":
+            return httpx.Response(200, json=rotation_response())
+        body = json.loads(request.content)
+        assert isinstance(body["manifest"], str)
+        manifest = json.loads(body["manifest"])
+        assert manifest["features"]["bot_user"]["display_name"] == "design-assistant"
+        if method == "apps.manifest.create":
+            assert "slash_commands" not in manifest["features"]
+            assert "event_subscriptions" not in manifest["settings"]
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "app_id": created_app_id,
+                    "credentials": {
+                        "client_id": f"client-{bot_id}",
+                        "client_secret": "client-secret",
+                        "signing_secret": "signed-secret",
+                    },
+                },
+            )
+        if method == "apps.manifest.update":
+            credentials = await bot_service.get_app_credentials(tenant_id=processing_tenant)
+            assert credentials.signing_secret == "signed-secret"
+            assert body["app_id"] == created_app_id
+            updates.append(manifest)
+        return httpx.Response(200, json={"ok": True})
+
+    service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
+    await service.configure_authorization(
+        tenant_id=processing_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
+    )
+    args = {**provision_args(processing_tenant, bot_id), "bot_username": "design-assistant"}
+    if not slash:
+        record_state = service._record_state
+
+        async def save_then_edit(tenant_id, selected_bot, user_id, state, credentials=None):
+            await record_state(tenant_id, selected_bot, user_id, state, credentials)
+            if state.stage == "created":
+                # Interleave a real profile edit at the durable-created transaction boundary.
+                await bot_service.save_bot(
+                    tenant_id=processing_tenant,
+                    agent_id=agent_id,
+                    name="Updated design assistant",
+                    commands=[],
+                    bot_scopes=["chat:write", "app_mentions:read"],
+                    is_active=True,
+                    updated_by_user_id="other-admin",
+                )
+
+        monkeypatch.setattr(service, "_record_state", save_then_edit)
+        with pytest.raises(SlackProvisioningConflictError, match="settings changed during setup"):
+            await service.provision_bot(**args)
+        assert methods["apps.manifest.create"] == 1
+        assert methods["apps.manifest.update"] == 0
+        monkeypatch.setattr(service, "_record_state", record_state)
+    result = await service.provision_bot(**args)
+    assert result.app_id == created_app_id
+    assert updates[0]["settings"]["event_subscriptions"] == {
+        "request_url": args["event_request_url"],
+        "bot_events": ["app_mention"],
+    }
+    assert ("slash_commands" in updates[0]["features"]) is slash
+    assert ("commands" in updates[0]["oauth_config"]["scopes"]["bot"]) is slash
+    assert "app_mentions:read" in updates[0]["oauth_config"]["scopes"]["bot"]
+    with pytest.raises(ValueError, match="username cannot be changed"):
+        await service.provision_bot(**{**args, "bot_username": "different"})
+
+    # Saving the local profile does not silently change the remote app. Apply is explicit.
+    await bot_service.save_bot(
+        tenant_id=processing_tenant,
+        agent_id=agent_id,
+        name="Design assistant",
+        commands=["/design"],
+        bot_scopes=["chat:write"],
+        is_active=True,
+        updated_by_user_id="verified-admin",
+    )
+    assert len(updates) == 1
+    pending = (await bot_service.get_app_settings(tenant_id=processing_tenant)).provisioning
+    assert (pending.stage, pending.bot_username, pending.app_id) == ("created", "design-assistant", created_app_id)
+    await service.provision_bot(**args)
+    assert updates[1]["oauth_config"]["scopes"]["bot"] == ["chat:write", "commands"]
+    assert "event_subscriptions" not in updates[1]["settings"]
+    assert [command["command"] for command in updates[1]["features"]["slash_commands"]] == ["/design"]
+    assert methods == Counter(
+        {"tooling.tokens.rotate": 1, "apps.manifest.validate": 1, "apps.manifest.create": 1, "apps.manifest.update": 2}
+    )
+    status = (await bot_service.get_app_settings(tenant_id=processing_tenant)).provisioning
+    assert (status.stage, status.bot_username, status.app_id) == ("configured", "design-assistant", created_app_id)
+
+
+async def test_no_invocation_or_invalid_username_is_rejected_before_slack_authority_is_used(processing_tenant):
+    bot_id = await create_bot()
+    async with get_async_session() as session:
+        bot = await session.get(SlackBot, bot_id)
+        agent_id = bot.agent_id
+    bot_service = SlackIntegrationService(bot_id=bot_id)
+    await bot_service.save_bot(
+        tenant_id=processing_tenant,
+        agent_id=agent_id,
+        name="Quiet bot",
+        commands=[],
+        bot_scopes=["commands", "chat:write"],
+        is_active=True,
+        updated_by_user_id="verified-admin",
+    )
+
+    def forbidden(_request):
+        raise AssertionError("Invalid invocation configuration must not use Slack authority.")
+
+    service = SlackAppProvisioningService(transport=httpx.MockTransport(forbidden))
+    with pytest.raises(ValueError, match="slash commands, mentions, or both"):
+        await service.provision_bot(**provision_args(processing_tenant, bot_id))
+    with pytest.raises(ValueError, match="String should match pattern"):
+        await service.provision_bot(**{**provision_args(processing_tenant, bot_id), "bot_username": "Bad handle"})
+    assert await service.get_bot_status(tenant_id=processing_tenant, bot_id=bot_id) is None
+    assert (await bot_service.get_app_settings(tenant_id=processing_tenant)).bot_scopes == ("chat:write",)

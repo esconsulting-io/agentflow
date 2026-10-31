@@ -24,6 +24,11 @@ class FakeSlackIntegrationService:
         self.receipts: list[tuple[str, str, str]] = []
         self.statuses: list[str] = []
         self.error_infos: list[dict | None] = []
+        self.bot_scopes: list[str] = []
+
+    async def require_bot(self, *, tenant_id: str):
+        assert tenant_id == "tenant_b"
+        return SimpleNamespace(bot_scopes=self.bot_scopes)
 
     async def get_installation(self, *, tenant_id: str, slack_team_id: str, include_disabled: bool = False):
         self.install_queries.append((tenant_id, slack_team_id))
@@ -427,3 +432,42 @@ async def test_configured_slack_event_tenants_prefers_explicit_setting(monkeypat
     monkeypatch.setenv("TENANT_NAMES", "ignored")
 
     assert configured_slack_event_tenants()[:2] == ["tenant_a", "tenant_b"]
+
+
+async def test_mention_preference_blocks_ingress_and_rechecks_queued_delivery(monkeypatch):
+    service = FakeSlackIntegrationService()
+    queued, handled = [], []
+    payload = _event_payload()
+    payload["event"].update(type="app_mention", channel="C123", text="<@U456> hello")
+    payload["event"].pop("channel_type")
+
+    async def capture_queue(handler_name, *, tenant_id, bot_id, payload):
+        queued.append((handler_name, tenant_id, bot_id, payload))
+
+    class Handler:
+        async def handle_turn(self, turn):
+            assert get_current_tenant() == "tenant_b"
+            handled.append((turn.route, turn.event_id))
+
+    monkeypatch.setattr(http_dispatcher, "_enqueue_slack_callback", capture_queue)
+    monkeypatch.setattr(http_dispatcher, "_build_turn_handler", lambda *_: Handler())
+    dispatcher = SlackHttpDispatcher(integration_service=service)
+    await dispatcher.enqueue_event_callback(payload, "tenant_b")
+    assert queued == []
+    assert handled == []
+
+    service.bot_scopes = ["app_mentions:read"]
+    await dispatcher.enqueue_event_callback(payload, "tenant_b")
+    assert queued == [(http_dispatcher.HANDLER_SLACK_EVENT_CALLBACK, "tenant_b", service.bot_id, payload)]
+    assert handled == []
+
+    service.bot_scopes = []
+    await dispatcher.dispatch_event_callback(queued[0][3], "tenant_b")
+    assert handled == []
+    assert service.receipts == []
+
+    service.bot_scopes = ["app_mentions:read"]
+    await dispatcher.dispatch_event_callback(queued[0][3], "tenant_b")
+    assert handled == [("app_mention", "Ev123")]
+    assert service.receipts == [("tenant_b", "T123", "Ev123")]
+    assert service.statuses[-1] == "processed"

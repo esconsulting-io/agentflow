@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +25,7 @@ from framework.database.migration_models import SlackBot, TenantIntegrationModel
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
 from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
-from framework.slack.provisioning_models import PROVISIONING_KEY, SlackProvisioningStatus
+from framework.slack.provisioning_models import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
@@ -321,13 +321,16 @@ class SlackAppProvisioningService:
         bot_id: uuid.UUID,
         user_id: str,
         redirect_uri: str,
+        bot_username: str,
         command_request_url: str,
+        event_request_url: str,
         interactivity_request_url: str,
     ) -> SlackConfiguredApp:
+        bot_username = TypeAdapter(SlackBotUsername).validate_python(bot_username, strict=True)
         redirect = _resolve_oauth_redirect_uri(redirect_uri)
         if redirect is None:
             raise ValueError("Slack OAuth redirect URI is required.")
-        for url in (command_request_url, interactivity_request_url):
+        for url in (command_request_url, event_request_url, interactivity_request_url):
             parsed = urlsplit(url)
             host = (parsed.hostname or "").lower()
             try:
@@ -350,8 +353,9 @@ class SlackAppProvisioningService:
             if bot is None:
                 raise ValueError("Slack bot not found.")
             bot = cast(Any, bot)
-            if not bot.commands:
-                raise ValueError("Automatic Slack setup requires at least one slash command.")
+            mentions_enabled = "app_mentions:read" in bot.bot_scopes
+            if not bot.commands and not mentions_enabled:
+                raise ValueError("Select slash commands, mentions, or both for this Slack bot.")
             if len(bot.name) > 35 or len(bot.commands) > 50:
                 raise ValueError("Slack supports app names up to 35 characters and at most 50 commands.")
             state = self._bot_status(bot)
@@ -359,43 +363,52 @@ class SlackAppProvisioningService:
                 raise SlackProvisioningConflictError(
                     "This bot uses a manually configured Slack app; it will not be replaced."
                 )
+            if state is not None and state.bot_username != bot_username:
+                raise ValueError("The Slack bot username cannot be changed after app creation starts.")
             if state is not None and state.stage in {"creating", "creation_unknown"}:
                 raise SlackAppCreationUncertainError(
                     "Slack app creation is pending or uncertain. Check your Slack apps before creating another app."
                 )
             token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+            profile = (bot.name, list(bot.commands), list(bot.bot_scopes))
             scopes = {"bot": bot.bot_scopes}
             user_scopes = _normalize_scopes(settings.SLACK_USER_SCOPES)
             if user_scopes:
                 scopes["user"] = user_scopes
             manifest = {
                 "display_information": {"name": bot.name},
-                "features": {"bot_user": {"display_name": bot.commands[0][1:], "always_online": False}},
+                "features": {"bot_user": {"display_name": bot_username, "always_online": False}},
                 "oauth_config": {"redirect_urls": [redirect], "scopes": scopes},
                 "settings": {"socket_mode_enabled": False},
             }
             final_manifest = {
                 **manifest,
-                "features": {
-                    **manifest["features"],
-                    "slash_commands": [
-                        {"command": command, "description": f"Ask {bot.name}", "url": command_request_url}
-                        for command in bot.commands
-                    ],
-                },
+                "features": dict(manifest["features"]),
                 "settings": {
                     "socket_mode_enabled": False,
                     "interactivity": {"is_enabled": True, "request_url": interactivity_request_url},
                 },
             }
+            if bot.commands:
+                final_manifest["features"]["slash_commands"] = [
+                    {"command": command, "description": f"Ask {bot.name}", "url": command_request_url}
+                    for command in bot.commands
+                ]
+            if mentions_enabled:
+                final_manifest["settings"]["event_subscriptions"] = {
+                    "request_url": event_request_url,
+                    "bot_events": ["app_mention"],
+                }
             if state is None or state.stage == "creation_failed":
                 await self._api("apps.manifest.validate", {"manifest": final_manifest}, token=token)
-                state = SlackProvisioningStatus(stage="creating")
+                state = SlackProvisioningStatus(stage="creating", bot_username=bot_username)
                 self._set_bot_status(bot, state)
                 bot.updated_by_user_id = user_id
                 await session.commit()
         if state.stage != "creating":
-            return await self._configure_app(tenant_id, bot_id, user_id, token, final_manifest, cast(str, state.app_id))
+            return await self._configure_app(
+                tenant_id, bot_id, user_id, token, final_manifest, cast(str, state.app_id), profile
+            )
         try:
             created = _CreatedApp.model_validate(
                 await self._api("apps.manifest.create", {"manifest": manifest}, token=token)
@@ -418,7 +431,9 @@ class SlackAppProvisioningService:
                 "team_access_not_granted",
             }
             stage = "creation_unknown" if uncertain else "creation_failed"
-            await self._record_state(tenant_id, bot_id, user_id, SlackProvisioningStatus(stage=stage))
+            await self._record_state(
+                tenant_id, bot_id, user_id, SlackProvisioningStatus(stage=stage, bot_username=bot_username)
+            )
             if uncertain:
                 raise SlackAppCreationUncertainError(
                     "Slack app creation could not be confirmed. Check your Slack apps before trying again."
@@ -426,19 +441,24 @@ class SlackAppProvisioningService:
             raise
         except BaseException as exc:
             await asyncio.shield(
-                self._record_state(tenant_id, bot_id, user_id, SlackProvisioningStatus(stage="creation_unknown"))
+                self._record_state(
+                    tenant_id,
+                    bot_id,
+                    user_id,
+                    SlackProvisioningStatus(stage="creation_unknown", bot_username=bot_username),
+                )
             )
             if not isinstance(exc, Exception):
                 raise
             raise SlackAppCreationUncertainError(
                 "Slack app creation could not be confirmed. Check your Slack apps before trying again."
             ) from None
-        state = SlackProvisioningStatus(stage="created", app_id=created.app_id)
+        state = SlackProvisioningStatus(stage="created", app_id=created.app_id, bot_username=bot_username)
         await self._record_state(tenant_id, bot_id, user_id, state, created.credentials)
-        return await self._configure_app(tenant_id, bot_id, user_id, token, final_manifest, created.app_id)
+        return await self._configure_app(tenant_id, bot_id, user_id, token, final_manifest, created.app_id, profile)
 
     async def _configure_app(
-        self, tenant_id, bot_id, user_id, token, manifest, expected_app_id: str
+        self, tenant_id, bot_id, user_id, token, manifest, expected_app_id: str, expected_profile
     ) -> SlackConfiguredApp:
         async with self._session(tenant_id) as session:
             bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
@@ -447,9 +467,14 @@ class SlackAppProvisioningService:
             state = self._bot_status(bot)
             if state is None or state.app_id != expected_app_id or state.stage not in {"created", "configured"}:
                 raise SlackProvisioningConflictError("Slack app is not ready for configuration.")
+            stored = cast(Any, bot)
+            if (stored.name, stored.commands, stored.bot_scopes) != expected_profile:
+                raise SlackProvisioningConflictError(
+                    "Slack bot settings changed during setup; apply the changes again."
+                )
             app_id = expected_app_id
             await self._api("apps.manifest.update", {"app_id": app_id, "manifest": manifest}, token=token)
-            state = SlackProvisioningStatus(stage="configured", app_id=state.app_id)
+            state = SlackProvisioningStatus(stage="configured", app_id=state.app_id, bot_username=state.bot_username)
             self._set_bot_status(bot, state)
             cast(Any, bot).updated_by_user_id = user_id
             await session.commit()

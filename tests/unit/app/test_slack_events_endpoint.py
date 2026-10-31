@@ -218,3 +218,30 @@ def test_signed_slash_command_queues_bound_agent_without_persisting_callback_cap
     headers["x-slack-signature"] = "v0=invalid"
     assert _client().post(url, content=body, headers=headers).status_code == 401
     queued.assert_not_awaited()
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_tenant_bot_event_url_verification_requires_its_saved_signing_secret(monkeypatch, signed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from uuid import uuid4
+
+    bot_id = uuid4()
+    get_secret = AsyncMock(return_value="saved-bot-signing-secret")
+    dispatcher = Mock()
+
+    def service(selected):
+        assert selected == bot_id
+        return SimpleNamespace(get_app_signing_secret=get_secret)
+
+    monkeypatch.setattr(slack_events, "get_slack_integration_service", service)
+    monkeypatch.setattr(slack_events, "get_slack_http_dispatcher", dispatcher)
+    body = json.dumps({"type": "url_verification", "challenge": "verify-this-bot"}, separators=(",", ":")).encode()
+    headers = _signed_headers("saved-bot-signing-secret" if signed else "different-app-secret", body)
+    response = _client().post(f"/api/v1/slack/tenants/tenant_a/events?bot_id={bot_id}", content=body, headers=headers)
+    assert response.status_code == (200 if signed else 401)
+    assert response.json() == (
+        {"challenge": "verify-this-bot"} if signed else {"detail": "Slack request signature is invalid."}
+    )
+    get_secret.assert_awaited_once_with(tenant_id="tenant_a")
+    dispatcher.assert_not_called()

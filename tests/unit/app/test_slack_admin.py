@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
@@ -109,7 +109,9 @@ def _app_settings(
 async def test_slack_settings_returns_tenant_app_status_and_callback_urls(
     monkeypatch: pytest.MonkeyPatch, stage
 ) -> None:
-    provisioning = slack_admin.SlackProvisioningStatus(stage=stage, app_id="A123") if stage else None
+    provisioning = (
+        slack_admin.SlackProvisioningStatus(stage=stage, app_id="A123", bot_username="assistant") if stage else None
+    )
 
     class FakeSlackService:
         async def get_app_settings(self, *, tenant_id):
@@ -597,7 +599,7 @@ def test_slack_provisioning_uses_selected_bot_and_server_owned_callback_routes(m
     monkeypatch.setattr(slack_admin, "SlackAppProvisioningService", lambda: SimpleNamespace(provision_bot=provision))
     response = _api_client(_admin_user()).post(
         f"/api/v1/admin/slack/bots/{bot_id}/provision",
-        json={"redirect_uri": "https://app.example.com/slack/oauth/callback"},
+        json={"redirect_uri": "https://app.example.com/slack/oauth/callback", "bot_username": "assistant"},
     )
     assert response.status_code == 200
     assert response.json() == {"app_id": "A123", "status": "ready"}
@@ -606,6 +608,8 @@ def test_slack_provisioning_uses_selected_bot_and_server_owned_callback_routes(m
         bot_id=bot_id,
         user_id=_ADMIN_ID,
         redirect_uri="https://app.example.com/slack/oauth/callback",
+        bot_username="assistant",
+        event_request_url=f"http://testserver/api/v1/slack/tenants/tenant-a/events?bot_id={bot_id}",
         command_request_url=f"http://testserver/api/v1/slack/tenants/tenant-a/commands?bot_id={bot_id}",
         interactivity_request_url=f"http://testserver/api/v1/slack/tenants/tenant-a/interactivity?bot_id={bot_id}",
     )
@@ -625,7 +629,7 @@ def test_slack_provisioning_surfaces_actionable_provider_or_setup_failure(monkey
     monkeypatch.setattr(slack_admin, "SlackAppProvisioningService", lambda: SimpleNamespace(provision_bot=provision))
     response = _api_client(_admin_user()).post(
         f"/api/v1/admin/slack/bots/{uuid4()}/provision",
-        json={"redirect_uri": "https://app.example.com/slack/oauth/callback"},
+        json={"redirect_uri": "https://app.example.com/slack/oauth/callback", "bot_username": "assistant"},
     )
     assert response.status_code == status
     assert response.json() == {"detail": str(error)}
@@ -643,7 +647,7 @@ def test_members_cannot_manage_slack_creation_authority_or_create_apps(monkeypat
     else:
         response = client.post(
             f"/api/v1/admin/slack/bots/{uuid4()}/provision",
-            json={"redirect_uri": "https://app.example.com/slack/oauth/callback"},
+            json={"redirect_uri": "https://app.example.com/slack/oauth/callback", "bot_username": "assistant"},
         )
     assert response.status_code == 403
     assert response.json() == {"detail": "Tenant admin permission required for Slack integration settings."}
@@ -658,8 +662,49 @@ def test_slack_provisioning_rejects_client_callback_injection_before_service(mon
         json={
             "redirect_uri": "https://app.example.com/slack/oauth/callback",
             "command_request_url": "https://another.example/capture",
+            "bot_username": "assistant",
         },
     )
     assert response.status_code == 422
     assert response.json()["detail"][0]["type"] == "extra_forbidden"
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("username", [None, "Pic", "two words", "/pic", "p" * 81])
+def test_provisioning_rejects_missing_or_invalid_slack_username_before_service(monkeypatch, username):
+    factory = AsyncMock()
+    monkeypatch.setattr(slack_admin, "SlackAppProvisioningService", factory)
+    body = {"redirect_uri": "https://app.example.com/slack/oauth/callback"}
+    if username is not None:
+        body["bot_username"] = username
+    response = _api_client(_admin_user()).post(f"/api/v1/admin/slack/bots/{uuid4()}/provision", json=body)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "bot_username"]
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("scope,expected_status", [("app_mentions:read", 201), ("app_mentions.read", 422)])
+def test_mention_only_bot_creation_preserves_canonical_slack_scope_and_rejects_slug_alias(
+    monkeypatch, scope, expected_status
+):
+    payload = {
+        "agent_id": "agent-selected",
+        "name": "Mention assistant",
+        "commands": [],
+        "bot_scopes": ["chat:write", scope],
+        "is_active": True,
+    }
+    save = AsyncMock(return_value=SimpleNamespace(id=uuid4(), **payload))
+    factory = Mock(return_value=SimpleNamespace(save_bot=save))
+    monkeypatch.setattr(slack_admin, "get_slack_integration_service", factory)
+    response = _api_client(_admin_user()).post("/api/v1/admin/slack/bots", json=payload)
+    assert response.status_code == expected_status
+    if expected_status == 201:
+        assert response.json()["commands"] == []
+        assert response.json()["bot_scopes"] == ["chat:write", "app_mentions:read"]
+        save.assert_awaited_once_with(tenant_id="tenant-a", updated_by_user_id=_ADMIN_ID, **payload)
+    else:
+        assert response.json()["detail"][0]["loc"] == ["body", "bot_scopes", 1]
+        assert response.json()["detail"][0]["type"] == "string_pattern_mismatch"
+        factory.assert_not_called()
+        save.assert_not_awaited()
