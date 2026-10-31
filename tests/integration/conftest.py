@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
+import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 import os
@@ -136,9 +137,9 @@ def requires_database() -> Iterator[str]:
         set_current_tenant(previous_tenant)
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def disposable_processing_tenant() -> AsyncIterator[str]:
-    """Create a migrated database that cannot alias a configured tenant."""
+@contextlib.asynccontextmanager
+async def provision_disposable_tenant() -> AsyncIterator[str]:
+    """Create a migrated database that cannot alias a configured tenant, and drop it afterwards."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("Ownership integration tests require DATABASE_URL")
 
@@ -159,6 +160,13 @@ async def disposable_processing_tenant() -> AsyncIterator[str]:
             result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
             if not result.database_dropped:
                 raise RuntimeError(f"Disposable processing database was not dropped: {tenant}")
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def disposable_processing_tenant() -> AsyncIterator[str]:
+    """One migrated database shared by the session's ownership tests."""
+    async with provision_disposable_tenant() as tenant:
+        yield tenant
 
 
 @pytest_asyncio.fixture

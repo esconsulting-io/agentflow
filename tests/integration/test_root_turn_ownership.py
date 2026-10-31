@@ -484,3 +484,20 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
     assert result.error_info == run.error_info
     assert [event["type"] for event in sink.events] == ["end", "error"]
     assert memory_scheduled == []
+
+
+async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
+    conversation, processing_tenant, shared_redis, monkeypatch
+):
+    _fast_renewal(monkeypatch)
+    monkeypatch.setattr(conversation_serializer, "_LEGACY_TURN_KEY_TTL_MS", 300)
+    redis = await redis_pool.get_shared_redis()
+    key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id):
+        token = await redis.get(key)
+        assert token is not None
+        # Hold well past the key's 300 ms TTL; each lease renewal extends it.
+        await asyncio.sleep(1.2)
+        assert await redis.get(key) == token
+        assert 0 < await redis.pttl(key) <= 300
+    assert await redis.get(key) is None

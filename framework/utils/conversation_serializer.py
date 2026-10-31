@@ -77,6 +77,26 @@ class _LegacyTurnKey:
             self._redis = redis
         return claimed
 
+    async def renew(self) -> None:
+        """Extend the key only while it still holds this owner's token, so a renewed turn never outlives it."""
+        if self._redis is None:
+            return
+        try:
+            await self._redis.eval(
+                "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                "return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
+                1,
+                self.key,
+                self.token,
+                _LEGACY_TURN_KEY_TTL_MS,
+            )
+        except Exception as exc:  # noqa: BLE001 - the PostgreSQL lease alone still orders this protocol's turns
+            logger.warning(
+                "Legacy root-turn key renewal failed; continuing under the PostgreSQL lease",
+                event="root_turn.legacy_key_renewal_failed",
+                data={"error_type": type(exc).__name__},
+            )
+
     async def release(self) -> None:
         redis, self._redis = self._redis, None
         if redis is None:
@@ -105,7 +125,7 @@ class RootTurnBusy(TimeoutError):
         self.waited_seconds = waited_seconds
 
 
-async def _renew_lease(lease: RootTurnLease) -> None:
+async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None:
     while True:
         await asyncio.sleep(ROOT_TURN_RENEWAL_SECONDS)
         delay = _RENEW_RETRY_INITIAL_SECONDS
@@ -135,6 +155,7 @@ async def _renew_lease(lease: RootTurnLease) -> None:
                 continue
             # Request start is a conservative bound on the database's expiry.
             lease.valid_until = started + ROOT_TURN_LEASE_SECONDS
+            await legacy_key.renew()
             break
 
 
@@ -187,7 +208,7 @@ async def hold_root_turn(
         await asyncio.sleep(sleep_for)
         poll = min(poll * 2, _POLL_MAX_SECONDS)
     lease = RootTurnLease(grant.authority, started + ROOT_TURN_LEASE_SECONDS)
-    heartbeat = asyncio.create_task(_renew_lease(lease), name=f"root_turn_renew_{conversation_id}")
+    heartbeat = asyncio.create_task(_renew_lease(lease, legacy_key), name=f"root_turn_renew_{conversation_id}")
     try:
         if grant.replaced_expired_owner:
             from framework.services.conversation_service import ConversationService

@@ -15,6 +15,7 @@ import uuid
 from fastapi import FastAPI
 import httpx
 import pytest
+import pytest_asyncio
 import sqlalchemy as sa
 
 from app.endpoints import execution as execution_endpoint, shared as shared_endpoint
@@ -28,10 +29,18 @@ from framework.services.conversation_root_turn_service import acquire_root_turn,
 from framework.services.conversation_service import ConversationService
 from framework.utils import conversation_serializer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.conftest import provision_disposable_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 OWNER = canonical_test_user_id("chat-admission-owner")
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="session")
+async def disposable_processing_tenant():
+    """The chat registry bootstraps system agents into its tenant; keep them out of the shared session database."""
+    async with provision_disposable_tenant() as tenant:
+        yield tenant
 
 
 @pytest.fixture
