@@ -45,7 +45,7 @@ from framework.prompts.metadata_overrides import (
     prompt_block_ttl,
     validate_prompt_block_overrides,
 )
-from framework.prompts.read_budget import prompt_database_reads
+from framework.utils.prompt_read_budget import prompt_database_reads
 
 logger = get_logger()
 
