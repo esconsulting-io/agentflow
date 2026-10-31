@@ -63,12 +63,14 @@ class RecordedPerplexity:
         self._responses: deque[Callable[[], httpx.Response]] = deque()
         self._request_seen = asyncio.Condition()
 
-    def reply(self, status: int, body: dict[str, Any] | str, *, times: int = 1) -> None:
+    def reply(
+        self, status: int, body: dict[str, Any] | str, *, times: int = 1, headers: dict[str, str] | None = None
+    ) -> None:
         for _ in range(times):
             if isinstance(body, str):
-                self._responses.append(lambda body=body: httpx.Response(status, text=body))
+                self._responses.append(lambda body=body: httpx.Response(status, text=body, headers=headers))
             else:
-                self._responses.append(lambda body=body: httpx.Response(status, json=body))
+                self._responses.append(lambda body=body: httpx.Response(status, json=body, headers=headers))
 
     async def wait_for_requests(self, count: int) -> None:
         async with asyncio.timeout(10), self._request_seen:
@@ -352,13 +354,6 @@ async def test_search_web_skips_a_malformed_source_url_without_losing_valid_evid
     ("status", "body", "error_type", "is_retryable", "message"),
     [
         (
-            429,
-            '{"error":"rate limit"}',
-            "RATE_LIMITED",
-            True,
-            'Perplexity rate limit exceeded: {"error":"rate limit"}',
-        ),
-        (
             401,
             '{"error":"invalid api key"}',
             "CONFIGURATION_ERROR",
@@ -377,13 +372,46 @@ async def test_search_web_maps_non_retried_provider_statuses(
     is_retryable: bool,
     message: str,
 ) -> None:
-    """Fails when 429/401 map to another discriminator or are retried inside the tool."""
+    """Fails when 401 maps to another discriminator or is retried inside the tool."""
     perplexity.reply(status, body)
 
     error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == (error_type, is_retryable, message)
     assert len(perplexity.requests) == 1
+
+
+async def test_search_web_waits_out_429s_then_reports_rate_limited(
+    tenants: tuple[str, str],
+    tenant_keys: dict[str, str],
+    perplexity: RecordedPerplexity,
+) -> None:
+    """Fails when a 429 is not retried after Retry-After up to the bound before surfacing as RATE_LIMITED."""
+    perplexity.reply(429, '{"error":"rate limit"}', times=3, headers={"retry-after": "0"})
+
+    error = _error(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "RATE_LIMITED",
+        True,
+        'Perplexity rate limit exceeded: {"error":"rate limit"}',
+    )
+    assert len(perplexity.requests) == 3
+
+
+async def test_search_web_recovers_when_a_429_clears_within_the_retry_bound(
+    tenants: tuple[str, str],
+    tenant_keys: dict[str, str],
+    perplexity: RecordedPerplexity,
+) -> None:
+    """Fails when a single burst 429 reaches the model instead of being absorbed by the Retry-After wait."""
+    perplexity.reply(429, '{"error":"rate limit"}', headers={"retry-after": "0"})
+    perplexity.reply(200, _recorded("sonar_postgresql_release.json"))
+
+    result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
+
+    assert result["sources"] == [_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE]
+    assert len(perplexity.requests) == 2
 
 
 async def test_search_web_retries_a_503_once_then_reports_provider_error(
@@ -568,6 +596,6 @@ async def test_search_web_definition_names_unhedged_only_siblings_the_agent_is_o
     tool_names = {tool.name for tool in tool_registry.list_all_tools()} - {"search_web"}
     named = {name for name in tool_names if re.search(rf"\b{re.escape(name)}\b", unhedged)}
     assert named <= offered, f"{agent_name} is told to use tools it is not offered: {sorted(named - offered)}"
-    assert {"get_url_context", "deep_research", "retrieval"} <= {
+    assert {"get_url_context", "retrieval"} <= {
         name for name in tool_names if re.search(rf"\b{re.escape(name)}\b", hedge["hedged"])
     }

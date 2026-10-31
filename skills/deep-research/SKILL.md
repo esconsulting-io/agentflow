@@ -10,7 +10,7 @@ tags:
 
 # Deep Research
 
-You coordinate. Plan the research, dispatch ResearchAgent workers, and write the final report once. Do not run searches or read sources yourself; the workers do that, which keeps your context focused on synthesis.
+You coordinate. Plan the research, dispatch ResearchAgent workers, and write the final report once. The workers do all searching and reading, which keeps your context focused on synthesis: while following this skill, never call `search_web`, `get_url_context`, or `retrieval` yourself, not even to scope the question before dispatching. A single factual question does not use this skill; answer it directly instead.
 
 Follow these steps in order.
 
@@ -40,7 +40,9 @@ When unsure, use three workers. When the user is extending an earlier report in 
 
 ## 3. Dispatch all workers in parallel
 
-In a single turn, call ResearchAgent once per subtopic so the calls run concurrently. Keep these calls blocking (not background) so every result returns within this turn. Give each worker a self-contained brief; it sees nothing else from this conversation. Carry every constraint from the user's question (time period, geography, audience, entities) into each brief.
+After loading skills and any clarifying question, your next action is this dispatch. In a single turn, call ResearchAgent once per subtopic so the calls run concurrently. Keep these calls blocking (not background) so every result returns within this turn. Give each worker a self-contained brief; it sees nothing else from this conversation. Carry every constraint from the user's question (time period, geography, audience, entities) into each brief.
+
+The worker's notes format is fixed. Do not set `style`, `verbosity`, or `voice` on ResearchAgent calls, and do not add output-format instructions (such as "return concise notes" or "use bullets") to briefs; both override the notes structure you need for synthesis.
 
 Use this brief format:
 
