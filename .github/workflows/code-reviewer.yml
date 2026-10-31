@@ -42,15 +42,15 @@ jobs:
           # action's defaults so measured improvements flow through upgrades.
           max_cost_usd: "0.25"
 
-      - name: Retain detailed reviewer findings
+      - name: Preserve review findings
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: code-reviewer-report-${{ github.event.pull_request.number }}
+          name: code-review-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: |
             .review/findings.json
             .review/mira-result.json
             .review/summary.md
           include-hidden-files: true
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 7
