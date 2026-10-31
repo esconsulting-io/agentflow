@@ -6,7 +6,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import skills
+from app.endpoints import catalog_scope, skills
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -33,6 +33,7 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     db = AsyncMock()
     db.create_db_skill.return_value = {"id": created.id}
     selection = AsyncMock(return_value=("external", path))
+    monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", selection)
     monkeypatch.setattr(skills, "resolve_admin_scope_selection", selection, raising=False)
     monkeypatch.setattr(skills, "_require_skill_authoring", AsyncMock())
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
