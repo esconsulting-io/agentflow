@@ -8,6 +8,7 @@ import http from "k6/http";
 import { check } from "k6";
 import exec from "k6/execution";
 import { Rate, Trend } from "k6/metrics";
+import { parseEvents, turnOutcome } from "./chat_events.js";
 import { BASE_URL, handleSummary, headers, reportPerOperation, scenario, summaryTrendStats } from "./lib.js";
 
 const PLAN = JSON.parse(open(__ENV.CHAT_PATH));
@@ -31,33 +32,6 @@ export const options = {
   summaryTrendStats,
 };
 
-function parseEvents(body) {
-  const events = [];
-  for (const line of (body || "").split("\n")) {
-    if (line.startsWith("data: {")) events.push(JSON.parse(line.slice(6)));
-  }
-  return events;
-}
-
-// Mirrors turn_outcome in tests/load/chat_events.py. An `end` event alone is not
-// success: a cancelled turn emits one too.
-function turnOutcome(events) {
-  const root = events.filter((event) => event.call_id && event.call_id === event.root_call_id);
-  if (root.some((event) => event.type === "run_cancelled")) return "cancelled";
-  if (root.some((event) => event.type === "error")) return "failed";
-  const end = root.find((event) => event.type === "end");
-  if (!end) return "incomplete";
-  const metadata = end.metadata || {};
-  const content = end.content || {};
-  const result = content.result;
-  const cancelledResult = result !== null && typeof result === "object" && result.cancelled;
-  if (metadata.execution_status === "cancelled" || cancelledResult) return "cancelled";
-  if (metadata.terminal_outcome != null || content.success !== true) return "failed";
-  if (typeof result !== "string") return "failed";
-  if (PLAN.expected_answer !== null && result.trim() !== PLAN.expected_answer.trim()) return "wrong_answer";
-  return "completed";
-}
-
 export default function () {
   const iteration = exec.scenario.iterationInTest;
   // Streams are capped per user, so one identity would measure the cap, not the server.
@@ -76,7 +50,7 @@ export default function () {
   });
 
   const events = response.status === 200 ? parseEvents(response.body) : [];
-  const outcome = response.status === 200 ? turnOutcome(events) : "failed";
+  const outcome = response.status === 200 ? turnOutcome(events, PLAN.expected_answer) : "failed";
   const isRoot = (event) => event.call_id === event.root_call_id;
   const at = (event) => (event ? Date.parse(event.timestamp) : null);
   const accepted = at(events.find((event) => event.type === "stream_accepted"));

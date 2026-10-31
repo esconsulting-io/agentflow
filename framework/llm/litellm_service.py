@@ -6152,9 +6152,7 @@ class LiteLLMService:
                         parsed = urlparse(REDIS_URL)
                         enable_cache(
                             type="redis",
-                            host=parsed.hostname or "localhost",
-                            port=parsed.port or 6379,
-                            password=parsed.password or None,
+                            url=REDIS_URL,
                             supported_call_types=cache_call_types,
                         )
                         types = ",".join(cache_call_types)
