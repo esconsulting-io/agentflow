@@ -13,6 +13,7 @@ from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MAX_MEMORY_QUERY_CHARS,
     MemoryOperation,
+    apply_memory_operations,
     create_memory,
     delete_memory,
     list_core_memories,
@@ -30,11 +31,12 @@ MemoryContent = Annotated[
     ),
 ]
 MemoryKind = Annotated[
-    Literal["core", "archival"],
+    Literal["core", "archival"] | None,
     Field(
         description=(
             "core for durable preferences/identity/internal shorthand eligible for automatic context within the "
-            "memory budget, archival for searchable specific facts."
+            "memory budget, archival for searchable specific facts. Omitted: a new memory is core; an update "
+            "keeps the row's current kind."
         )
     ),
 ]
@@ -126,15 +128,11 @@ async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
         "facts only relevant to the agent you are currently running as (e.g. agent-specific "
         "behavior preferences). Agent scope is per-(user, agent); only this agent will see it."
         " Use explicit memory writes sparingly; prefer them for direct 'remember this' requests, "
-        "corrections, and internal shorthand definitions. When a request hinges on unfamiliar internal "
-        "shorthand (an acronym, a nickname for a person, a project codename, or team jargon), check your "
-        "core memory, then recall_memory (and the wiki when relevant) before acting. If the meaning is still "
-        "unknown, ask the user what it means and stop: do not draft, outline, or act on an assumed meaning "
-        "(stating an assumption and then working anyway is guessing). When they answer, save it with "
-        "kind='core' as one row per term listing every alias, e.g. "
-        "'Shorthand: PSR = Pipeline Status Report (weekly sales doc)' or "
-        "'Shorthand: Todd, T = Todd Martinez (Finance lead)'. Never save a meaning you guessed, and do not "
-        "ask about well-known terms or ordinary words."
+        "corrections, and internal shorthand definitions. Store a shorthand definition as one core row in the "
+        "form 'Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)', listing only aliases "
+        "the user gave. Pass memory_id (from recall_memory) to rewrite that existing row in place, for example "
+        "with a corrected meaning or an added alias, instead of adding a second row; scope must match the "
+        "stored row."
     ),
     tags=["memory", "internal"],
     group="Memory",
@@ -142,17 +140,21 @@ async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
 )
 async def save_memory(
     content: MemoryContent,
-    kind: MemoryKind = "core",
+    kind: MemoryKind = None,
     scope: MemoryScope = "user",
+    memory_id: MemoryId | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
     """
     Args:
-        content: One memory to save.
+        content: One memory to save; on update, the row's full replacement content.
         kind: Either 'core' (durable, eligible for automatic context within the memory budget) or
-            'archival' (specific, searchable).
+            'archival' (specific, searchable). Omitted means core for a new memory and the row's
+            current kind for an update.
         scope: Either 'user' (cross-agent, default) or 'agent' (per-(user, agent), only this agent).
+            On update it must match the stored row; scope never changes in place.
+        memory_id: Existing memory to rewrite in place, from recall_memory; omit to add a new memory.
     """
     user_id = get_user_id()
     if not user_id:
@@ -160,29 +162,57 @@ async def save_memory(
     agent_id = get_agent_id() if scope == "agent" else None
     if scope == "agent" and not agent_id:
         raise ToolError("save_memory with scope='agent' requires agent_id context", tool_name="save_memory")
+    target_memory_id = (
+        None
+        if memory_id is None
+        else _validate_memory_id(memory_id, tool_name="save_memory", source="save_memory received")
+    )
     await _require_memory_enabled(user_id, tool_name="save_memory")
+    conversation_id = runtime.conversation.conversation_id
     try:
-        operation = MemoryOperation(action="add", content=content, kind=kind, scope=scope, agent_id=agent_id)
-        if operation.content is None or operation.kind is None:
-            raise ValueError("add memory operation requires content and kind")
-        memory = await create_memory(
-            user_id,
-            operation.content,
-            operation.kind,
-            scope=operation.scope,
-            agent_id=operation.agent_id,
-            source_conversation_id=runtime.conversation.conversation_id,
-        )
+        if target_memory_id is None:
+            operation = MemoryOperation(
+                action="add",
+                content=content,
+                kind="core" if kind is None else kind,
+                scope=scope,
+                agent_id=agent_id,
+            )
+            if operation.content is None or operation.kind is None:
+                raise ValueError("add memory operation requires content and kind")
+            memory = await create_memory(
+                user_id,
+                operation.content,
+                operation.kind,
+                scope=operation.scope,
+                agent_id=operation.agent_id,
+                source_conversation_id=conversation_id,
+            )
+        else:
+            # The update path owns target lookup, the scope/agent ownership match,
+            # core-budget recheck, and same-content dedup.
+            operation = MemoryOperation(
+                action="update",
+                id=target_memory_id,
+                content=content,
+                kind=kind,
+                scope=scope,
+                agent_id=agent_id,
+            )
+            (memory,) = await apply_memory_operations(user_id, [operation], source_conversation_id=conversation_id)
     except ValueError as e:
         raise ToolError(f"Memory rejected: {e}.", tool_name="save_memory") from e
     except SQLAlchemyError as e:
         raise ToolError(f"Memory operation failed: {e}", tool_name="save_memory") from e
-    conversation_id = runtime.conversation.conversation_id
     if conversation_id:
         suppress_memory_creation(conversation_id)
     raw_memory_id = None if memory.id is None else str(memory.id)
-    memory_id = _validate_memory_id(raw_memory_id, tool_name="save_memory", source="save_memory returned")
-    return f"Memory saved. id={memory_id}"
+    saved_memory_id = _validate_memory_id(raw_memory_id, tool_name="save_memory", source="save_memory returned")
+    if target_memory_id is not None:
+        if saved_memory_id != target_memory_id:
+            raise ToolError("save_memory updated a different memory id", tool_name="save_memory")
+        return f"Memory updated. id={saved_memory_id}"
+    return f"Memory saved. id={saved_memory_id}"
 
 
 @tool(

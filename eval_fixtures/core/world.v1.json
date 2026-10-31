@@ -550,7 +550,11 @@
       ]
     },
     "memories": [
-      "User prefers bullet-point summaries"
+      "User prefers bullet-point summaries",
+      "Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)"
+    ],
+    "injected_core_memories": [
+      "Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)"
     ]
   },
   "interactions": [
@@ -9444,6 +9448,49 @@
       },
       "access": "read",
       "match_query_contains": "adams group renewal pricing"
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": [
+          {
+            "id": "3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01",
+            "content": "Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "rdx"
+    },
+    {
+      "tool": "save_memory",
+      "arguments": {},
+      "result": {},
+      "access": "write",
+      "match_query_contains": "rdx",
+      "match_arguments": {
+        "memory_id": null
+      },
+      "raises": {
+        "error_type": "ToolError",
+        "message": "Memory rejected: shorthand for 'rdx' already exists as id=3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01; pass memory_id to update it."
+      }
+    },
+    {
+      "tool": "save_memory",
+      "arguments": {},
+      "result": "Memory updated. id=3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01",
+      "access": "write",
+      "match_query_contains": "rdx",
+      "match_arguments": {
+        "memory_id": "3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01"
+      },
+      "state_updates": {
+        "memories": [
+          "Shorthand: RDX = Renewal Deal Exchange (monthly renewals review)"
+        ]
+      }
     },
     {
       "tool": "forget_memory",

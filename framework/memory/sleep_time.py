@@ -20,6 +20,7 @@ from framework.database.base import (
     SYSTEM_EVENT_PART_TYPES,
     TRACE_PHASE_PART_TYPES,
     MemoryData,
+    ShorthandMemoryError,
 )
 from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.model_registry import background_reasoning_for_model
@@ -156,10 +157,9 @@ INTERNAL SHORTHAND:
   meaning the assistant guessed, inferred, or proposed without user confirmation.
 - Store it as CORE, one row per term, in exactly this form:
   `Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)`
-  e.g. `Shorthand: PSR = Pipeline Status Report (weekly sales doc)` or
-  `Shorthand: Todd, T = Todd Martinez (Finance lead)`.
-- Put every alternate name for the same thing in that one row. A new alias or a
-  corrected meaning UPDATEs the existing row; never ADD a second row for the term.
+- Put every alternate name the user gave for the same thing in that one row. A new
+  alias or a corrected meaning UPDATEs the existing row; never ADD a second row for
+  the term.
 - The canonical name and a few words of context are enough. Do not copy record
   details (emails, phone numbers, amounts, IDs) into the row; other facts about
   the person or project stay ARCHIVAL.
@@ -786,18 +786,43 @@ async def _run_sleep_time_creation(
         if not await _memory_enabled(user_id):
             outcome("skipped_disabled")
             return
-        operation_results = await apply_memory_operations(
-            user_id,
-            operations,
-            source_conversation_id=conversation_id,
-            maintenance_claim=maintenance_claim,
-            partition=partition,
-        )
+        # A shorthand-contract rejection names one operation; drop only that operation (logged) and
+        # apply the rest, so one duplicate shorthand add cannot discard unrelated valid memory updates.
+        rejected_operations = 0
+        while True:
+            try:
+                operation_results = await apply_memory_operations(
+                    user_id,
+                    operations,
+                    source_conversation_id=conversation_id,
+                    maintenance_claim=maintenance_claim,
+                    partition=partition,
+                )
+                break
+            except ShorthandMemoryError as e:
+                if e.operation_index is None:
+                    raise
+                rejected = operations.pop(e.operation_index)
+                rejected_operations += 1
+                logger.warning(
+                    f"Sleep-time dropped a memory operation that broke the shorthand contract: {e}",
+                    event="sleep_time.shorthand_operation_rejected",
+                    data={"conversation": conversation_id, "action": rejected.action, "memory_id": rejected.id},
+                )
+                if not operations:
+                    outcome("skipped_invariant", level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
+                    return
     except ValueError as e:
         outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
         outcome(outcome_name, level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
         return
-    outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(operation_results))
+    outcome(
+        "updated",
+        scope_tag=scope_tag,
+        operations=len(operations),
+        rows=len(operation_results),
+        rejected=rejected_operations,
+    )
 
 
 def _format_current_memories(memories: list[MemoryData]) -> str:

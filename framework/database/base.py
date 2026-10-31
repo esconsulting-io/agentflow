@@ -845,6 +845,32 @@ def memory_prompt_length(contents: Sequence[str]) -> int:
     return sum(memory_prompt_line_length(content) for content in contents) + len(contents) - 1
 
 
+SHORTHAND_MEMORY_PREFIX = "Shorthand:"
+
+
+class ShorthandMemoryError(ValueError):
+    """A memory write broke the shorthand row contract; ``operation_index`` locates it within a batch."""
+
+    def __init__(self, message: str, *, operation_index: int | None = None) -> None:
+        super().__init__(message)
+        self.operation_index = operation_index
+
+
+def shorthand_terms(content: str, *, operation_index: int | None = None) -> tuple[frozenset[str], str] | None:
+    """Return a ``Shorthand:`` row's case-folded names and meaning, or None for any other memory."""
+    if not content.startswith(SHORTHAND_MEMORY_PREFIX):
+        return None
+    names, separator, meaning = content[len(SHORTHAND_MEMORY_PREFIX) :].partition(" = ")
+    terms = frozenset(name.strip().strip("'\"").casefold() for name in names.split(",") if name.strip().strip("'\""))
+    canonical_meaning = " ".join(meaning.split()).rstrip(".").casefold()
+    if not separator or not terms or not canonical_meaning:
+        raise ShorthandMemoryError(
+            "shorthand memory must use 'Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)'",
+            operation_index=operation_index,
+        )
+    return terms, canonical_meaning
+
+
 class MemoryMutationData(BaseModel):
     """Validated memory write operation for database batch application."""
 

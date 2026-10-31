@@ -57,6 +57,7 @@ from framework.database.base import (
     CORE_MEMORY_PROMPT_MAX_CHARS,
     HNSW_EF_SEARCH,
     HNSW_EF_SEARCH_MAX,
+    SHORTHAND_MEMORY_PREFIX,
     SYSTEM_EVENT_PART_TYPE,
     ApprovalArtifactPersistenceProjection,
     ArtifactData,
@@ -80,10 +81,12 @@ from framework.database.base import (
     PromptBlockReferenced,
     PromptConfigData,
     PromptRevisionConflict,
+    ShorthandMemoryError,
     UserSettingsData,
     asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
     memory_prompt_length,
+    shorthand_terms,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
@@ -5109,6 +5112,78 @@ class PostgreSQLDatabase(
             duplicates.setdefault(key, row)
         return duplicates
 
+    @staticmethod
+    async def _validate_shorthand_uniqueness(
+        session: AsyncSession,
+        owner_user_id: str,
+        writes: Sequence[tuple[int | None, str | None, str, str | None, str]],
+        *,
+        scope_partition_key: str | None,
+        released_ids: frozenset[str] = frozenset(),
+    ) -> None:
+        """Keep at most one active ``Shorthand:`` row per term, and per meaning, in each owner/scope/agent.
+
+        ``writes`` are ``(operation_index, memory_id, scope, agent_id, final_content)`` for every added or
+        rewritten row; ``released_ids`` are rows this write deletes. Callers hold the core-memory advisory
+        lock, so concurrent writers serialize on this check.
+        """
+        shorthand_writes = [
+            (index, memory_id, scope, agent_id, content, parsed)
+            for index, memory_id, scope, agent_id, content in writes
+            if (parsed := shorthand_terms(content, operation_index=index)) is not None
+        ]
+        if not shorthand_writes:
+            return
+        scope_keys = {(scope, agent_id) for _index, _id, scope, agent_id, _content, _terms in shorthand_writes}
+        result = await session.execute(
+            select(Memory.id, Memory.scope, Memory.agent_id, Memory.content).where(
+                Memory.owner_user_id == owner_user_id,
+                Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
+                Memory.deleted_at.is_(None),
+                Memory.content.startswith(SHORTHAND_MEMORY_PREFIX, autoescape=True),
+                or_(
+                    *(
+                        and_(
+                            Memory.scope == scope,
+                            Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id,
+                        )
+                        for scope, agent_id in scope_keys
+                    )
+                ),
+            )
+        )
+        rewritten_ids = {memory_id for _index, memory_id, *_rest in writes if memory_id is not None}
+        final_rows: dict[str, tuple[str, str | None, str, tuple[frozenset[str], str]]] = {}
+        for memory_id, scope, agent_id, content in result.all():
+            key = str(memory_id)
+            if key in released_ids or key in rewritten_ids:
+                continue
+            parsed = shorthand_terms(content)
+            if parsed is not None:
+                final_rows[key] = (scope, agent_id, content, parsed)
+        for index, memory_id, scope, agent_id, content, parsed in shorthand_writes:
+            terms, meaning = parsed
+            for other_key, (other_scope, other_agent_id, other_content, other_parsed) in final_rows.items():
+                if (other_scope, other_agent_id) != (scope, agent_id) or other_content == content:
+                    continue
+                other_terms, other_meaning = other_parsed
+                shared = sorted(terms & other_terms)
+                if not shared and meaning != other_meaning:
+                    continue
+                existing = (
+                    f"as id={other_key}; pass memory_id to update it"
+                    if not other_key.startswith("operation:")
+                    else f"in {other_key.replace(':', ' ')} of this batch"
+                )
+                subject = f"shorthand for '{shared[0]}'" if shared else "a shorthand row with this meaning"
+                raise ShorthandMemoryError(f"{subject} already exists {existing}", operation_index=index)
+            final_rows[memory_id if memory_id is not None else f"operation:{index}"] = (
+                scope,
+                agent_id,
+                content,
+                parsed,
+            )
+
     async def create_memory(
         self,
         owner_user_id: str,
@@ -5131,7 +5206,8 @@ class PostgreSQLDatabase(
             raise ValueError("archival memory writes must carry embedding provenance")
         try:
             async with self.async_session_factory() as session:
-                if kind == "core":
+                is_shorthand = shorthand_terms(content) is not None
+                if kind == "core" or is_shorthand:
                     await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
                 now = utc_now_naive()
                 if kind == "archival" and archival_dedup_threshold is not None:
@@ -5218,6 +5294,13 @@ class PostgreSQLDatabase(
                         scope_partition_key=scope_partition_key,
                         replacement_content=content,
                     )
+                if is_shorthand:
+                    await self._validate_shorthand_uniqueness(
+                        session,
+                        owner_user_id,
+                        [(None, None, scope, agent_id, content)],
+                        scope_partition_key=scope_partition_key,
+                    )
                 row = Memory(
                     owner_user_id=owner_user_id,
                     scope=scope,
@@ -5283,7 +5366,8 @@ class PostgreSQLDatabase(
                 await self._lock_archival_scopes(
                     session, owner_user_id, [(row_scope, row_agent_id)], scope_partition_key
                 )
-                if row_kind == "core" or kind == "core":
+                rewrites_shorthand = content is not None and shorthand_terms(content) is not None
+                if row_kind == "core" or kind == "core" or rewrites_shorthand:
                     await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
                 stmt = (
                     select(Memory)
@@ -5336,6 +5420,14 @@ class PostgreSQLDatabase(
                             replacing_memory_id=str(row.id),
                             replacement_content=final_content,
                         )
+                if rewrites_shorthand:
+                    assert content is not None
+                    await self._validate_shorthand_uniqueness(
+                        session,
+                        owner_user_id,
+                        [(None, str(row.id), typing_cast(str, row.scope), row.agent_id, content)],
+                        scope_partition_key=scope_partition_key,
+                    )
 
                 if content is not None:
                     row.content = content
@@ -5585,7 +5677,10 @@ class PostgreSQLDatabase(
                         )
                 operations = tuple(effective_operations)
                 if any(
-                    operation.kind == "core" or operation.action in {"update", "delete"} for operation in operations
+                    operation.kind == "core"
+                    or operation.action in {"update", "delete"}
+                    or (operation.content is not None and operation.content.startswith(SHORTHAND_MEMORY_PREFIX))
+                    for operation in operations
                 ):
                     await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
                 target_ids = [
@@ -5659,6 +5754,39 @@ class PostgreSQLDatabase(
                     [*core_adds, *core_updates],
                     scope_partition_key=scope_partition_key,
                     excluded_ids=frozenset(touched_ids),
+                )
+                shorthand_writes: list[tuple[int | None, str | None, str, str | None, str]] = []
+                for index, operation in enumerate(operations):
+                    if operation.content is None:
+                        continue
+                    if operation.action == "add":
+                        shorthand_writes.append((index, None, operation.scope, operation.agent_id, operation.content))
+                    elif operation.action == "update" and operation.id is not None:
+                        target = existing_by_id.get(operation.id)
+                        if target is None:
+                            shorthand_writes.append(
+                                (index, None, operation.scope, operation.agent_id, operation.content)
+                            )
+                        else:
+                            shorthand_writes.append(
+                                (
+                                    index,
+                                    operation.id,
+                                    typing_cast(str, target.scope),
+                                    target.agent_id,
+                                    operation.content,
+                                )
+                            )
+                await self._validate_shorthand_uniqueness(
+                    session,
+                    owner_user_id,
+                    shorthand_writes,
+                    scope_partition_key=scope_partition_key,
+                    released_ids=frozenset(
+                        operation.id
+                        for operation in operations
+                        if operation.action == "delete" and operation.id is not None
+                    ),
                 )
                 now = utc_now_naive()
                 result_rows: list[Memory] = []

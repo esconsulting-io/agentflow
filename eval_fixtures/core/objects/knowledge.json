@@ -45,6 +45,12 @@
       "eval_description": "Archival memory used by the explicit archival recall scenario",
       "kind": "archival",
       "content": "Adams Group renewal pricing: 125 seats at $48 per seat per month; pricing is valid through July 31, 2026; annual prepayment discount is 5%."
+    },
+    "3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01": {
+      "eval_description": "Stored shorthand row rewritten in place by the shorthand correction scenario; injected into the core memory block like a production core row",
+      "injected": true,
+      "content": "Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)",
+      "corrected_content": "Shorthand: RDX = Renewal Deal Exchange (monthly renewals review)"
     }
   },
   "write_templates": {
