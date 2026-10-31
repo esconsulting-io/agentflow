@@ -32,11 +32,28 @@ _VALID_RESPONSE = (
     'the earlier thread <cite kind="conversation" id="conv-1" title="Q3 planning"></cite>, '
     'the policy KB <cite file="policies/refunds.md" chunk_index="2"></cite>, '
     'and an email <cite type="email" id="em-1" subject="Renewal"></cite>. '
+    'A quoted ">" stays in its value: <cite type="conversation" id="conv-3" title="Q3 > Q2"></cite>. '
     'A malformed example stays in code: `<cite type="conversation" id="conv-2"></cite>`.'
 )
 _MALFORMED_RESPONSE = (
     'Valid <cite type="web" url="https://example.com"></cite> and '
     'id-only <cite type="conversation" id="conv-2"></cite>.'
+)
+_UNCLOSED = '<cite type="web" url="https://example.com"> then '
+_UNTERMINATED_QUOTE = '<cite type="conversation" id="conv-4" note="unterminated title=\'Q3\'></cite>'
+# Each response pairs with the expected feedback prefixes, in order.
+_REJECTED_RESPONSES = (
+    (
+        _UNCLOSED + '<cite type="conversation" id="conv-2"></cite>.',
+        ("Citation at character 0 is malformed.", f"Citation at character {len(_UNCLOSED)} is missing"),
+    ),
+    (
+        '<cite type="conversation" id="conv-5" note="title=\'Q3\'"></cite>',
+        ("Citation at character 0 is missing required attributes: title.",),
+    ),
+    (_UNTERMINATED_QUOTE, ("Citation at character 0 is malformed.",)),
+    ('<cite type="web" title="a>b" url="https://example.com"/>', ("Citation at character 0 is malformed.",)),
+    ('<cite type="web" url="https://example.com">', ("Citation at character 0 is malformed.",)),
 )
 
 
@@ -77,6 +94,13 @@ async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_reco
         assert len(blocked.feedback) == 1
         assert blocked.feedback[0].startswith(f"Citation at character {offset} is missing required attributes: title.")
         assert blocked.replacement_message == catalog["replacement_message"]
+
+        for response, expected in _REJECTED_RESPONSES:
+            rejected = await evaluate_guardrails(response, guardrails, stage="response")
+            assert rejected.passed is False, response
+            assert len(rejected.feedback) == len(expected), rejected.feedback
+            for message, prefix in zip(rejected.feedback, expected, strict=True):
+                assert message.startswith(prefix), (response, message)
 
         await record_guardrail_run_evaluation(
             run.id,
