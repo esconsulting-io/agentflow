@@ -6,11 +6,8 @@ Exercises the real write path added in the skills API:
   ``Skill``) and serializes to ``[]`` when unset.
 - ``update_db_skill`` replaces the stored set and bumps ``revision``, and the
   optimistic ``expected_revision`` lock still rejects a stale writer.
-- Editing an attached skill's requirements re-converges the holding agent's
-  tools (the ``update_skill`` endpoint's critical no-silent-drift behavior):
-  re-running the idempotent skill attach assigns a newly-required active tool,
-  and a newly-required missing/inactive tool raises loudly, leaving the agent's
-  tool assignments untouched.
+Atomic consumer convergence and rollback are exercised by the shared
+requirement lifecycle suite and the real skill-update API flow.
 
 Runs against a real tenant Postgres (``DATABASE_URL`` + ``TENANT`` required).
 """
@@ -24,11 +21,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.models.agent_models import AgentConfig
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
-from framework.services.agent_tool_requirements import RequiredToolError
-from framework.skills import filter_skills_for_available_tools, get_skill, list_skills
-from framework.tools.catalog import SKILL_LOADER_TOOL_NAME
+from framework.skills import get_skill, list_skills
 
 pytestmark = [
     pytest.mark.integration,
@@ -87,20 +80,6 @@ async def _delete_tool(db, tool_id: str) -> None:
         await session.commit()
 
 
-async def _agent_tool_names(db, agent_id: str) -> set[str]:
-    async with db.async_session_factory() as session:
-        rows = (
-            await session.execute(
-                text(
-                    "SELECT t.name FROM agent_tools at JOIN tools t ON t.id = at.tool_id "
-                    "WHERE at.agent_id = :agent_id AND at.is_active = true AND t.is_active = true"
-                ),
-                {"agent_id": agent_id},
-            )
-        ).fetchall()
-    return {row.name for row in rows}
-
-
 async def _create_custom_skill(db, *, required_tools: list[str] | None) -> str:
     row = await db.create_db_skill(
         name=f"req-tools-{uuid.uuid4().hex[:16]}",
@@ -115,12 +94,6 @@ async def _create_custom_skill(db, *, required_tools: list[str] | None) -> str:
 async def _delete_skill(db, skill_id: str) -> None:
     async with db.async_session_factory() as session:
         await session.execute(text("DELETE FROM skills WHERE id = CAST(:id AS uuid)"), {"id": skill_id})
-        await session.commit()
-
-
-async def _delete_agent(db, agent_id: str) -> None:
-    async with db.async_session_factory() as session:
-        await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
         await session.commit()
 
 
@@ -174,60 +147,5 @@ async def test_update_required_tools_changes_set_and_bumps_revision():
         assert current["required_tools"] == [tool_name]
         assert int(current["revision"]) == base_revision + 1
     finally:
-        await _delete_skill(db, skill_id)
-        await _delete_tool(db, tool_id)
-
-
-@pytest.mark.asyncio
-async def test_requirement_edit_reconverges_attached_agent_and_fails_loud_on_missing_tool():
-    db = await get_database()
-    # The loader must be active for skill convergence; the required tool is the
-    # newly-declared active tool the re-convergence should assign.
-    await _ensure_active_tool(db, SKILL_LOADER_TOOL_NAME)
-    tool_name = f"req-tool-{uuid.uuid4().hex[:16]}"
-    tool_id = await _ensure_active_tool(db, tool_name)
-
-    skill_id = await _create_custom_skill(db, required_tools=None)
-    agent_id = f"req-tools-agent-{uuid.uuid4().hex}"
-    await db.create_agent(
-        AgentConfig(
-            id=agent_id,
-            name=f"Required Tools Test {uuid.uuid4().hex}",
-            description="temporary integration-test agent",
-            created_by_user_id=_OWNER,
-            is_system_agent=False,
-        )
-    )
-    try:
-        # Attach the requirement-free skill: only the loader converges.
-        await attach_agent_resource_with_required_tools(db, agent_id, resource_type="skill", resource_id=skill_id)
-        names = await _agent_tool_names(db, agent_id)
-        assert SKILL_LOADER_TOOL_NAME in names
-        assert tool_name not in names
-
-        # Declare a newly-required active tool, then re-converge (what the
-        # update_skill endpoint does for every holding agent).
-        await db.update_db_skill(skill_id, required_tools=[tool_name])
-        await attach_agent_resource_with_required_tools(db, agent_id, resource_type="skill", resource_id=skill_id)
-        names = await _agent_tool_names(db, agent_id)
-        assert tool_name in names
-
-        # The skill still renders in the agent's available-skills catalog.
-        skill = await get_skill(db, skill_id, include_disabled=True)
-        assert filter_skills_for_available_tools([skill], frozenset(names)) == [skill]
-
-        # Declaring a missing/inactive tool must fail loud on re-convergence and
-        # leave the agent's tool assignments unchanged.
-        before_missing = await _agent_tool_names(db, agent_id)
-        await db.update_db_skill(skill_id, required_tools=["nonexistent-required-tool"])
-        with pytest.raises(
-            RequiredToolError, match="Required tools are missing or disabled: nonexistent-required-tool"
-        ):
-            await attach_agent_resource_with_required_tools(db, agent_id, resource_type="skill", resource_id=skill_id)
-        after_missing = await _agent_tool_names(db, agent_id)
-        assert after_missing == before_missing
-        assert "nonexistent-required-tool" not in after_missing
-    finally:
-        await _delete_agent(db, agent_id)
         await _delete_skill(db, skill_id)
         await _delete_tool(db, tool_id)

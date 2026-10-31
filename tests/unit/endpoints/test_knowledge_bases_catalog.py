@@ -96,7 +96,14 @@ async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch, cou
     assert captured["agent_id"] == "agent-db-id"
     assert captured["enforce_read_policy"] is True
     assert result == [
-        {"id": "kb-1", "name": "Knowledge", "description": "Assigned KB", "file_count": 0, "chunk_count": 0}
+        {
+            "id": "kb-1",
+            "name": "Knowledge",
+            "description": "Assigned KB",
+            "available": True,
+            "file_count": 0,
+            "chunk_count": 0,
+        }
     ]
 
 
@@ -146,7 +153,9 @@ async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(
 
     result = await catalog.get_agent_knowledge_bases(request=_request(), id="MainAgent", current_user=_scoped_user())
 
-    assert result == [{"id": "kb-owned", "name": "Owned", "description": None, "file_count": 0, "chunk_count": 0}]
+    assert result == [
+        {"id": "kb-owned", "name": "Owned", "description": None, "available": True, "file_count": 0, "chunk_count": 0}
+    ]
     assert allows.await_args.kwargs["owner_scope"] == owner
 
 

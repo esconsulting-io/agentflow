@@ -1,14 +1,16 @@
 """Compose live skill and artifact catalogs from independent agent resource roots."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.catalog import Artifact, list_artifacts
 from framework.artifacts.defaults import is_llm_authored_artifact_type
 from framework.context.tool_context import get_auth_principal
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.services.resource_dependencies import ResourceGraph, ResourceRef, resource_dependencies
+from framework.services.resource_dependencies import ResourceRef, resource_closure, resource_dependencies
 from framework.skills.catalog import GOAL_SKILL_NAME
 from framework.skills.skill import Skill, list_skills
 from framework.utils.db_session import session_scope
@@ -19,17 +21,20 @@ class RuntimeResourceCatalog:
     skills: list[Skill]
     artifacts: list[Artifact]
     tool_names: frozenset[str] = frozenset()
+    unavailable_tool_names: frozenset[str] = frozenset()
 
 
-def _closure(roots: set[ResourceRef], graph: ResourceGraph) -> set[ResourceRef]:
-    resolved = set(roots)
-    pending = list(roots)
-    while pending:
-        for dependency in graph.get(pending.pop(), ()):
-            if dependency not in resolved:
-                resolved.add(dependency)
-                pending.append(dependency)
-    return resolved
+async def _independent_tools(session: AsyncSession, agent_id: str, names: Collection[str]) -> set[str]:
+    rows = await session.execute(
+        text(
+            "SELECT t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
+            "WHERE a.agent_id = :agent_id AND a.is_active = true AND t.is_active = true "
+            "AND t.name = ANY(CAST(:names AS text[])) AND (a.assignment_source <> 'system_default' "
+            "OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')"
+        ),
+        {"agent_id": agent_id, "names": sorted(names)},
+    )
+    return set(rows.scalars())
 
 
 async def runtime_resource_catalog(
@@ -42,6 +47,7 @@ async def runtime_resource_catalog(
     goal_mode_active: bool = False,
     include_body: bool = False,
     selected: RuntimeResourceCatalog | None = None,
+    omit_unavailable_producers: bool = False,
 ) -> RuntimeResourceCatalog:
     """Read roots and dependency metadata in one tenant session; never write grants.
 
@@ -63,6 +69,8 @@ async def runtime_resource_catalog(
     candidates = {name for kind, name in graph if kind == "tool"}
     if tool_names is not None:
         candidates &= tool_names
+    callable_producers: set[ResourceRef] = {("tool", name) for name in candidates} if tool_names is not None else set()
+    independent_tool_names: set[str] = set()
     async with session_scope(db, None) as session:
         assigned_skills = [
             s
@@ -88,17 +96,12 @@ async def runtime_resource_catalog(
         roots.update(("artifact", a.name) for a in assigned_artifacts)
         if selected is not None:
             roots.update(("tool", name) for name in selected.tool_names)
+            independent_tool_names.update(selected.tool_names)
         elif candidates:
-            rows = await session.execute(
-                text(
-                    "SELECT t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
-                    "WHERE a.agent_id = :agent_id AND a.is_active = true AND t.is_active = true "
-                    "AND t.name = ANY(CAST(:names AS text[])) AND (a.assignment_source <> 'system_default' "
-                    "OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')"
-                ),
-                {"agent_id": agent_id, "names": sorted(candidates)},
+            independent_tool_names.update(
+                await _independent_tools(session, agent_id, candidates if tool_names is None else tool_names)
             )
-            roots.update(("tool", name) for name in rows.scalars())
+            roots.update(("tool", name) for name in independent_tool_names.intersection(candidates))
         if goal_mode_active:
             roots.add(("skill", GOAL_SKILL_NAME))
         skills = {s.name: s for s in assigned_skills}
@@ -106,15 +109,15 @@ async def runtime_resource_catalog(
 
         def add_resource_edges() -> None:
             for skill in skills.values():
-                graph.setdefault(("skill", skill.name), set()).update(
-                    {("tool", name) for name in skill.required_tools} | {("tool", "load_skill")}
-                )
+                dependencies: set[ResourceRef] = {("tool", name) for name in skill.required_tools}
+                dependencies.add(("tool", "load_skill"))
+                graph.setdefault(("skill", skill.name), set()).update(dependencies)
             for artifact in artifacts.values():
                 if is_llm_authored_artifact_type(artifact.name):
                     graph.setdefault(("artifact", artifact.name), set()).add(("tool", "load_artifact_spec"))
 
         add_resource_edges()
-        required = _closure(roots, graph)
+        required = resource_closure(roots | callable_producers, graph)
         potential = required | {ref for owner, deps in graph.items() for ref in (owner, *deps)}
         missing_skills = {name for kind, name in potential if kind == "skill"} - skills.keys()
         missing_artifacts = {name for kind, name in potential if kind == "artifact"} - artifacts.keys()
@@ -122,24 +125,89 @@ async def runtime_resource_catalog(
             available = await list_skills(db=db, names=sorted(missing_skills), session=session)
             skills.update((skill.name, skill) for skill in available)
             add_resource_edges()
-            required = _closure(roots, graph)
+            required = resource_closure(roots | callable_producers, graph)
         if any(kind == "artifact" and name not in artifacts for kind, name in required):
             available = await list_artifacts(
                 db=db, names=sorted(missing_artifacts), include_body=include_body, session=session
             )
             artifacts.update((artifact.name, artifact) for artifact in available)
 
-    for kind, name in required:
-        if kind == "tool":
+    omitted_roots: set[ResourceRef] = set()
+    omitted_producers: set[ResourceRef] = set()
+
+    def unavailable(refs: set[ResourceRef]) -> str | None:
+        for kind, name in sorted(refs):
+            if kind == "tool":
+                continue
+            resource = skills.get(name) if kind == "skill" else artifacts.get(name)
+            if resource is None or not enabled((kind, name), resource):
+                return f"Required {kind} is missing or disabled: {name}"
+            scope = skill_scope if kind == "skill" else artifact_scope
+            if scope is not None and resource.id not in scope:
+                raise ValueError(f"Run {kind} scope excludes required {kind} dependencies")
+        required_tools = {name for kind, name in refs if kind == "tool"}
+        effective_tools = tool_names - {name for _, name in omitted_producers} if tool_names is not None else None
+        if effective_tools is not None and (missing_tools := required_tools - effective_tools):
+            return f"Run tool scope excludes required tool dependencies: {', '.join(sorted(missing_tools))}"
+        return None
+
+    while True:
+        newly_omitted = set()
+        for producer in sorted(callable_producers - omitted_producers):
+            if error := unavailable(resource_closure({producer}, graph)):
+                if not omit_unavailable_producers:
+                    raise ValueError(error)
+                newly_omitted.add(producer)
+        if not newly_omitted:
+            break
+        omitted_producers.update(newly_omitted)
+    surviving_roots: set[ResourceRef] = set()
+    for root in sorted(roots):
+        if root in omitted_producers:
+            omitted_roots.add(root)
             continue
-        resource = skills.get(name) if kind == "skill" else artifacts.get(name)
-        if resource is None or not enabled((kind, name), resource):
-            raise ValueError(f"Required {kind} is missing or disabled: {name}")
-        scope = skill_scope if kind == "skill" else artifact_scope
-        if scope is not None and resource.id not in scope:
-            raise ValueError(f"Run {kind} scope excludes required {kind} dependencies")
+        error = unavailable(resource_closure({root}, graph))
+        scope = skill_scope if root[0] == "skill" else artifact_scope
+        if error:
+            if (
+                (root[0] == "tool" and not omit_unavailable_producers)
+                or scope is not None
+                or root
+                == (
+                    "skill",
+                    GOAL_SKILL_NAME,
+                )
+            ):
+                raise ValueError(error)
+            omitted_roots.add(root)
+            if root[0] == "tool":
+                omitted_producers.add(root)
+        else:
+            surviving_roots.add(root)
+    required = resource_closure(surviving_roots, graph)
+    for producer in sorted(callable_producers - omitted_producers):
+        if any(kind != "tool" and (kind, name) not in required for kind, name in resource_closure({producer}, graph)):
+            if not omit_unavailable_producers:
+                raise ValueError(f"Callable tool has unavailable resource dependencies: {producer[1]}")
+            omitted_producers.add(producer)
+    required_tools = frozenset(name for kind, name in required if kind == "tool")
+    from framework.tools.catalog import BASELINE_TOOL_LABELS
+
+    unavailable_tools: set[str] = set()
+    if omit_unavailable_producers:
+        omitted_dependencies = resource_closure(omitted_roots | omitted_producers, graph)
+        unavailable_tools = {name for kind, name in omitted_dependencies if kind == "tool"}
+        unavailable_tools.difference_update(required_tools, BASELINE_TOOL_LABELS)
+        if tool_names is not None:
+            unavailable_tools.intersection_update(tool_names)
+        if selected is None and not candidates and unavailable_tools:
+            async with session_scope(db, None) as session:
+                independent_tool_names.update(await _independent_tools(session, agent_id, unavailable_tools))
+        unavailable_tools.difference_update(independent_tool_names)
+        unavailable_tools.update(name for _, name in omitted_producers)
     return RuntimeResourceCatalog(
         skills=[skills[name] for kind, name in sorted(required) if kind == "skill"],
         artifacts=[artifacts[name] for kind, name in sorted(required) if kind == "artifact"],
-        tool_names=frozenset(name for kind, name in required if kind == "tool"),
+        tool_names=required_tools,
+        unavailable_tool_names=frozenset(unavailable_tools),
     )

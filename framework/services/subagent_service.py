@@ -43,7 +43,9 @@ from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
+    lock_catalog_resource_assignments,
     resolve_agent_tool_snapshot,
+    validate_tool_assignment_ids,
 )
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_guard import (
@@ -299,24 +301,8 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
     if not tool_ids and agent_id is None:
         return []
 
-    parsed_ids: list[uuid.UUID] = []
-    seen: set[str] = set()
-    canonical_ids: list[str] = []
-    for index, tool_id in enumerate(tool_ids):
-        if not isinstance(tool_id, str):
-            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must be a canonical UUID string")
-        try:
-            parsed = uuid.UUID(tool_id)
-        except ValueError as exc:
-            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must be a canonical UUID string") from exc
-        canonical_id = str(parsed)
-        if tool_id != canonical_id:
-            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must use canonical UUID form")
-        if canonical_id in seen:
-            raise InvalidToolAssignmentsError(f"Duplicate tool id at index {index}: {canonical_id}")
-        seen.add(canonical_id)
-        canonical_ids.append(canonical_id)
-        parsed_ids.append(parsed)
+    canonical_ids = validate_tool_assignment_ids(tool_ids)
+    parsed_ids = [uuid.UUID(tool_id) for tool_id in canonical_ids]
 
     async with db.async_session_factory() as session:
         if agent_id is None:
@@ -521,11 +507,17 @@ class SubAgentService:
             block_ids = default_prompt_block_ids(prompt_catalog)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
         async with db.async_session_factory() as session:
+            await lock_catalog_resource_assignments(
+                session,
+                knowledge_base_ids=validated_kb_ids,
+                skill_ids=validated_skill_ids,
+                artifact_ids=validated_artifact_ids,
+                tool_ids=selected_tool_ids,
+            )
             validated_kb_ids = await validate_knowledge_base_ids(
                 db,
                 validated_kb_ids,
                 session=session,
-                lock_for_assignment=True,
             )
             await db.create_agent_in_session(session, agent_config)
             await session.flush()
@@ -722,13 +714,19 @@ class SubAgentService:
             updates["metadata"] = current_metadata
 
         async with db.async_session_factory() as session:
+            await lock_catalog_resource_assignments(
+                session,
+                knowledge_base_ids=new_kb_ids if kb_update_requested else None,
+                skill_ids=new_skill_ids if skill_update_requested else None,
+                artifact_ids=new_artifact_ids if artifact_update_requested else None,
+                tool_ids=new_tool_ids if tool_assignment_update_requested else None,
+            )
             if kb_update_requested:
                 new_kb_ids = await validate_knowledge_base_ids(
                     db,
                     new_kb_ids,
                     agent_id=agent_id,
                     session=session,
-                    lock_for_assignment=True,
                 )
             if parent_update_requested:
                 await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)
@@ -742,6 +740,7 @@ class SubAgentService:
                     session,
                     agent_id,
                     requested_tool_ids=new_tool_ids if tool_assignment_update_requested else None,
+                    knowledge_base_ids=new_kb_ids if kb_update_requested else None,
                 )
             tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
             updated = await db.update_agent_configuration_in_session(

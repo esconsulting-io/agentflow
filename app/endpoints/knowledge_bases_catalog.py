@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
 from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
@@ -45,7 +45,7 @@ _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowl
 
 
 def _kb_to_dict(kb: KnowledgeBase) -> dict:
-    return {"id": kb.id, "name": kb.name, "description": kb.description}
+    return {"id": kb.id, "name": kb.name, "description": kb.description, "available": kb.available}
 
 
 def _require_runtime_kb_access(kb: KnowledgeBase, current_user: AuthenticatedPrincipal) -> None:
@@ -85,7 +85,12 @@ async def get_agent_knowledge_bases(
     request: Request,
     id: Annotated[str, Path(description="The agent ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    include_unavailable: Annotated[
+        bool, Query(description="Include assigned knowledge bases that are globally unavailable")
+    ] = False,
 ) -> list[dict[str, Any]]:
+    if include_unavailable:
+        await _require_agent_kb_admin(current_user)
     include_private = await _is_agent_kb_admin(current_user)
     db = await get_database()
     async with agent_metadata_read_session(db, agent_id=id) as session:
@@ -97,6 +102,7 @@ async def get_agent_knowledge_bases(
             user_id=current_user.user_id,
             include_private=include_private,
             enforce_read_policy=True,
+            include_unavailable=include_unavailable,
             session=session,
         )
     visible: list[dict] = []

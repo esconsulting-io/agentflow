@@ -1,24 +1,8 @@
-"""Endpoint-level regression test for the skill ``required_tools`` retry flow.
+"""Requirement edits, files, revision and consumer grants commit or roll back together.
 
-Reproduces the documented "activate the missing tool, then re-PUT and retry"
-recovery through the real ``PUT /api/v1/skills/{id}`` endpoint (not the DB helper
-directly), because the bug lived in the endpoint: convergence used to be gated on
-the request *changing* the stored ``required_tools``. Since the row is written
-before convergence runs, the first PUT persists the new set, so a same-value
-retry saw "no change" and silently skipped re-convergence — leaving the holding
-agent without the required tool and the skill hidden from ``<available_skills>``
-forever.
-
-The retry must converge on actual agent state, not the request delta:
-
-1. Attach a no-requirement custom skill to a real agent.
-2. PUT the skill adding ``required_tools=[<tool inactive for the tenant>]`` →
-   409, agent unchanged, but the row now stores the new set.
-3. Activate that tool for the tenant.
-4. Re-PUT the SAME ``required_tools`` → 200, the agent now holds the tool, and
-   the skill renders in ``filter_skills_for_available_tools``.
-
-Runs against a real tenant Postgres (``DATABASE_URL`` required).
+The real PUT path must return 409 without persisting a partial skill definition
+when a required tool is unavailable. After activation the same request succeeds;
+a later same-value request also repairs a missing managed assignment.
 """
 
 from __future__ import annotations
@@ -158,7 +142,7 @@ async def _delete_agent(db, agent_id: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_same_value_retry_after_activation_converges_agent(admin_client):
+async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry_converges(admin_client):
     db = await get_database()
 
     tool_name = f"retry-tool-{uuid.uuid4().hex[:16]}"
@@ -168,6 +152,7 @@ async def test_same_value_retry_after_activation_converges_agent(admin_client):
         name=f"retry-skill-{uuid.uuid4().hex[:16]}",
         description="temporary retry-test skill",
         body="# Instructions",
+        files={"old.md": "original support file"},
         required_tools=None,
         created_by_user_id=_OWNER,
     )
@@ -195,26 +180,51 @@ async def test_same_value_retry_after_activation_converges_agent(admin_client):
         assert tool_name not in names
 
         async with admin_client as client:
-            # First PUT: the tool is inactive, so convergence fails loud → 409.
-            first = await client.put(f"/api/v1/skills/{skill_id}", json={"required_tools": [tool_name]})
-            assert first.status_code == 409, first.text
-
-            # The row was written before convergence, so it already stores the
-            # new set — this is exactly what used to defeat the retry.
+            initial = await get_skill(db, skill_id, include_disabled=True)
+            payload = {
+                "required_tools": [tool_name],
+                "body": "# New instructions",
+                "files": {"new.md": "replacement support file"},
+                "delete_files": ["old.md"],
+                "expected_revision": initial.revision,
+            }
+            first = await client.put(f"/api/v1/skills/{skill_id}", json=payload)
+            assert first.status_code == 409
+            assert first.json() == {"detail": f"Required tools are missing or disabled: {tool_name}"}
             persisted = await get_skill(db, skill_id, include_disabled=True)
-            assert persisted.required_tools == frozenset({tool_name})
-            # The agent is untouched by the failed convergence.
-            after_conflict = await _agent_tool_names(db, agent_id)
-            assert tool_name not in after_conflict
-            assert after_conflict == names
-
-            # Admin activates the tool for the tenant, then re-PUTs the SAME set.
+            assert persisted.required_tools == frozenset()
+            assert persisted.body == "# Instructions"
+            assert persisted.revision == initial.revision
+            async with db.async_session_factory() as session:
+                assert (
+                    await session.execute(
+                        text("SELECT path,content FROM skill_files WHERE skill_id=CAST(:id AS uuid) ORDER BY path"),
+                        {"id": skill_id},
+                    )
+                ).all() == [("old.md", "original support file")]
+            assert await _agent_tool_names(db, agent_id) == names
             await _set_tool_active(db, tool_id, True)
-            retry = await client.put(f"/api/v1/skills/{skill_id}", json={"required_tools": [tool_name]})
-            assert retry.status_code == 200, retry.text
+            retry = await client.put(f"/api/v1/skills/{skill_id}", json=payload)
+            assert retry.status_code == 200
             assert retry.json()["required_tools"] == [tool_name]
-
-        # The same-value retry must have re-converged: the agent now holds the tool.
+            persisted = await get_skill(db, skill_id, include_disabled=True)
+            assert persisted.body == "# New instructions"
+            assert persisted.revision == initial.revision + 1
+            async with db.async_session_factory() as session:
+                assert (
+                    await session.execute(
+                        text("SELECT path,content FROM skill_files WHERE skill_id=CAST(:id AS uuid) ORDER BY path"),
+                        {"id": skill_id},
+                    )
+                ).all() == [("new.md", "replacement support file")]
+                await session.execute(
+                    text("DELETE FROM agent_tools WHERE agent_id=:agent AND tool_id=CAST(:tool AS uuid)"),
+                    {"agent": agent_id, "tool": tool_id},
+                )
+                await session.commit()
+            assert tool_name not in await _agent_tool_names(db, agent_id)
+            repair = await client.put(f"/api/v1/skills/{skill_id}", json={"required_tools": [tool_name]})
+            assert repair.status_code == 200
         converged = await _agent_tool_names(db, agent_id)
         assert tool_name in converged
 

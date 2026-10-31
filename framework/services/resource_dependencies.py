@@ -7,6 +7,17 @@ ResourceRef = tuple[ResourceKind, str]
 ResourceGraph = dict[ResourceRef, set[ResourceRef]]
 
 
+def resource_closure(roots: set[ResourceRef], graph: ResourceGraph) -> set[ResourceRef]:
+    resolved = set(roots)
+    pending = list(roots)
+    while pending:
+        for dependency in graph.get(pending.pop(), ()):
+            if dependency not in resolved:
+                resolved.add(dependency)
+                pending.append(dependency)
+    return resolved
+
+
 def resource_dependencies() -> ResourceGraph:
     # Discovery is complete before tenant convergence or request processing.
     # Keep these imports out of low-level catalog initialization.
@@ -62,11 +73,5 @@ def required_resource_names(
     if graph is None:
         graph = resource_dependencies()
     root = (kind, name)
-    found: set[ResourceRef] = {root}
-    pending: list[ResourceRef] = [root]
-    while pending:
-        for dependency in graph.get(pending.pop(), ()):
-            if dependency not in found:
-                found.add(dependency)
-                pending.append(dependency)
+    found = resource_closure({root}, graph)
     return sorted(resource_name for resource_kind, resource_name in found - {root} if resource_kind == required_kind)

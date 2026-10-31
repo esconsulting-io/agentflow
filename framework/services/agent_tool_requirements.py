@@ -9,7 +9,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.resource_dependencies import ResourceKind
 from framework.tools.catalog import BASELINE_TOOL_LABELS
+from framework.utils.db_session import session_scope
 
 REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"
@@ -26,39 +28,48 @@ class ToolRequirement:
     reasons: tuple[str, ...]
 
 
-async def sync_agents_for_tool_skill(db: Any, skill_name: str) -> None:
-    """Converge indirect consumers after a tool playbook's requirements change."""
+async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind, name: str) -> list[str]:
+    """Find direct and static-graph owners, including a just-archived root."""
     from framework.services.resource_dependencies import required_resource_names, resource_dependencies
 
     graph = resource_dependencies()
     owners = [
-        {"kind": kind, "name": name}
-        for kind, name in graph
-        if skill_name in required_resource_names(kind, name, "skill", graph=graph)
+        {"kind": kind, "name": name},
+        *[
+            {"kind": owner_kind, "name": owner_name}
+            for owner_kind, owner_name in graph
+            if name in required_resource_names(owner_kind, owner_name, kind, graph=graph)
+        ],
     ]
-    if not owners:
-        return
-    async with db.async_session_factory() as session:
-        agent_ids = list(
-            (
-                await session.execute(
-                    text(
-                        "WITH owners AS (SELECT kind, name FROM jsonb_to_recordset(CAST(:owners AS jsonb)) "
-                        "AS owner(kind text, name text)) "
-                        "SELECT DISTINCT a.agent_id FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
-                        "JOIN owners o ON o.kind = 'tool' AND o.name = t.name "
-                        "WHERE a.is_active = true AND t.is_active = true "
-                        "UNION SELECT DISTINCT a.agent_id FROM agent_artifacts a "
-                        "JOIN artifacts r ON r.id = a.artifact_id "
-                        "JOIN owners o ON o.kind = 'artifact' AND o.name = r.name "
-                        "WHERE a.is_active = true AND r.is_active = true"
-                    ),
-                    {"owners": json.dumps(owners)},
-                )
-            ).scalars()
-        )
-        await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=session)
-        await session.commit()
+    return list(
+        (
+            await session.execute(
+                text(
+                    "WITH owners AS (SELECT kind, name FROM jsonb_to_recordset(CAST(:owners AS jsonb)) "
+                    "AS owner(kind text, name text)), consumers AS ("
+                    "SELECT a.agent_id FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
+                    "JOIN owners o ON o.kind = 'tool' AND o.name = t.name WHERE a.is_active = true "
+                    "UNION SELECT a.agent_id FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id "
+                    "JOIN owners o ON o.kind = 'artifact' AND o.name = r.name WHERE a.is_active = true "
+                    "UNION SELECT a.agent_id FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
+                    "JOIN owners o ON o.kind = 'skill' AND o.name = s.name WHERE a.is_active = true) "
+                    "SELECT c.agent_id FROM consumers c JOIN agents a ON a.id = c.agent_id "
+                    "WHERE a.is_active = true ORDER BY c.agent_id"
+                ),
+                {"owners": json.dumps(owners)},
+            )
+        ).scalars()
+    )
+
+
+async def sync_agents_for_tool_skill(db: Any, skill_name: str, *, session: AsyncSession | None = None) -> None:
+    """Converge direct and indirect consumers in one caller-owned transaction."""
+    owns_session = session is None
+    async with session_scope(db, session) as scoped_session:
+        agent_ids = await resource_consumer_agent_ids(scoped_session, "skill", skill_name)
+        await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=scoped_session)
+        if owns_session:
+            await scoped_session.commit()
 
 
 async def get_agent_tool_requirements(
@@ -102,7 +113,10 @@ async def get_agent_tool_requirements(
                 UNION ALL
                 SELECT a.id, name, 'Knowledge bases'
                 FROM targets a CROSS JOIN unnest(ARRAY['retrieval', 'read_kb_document']) required(name)
-                WHERE EXISTS (SELECT 1 FROM agent_knowledge_bases r WHERE r.agent_id = a.id AND r.is_active = true)
+                WHERE EXISTS (
+                    SELECT 1 FROM agent_knowledge_bases r JOIN knowledge_bases kb ON kb.id = r.knowledge_base_id
+                    WHERE r.agent_id = a.id AND r.is_active = true AND kb.available = true
+                )
                 UNION ALL
                 SELECT a.id, name, 'Sub-agents'
                 FROM targets a CROSS JOIN unnest(
@@ -125,11 +139,12 @@ async def get_agent_tool_requirements(
                 UNION ALL
                 SELECT a.id, 'skill', s.name, 'Selected skill', 'skill', s.name
                 FROM targets a JOIN agent_skills r ON r.agent_id = a.id AND r.is_active = true
-                JOIN skills s ON s.id = r.skill_id AND s.is_active = true
+                JOIN skills s ON s.id = r.skill_id AND s.is_active = true AND s.enabled = true
                 UNION ALL
                 SELECT a.id, 'artifact', artifact.name, 'Selected artifact', 'artifact', artifact.name
                 FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.is_active = true
-                JOIN artifacts artifact ON artifact.id = r.artifact_id AND artifact.is_active = true
+                JOIN artifacts artifact ON artifact.id = r.artifact_id
+                    AND artifact.is_active = true AND artifact.available = true
             ), expanded AS (
                 SELECT * FROM roots
                 UNION

@@ -45,7 +45,9 @@ Skip it when:
    only when you need to understand navigation or slide structure; never copy it
    into an artifact.
 6. Convert the selected source template into a compact `style_hint`.
-7. Use `create_html_canvas` or `create_motion_html_canvas` when the matching creator tool is present, then present the chosen returned ID with `<artifact ref="RETURNED_ID" />`. Otherwise load the matching `html_canvas` or `motion_html_canvas` artifact spec and emit its exact tag.
+7. Use `create_html_canvas` or `create_motion_html_canvas` only when the matching creator tool is present in the current tool catalog, then present the chosen returned ID with `<artifact ref="RETURNED_ID" />`.
+   If no matching creator is available, provide template recommendations and a `style_hint` only.
+   This reference skill does not grant canvas creation: do not promise a rendered canvas or emit canvas tags.
 
 The `style_hint` should include:
 - selected template name and slug

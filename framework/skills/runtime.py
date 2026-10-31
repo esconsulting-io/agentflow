@@ -20,6 +20,7 @@ async def list_runtime_skills(
             skill_scope=scope,
             artifact_scope=get_artifacts(),
             tool_names=tool_names,
+            omit_unavailable_producers=tool_names is None,
             goal_mode_active=goal_mode_active,
         )
     ).skills

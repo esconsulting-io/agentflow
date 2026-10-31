@@ -34,6 +34,7 @@ async def list_knowledge_bases(
     user_id: str | None = None,
     include_private: bool = False,
     enforce_read_policy: bool = False,
+    include_unavailable: bool = False,
     session: AsyncSession | None = None,
 ) -> list[KnowledgeBase]:
     """KBs visible to an agent, sorted by name.
@@ -61,6 +62,7 @@ async def list_knowledge_bases(
             is_tenant_admin=include_private,
         )
 
+    availability_clause = "" if include_unavailable else "AND kb.available = true"
     async with session_scope(db, session) as scoped_session:
         if agent_id:
             result = await scoped_session.execute(
@@ -70,7 +72,7 @@ async def list_knowledge_bases(
                     "FROM knowledge_bases kb "
                     "JOIN agent_knowledge_bases ak ON kb.id = ak.knowledge_base_id "
                     "WHERE ak.agent_id = :agent_id AND ak.is_active = true "
-                    "AND kb.is_active = true AND kb.available = true "
+                    f"AND kb.is_active = true {availability_clause} "
                     f"{access_clause} "
                     "ORDER BY kb.name"
                 ),
@@ -82,7 +84,7 @@ async def list_knowledge_bases(
                     "SELECT kb.id::text, kb.name, kb.description, kb.available, "
                     "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
                     "FROM knowledge_bases kb "
-                    f"WHERE kb.is_active = true AND kb.available = true {access_clause} "
+                    f"WHERE kb.is_active = true {availability_clause} {access_clause} "
                     "ORDER BY kb.name"
                 ),
                 access_params,

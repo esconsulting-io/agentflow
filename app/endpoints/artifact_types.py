@@ -720,7 +720,7 @@ async def archive_artifact_type(
     if not archived:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type archival")
+    await invalidate_tenant_runtime_caches(tools=True, operation="artifact type archival")
     return MessageResponse(message=f"Artifact type '{spec.name}' archived.")
 
 
@@ -744,7 +744,7 @@ async def restore_artifact_type(
     if restored is None:
         raise HTTPException(status_code=404, detail=f"Archived artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type restoration")
+    await invalidate_tenant_runtime_caches(tools=True, operation="artifact type restoration")
     return MessageResponse(message=f"Artifact type '{spec.name}' restored.")
 
 
@@ -764,7 +764,7 @@ async def update_artifact_type_availability(
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type availability update")
+    await invalidate_tenant_runtime_caches(tools=True, operation="artifact type availability update")
     fresh = await get_artifact(db, spec.id, include_unavailable=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated artifact type not found")

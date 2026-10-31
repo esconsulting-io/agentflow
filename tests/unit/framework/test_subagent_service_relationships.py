@@ -53,6 +53,12 @@ class _Result:
     def scalars(self):
         return _ScalarResult(self._rows)
 
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
 
 class _ScalarResult:
     def __init__(self, rows: list[tuple[Any, ...]]):
@@ -143,6 +149,16 @@ class _FakeSession:
         sql = str(statement)
         bound_params = params or getattr(statement.compile(), "params", {})
         self.executed_sql.append(sql)
+        if "FROM knowledge_bases" in sql and "FOR SHARE" in sql:
+            return _Result(rows=[(key,) for key in bound_params["ids"]])
+        if "FOR SHARE" in sql and ("FROM skills" in sql or "FROM artifacts" in sql):
+            kind = "skill" if "FROM skills" in sql else "artifact"
+            return _Result(
+                rows=[
+                    {"id": key, "name": key, "is_active": True, "required_tools": []}
+                    for key in self._requested_active_catalog_ids(bound_params, kind)
+                ]
+            )
         if "FROM skills" in sql:
             return _Result(rows=[(skill_id,) for skill_id in self._requested_active_catalog_ids(bound_params, "skill")])
         if "FROM artifacts" in sql:
@@ -160,6 +176,10 @@ class _FakeSession:
         if "FROM tools" in sql:
             requested = self._requested_values(bound_params)
             id_to_name = {tool_id: name for name, tool_id in self.agents_db.tool_ids.items()}
+            if sql.startswith("SELECT name FROM tools"):
+                return _Result(
+                    rows=[(id_to_name.get(key, key),) for key in sorted(requested & self.agents_db.active_tool_ids)]
+                )
             # ``_ToolRow`` is a namedtuple: ``scalars()`` reads ``row[0]`` (the id)
             # while the requirements expander reads ``row.id`` / ``row.name``.
             return _Result(
@@ -826,6 +846,7 @@ async def test_update_system_sub_agent_accepts_exact_resource_snapshot(fake_data
         fake_database.session,
         "child",
         requested_tool_ids=[tool_id],
+        knowledge_base_ids=[new_kb_id],
     )
     assert fake_database.replaced_tool_assignments == [("child", [tool_id])]
     assert fake_database.active_knowledge_bases["child"] == {new_kb_id}

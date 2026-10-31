@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import json
-from typing import Any
+from typing import Any, Literal
 import uuid
 
 from pydantic import JsonValue
@@ -15,7 +15,14 @@ from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
+from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
+from framework.services.agent_tool_requirements import (
+    resource_consumer_agent_ids,
+    sync_agent_tool_requirements,
+    sync_agents_for_tool_skill,
+)
 from framework.services.catalog_ownership_activation import guard_owned_catalog_write, require_catalog_owner_writes
+from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.utils.db_session import session_scope
 
@@ -51,6 +58,20 @@ def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[s
 
 
 class _ContentCatalogMixin:
+    @staticmethod
+    async def _lock_catalog_resource_agents_in_session(
+        session: AsyncSession, resource_type: Literal["skill", "artifact"], resource_id: str
+    ) -> list[str]:
+        catalog_table = "skills" if resource_type == "skill" else "artifacts"
+        result = await session.execute(
+            text(f"SELECT id, name FROM {catalog_table} WHERE id = CAST(:resource_id AS uuid) FOR UPDATE"),
+            {"resource_id": resource_id},
+        )
+        row = result.first()
+        agent_ids = await resource_consumer_agent_ids(session, resource_type, row.name) if row is not None else []
+        await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
+        return agent_ids
+
     async def set_db_knowledge_base_available(
         self,
         knowledge_base_id: str,
@@ -58,6 +79,7 @@ class _ContentCatalogMixin:
     ) -> dict[str, Any] | None:
         try:
             async with self.async_session_factory() as session:
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 result = await session.execute(
                     text(
                         "WITH target AS ("
@@ -84,6 +106,20 @@ class _ContentCatalogMixin:
                     {"id": knowledge_base_id, "available": available},
                 )
                 row = result.mappings().first()
+                if row:
+                    agent_ids = list(
+                        (
+                            await session.execute(
+                                text(
+                                    "SELECT r.agent_id FROM agent_knowledge_bases r JOIN agents a ON a.id = r.agent_id "
+                                    "WHERE r.knowledge_base_id = CAST(:id AS uuid) "
+                                    "AND r.is_active = true AND a.is_active = true ORDER BY r.agent_id"
+                                ),
+                                {"id": knowledge_base_id},
+                            )
+                        ).scalars()
+                    )
+                    await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 if row and row["changed"]:
                     from framework.execution.runtime_sessions import (
                         revoke_runtime_snapshots_for_scope_in_session,
@@ -181,10 +217,12 @@ class _ContentCatalogMixin:
         """
         try:
             async with self.async_session_factory() as session:
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 if creation_scope_path:
                     await require_catalog_owner_writes(session)
                 else:
                     await guard_owned_catalog_write(session, "skill", id)
+                await lock_catalog_resource_assignments(session, tool_names=required_tools or ())
                 await self._upsert_catalog_row(
                     session,
                     table="skills",
@@ -272,6 +310,7 @@ class _ContentCatalogMixin:
                         binding_document={**creation, "enabled": True},
                     )
 
+                await sync_agents_for_tool_skill(self, name, session=session)
                 await session.commit()
             return await self.get_db_skill(id=id, include_disabled=True) or {}
         except SQLAlchemyError as e:
@@ -400,18 +439,23 @@ class _ContentCatalogMixin:
 
         try:
             async with self.async_session_factory() as session:
+                if required_tools is not None:
+                    await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "skill", skill_id)
-                if expected_revision is not None:
+                if expected_revision is not None or required_tools is not None:
                     lock = await session.execute(
                         text(
-                            "SELECT revision FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
+                            "SELECT name, revision FROM skills "
+                            "WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
                         ),
                         {"id": skill_id},
                     )
                     current = lock.first()
-                    if current is None or int(current.revision) != expected_revision:
+                    if current is None or (expected_revision is not None and current.revision != expected_revision):
                         await session.rollback()
                         return None
+                if required_tools is not None:
+                    await lock_catalog_resource_assignments(session, tool_names=required_tools)
                 if sets:
                     sets.append("updated_at = CURRENT_TIMESTAMP")
                     sets.append("revision = revision + 1")
@@ -447,6 +491,8 @@ class _ContentCatalogMixin:
                         ),
                         params,
                     )
+                if required_tools is not None:
+                    await sync_agents_for_tool_skill(self, current.name, session=session)
                 await session.commit()
         except SQLAlchemyError as e:
             logger.error(f"Failed to update skill {skill_id!r}: {e}")
@@ -456,7 +502,9 @@ class _ContentCatalogMixin:
     async def delete_db_skill(self, skill_id: str) -> bool:
         try:
             async with self.async_session_factory() as session:
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "skill", skill_id)
+                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
                 result = await session.execute(
                     text(
                         "UPDATE skills SET is_active = false, updated_at = CURRENT_TIMESTAMP "
@@ -464,6 +512,7 @@ class _ContentCatalogMixin:
                     ),
                     {"id": skill_id},
                 )
+                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:
@@ -473,7 +522,9 @@ class _ContentCatalogMixin:
     async def set_db_skill_available(self, skill_id: str, available: bool) -> dict[str, Any] | None:
         try:
             async with self.async_session_factory() as session:
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "skill", skill_id)
+                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
                 await session.execute(
                     text(
                         "UPDATE skills SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "
@@ -481,6 +532,7 @@ class _ContentCatalogMixin:
                     ),
                     {"id": skill_id, "enabled": available},
                 )
+                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 await session.commit()
             return await self.get_db_skill(id=skill_id, include_disabled=True)
         except SQLAlchemyError as e:
@@ -515,10 +567,12 @@ class _ContentCatalogMixin:
         """Idempotent upsert of an artifact catalog row."""
         try:
             async with self.async_session_factory() as session:
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 if owner_scope is not None:
                     await require_catalog_owner_writes(session)
                 else:
                     await guard_owned_catalog_write(session, "artifact_type", id)
+                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", id)
                 await self._upsert_catalog_row(
                     session,
                     table="artifacts",
@@ -579,6 +633,7 @@ class _ContentCatalogMixin:
                         }
                     ),
                 )
+                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 await session.commit()
             artifact = await self.get_db_artifact(id=id, include_unavailable=True)
             if artifact is None:
@@ -1081,12 +1136,14 @@ class _ContentCatalogMixin:
         row = result.mappings().first()
         return dict(row) if row else None
 
-    @staticmethod
     async def _archive_db_artifact_in_session(
+        self,
         session: AsyncSession,
         artifact_id: str,
     ) -> bool:
+        await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
         await guard_owned_catalog_write(session, "artifact_type", artifact_id)
+        agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
         result = await session.execute(
             text(
                 """
@@ -1100,13 +1157,18 @@ class _ContentCatalogMixin:
             ),
             {"id": artifact_id},
         )
-        return result.first() is not None
+        archived = result.first() is not None
+        if archived:
+            await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
+        return archived
 
     async def restore_db_artifact(self, artifact_id: str) -> dict[str, Any] | None:
         """Restore an archived artifact definition while retaining its assignments."""
         try:
             async with self.async_session_factory() as session:
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "artifact_type", artifact_id)
+                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
                 result = await session.execute(
                     text(
                         "UPDATE artifacts SET is_active = true, updated_at = CURRENT_TIMESTAMP "
@@ -1116,6 +1178,8 @@ class _ContentCatalogMixin:
                     {"id": artifact_id},
                 )
                 row = result.mappings().first()
+                if row is not None:
+                    await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 await session.commit()
                 return dict(row) if row else None
         except SQLAlchemyError as e:
@@ -1125,7 +1189,9 @@ class _ContentCatalogMixin:
     async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
         try:
             async with self.async_session_factory() as session:
+                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 await guard_owned_catalog_write(session, "artifact_type", artifact_id)
+                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
                 await session.execute(
                     text(
                         "UPDATE artifacts SET available = :available, updated_at = CURRENT_TIMESTAMP "
@@ -1133,6 +1199,7 @@ class _ContentCatalogMixin:
                     ),
                     {"id": artifact_id, "available": available},
                 )
+                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
                 await session.commit()
             return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
         except SQLAlchemyError as e:

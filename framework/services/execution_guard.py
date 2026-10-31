@@ -16,6 +16,10 @@ from sqlalchemy import text
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
 
+# Rare dependency-definition mutations serialize with each other; assignments
+# instead share-lock their concrete resource rows and remain concurrent.
+RESOURCE_DEPENDENCY_EDIT_LOCK = "resource-dependency-edit"
+
 
 def agent_lock_key(agent_id: str) -> str:
     return f"agent:{agent_id}"

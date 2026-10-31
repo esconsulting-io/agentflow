@@ -13,8 +13,12 @@ Builder composes an unsaved draft with the same runtime resolver without borrowi
 Only independently selected skills/artifacts are persisted. Required tools retain managed provenance; echoing the
 effective tool catalog in an editor save cannot promote them into independent choices. Cycles terminate, and removing
 an owner releases its implicit resources while preserving other independent owners. Skill requirement edits reconcile
-indirect tool and artifact consumers. Runtime scopes and signed policy remain limits: incomplete scopes fail rather
-than silently widening access. Agent Lab accepts derived resource IDs only when the source agent is entitled to them.
+indirect tool and artifact consumers in the same transaction as the catalog edit. Runtime scopes and signed policy
+remain limits. Explicit incomplete scopes fail before guardrails, memory compaction, or the main model call. Ordinary runs omit
+unsupported producers and their unshared companions when a required resource is paused or deleted; explicitly
+requesting those tools still fails. Passive saved resources whose prerequisites are filtered by a run gate are
+omitted for that run; their saved selections remain intact. Active goal requirements remain mandatory. Agent Lab accepts derived resource IDs
+only when the source agent is entitled to them.
 
 ## Bundled artifact audit
 
@@ -61,8 +65,10 @@ search returns evidence and citations rather than requiring an output artifact. 
 sources use the same search/reader capabilities; attachment tools retain their separate always-included policy.
 
 Code-managed KB manifests retain their explicit per-agent initial defaults; tenant-owned KBs remain selected by
-authorized assignments. Global availability and signed runtime scope continue to limit reads without deleting the
-saved assignment. This audit adds no name/tag inference, no customer KB in core, and no schema migration.
+authorized assignments. Pausing a KB retains its saved assignment but releases its implicit tools; re-enabling it
+restores them. Independent tool choices and other resource owners survive either transition. Source indexing health
+is separate from availability and does not change saved capability ownership. Signed runtime scope still limits
+reads. This audit adds no name/tag inference, no customer KB in core, and no schema migration.
 
 Regression coverage exercises assigned KBs in all three retrieval modes (inherited settings and explicit overrides),
 explicit empty run scopes, shared reader
@@ -70,12 +76,31 @@ ownership, independent search choices, last-KB removal, new-agent defaults, and 
 The automatic-mode regression fails before the fix because attachment required the reader after automatic-mode
 filtering hid it. Runtime resolution adds no database reads; dependency convergence remains one set-based graph.
 
+## Catalog lifecycle and concurrency
+
+Pausing a skill or artifact retains the independent selection without deriving tools from it. Pickers and new-agent
+recommendations exclude paused resources and unavailable prerequisite closures. A new selection requiring a paused or missing resource is rejected. Existing unsupported selections remain
+durable and inert until their dependencies return. Removing or deleting a resource releases its implicit tools; artifact restoration and skill imports
+reconcile consumers too. Shared and explicit tool owners remain intact throughout these changes.
+
+Skill requirement edits, availability changes, archive/restore, and deletion converge all affected agents atomically.
+A missing required tool rolls back the metadata, files, revision, and grants together. Metadata dependency writers
+serialize before locking resource rows; ordinary assignments use compatible shared resource locks and stay parallel.
+The locks cover transitive producer and playbook dependencies before agent assignment locks. Consumer reconciliation
+uses bulk queries rather than one transaction per agent. KB deletion locks its owners before changing junctions,
+preventing a deletion/unassignment lock cycle. Admin assignment reads can include paused KB metadata without
+expanding ordinary reads or signed runtime scopes.
+
+An authorized selection already in flight when a resource is paused may retain that paused resource as durable user
+intent. It provides no implicit capability until re-enabled. Missing or deleted resource identities are rejected.
+
 ## Regression evidence
 
 The PostgreSQL standard-tool flow suite exercises tool-to-output/playbook composition, output-to-tool/playbook
 selection, real spec and skill loading, removal, independently retained roots, admin restrictions, fresh catalog ownership checks for implicit resources, no persisted
 implicit skills/artifacts, and unsaved Prompt Builder composition. Assignment-authority and KB lifecycle suites
-cover transactional convergence and durable choices. Prompt preparation checks keep database work flat at one and
+cover transactional convergence, pause/re-enable, archive/restore, deletion, imports, metadata rollback, and concurrent
+assignment versus pause/delete without stale tool grants. Prompt preparation checks keep database work flat at one and
 50 resources: nine cold checkouts / 19 statements, two warm checkouts/statements, peak four connections.
 
 SPA editor and Agent Lab tests cover linked selection, preview/save payloads with independent roots, shared

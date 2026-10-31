@@ -49,14 +49,17 @@ async def owned_count_kb(requires_database):
         await session.commit()
 
 
-async def _agent_request(owned, principal):
+async def _agent_request(owned, principal, *, include_unavailable=False):
     async def authenticated_user():
         return principal
 
     app.dependency_overrides[get_current_user] = authenticated_user
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.get(f"/api/v1/agents/{owned.agent_id}/knowledge-bases")
+            return await client.get(
+                f"/api/v1/agents/{owned.agent_id}/knowledge-bases",
+                params={"include_unavailable": include_unavailable},
+            )
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -91,6 +94,7 @@ async def test_attached_cards_match_catalog_and_overview_for_failed_empty_and_de
             "id": owned.kb.id,
             "name": owned.kb.name,
             "description": owned.kb.description,
+            "available": True,
             "file_count": source_count + 2,
             "chunk_count": 1,
         }
@@ -176,4 +180,50 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
         async with get_async_session() as session:
             await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
             await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id.in_(ids)))
+            await session.commit()
+
+
+async def test_paused_assigned_kb_metadata_is_admin_only_and_still_obeys_signed_scope(requires_database):
+    tenant = get_current_tenant()
+    agent_id = f"paused-kb-reader-{uuid4()}"
+    kb_id = uuid4()
+    kb_name = f"Paused audit KB {kb_id}"
+    owned = SimpleNamespace(agent_id=agent_id)
+    admin = authenticated_principal_fixture(
+        user_id="paused-kb-admin", tenant_name=tenant, token_scopes=("agentflow:admin",)
+    )
+    reader = authenticated_principal_fixture(user_id="paused-kb-reader", tenant_name=tenant)
+    try:
+        async with get_async_session() as session:
+            session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+            session.add(KnowledgeBaseModel(id=kb_id, name=kb_name, config={}, available=False, is_public=True))
+            await session.flush()
+            session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=kb_id))
+            await session.commit()
+        ordinary = await _agent_request(owned, admin)
+        assert ordinary.status_code == 200
+        assert ordinary.json() == []
+        management = await _agent_request(owned, admin, include_unavailable=True)
+        assert management.status_code == 200, management.text
+        assert management.json() == [
+            {
+                "id": str(kb_id),
+                "name": kb_name,
+                "description": None,
+                "available": False,
+                "file_count": 0,
+                "chunk_count": 0,
+            }
+        ]
+        forbidden = await _agent_request(owned, reader, include_unavailable=True)
+        assert forbidden.status_code == 403
+        denied = await _agent_request(
+            owned, _with_denials(admin, [str(kb_id)], resource_type="knowledge_base"), include_unavailable=True
+        )
+        assert denied.status_code == 200, denied.text
+        assert denied.json() == []
+    finally:
+        async with get_async_session() as session:
+            await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
+            await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
             await session.commit()

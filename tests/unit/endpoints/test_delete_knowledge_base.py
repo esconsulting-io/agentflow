@@ -41,7 +41,7 @@ async def test_delete_failed_website_kb_does_not_initialize_its_source(monkeypat
     metadata_loader.assert_awaited_once_with(kb.id, include_unavailable=True, include_empty=True)
     kb.initialize.assert_not_awaited()
     delete_resources.assert_awaited_once_with(kb)
-    invalidate_caches.assert_awaited_once_with(tools=False, operation="knowledge base deletion")
+    invalidate_caches.assert_awaited_once_with(tools=True, operation="knowledge base deletion")
 
 
 @pytest.mark.asyncio

@@ -98,7 +98,10 @@ from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_relationships,
 )
-from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
+from framework.services.agent_resource_tool_requirements import (
+    lock_catalog_resource_assignments,
+    resolve_agent_tool_snapshot,
+)
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
@@ -1330,6 +1333,13 @@ async def _apply_agent_config_updates(
         updates["metadata"] = current_metadata
 
     async with db.async_session_factory() as session:
+        await lock_catalog_resource_assignments(
+            session,
+            knowledge_base_ids=new_kb_ids,
+            skill_ids=new_skill_ids,
+            artifact_ids=new_artifact_ids,
+            tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
+        )
         resolved_tool_ids: list[str] | None = None
         preserve_existing_tool_sources = False
         if new_kb_ids is not None:
@@ -1339,7 +1349,6 @@ async def _apply_agent_config_updates(
                     new_kb_ids,
                     agent_id=agent_id,
                     session=session,
-                    lock_for_assignment=True,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1352,6 +1361,9 @@ async def _apply_agent_config_updates(
                     session,
                     agent_id,
                     requested_tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
+                    knowledge_base_ids=new_kb_ids,
+                    skill_ids=new_skill_ids,
+                    artifact_ids=new_artifact_ids,
                 )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

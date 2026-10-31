@@ -16,13 +16,18 @@ from framework.guardrails.plan_cache import current_guardrail_cache_tenant, inva
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import is_reserved_usage_agent_name
-from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
+from framework.services.agent_resource_tool_requirements import (
+    InvalidToolAssignmentsError,
+    lock_catalog_resource_assignments,
+    validate_tool_assignment_ids,
+)
 from framework.services.agent_tool_requirements import (
     RequiredToolError,
     get_agent_tool_requirements,
     sync_agent_tool_requirements,
 )
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.tools.assignment import (
     SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
     USER_ASSIGNMENT_SOURCE,
@@ -321,7 +326,12 @@ class _AgentCatalogMixin:
         preserve_existing_tool_sources: bool = False,
         add_artifact_ids: bool = False,
     ) -> None:
+        await lock_catalog_resource_assignments(
+            session, knowledge_base_ids=kb_ids, skill_ids=skill_ids, artifact_ids=artifact_ids, tool_ids=tool_ids
+        )
         await acquire_locks(session, [agent_lock_key(agent_id)])
+        if kb_ids is not None:
+            kb_ids = await validate_knowledge_base_ids(self, kb_ids, agent_id=agent_id, session=session)
         resources = (
             ("agent_knowledge_bases", "knowledge_base_id", kb_ids),
             ("agent_skills", "skill_id", skill_ids),
@@ -391,6 +401,9 @@ class _AgentCatalogMixin:
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
     ) -> AgentConfig | None:
+        await lock_catalog_resource_assignments(
+            session, knowledge_base_ids=kb_ids, skill_ids=skill_ids, artifact_ids=artifact_ids, tool_ids=tool_ids
+        )
         db_agent = (
             await self._update_agent_in_session(session, agent_id, updates)
             if updates
@@ -653,6 +666,7 @@ class _AgentCatalogMixin:
         tool_id: str,
         config: dict[str, Any] | None,
     ) -> bool:
+        await lock_catalog_resource_assignments(session, tool_ids=[tool_id])
         await acquire_locks(session, [agent_lock_key(agent_id), tool_lock_key(tool_id)])
         # Insert empty config for new links, but preserve existing per-agent overrides
         # when callers are only re-asserting that a tool should be assigned.
@@ -765,18 +779,8 @@ class _AgentCatalogMixin:
         *,
         preserve_existing_sources: bool = False,
     ) -> None:
-        desired_ids = list(tool_ids)
-        seen_ids: set[str] = set()
-        for index, tool_id in enumerate(desired_ids):
-            try:
-                canonical_id = str(uuid.UUID(tool_id))
-            except (AttributeError, TypeError, ValueError) as exc:
-                raise ValueError(f"tool_ids[{index}] must be a canonical UUID string") from exc
-            if tool_id != canonical_id:
-                raise ValueError(f"tool_ids[{index}] must use canonical UUID form")
-            if tool_id in seen_ids:
-                raise ValueError(f"Duplicate tool id at index {index}: {tool_id}")
-            seen_ids.add(tool_id)
+        desired_ids = validate_tool_assignment_ids(tool_ids)
+        await lock_catalog_resource_assignments(session, tool_ids=desired_ids)
         await acquire_locks(
             session,
             [agent_lock_key(agent_id), *(tool_lock_key(tool_id) for tool_id in sorted(desired_ids))],
@@ -915,8 +919,12 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to update config for tool '{tool_id}' on agent {agent_id}: {e}")
             raise
 
-    async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
-        return await self._assign_resource("agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id)
+    async def assign_knowledge_base(
+        self, agent_id: str, knowledge_base_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
+        return await self._assign_resource(
+            "agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id, session=session
+        )
 
     async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
         return await self._unassign_resource("agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id)
@@ -934,8 +942,8 @@ class _AgentCatalogMixin:
             session=session,
         )
 
-    async def assign_skill(self, agent_id: str, skill_id: str) -> bool:
-        return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id)
+    async def assign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
+        return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id, session=session)
 
     async def assign_skill_if_absent(self, agent_id: str, skill_id: str) -> bool:
         return await self._assign_resource_if_absent("agent_skills", "skill_id", agent_id, skill_id)
@@ -951,6 +959,15 @@ class _AgentCatalogMixin:
             return 0, 0
 
         async with self.async_session_factory() as session:
+            await lock_catalog_resource_assignments(
+                session,
+                skill_ids=[resource_id for _, resource_id in skill_assignments],
+                artifact_ids=[resource_id for _, resource_id in artifact_assignments],
+            )
+            await acquire_locks(
+                session,
+                [agent_lock_key(agent_id) for agent_id, _ in (*skill_assignments, *artifact_assignments)],
+            )
             inserted_skills = 0
             inserted_artifacts = 0
             if skill_assignments:
@@ -1013,13 +1030,14 @@ class _AgentCatalogMixin:
     ) -> dict[str, list[str]]:
         return await self._get_resource_ids_by_agent_ids("agent_skills", "skill_id", agent_ids, session=session)
 
-    async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
+    async def assign_artifact(self, agent_id: str, artifact_id: str, *, session: AsyncSession | None = None) -> bool:
         return await self._assign_resource(
             "agent_artifacts",
             "artifact_id",
             agent_id,
             artifact_id,
             assignment_source=USER_ASSIGNMENT_SOURCE,
+            session=session,
         )
 
     async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str) -> bool:
@@ -1494,13 +1512,23 @@ class _AgentCatalogMixin:
         resource_id: str,
         *,
         assignment_source: str | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         source_column = ", assignment_source" if assignment_source is not None else ""
         source_value = ", :assignment_source" if assignment_source is not None else ""
         source_update = ", assignment_source = EXCLUDED.assignment_source" if assignment_source is not None else ""
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as session:
+                await lock_catalog_resource_assignments(
+                    session,
+                    knowledge_base_ids=[resource_id] if table == "agent_knowledge_bases" else None,
+                    skill_ids=[resource_id] if table == "agent_skills" else None,
+                    artifact_ids=[resource_id] if table == "agent_artifacts" else None,
+                )
                 await acquire_locks(session, [agent_lock_key(agent_id)])
+                if table == "agent_knowledge_bases":
+                    await validate_knowledge_base_ids(self, [resource_id], agent_id=agent_id, session=session)
                 await session.execute(
                     text(
                         f"INSERT INTO {table} (agent_id, {resource_col}, is_active{source_column}) "
@@ -1515,7 +1543,8 @@ class _AgentCatalogMixin:
                     },
                 )
                 await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
-                await session.commit()
+                if owns_session:
+                    await session.commit()
                 return True
         except SQLAlchemyError as e:
             logger.error(f"Failed to assign {resource_col}={resource_id!r} to agent {agent_id}: {e}")
@@ -1534,6 +1563,12 @@ class _AgentCatalogMixin:
         source_value = ", :assignment_source" if assignment_source is not None else ""
         try:
             async with self.async_session_factory() as session:
+                await lock_catalog_resource_assignments(
+                    session,
+                    knowledge_base_ids=[resource_id] if table == "agent_knowledge_bases" else None,
+                    skill_ids=[resource_id] if table == "agent_skills" else None,
+                    artifact_ids=[resource_id] if table == "agent_artifacts" else None,
+                )
                 await acquire_locks(session, [agent_lock_key(agent_id)])
                 result = await session.execute(
                     text(

@@ -42,7 +42,6 @@ from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
-from framework.services.agent_tool_requirements import sync_agents_for_tool_skill
 from framework.services.catalog_agent_associations import visible_agent_associations
 from framework.services.catalog_scope_policy import can_manage_catalog_owner
 from framework.services.resource_dependencies import required_resource_names
@@ -522,22 +521,7 @@ async def update_skill(
     id_or_name: str = Path(..., description="Skill id or name"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    """Update an editable skill's scalar fields, support files, and required tools.
-
-    Whenever the caller asserts a ``required_tools`` set (``required_tools is
-    not None``), this re-runs the idempotent skill→tool convergence for every
-    agent currently holding the skill so a required tool is assigned (otherwise
-    ``filter_skills_for_available_tools`` would silently drop the skill from
-    those agents' ``<available_skills>`` catalog). Convergence is driven by
-    actual agent state, not the request delta: the pass is a no-op for agents
-    that already have the tools and adds any that are missing. The skill row is
-    written first; if a required tool is missing or inactive for the tenant,
-    convergence raises and this endpoint returns HTTP 409 — the row stays
-    updated, so the admin activates the tool and re-PUTs the same
-    ``required_tools`` to converge successfully (matching the KB/artifact attach
-    contract). A same-value retry must still converge, so convergence is never
-    short-circuited on an unchanged value.
-    """
+    """Atomically update a skill, its files, and every consumer's required tools."""
     db = await get_database()
     skill = await get_skill(db, id_or_name, include_disabled=True)
     if skill is None:
@@ -577,30 +561,9 @@ async def update_skill(
                 },
             )
         raise HTTPException(status_code=500, detail="Skill update failed")
-    # The row is already persisted, so the tenant-scoped prompt block + runtime
-    # tool caches MUST be invalidated regardless of the convergence outcome. If a
-    # required tool is missing/inactive, convergence raises HTTP 409, but the
-    # persisted change (and any agents that already converged) must still be
-    # reflected in the caches — otherwise the stale ``available_skills`` catalog
-    # keeps serving the pre-update state.
-    try:
-        if request.required_tools is not None:
-            for agent_db_id in await db.get_agent_ids_by_skill([skill.id]):
-                await attach_agent_resource_with_required_tools(
-                    db,
-                    agent_db_id,
-                    resource_type="skill",
-                    resource_id=skill.id,
-                    operation="skill requirement convergence",
-                )
-            try:
-                await sync_agents_for_tool_skill(db, skill.name)
-            except ValueError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-    finally:
-        if request.required_tools is not None:
-            await invalidate_tenant_runtime_caches(tools=True, operation="skill requirement update")
-        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    if request.required_tools is not None:
+        await invalidate_tenant_runtime_caches(tools=True, operation="skill requirement update")
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id, include_disabled=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated row not found")
@@ -632,7 +595,7 @@ async def delete_skill(
     before = await _skill_detail_dict(db, skill, current_user=current_user, is_admin=is_admin)
     await db.delete_db_skill(skill.id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="skill deletion")
+    await invalidate_tenant_runtime_caches(tools=True, operation="skill deletion")
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -662,7 +625,7 @@ async def update_skill_availability(
     if not row:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="skill availability update")
+    await invalidate_tenant_runtime_caches(tools=True, operation="skill availability update")
     fresh = await get_skill(db, skill.id, include_disabled=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated row not found")

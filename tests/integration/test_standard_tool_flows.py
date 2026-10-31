@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import set_conversation_id, set_tools
+from framework.context.tool_context import get_tools, set_conversation_id, set_tools
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
 from framework.execution.runtime_context import RuntimeContext
@@ -99,38 +99,46 @@ async def custom_agent(requires_database):
 
 
 async def dispatch(agent, conversation_id, user_id, name, arguments, request_context=None):
-    names = agent.resolve_selected_tool_names(None, request_context=request_context)
-    assert name in names
-    set_tools(names)
-    executor = ToolExecutor(
-        tool_manager=agent.tool_manager,
-        memory_manager=agent.memory_manager,
-        agent_name=agent.name,
-        agent_id=agent._db_agent_id,
-        expected_tool_fingerprints=agent._active_tool_policy_fingerprints,
-        allowed_tool_names=names,
-        runtime_tool_fingerprints={
-            name: fingerprint
-            for name, fingerprint in getattr(agent, "_run_tool_fingerprints", {}).items()
-            if name in names
-        },
-    )
-    call_id = f"flow-{uuid4()}"
-    context = ExecutionContext(
-        call_id=call_id,
-        root_call_id=call_id,
-        conversation_id=conversation_id,
-        user_id=user_id,
-        stream=False,
-    )
-    calls = [
-        {"id": f"tool-{uuid4()}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
-    ]
-    async for _ in executor.execute(tool_calls=calls, context=context, request_context=request_context):
-        pass
-    messages = [item for item in context.conversation_history if item.get("role") == "tool"]
-    assert len(messages) == 1
-    return messages[0]["content"]
+    previous_tools = get_tools()
+    try:
+        names = agent.resolve_selected_tool_names(None, request_context=request_context)
+        assert name in names
+        set_tools(names)
+        executor = ToolExecutor(
+            tool_manager=agent.tool_manager,
+            memory_manager=agent.memory_manager,
+            agent_name=agent.name,
+            agent_id=agent._db_agent_id,
+            expected_tool_fingerprints=agent._active_tool_policy_fingerprints,
+            allowed_tool_names=names,
+            runtime_tool_fingerprints={
+                name: fingerprint
+                for name, fingerprint in getattr(agent, "_run_tool_fingerprints", {}).items()
+                if name in names
+            },
+        )
+        call_id = f"flow-{uuid4()}"
+        context = ExecutionContext(
+            call_id=call_id,
+            root_call_id=call_id,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            stream=False,
+        )
+        calls = [
+            {
+                "id": f"tool-{uuid4()}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        ]
+        async for _ in executor.execute(tool_calls=calls, context=context, request_context=request_context):
+            pass
+        messages = [item for item in context.conversation_history if item.get("role") == "tool"]
+        assert len(messages) == 1
+        return messages[0]["content"]
+    finally:
+        set_tools(previous_tools)
 
 
 async def test_new_agent_defaults_include_only_report_and_its_dependencies(custom_agent):
@@ -582,7 +590,6 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
 
 @pytest.mark.parametrize(("owner", "playbook"), [("planning", "planning"), ("report", "report-preparation")])
 async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_agent, owner, playbook):
-    from framework.services.agent_tool_requirements import sync_agents_for_tool_skill
     from framework.services.tool_service import ToolService
     from framework.skills.runtime import list_runtime_skills
     from framework.skills.skill import get_skill
@@ -604,7 +611,6 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_
     original = sorted(skill.required_tools)
     try:
         await db.update_db_skill(skill.id, required_tools=[*original, "calculator", "create_html_canvas"])
-        await sync_agents_for_tool_skill(db, skill.name)
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
         assert "calculator" in configured.list_tools()
         assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
@@ -621,7 +627,6 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_
             )
     finally:
         await db.update_db_skill(skill.id, required_tools=original)
-        await sync_agents_for_tool_skill(db, skill.name)
     assert "calculator" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
     assert "create_html_canvas" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
 
@@ -768,6 +773,253 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
         )
     assert error.value.status_code == 422
     assert error.value.detail == "Run artifact scope excludes required artifact dependencies"
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [("artifact", "report"), ("artifact", "html_canvas"), ("artifact", "podcast_episode"), ("skill", "planning")],
+)
+async def test_independent_resources_reject_tool_scopes_missing_prerequisites(custom_agent, monkeypatch, kind, name):
+    from fastapi import HTTPException
+
+    from app.endpoints import agent_lab
+    from app.endpoints.agent_lab import AgentLabEffectiveConfig
+    from framework.artifacts.defaults import artifact_id_for
+    from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+    from framework.skills.defaults import skill_id_for
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    resource_id = artifact_id_for(name) if kind == "artifact" else skill_id_for(name)
+    await attach_agent_resource_with_required_tools(db, agent._db_agent_id, resource_type=kind, resource_id=resource_id)
+    configured = await AgentFactory.create_from_db(agent._db_agent_id)
+    resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
+    assert "load_skill" in resources.tool_names
+    tools = frozenset(configured.list_tools())
+    assert resources.tool_names <= tools
+    passive = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id, tool_names=frozenset())
+    assert passive.skills == []
+    assert passive.artifacts == []
+    assert passive.tool_names == frozenset()
+    for missing in sorted(resources.tool_names):
+        with pytest.raises(ValueError, match=f"Run tool scope excludes required tool dependencies: {missing}$"):
+            await runtime_resource_catalog(
+                db=db,
+                agent_id=agent._db_agent_id,
+                tool_names=tools - {missing},
+                artifact_scope=[resource_id] if kind == "artifact" else None,
+                skill_scope=[resource_id] if kind == "skill" else None,
+            )
+
+    async def resolve_model(*_args, **_kwargs):
+        return SimpleNamespace(model="openai/gpt-5.4-mini")
+
+    monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
+    with pytest.raises(HTTPException) as error:
+        await agent_lab._resolve_agent_lab_effective_config(
+            AgentLabEffectiveConfig(
+                selected_tools=[],
+                artifacts=[resource_id] if kind == "artifact" else None,
+                skills=[resource_id] if kind == "skill" else None,
+            ),
+            db=db,
+            agent_id=agent._db_agent_id,
+            tenant_id=get_current_tenant(),
+        )
+    assert error.value.status_code == 422
+    assert error.value.detail == (
+        "Run tool scope excludes required tool dependencies: " + ", ".join(sorted(resources.tool_names))
+    )
+
+
+@pytest.mark.parametrize("required_tool", ["retrieval", "ask_question", "update_goal_journal"])
+async def test_runtime_gates_hide_passive_skills_without_changing_assignments(custom_agent, required_tool):
+    from framework.execution.runtime_context import AgentInvocationMode
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    skill_id = uuid4()
+    async with db.async_session_factory() as session:
+        session.add(
+            SkillModel(
+                id=skill_id,
+                name=f"gated-{skill_id}",
+                description="Synthetic playbook requiring a runtime-gated tool",
+                required_tools=[required_tool, "calculator"],
+            )
+        )
+        await session.commit()
+    try:
+        await db.assign_skill(agent._db_agent_id, str(skill_id))
+        configured = await AgentFactory.create_from_db(agent._db_agent_id)
+        context = RuntimeContext(
+            retrieval_mode="automatic",
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+            interactive_client=False,
+        )
+        visible_tools = frozenset(configured.resolve_selected_tool_names(None, request_context=context))
+        assert required_tool not in visible_tools
+        assert "calculator" in visible_tools
+        resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id, tool_names=visible_tools)
+        assert resources.skills == []
+        assert resources.artifacts == []
+        assert resources.tool_names == frozenset()
+        assert resources.unavailable_tool_names == frozenset()
+        assert required_tool in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agent_skills WHERE skill_id = :id"), {"id": skill_id})
+            await session.execute(text("DELETE FROM skills WHERE id = :id"), {"id": skill_id})
+            await session.commit()
+
+
+async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custom_agent, monkeypatch):
+    from framework.artifacts.defaults import artifact_id_for
+    from framework.models.executable import EventType
+    from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    canvas_id = artifact_id_for("html_canvas")
+    await attach_agent_resource_with_required_tools(
+        db, agent._db_agent_id, resource_type="artifact", resource_id=canvas_id
+    )
+    configured = await AgentFactory.create_from_db(agent._db_agent_id)
+    reached_model_work = []
+
+    async def unexpected_model_work(*_args, **_kwargs):
+        reached_model_work.append(True)
+        raise AssertionError("Incompatible resource scope reached model work")
+
+    monkeypatch.setattr(configured, "_resolve_and_enforce_prompt_guardrails", unexpected_model_work)
+    monkeypatch.setattr(configured.memory_manager, "manage_conversation_history", unexpected_model_work)
+    events = [
+        event
+        async for event in configured.run(
+            input="Test an explicitly incompatible resource scope",
+            stream=False,
+            selected_tools=["create_html_canvas"],
+            request_context=RuntimeContext(prepared_runtime_prompt_block_names=["already-prepared"]),
+        )
+    ]
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0]["error_type"] == "ValueError"
+    assert errors[0]["error_message"] == (
+        "Run tool scope excludes required tool dependencies: load_artifact_spec, load_skill"
+    )
+    assert reached_model_work == []
+
+
+@pytest.mark.parametrize(("mutation", "independent_updater"), [("pause", False), ("delete", True)])
+async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
+    custom_agent, monkeypatch, mutation, independent_updater
+):
+    from framework.artifacts.defaults import artifact_id_for
+    from framework.execution.runtime_context import AgentInvocationMode
+    from framework.models.executable import EventType
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+    from framework.services.tool_service import ToolService
+
+    db, agent, _conversation_id, _user_id = custom_agent
+    planning = await db.get_db_skill(name="planning", include_disabled=True)
+    assert planning is not None
+    planning_tool = (await ToolService.list_tools_by_names(["planning"]))[0]
+    updater_tool = (await ToolService.list_tools_by_names(["update_plan"]))[0]
+    await db.assign_tool_to_agent(agent._db_agent_id, planning_tool.id)
+    shared_skills = {"report-preparation"} if mutation == "pause" else set()
+    shared_artifacts = {"report"} if mutation == "pause" else set()
+    if shared_artifacts:
+        await db.assign_artifact(agent._db_agent_id, artifact_id_for("report"))
+    # An independently selected companion is not removed by hiding its producer.
+    if independent_updater:
+        await db.assign_tool_to_agent(agent._db_agent_id, updater_tool.id)
+    captured = []
+
+    async def capture_model_boundary(model_tools):
+        resources = await runtime_resource_catalog(
+            db=db, agent_id=agent._db_agent_id, tool_names=get_tools(), omit_unavailable_producers=True
+        )
+        captured.append(
+            (
+                frozenset(model_tools),
+                {skill.name for skill in resources.skills},
+                {artifact.name for artifact in resources.artifacts},
+            )
+        )
+
+    async def run_sdk(*, selected_tools=None):
+        configured = await AgentFactory.create_from_db(agent._db_agent_id)
+        original_prepare = configured._prepare_run
+
+        async def capture_prepared_run(*args, **kwargs):
+            run_state = await original_prepare(*args, **kwargs)
+            model_tools = configured._tool_names_from_definitions(run_state.tools)
+            assert model_tools == get_tools()
+            assert run_state.allowed_artifact_types == frozenset(shared_artifacts)
+            await capture_model_boundary(model_tools)
+            return run_state
+
+        monkeypatch.setattr(configured, "_prepare_run", capture_prepared_run)
+        return [
+            event
+            async for event in configured.run(
+                input="An unrelated ordinary request",
+                max_turns=0,
+                stream=False,
+                selected_tools=selected_tools,
+                request_context=RuntimeContext(
+                    agent_invocation_mode=AgentInvocationMode.DIRECT,
+                    prepared_runtime_prompt_block_names=["already-prepared"],
+                ),
+            )
+        ]
+
+    async def restore_playbook():
+        await db.upsert_db_skill(
+            id=planning["id"],
+            name="planning",
+            description=planning["description"],
+            body=planning["body"],
+            tags=planning["tags"],
+            frontmatter=planning["frontmatter"],
+            required_tools=planning["required_tools"],
+            is_system_skill=planning["is_system_skill"],
+        )
+        await db.set_db_skill_available(planning["id"], planning["enabled"])
+
+    try:
+        if mutation == "pause":
+            await db.set_db_skill_available(planning["id"], False)
+        else:
+            assert await db.delete_db_skill(planning["id"])
+        metadata = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id, omit_unavailable_producers=True)
+        assert {skill.name for skill in metadata.skills} == shared_skills
+        assert {artifact.name for artifact in metadata.artifacts} == shared_artifacts
+        events = await run_sdk()
+        assert [event.content for event in events if event.type == EventType.ERROR] == []
+        assert len(captured) == 1
+        tools, skills, artifacts = captured[-1]
+        assert "planning" not in tools
+        assert ("update_plan" in tools) is independent_updater
+        assert ("load_skill" in tools) is bool(shared_skills)
+        assert skills == shared_skills
+        assert artifacts == shared_artifacts
+        explicit = await run_sdk(selected_tools=["planning", "update_plan", "load_skill"])
+        errors = [event.content for event in explicit if event.type == EventType.ERROR]
+        assert len(errors) == 1
+        assert errors[0]["error_message"] == "Required skill is missing or disabled: planning"
+        assert len(captured) == 1
+        # The saved producer selection is durable while it is unavailable at runtime.
+        assert "planning" in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
+        await restore_playbook()
+        events = await run_sdk()
+        assert [event.content for event in events if event.type == EventType.ERROR] == []
+        tools, skills, artifacts = captured[-1]
+        assert {"planning", "update_plan", "load_skill"} <= tools
+        assert skills == {"planning", *shared_skills}
+        assert artifacts == {"draft_plan", *shared_artifacts}
+    finally:
+        await restore_playbook()
 
 
 async def test_derived_resources_cannot_bypass_catalog_ownership(custom_agent):

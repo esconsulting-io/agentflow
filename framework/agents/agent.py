@@ -70,6 +70,8 @@ from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
 from framework.artifacts.runtime import list_runtime_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
+    bind_client_capabilities_from_request_context,
+    bind_resource_scopes_from_request_context,
     get_agent_id,
     get_agent_name,
     get_auth_principal,
@@ -1270,7 +1272,9 @@ class Agent(PromptMixin, Executable):
             )
         ]
 
-    async def _resolve_allowed_artifact_types(self, request_context: RuntimeContext) -> frozenset[str] | None:
+    async def _resolve_allowed_artifact_types(
+        self, request_context: RuntimeContext, *, artifacts: list[Artifact] | None = None
+    ) -> frozenset[str] | None:
         """Return artifact type names this agent may hand-author in prose for the current request scope.
 
         Non-LLM-authored types are excluded: they are produced by their owning
@@ -1282,11 +1286,12 @@ class Agent(PromptMixin, Executable):
         """
         if not self._db_agent_id:
             return None
-        artifacts = await list_runtime_artifacts(
-            db=await get_database(),
-            agent_id=self._db_agent_id,
-            scope=request_context.artifacts,
-        )
+        if artifacts is None:
+            artifacts = await list_runtime_artifacts(
+                db=await get_database(),
+                agent_id=self._db_agent_id,
+                scope=request_context.artifacts,
+            )
         artifact_names = [artifact.name for artifact in artifacts]
         artifact_names = [
             name
@@ -3955,8 +3960,41 @@ class Agent(PromptMixin, Executable):
                 ]
             cached_tools = [*cached_tools, *connection_prompts]
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+            bind_client_capabilities_from_request_context(request_context)
+            bind_resource_scopes_from_request_context(request_context)
+            runtime_resources = None
+            if self._db_agent_id:
+                from framework.services.runtime_resource_catalog import runtime_resource_catalog
+
+                runtime_resources = await runtime_resource_catalog(
+                    db=await get_database(),
+                    agent_id=self._db_agent_id,
+                    skill_scope=request_context.skills,
+                    artifact_scope=request_context.artifacts,
+                    tool_names=allowed_tool_names,
+                    goal_mode_active=request_context.goal_mode_active,
+                    omit_unavailable_producers=selected_tools is None,
+                )
+                cached_tools = [
+                    definition
+                    for definition in cached_tools
+                    if not self._tool_names_from_definitions([definition]).intersection(
+                        runtime_resources.unavailable_tool_names
+                    )
+                ]
+                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
+            artifact_types_result: dict[str, Any] = {}
+            with trace_recorder.capture(
+                "resolve_allowed_artifact_types",
+                "Resolve allowed artifact types",
+                result=artifact_types_result,
+            ):
+                allowed_artifact_types = await self._resolve_allowed_artifact_types(
+                    request_context, artifacts=runtime_resources.artifacts if runtime_resources is not None else None
+                )
+                artifact_types_result["artifact_type_count"] = len(allowed_artifact_types or [])
             context.budget_context = request_context.budget_context
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
         _record_request_context_custom_metrics(context, request_context)
@@ -4268,16 +4306,6 @@ class Agent(PromptMixin, Executable):
                 invariant_result["reminder_count"] = len(injection_invariants.reminders)
                 invariant_result["prefix_count"] = len(injection_invariants.prefixes)
 
-            allowed_artifact_types = None
-            if context.conversation_id:
-                artifact_types_result: dict[str, Any] = {}
-                with trace_recorder.capture(
-                    "resolve_allowed_artifact_types",
-                    "Resolve allowed artifact types",
-                    result=artifact_types_result,
-                ):
-                    allowed_artifact_types = await self._resolve_allowed_artifact_types(request_context)
-                    artifact_types_result["artifact_type_count"] = len(allowed_artifact_types or [])
             prompt_result["system_message_count"] = len(cached_system_messages)
             prompt_result["tool_count"] = len(cached_tools)
 
