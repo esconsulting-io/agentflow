@@ -11,7 +11,7 @@ Code Reviewer is the automated PR reviewer configured in `.github/workflows/code
 - Passes the pull request base and head SHAs explicitly to the action.
 - Posts one sticky top-level pull request summary comment.
 - Does not post inline comments and does not auto-approve or merge pull requests.
-- Retains findings, the native result and the summary as the `code-reviewer-report-<PR>` workflow artifact for seven days.
+- Retains findings, the native result and the summary as the `code-review-<head SHA>-<run attempt>` workflow artifact for seven days.
 - Uses a hard per-review cost cap of `$0.25`.
 
 ## Required GitHub Configuration

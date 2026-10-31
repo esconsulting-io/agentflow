@@ -370,6 +370,22 @@ _DISTRIBUTED_SSE_SLOT_TTL_SECONDS = int(
 _MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
 _MAX_SSE_CONNECTIONS_PER_TENANT = int(os.getenv("MAX_SSE_CONNECTIONS_PER_TENANT", "50"))
 _MAX_SSE_CONNECTIONS_PER_USER = int(os.getenv("MAX_SSE_CONNECTIONS_PER_USER", "10"))
+
+
+def _record_sse_rejection(
+    reason: str, *, active: int | None = None, limit: int | None = None, tenant_id: str | None = None
+) -> None:
+    # Admission precedes tool context setup. Correlate through the logger's
+    # request ID; keep identity out of metric tags and never probe Redis again.
+    data = {"reason": reason, "active": active, "limit": limit, "tenant_id": tenant_id}
+    with contextlib.suppress(Exception):
+        logger.warning("SSE admission refused", event="sse.capacity_rejected", data=data)
+    with contextlib.suppress(Exception):
+        from framework.observability.metrics import safe_increment
+
+        safe_increment("sse.capacity_rejected", tags=[f"reason:{reason}"], include_tenant=False)
+
+
 _sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
 _SSELeaseToken = tuple[str, str]
 _SSELeaseGroup = tuple[_SSELeaseToken, ...]
@@ -462,11 +478,11 @@ if count >= tonumber(ARGV[3]) then
     else
         redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
     end
-    return 0
+    return {0, count}
 end
 redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[4])
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
-return 1
+return {1, count}
 """
 
 _DISTRIBUTED_SSE_ACQUIRE_ALL_SCRIPT = """
@@ -496,7 +512,7 @@ for i, key in ipairs(KEYS) do
         else
             redis.call('EXPIRE', key, ttl)
         end
-        return {0}
+        return {0, i, count}
     end
     redis.call('ZADD', key, now, lease_id)
     redis.call('EXPIRE', key, ttl)
@@ -507,7 +523,9 @@ return {1}
 """
 
 
-async def _try_acquire_distributed_sse_slot_for_key(key: str, limit: int) -> tuple[bool, _SSELeaseToken | None]:
+async def _try_acquire_distributed_sse_slot_for_key(
+    key: str, limit: int, *, reason: str, tenant_id: str | None
+) -> tuple[bool, _SSELeaseToken | None]:
     """Return (allowed, lease_id)."""
     redis = await _get_sse_redis()
     if redis is None:
@@ -533,8 +551,9 @@ async def _try_acquire_distributed_sse_slot_for_key(key: str, limit: int) -> tup
         await _release_distributed_sse_slot((key, lease_id))
         logger.warning(f"Distributed SSE capacity check failed; using local capacity only: {exc}")
         return True, None
-    if int(allowed or 0) == 1:
+    if int(allowed[0]) == 1:
         return True, (key, lease_id)
+    _record_sse_rejection(reason, active=int(allowed[1]), limit=limit, tenant_id=tenant_id)
     return False, None
 
 
@@ -561,14 +580,17 @@ async def _try_acquire_distributed_sse_slot(
             (f"{_DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}:user:{user_id}", _MAX_SSE_CONNECTIONS_PER_USER)
         )
 
+    reasons = ("global_capacity", "tenant_capacity", "user_capacity")
     redis = await _get_sse_redis()
     if redis is None:
         return True, None
     if not hasattr(redis, "register_script"):
         acquired_tokens: list[_SSELeaseToken] = []
         try:
-            for key, limit in keys_and_limits:
-                allowed, token = await _try_acquire_distributed_sse_slot_for_key(key, limit)
+            for index, (key, limit) in enumerate(keys_and_limits):
+                allowed, token = await _try_acquire_distributed_sse_slot_for_key(
+                    key, limit, reason=reasons[index], tenant_id=tenant_id
+                )
                 if not allowed:
                     for acquired_token in acquired_tokens:
                         await _release_distributed_sse_slot(acquired_token)
@@ -602,6 +624,10 @@ async def _try_acquire_distributed_sse_slot(
         return True, None
     allowed = (result[0] if result else 0) if isinstance(result, (list, tuple)) else result
     if int(allowed or 0) != 1:
+        index = int(result[1]) - 1
+        _record_sse_rejection(
+            reasons[index], active=int(result[2]), limit=keys_and_limits[index][1], tenant_id=tenant_id
+        )
         return False, None
     return True, tuple(lease_tokens) if lease_tokens else None
 
@@ -700,11 +726,13 @@ async def try_acquire_sse_slot(
     tenant and per-user caps silently degrade to global-only enforcement.
     """
     if _shutting_down:
+        _record_sse_rejection("shutting_down", tenant_id=tenant_id)
         return None
     try:
         acquired_semaphore = _sse_semaphore
         await asyncio.wait_for(acquired_semaphore.acquire(), timeout=0.01)
     except asyncio.TimeoutError:
+        _record_sse_rejection("local_capacity", limit=_MAX_SSE_CONNECTIONS, tenant_id=tenant_id)
         return None
     resolved_tenant = tenant_id if tenant_id is not None else get_tenant_id()
     resolved_user = user_id if user_id is not None else get_user_id()
