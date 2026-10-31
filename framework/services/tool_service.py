@@ -30,6 +30,7 @@ from framework.tools.integration_dependencies import (
     normalize_tool_integration_dependencies,
 )
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()
@@ -1007,8 +1008,6 @@ class ToolService:
         """Return active catalog tools in requested order using one tenant session."""
         if not tool_names:
             return []
-        from framework.services.agent_tool_assignment_service import session_scope
-
         db = None if session is not None else await get_database()
         async with session_scope(db, session) as scoped:
             result = await scoped.execute(

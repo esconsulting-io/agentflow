@@ -1,0 +1,60 @@
+"""Every top-level framework package must import first in a fresh interpreter.
+
+Extension packages and their tests import framework modules directly rather than
+through ``main``, so a module-level import cycle that only ``main``'s import order
+happens to mask breaks them at collection time.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_TOP_LEVEL_NAMES = ("agents", "app", "config", "content_packs", "framework", "main", "prompts", "tools")
+FRAMEWORK_PACKAGES = sorted(
+    f"framework.{path.name}" for path in (REPO_ROOT / "framework").iterdir() if path.is_dir() and any(path.glob("*.py"))
+)
+_DRIVER = """
+import importlib
+import sys
+
+repo_names = set(sys.argv[1].split(","))
+preloaded_repo_modules = sorted(m for m in sys.modules if m.split(".")[0] in repo_names)
+if preloaded_repo_modules:
+    raise SystemExit(f"repo modules loaded before import: {preloaded_repo_modules}")
+importlib.import_module(sys.argv[2])
+"""
+
+
+def _import_package(package: str) -> str | None:
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", _DRIVER, ",".join(REPO_TOP_LEVEL_NAMES), package],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True"},
+        )
+    except subprocess.TimeoutExpired:
+        return f"{package}: import exceeded 60 seconds"
+    if result.returncode:
+        return f"{package}: {result.stderr[-2000:] or result.stdout[-2000:]}"
+    return None
+
+
+def test_each_framework_package_imports_in_a_fresh_interpreter() -> None:
+    assert "framework.identity" in FRAMEWORK_PACKAGES
+    # Preloading tracing/network libraries before os.fork can inherit their
+    # thread/lock state. Execute a new interpreter for each package instead.
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        failures = [failure for failure in executor.map(_import_package, FRAMEWORK_PACKAGES) if failure]
+    assert failures == [], "\n".join(failures)

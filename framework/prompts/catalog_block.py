@@ -23,7 +23,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
-from framework.prompts.read_budget import prompt_database_read
+from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 
