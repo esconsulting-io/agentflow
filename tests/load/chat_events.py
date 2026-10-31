@@ -39,7 +39,7 @@ def turn_outcome(events: list[dict[str, Any]], expected_answer: str | None) -> s
         return CANCELLED
     if metadata.get("terminal_outcome") is not None or content.get("success") is not True:
         return FAILED
-    if not isinstance(result, str):
+    if not isinstance(result, str) or not result.strip():
         return FAILED
     if expected_answer is not None and result.strip() != expected_answer.strip():
         return WRONG_ANSWER

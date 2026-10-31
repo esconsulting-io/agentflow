@@ -33,6 +33,7 @@ from framework.plugins.registry import (
     PluginProviderNotFoundError,
     plugin_registry,
 )
+from framework.services.catalog_ownership_activation import CatalogOwnershipError
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceDecision,
@@ -1453,6 +1454,8 @@ async def put_scoped_resource_binding(
             included_external_scope_ids=request.included_external_scope_ids,
             excluded_external_scope_ids=request.excluded_external_scope_ids,
         )
+    except CatalogOwnershipError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _binding_response(binding)
@@ -1492,6 +1495,8 @@ async def delete_scoped_resource_binding(
             resource_type=canonical_resource_type,
             resource_id=canonical_resource_id,
         )
+    except CatalogOwnershipError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return DeleteResponse(deleted=deleted)

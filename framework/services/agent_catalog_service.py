@@ -31,9 +31,9 @@ from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt
 from framework.observability.metrics import safe_increment
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
 from framework.security.redaction import redact_text
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.utils.db_session import session_scope
 from framework.utils.icon_resolver import get_icon_metadata
 
 logger = get_logger()
@@ -201,6 +201,23 @@ async def get_active_sub_agent_catalog_entry(
 
 async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
     return (await get_active_agent_catalog_entry(agent_id, session=session)).config
+
+
+async def visible_parent_agent_ids(child_id: str, principal: Any) -> list[str]:
+    """Project parent metadata in one read without changing relationship authority."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            text("""
+                SELECT parent.id, parent.name
+                FROM agent_subagents rel
+                JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
+                WHERE rel.child_id = :child_id AND rel.is_active = true
+                ORDER BY parent.id
+            """),
+            {"child_id": child_id},
+        )
+        return [id_ for id_, name in rows if agent_is_accessible(name, principal)]
 
 
 @contextmanager
@@ -397,7 +414,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 if not tool["assignment_valid"] or not tool["catalog_valid"]:
                     raise ValueError("malformed tool authority metadata")
                 tool_names.append(tool["name"])
-            children = row["child_names"]
+            children = [name for name in row["child_names"] if agent_is_accessible(name, get_auth_principal())]
             if AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
                 child_count = 0
                 for child in children:

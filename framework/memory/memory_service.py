@@ -17,8 +17,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
 from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
-from framework.prompts.read_budget import prompt_database_read
 from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 
