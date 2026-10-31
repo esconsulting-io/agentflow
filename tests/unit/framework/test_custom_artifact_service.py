@@ -114,6 +114,7 @@ async def test_finalize_uses_authoritative_conversation_metadata(
         updated_at=None,
     )
     conversation = SimpleNamespace(
+        scope_partition_key=None,
         origin_metadata={
             "surface": "artifacts_settings",
             "custom_artifact_authoring": {
@@ -176,7 +177,8 @@ async def test_finalize_reports_invalid_authoring_details_without_touching_the_d
         id="draft-1", artifact_type="draft_artifact_renderer", conversation_id="conversation-1", state={}, content={}
     )
     conversation = SimpleNamespace(
-        origin_metadata={"surface": "artifacts_settings", "custom_artifact_authoring": context}
+        scope_partition_key=None,
+        origin_metadata={"surface": "artifacts_settings", "custom_artifact_authoring": context},
     )
     session = _Session(draft, conversation)
     _patch_session(monkeypatch, session)
@@ -233,6 +235,7 @@ async def test_finalize_rejects_legacy_renderer_drafts(
         updated_at=None,
     )
     conversation = SimpleNamespace(
+        scope_partition_key=None,
         origin_metadata={
             "surface": "artifacts_settings",
             "custom_artifact_authoring": {
@@ -296,7 +299,7 @@ async def test_finalize_rejects_drafts_outside_artifact_settings(
         content={},
         state={},
     )
-    conversation = SimpleNamespace(origin_metadata={"surface": "playground"})
+    conversation = SimpleNamespace(scope_partition_key=None, origin_metadata={"surface": "playground"})
     _patch_session(monkeypatch, _Session(draft, conversation))
 
     with pytest.raises(

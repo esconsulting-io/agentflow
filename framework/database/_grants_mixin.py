@@ -23,8 +23,8 @@ from framework.database.base import (
 )
 from framework.database.migration_models import Conversation, ConversationGrant, ConversationUserState
 from framework.logging.enhanced_logger import get_logger
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 

@@ -14,13 +14,7 @@ from litellm.llms.bedrock.chat.converse_transformation import AmazonConverseConf
 from litellm.llms.bedrock.chat.invoke_handler import AWSEventStreamDecoder
 
 _PINNED_LITELLM_VERSION = "1.100.4"
-_TRANSFORM_USAGE_PARAMETERS = (
-    "self",
-    "usage",
-    "reasoning_content",
-    "thinking_ran",
-    "provider_reasoning_tokens",
-)
+_TRANSFORM_USAGE_PARAMETERS = ("self", "usage", "reasoning_content", "thinking_ran", "provider_reasoning_tokens")
 _CONVERSE_CHUNK_PARAMETERS = ("self", "chunk_data")
 _CALCULATE_USAGE_PARAMETERS = (
     "self",
@@ -156,13 +150,7 @@ def install_bedrock_exact_usage_adapter() -> None:
         provider_reasoning_tokens: int | None = None,
     ) -> Any:
         details = _cache_details(usage)
-        transformed = original_transform_usage(
-            self,
-            usage,
-            reasoning_content=reasoning_content,
-            thinking_ran=thinking_ran,
-            provider_reasoning_tokens=provider_reasoning_tokens,
-        )
+        transformed = original_transform_usage(self, usage, reasoning_content, thinking_ran, provider_reasoning_tokens)
         if details is not None:
             setattr(transformed, "cache_details", details)  # noqa: B010
         return transformed
