@@ -1357,6 +1357,8 @@ async def _apply_agent_config_updates(
                 guardrail_ids=new_guardrail_ids,
                 tool_approval_overrides=tool_approval_overrides,
             )
+        except RequiredToolError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if updated_agent is None:

@@ -1009,18 +1009,26 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
             await session.commit()
 
 
-@pytest.mark.parametrize("kind", ["skill", "artifact", "tool-deleted", "tool-disabled"])
-async def test_config_resource_invalidated_after_preread_returns_422_without_mutation(state, monkeypatch, kind):
+@pytest.mark.parametrize("kind", ["skill", "artifact", "tool-deleted", "tool-disabled", "skill-prerequisite-disabled"])
+async def test_config_resource_invalidated_after_preread_preserves_status_and_rolls_back(state, monkeypatch, kind):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
     from app.endpoints import management
+    from app.middleware.auth0_middleware import get_current_user
+    from config.settings import settings
+    from tests.fixtures.principals import authenticated_principal_fixture
 
     db, root, _ = state
     resource_id = str(uuid4())
     resource_kind = kind.split("-")[0]
     if resource_kind == "skill":
-        model = SkillModel(id=resource_id, name=root, description="invalidated during save")
+        model = SkillModel(
+            id=resource_id,
+            name=root,
+            description="invalidated during save",
+            required_tools=["search_web"] if kind == "skill-prerequisite-disabled" else [],
+        )
     elif resource_kind == "artifact":
         model = ArtifactModel(id=resource_id, name=root, label="Deleted", description="invalidated during save")
     else:
@@ -1041,7 +1049,11 @@ async def test_config_resource_invalidated_after_preread_returns_422_without_mut
 
     async def invalidate_after_read(db, ids, **kwargs):
         result = await real_validate(db, ids, **kwargs)
-        if kind == "skill":
+        if kind == "skill-prerequisite-disabled":
+            async with db.async_session_factory() as session:
+                await session.execute(text("UPDATE tools SET is_active=false WHERE name='search_web'"))
+                await session.commit()
+        elif kind == "skill":
             await db.delete_db_skill(resource_id)
         elif kind == "artifact":
             await db.archive_db_artifact(resource_id, root)
@@ -1062,23 +1074,46 @@ async def test_config_resource_invalidated_after_preread_returns_422_without_mut
     monkeypatch.setattr(management, "get_database", database)
     monkeypatch.setattr(management, validator_name, invalidate_after_read)
     monkeypatch.setattr(db, "update_agent_configuration_in_session", observe_write)
+    monkeypatch.setattr("framework.services.agent_catalog_service.get_database", database)
+    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
+    principal = authenticated_principal_fixture(
+        user_id="dev|local-dev-user", tenant_name=os.environ["TENANT"], token_scopes=("agentflow:admin",)
+    )
     app = FastAPI()
-    app.add_api_route("/agents/{agent_id}/config", management._apply_agent_config_updates, methods=["PATCH"])
+    app.include_router(management.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: principal
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.patch(
-                f"/agents/{root}/config",
+                f"/api/v1/agent/{root}/config",
                 json={"description": "must not persist", f"{resource_kind}_ids": [resource_id]},
             )
-        assert response.status_code == 422
-        assert response.json() == {"detail": f"{resource_kind.title()} ids not found or inactive: {resource_id}"}
+        conflict = kind == "skill-prerequisite-disabled"
+        assert response.status_code == (409 if conflict else 422)
+        detail = (
+            "Required tools are missing or disabled: search_web"
+            if conflict
+            else f"{resource_kind.title()} ids not found or inactive: {resource_id}"
+        )
+        assert response.json() == {"detail": detail}
         assert (await db.get_agent(root)).description == before
         assert await assignments(db, root) == before_tools
         assert await db.get_skills(root) == []
         assert await db.get_artifacts(root) == []
-        if resource_kind == "tool":
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT count(*) FROM admin_audit_events WHERE resource_id=:id"), {"id": root}
+                )
+                == 0
+            )
+        if resource_kind == "tool" or conflict:
             assert len(writes) == 1  # Rejected by the actual writer after the public preread succeeded.
     finally:
+        if kind == "skill-prerequisite-disabled":
+            async with db.async_session_factory() as session:
+                await session.execute(text("UPDATE tools SET is_active=true WHERE name='search_web'"))
+                await session.commit()
         if resource_kind == "tool":
             async with db.async_session_factory() as session:
                 await session.execute(text("DELETE FROM tools WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
