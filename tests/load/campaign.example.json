@@ -1,0 +1,31 @@
+{
+  "base_url": "https://your-authorized-test-environment.example",
+  "environment": "loadtest",
+  "deployed_commit": "0000000000000000000000000000000000000000",
+  "image_digest": "sha256:replace-with-the-deployed-image-digest",
+  "tenants": [
+    {
+      "name": "load_a",
+      "agent_id": "replace-with-agent-uuid",
+      "actors": [
+        {"name": "service", "credential_command": ["/absolute/path/to/mint-test-credential"]}
+      ]
+    },
+    {
+      "name": "load_b",
+      "agent_id": "replace-with-agent-uuid",
+      "actors": [
+        {"name": "service", "credential_command": ["/absolute/path/to/mint-test-credential"]}
+      ]
+    }
+  ],
+  "profiles": ["read_path", "chat"],
+  "read_rates": [5, 10],
+  "chat_rates": [1, 2],
+  "duration_seconds": 60,
+  "max_vus": 50,
+  "max_chat_turns": 800,
+  "inference": "real",
+  "model": "replace-with-an-enabled-model",
+  "p95_limits_ms": {"read_path": 1000, "chat": 30000, "chat_first_token": 10000}
+}

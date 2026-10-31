@@ -40,8 +40,8 @@ from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     active_tool_authority,
     get_active_agent_tool_assignments,
-    session_scope,
 )
+from framework.utils.db_session import session_scope
 
 logger = logging.getLogger(__name__)
 

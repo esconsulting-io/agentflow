@@ -352,7 +352,7 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
         )
 
     async def fake_relationships(**_kwargs):
-        return [(SimpleNamespace(id=str(uuid.uuid4())), True)]
+        return [(SimpleNamespace(id=str(uuid.uuid4()), name="Public assignment fixture"), True)]
 
     async def fake_tool_assignments(_db, _agent_ids):
         return {}
