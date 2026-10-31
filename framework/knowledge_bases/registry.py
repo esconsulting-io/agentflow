@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.knowledge.access_policy import read_policy_sql_predicate
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.plugins.contracts import ScopeRef
-from framework.services.agent_tool_assignment_service import session_scope
+from framework.utils.db_session import session_scope
 
 
 @dataclass(slots=True, frozen=True)

@@ -1,7 +1,6 @@
 """Canonical reads for active direct tool assignments."""
 
-from collections.abc import AsyncIterator, Collection, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import hashlib
 import json
@@ -13,6 +12,7 @@ if TYPE_CHECKING:
 from sqlalchemy import text
 
 from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
+from framework.utils.db_session import session_scope
 
 
 class AgentToolAuthorityError(RuntimeError):
@@ -73,20 +73,6 @@ class MissingActiveAgentToolAssignmentsError(RuntimeError):
 def active_tool_authority(assignments: ActiveAgentToolAssignments) -> tuple[frozenset[str], dict[str, str]]:
     """Project one assignment snapshot to tool names and policy fingerprints."""
     return frozenset(assignments.tool_names), dict(assignments.tool_fingerprints)
-
-
-@asynccontextmanager
-async def session_scope(db: Any, session: Any | None) -> AsyncIterator[Any]:
-    """Yield a caller-provided session, or open and own one for the call's lifetime.
-
-    Shared by the authority read services so a batched recheck reuses one
-    connection instead of opening a session per query.
-    """
-    if session is not None:
-        yield session
-        return
-    async with db.async_session_factory() as owned_session:
-        yield owned_session
 
 
 def require_active_agent_tool_assignments(
