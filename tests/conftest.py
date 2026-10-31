@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import importlib.machinery
 import importlib.util
+import logging
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,21 @@ import uuid
 import warnings
 
 import pytest
+
+
+@pytest.fixture
+def caplog(caplog):
+    """Capture framework diagnostics even when its logger does not propagate to root."""
+    logger = logging.getLogger("agent_framework")
+    attached = not logger.propagate and caplog.handler not in logger.handlers
+    if attached:
+        logger.addHandler(caplog.handler)
+    try:
+        yield caplog
+    finally:
+        if attached:
+            logger.removeHandler(caplog.handler)
+
 
 # Tests inherit only environment variables supplied by the invoking process.
 # Never load a developer .env implicitly: it can contain a real tenant database
