@@ -103,7 +103,13 @@ async def test_missing_agent_id_raises_tool_error():
 
 async def test_explicit_conversation_search_is_independent_of_automatic_memory_settings():
     search = AsyncMock(return_value=[])
-    with patch.object(spc.ConversationService, "search_conversations_for_recall", new=search):
+    with (
+        patch(
+            "framework.services.settings_service.SettingsService.get_settings",
+            new=AsyncMock(return_value={"capabilities": {"memoryEnabled": False}}),
+        ),
+        patch.object(spc.ConversationService, "search_conversations_for_recall", new=search),
+    ):
         result = await spc.search_past_conversations("renewal", **_runtime_kwargs())
     assert result == spc._EMPTY_CONTEXT
     search.assert_awaited_once()

@@ -149,8 +149,8 @@ description: How to prepare for a customer QBR
 ...
 ```
 
-New agents have no core skills preselected. Extension-contributed new-agent defaults remain explicit
-installation choices; bundled agents retain their purpose-specific skill assignments. Standard describes
+New agents independently select no core skill roots; the default Report output includes report-preparation
+through its dependency contract. Extension-contributed new-agent defaults remain explicit installation choices; bundled agents retain their purpose-specific skill assignments. Standard describes
 where a skill comes from, not whether it must be assigned.
 
 Bundled canvas playbooks declare their shared dependencies in `framework/skills/catalog.py`:
@@ -166,7 +166,8 @@ an older saved assignment exists. Catalog disablement, runtime policy, and expli
 still apply. The prompt cache includes goal mode so a goal catalog cannot leak into ordinary turns.
 Resolving run resources uses one tenant session, three bulk root reads (skills, artifacts, tools), and at most
 two bulk dependency-metadata reads plus bulk ownership checks, with no per-resource round trips or assignment writes. See
-[the complete artifact dependency audit](agent-resource-dependencies.md) for output ownership and defaults. Missing or disabled required playbooks fail explicitly.
+[the complete artifact dependency audit](agent-resource-dependencies.md) for output ownership and defaults. Ordinary runs omit unsupported producers when a required playbook is missing or disabled, preserving the saved
+selection for restoration. Explicit incomplete run scopes and missing active-goal requirements still fail.
 
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
 
@@ -179,8 +180,8 @@ owning tool. Selecting the skill instead supplies its declared tools through the
 path. Removing the final independent tool/skill root releases derived access; explicit choices stay.
 Managed tool dependencies are not independent skill roots, preventing cycles from re-granting a
 policy-disabled or removed skill. Explicit run tool/skill scopes and runtime policy remain limits.
-The planning recommendation therefore includes its playbook on new agents while planning remains
-optional; this does not make planning a globally default skill.
+Selecting optional Planning includes its playbook; neither Planning nor its playbook is independently preselected
+on new agents.
 
 This is deliberately **not** an inverse index of every skill’s `required_tools`: a tool used in a
 specialized workflow does not require every workflow that mentions it. The 66-tool audit below
