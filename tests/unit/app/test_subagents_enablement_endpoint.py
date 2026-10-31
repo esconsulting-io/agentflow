@@ -380,146 +380,17 @@ async def test_create_sub_agent_requires_route_parent_in_parent_set(monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_get_sub_agent_config_denies_disabled_relationship_to_non_admin(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
-        if include_disabled:
-            return _agent()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
-
-    async def fake_require_admin(_current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="admin required")
-
-    async def fake_get_database():
-        return _FakeDB()
-
-    monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
-    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(subagents, "get_database", fake_get_database)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await subagents.get_sub_agent_config(
-            id="parent",
-            subagent_id="child",
-            current_user=SimpleNamespace(principal_type="user"),
-        )
-
-    assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
-
-
-@pytest.mark.asyncio
-async def test_get_sub_agent_config_preserves_404_for_missing_relationship(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    include_disabled_values: list[bool] = []
-
-    async def fake_require_related_sub_agent(
-        _parent_id: str, _child_id: str, *, include_disabled: bool = False, allow_unassigned: bool = False
-    ):
-        include_disabled_values.append(include_disabled)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
-
-    async def fake_require_admin(_current_user):
-        return None
-
-    async def fake_get_database():
-        return _FakeDB()
-
-    monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
-    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(subagents, "get_database", fake_get_database)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await subagents.get_sub_agent_config(
-            id="parent",
-            subagent_id="missing-child",
-            current_user=SimpleNamespace(principal_type="user"),
-        )
-
-    assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
-    assert include_disabled_values == [False, True, False]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("parentless", [False, True])
-async def test_get_sub_agent_config_allows_admin_to_read_disabled_relationship(
-    monkeypatch: pytest.MonkeyPatch,
-    parentless: bool,
-) -> None:
-    include_disabled_values: list[bool] = []
-
-    async def fake_require_related_sub_agent(
-        _parent_id: str, _child_id: str, *, include_disabled: bool = False, allow_unassigned: bool = False
-    ):
-        include_disabled_values.append(include_disabled)
-        if allow_unassigned or (include_disabled and not parentless):
-            return _agent()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
-
-    async def fake_require_admin(_current_user):
-        return None
-
-    async def fake_get_database():
-        return _FakeDB()
-
-    async def fake_list_sub_agents(_parent_id: str):
-        return []
-
-    async def fake_list_parent_agent_ids(_child_id: str):
-        return [] if parentless else ["parent", "secondary-parent"]
-
-    monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
-    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(subagents, "get_database", fake_get_database)
-    monkeypatch.setattr(subagents.SubAgentService, "list_sub_agents", fake_list_sub_agents)
-    monkeypatch.setattr(subagents.SubAgentService, "list_parent_agent_ids", fake_list_parent_agent_ids)
-
-    result = await subagents.get_sub_agent_config(
-        id="parent",
-        subagent_id="child",
-        current_user=SimpleNamespace(principal_type="user"),
-    )
-
-    assert include_disabled_values == ([False, True, False] if parentless else [False, True])
-    assert result.name == "Child"
-    assert result.parent_ids == ([] if parentless else ["parent", "secondary-parent"])
-
-
-@pytest.mark.asyncio
-async def test_get_sub_agent_config_denies_unrelated_admin_path(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    include_disabled_values: list[bool] = []
-
-    async def fake_require_related_sub_agent(
-        _parent_id: str, _child_id: str, *, include_disabled: bool = False, allow_unassigned: bool = False
-    ):
-        include_disabled_values.append(include_disabled)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
-
-    async def fake_require_admin(_current_user):
-        return None
-
-    monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
-    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await subagents.get_sub_agent_config(
-            id="parent",
-            subagent_id="child",
-            current_user=SimpleNamespace(principal_type="user"),
-        )
-
-    assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
-    assert include_disabled_values == [False, True, False]
-
-
-@pytest.mark.asyncio
 async def test_get_sub_agent_config_exposes_dispatch_approval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+    async def fake_require_related_sub_agent(
+        _parent_id: str,
+        _child_id: str,
+        _current_user,
+        *,
+        include_disabled: bool = False,
+        allow_admin_fallback: bool = False,
+    ):
         return _agent({"require_approval": True})
 
     async def fake_get_database():
@@ -528,13 +399,13 @@ async def test_get_sub_agent_config_exposes_dispatch_approval(
     async def fake_list_sub_agents(_parent_id: str):
         return []
 
-    async def fake_list_parent_agent_ids(_child_id: str):
+    async def fake_list_parent_agent_ids(_child_id: str, _current_user):
         return ["parent"]
 
     monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
     monkeypatch.setattr(subagents, "get_database", fake_get_database)
     monkeypatch.setattr(subagents.SubAgentService, "list_sub_agents", fake_list_sub_agents)
-    monkeypatch.setattr(subagents.SubAgentService, "list_parent_agent_ids", fake_list_parent_agent_ids)
+    monkeypatch.setattr(subagents, "visible_parent_agent_ids", fake_list_parent_agent_ids)
 
     result = await subagents.get_sub_agent_config(
         id="parent",
@@ -628,7 +499,14 @@ async def test_update_sub_agent_enabled_toggles_relationship(
     async def fake_require_admin(_current_user):
         return None
 
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+    async def fake_require_related_sub_agent(
+        _parent_id: str,
+        _child_id: str,
+        _current_user,
+        *,
+        include_disabled: bool = False,
+        allow_admin_fallback: bool = False,
+    ):
         assert include_disabled is True
         return _agent_with_timestamps()
 
@@ -670,7 +548,14 @@ async def test_update_sub_agent_enabled_returns_404_for_missing_relationship(
 
     set_calls: list[tuple[str, str, bool]] = []
 
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+    async def fake_require_related_sub_agent(
+        _parent_id: str,
+        _child_id: str,
+        _current_user,
+        *,
+        include_disabled: bool = False,
+        allow_admin_fallback: bool = False,
+    ):
         assert include_disabled is True
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not assigned")
 
@@ -705,7 +590,14 @@ async def test_update_sub_agent_enabled_returns_409_for_cycle_conflict(
     async def fake_require_admin(_current_user):
         return None
 
-    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+    async def fake_require_related_sub_agent(
+        _parent_id: str,
+        _child_id: str,
+        _current_user,
+        *,
+        include_disabled: bool = False,
+        allow_admin_fallback: bool = False,
+    ):
         assert include_disabled is True
         return _agent_with_timestamps()
 

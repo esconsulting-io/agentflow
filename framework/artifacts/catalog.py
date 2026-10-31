@@ -17,7 +17,10 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.logging.enhanced_logger import get_logger
-from framework.services.agent_tool_assignment_service import session_scope
+from framework.plugins.contracts import ScopeRef
+from framework.services.catalog_ownership import catalog_owners
+from framework.services.catalog_scope_policy import can_read_catalog_owner
+from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
@@ -61,13 +64,14 @@ class Artifact:
     created_by_user_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    owner_scope: ScopeRef | None = None
 
     @property
     def inline_title(self) -> str:
         return self.label
 
 
-def _row_to_artifact(row) -> Artifact:
+def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
     values = row._mapping
     return Artifact(
         id=str(values["id"]),
@@ -93,6 +97,7 @@ def _row_to_artifact(row) -> Artifact:
         created_by_user_id=values["created_by_user_id"],
         created_at=values["created_at"],
         updated_at=values["updated_at"],
+        owner_scope=owner_scope,
     )
 
 
@@ -101,7 +106,7 @@ _SELECT = (
     "in_progress_status, actions, requires_review, review_resolves_on, "
     "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
     "available, is_active, "
-    "created_by_user_id, created_at, updated_at "
+    "created_by_user_id, created_at, updated_at, owner_scope "
     "FROM artifacts"
 )
 
@@ -143,7 +148,7 @@ async def list_artifacts(
                 "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name, "
                 "a.render_spec, a.example_content, a.mdx_source, a.example_data, "
                 "a.available, a.is_active, "
-                "a.created_by_user_id, a.created_at, a.updated_at "
+                "a.created_by_user_id, a.created_at, a.updated_at, a.owner_scope "
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "
                 "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
@@ -159,8 +164,13 @@ async def list_artifacts(
                 sa_text(f"{projection} WHERE {active_filter} {availability_filter} ORDER BY name")
             )
         rows = result.all()
+        owners = await catalog_owners(scoped_session, "artifact_type", [str(row._mapping["id"]) for row in rows])
 
-    catalog = [_row_to_artifact(r) for r in rows]
+    catalog = [
+        _row_to_artifact(row, owner_scope=owners[artifact_id])
+        for row in rows
+        if (artifact_id := str(row._mapping["id"])) in owners and can_read_catalog_owner(owners[artifact_id])
+    ]
     if scope is not None:
         allowed = set(scope)
         catalog = [a for a in catalog if a.id in allowed]
@@ -182,12 +192,12 @@ async def list_artifacts(
 # hold the same ``agent_id`` and mean different agents. It carries the agent
 # because entitlement comes from the ``agent_artifacts`` junction.
 #
-# The stored value is the UNSCOPED ``(artifact_id, name)`` pair set. The
+# The stored value is the UNSCOPED ``(artifact_id, name)`` set. The
 # per-request ``scope`` allowlist is an artifact-id intersection applied to that
 # small in-memory set after the read — never part of the key, which would both
 # multiply entries per scope combination and let one request's narrowing answer
-# another request's turn. Pairs are kept (rather than bare names) because
-# ``scope`` selects by id while the caller needs names.
+# another request's turn. IDs support the per-call allowlist; owners are freshly
+# resolved and checked against the current verified ancestry after every cache read.
 #
 # This is deliberately NOT merged with the tenant artifact-type cache in
 # ``framework.streaming.artifact_parsers``. That one answers "which XML tags may
@@ -336,10 +346,10 @@ def clear_agent_artifact_names_cache() -> None:
 
 
 async def _read_agent_artifacts(db, agent_id: str) -> frozenset[tuple[str, str]]:
-    """``(artifact_id, name)`` for every available artifact assigned to an agent.
+    """IDs and names of available artifacts assigned to an agent.
 
-    Only the two columns the caller uses are selected. Going through
-    ``list_artifacts`` would fetch the whole catalog row per artifact —
+    Only the two small metadata columns are selected; ownership is resolved freshly.
+    Going through ``list_artifacts`` would fetch the whole catalog row per artifact —
     ``body``, ``render_spec`` and ``example_content`` included — and hold a
     tenant connection for the transfer.
     """
@@ -393,12 +403,12 @@ async def list_artifact_names(
     that is safe to share. A failing read raises and caches nothing, so the next
     call retries against the database instead of inheriting a poisoned answer.
 
-    A hit costs one Redis marker read instead of one tenant-database query. That
-    is the trade being made: the Redis pool is shared and generous, the tenant
-    Postgres pool is five slots and is what the request contends on.
+    A hit reads one Redis marker and one bounded tenant ownership query. Names
+    remain cached, but freshly classified owners and changed legacy receipts
+    must take effect across processes immediately after their transaction commits.
     """
     if not tenant_id:
-        return _scoped_names(await _read_agent_artifacts(db, agent_id), scope)
+        return await _fresh_scoped_names(db, await _read_agent_artifacts(db, agent_id), scope)
 
     key = (tenant_id, agent_id)
     generation = await _tenant_generation(tenant_id)
@@ -406,15 +416,21 @@ async def list_artifact_names(
     if artifacts is None:
         artifacts = await _read_agent_artifacts(db, agent_id)
         _agent_artifact_names_cache.set(key, (artifacts, generation))
-    return _scoped_names(artifacts, scope)
+    return await _fresh_scoped_names(db, artifacts, scope)
 
 
-def _scoped_names(artifacts: frozenset[tuple[str, str]], scope: list[str] | None) -> frozenset[str]:
-    """Names from ``(artifact_id, name)`` pairs, intersected with an id allowlist."""
-    if scope is None:
-        return frozenset(name for _artifact_id, name in artifacts)
-    allowed = set(scope)
-    return frozenset(name for artifact_id, name in artifacts if artifact_id in allowed)
+async def _fresh_scoped_names(db, artifacts: frozenset[tuple[str, str]], scope: list[str] | None) -> frozenset[str]:
+    """Cached names never establish ownership: resolve it freshly on every hit."""
+    async with db.async_session_factory() as session:
+        owners = await catalog_owners(session, "artifact_type", [row[0] for row in artifacts])
+    allowed = set(scope) if scope is not None else None
+    return frozenset(
+        name
+        for artifact_id, name in artifacts
+        if artifact_id in owners
+        and (allowed is None or artifact_id in allowed)
+        and can_read_catalog_owner(owners[artifact_id])
+    )
 
 
 async def get_artifact(
@@ -433,7 +449,11 @@ async def get_artifact(
             {"v": id_or_name},
         )
         result = row.first()
-    return _row_to_artifact(result) if result else None
+        artifact_id = str(result._mapping["id"]) if result is not None else None
+        owners = await catalog_owners(session, "artifact_type", [artifact_id]) if artifact_id is not None else {}
+    if artifact_id is None or artifact_id not in owners or not can_read_catalog_owner(owners[artifact_id]):
+        return None
+    return _row_to_artifact(result, owner_scope=owners[artifact_id])
 
 
 def derive_status(spec: Artifact, state: dict[str, Any]) -> str:
