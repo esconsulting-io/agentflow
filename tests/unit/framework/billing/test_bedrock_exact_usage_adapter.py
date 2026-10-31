@@ -63,6 +63,17 @@ def test_agentflow_recovers_exact_non_cached_and_per_ttl_quantities() -> None:
     assert cache_tokens.ttl_breakdown_present is True
 
 
+@pytest.mark.parametrize(("provider_tokens", "expected_tokens"), [(None, None), (2, 2)])
+def test_usage_adapter_preserves_provider_reasoning_evidence(provider_tokens, expected_tokens) -> None:
+    install_bedrock_exact_usage_adapter()
+
+    transformed = AmazonConverseConfig().transform_usage(
+        _usage(), thinking_ran=True, provider_reasoning_tokens=provider_tokens
+    )
+
+    assert transformed.completion_tokens_details.reasoning_tokens == expected_tokens
+
+
 def test_real_nonstream_converse_response_retains_cache_details_and_resolved_tier() -> None:
     install_bedrock_exact_usage_adapter()
     raw_response = httpx.Response(

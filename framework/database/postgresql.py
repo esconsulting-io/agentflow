@@ -123,9 +123,9 @@ from framework.memory.recall import (
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from framework.prompts.catalog import PromptBlockSnapshot
