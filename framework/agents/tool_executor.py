@@ -85,7 +85,7 @@ from framework.observability.llmobs import (
 from framework.prompts.system_context import named_context_block
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
-from framework.services.agent_tool_assignment_service import require_active_agent_tools, session_scope
+from framework.services.agent_tool_assignment_service import require_active_agent_tools
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
@@ -128,6 +128,7 @@ from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runt
 from framework.tools.tool import get_full_tool_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator

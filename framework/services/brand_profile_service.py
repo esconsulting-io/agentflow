@@ -27,9 +27,9 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.prompts.read_budget import prompt_database_read
 from framework.services.brand_template_renderer import render_brand_skill
 from framework.skills.defaults import load_skill_defaults
+from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 

@@ -10,7 +10,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from framework.database.migration_models import ScopedResourceBindingModel
+from framework.database.migration_models import ArtifactModel, ScopedResourceBindingModel, SkillModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.plugins.contracts import ScopeRef
 from framework.security.redaction import is_sensitive_key
@@ -23,6 +23,10 @@ from framework.services._scoped_storage_common import (
     normalize_scope_path,
     normalize_string_list,
 )
+from framework.services.catalog_ownership_activation import (
+    CatalogOwnershipActivationUnavailable,
+    require_catalog_owner_writes,
+)
 
 SCOPED_RESOURCE_BINDING_ACTIONS = frozenset({"add", "remove", "override"})
 SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
@@ -32,6 +36,40 @@ SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
     "disable": "remove",
     "replace": "override",
 }
+
+
+async def _guard_unclassified_creation_receipts(session, conditions, resource_type: str | None) -> None:
+    """Resetting availability must not erase the only durable ownership evidence.
+
+    Classification is operator-owned, so do not backfill here. If activation
+    races this request, recheck after the shared state lock: classification may
+    have safely made the receipt redundant while this request waited.
+    """
+    if resource_type is not None and resource_type not in {"skill", "artifact_type"}:
+        return
+    binding = ScopedResourceBindingModel
+    pending = sa.or_(
+        sa.and_(
+            binding.resource_type == "skill",
+            sa.exists().where(SkillModel.id.cast(sa.Text) == binding.resource_id, SkillModel.owner_scope.is_(None)),
+        ),
+        sa.and_(
+            binding.resource_type == "artifact_type",
+            sa.exists().where(
+                ArtifactModel.id.cast(sa.Text) == binding.resource_id, ArtifactModel.owner_scope.is_(None)
+            ),
+        ),
+    )
+    statement = (
+        sa.select(binding.id)
+        .where(*conditions, binding.binding_document.contains({"scoped_creation": True}), pending)
+        .limit(1)
+    )
+    if (await session.execute(statement)).scalar_one_or_none() is None:
+        return
+    await require_catalog_owner_writes(session)
+    if (await session.execute(statement)).scalar_one_or_none() is not None:
+        raise CatalogOwnershipActivationUnavailable
 
 
 def _reject_sensitive_binding_fields(value: Any, *, path: str = "binding_document") -> None:
@@ -173,8 +211,30 @@ class ScopedResourceBindingService:
         included_external_scope_ids: Sequence[object] | None = None,
         excluded_external_scope_ids: Sequence[object] | None = None,
     ) -> ScopedResourceBinding:
+        provider = normalize_key(provider, "provider")
+        scope_type = normalize_key(scope_type, "scope_type")
+        scope_id = normalize_required_string(scope_id, "scope_id")
+        resource_type = normalize_key(resource_type, "resource_type")
+        resource_id = normalize_required_string(resource_id, "resource_id")
+        binding_document = normalize_json_object(binding_document, "binding_document")
+        if (
+            resource_type in {"skill", "artifact_type"}
+            and {"scoped_creation", "scoped_creation_scope_type", "scoped_creation_scope_id"} & binding_document.keys()
+        ):
+            raise ValueError("Catalog creation ownership receipts are internal and immutable.")
         db = await self._database_provider()
         async with db.async_session_factory() as session:
+            await _guard_unclassified_creation_receipts(
+                session,
+                [
+                    ScopedResourceBindingModel.provider == provider,
+                    ScopedResourceBindingModel.scope_type == scope_type,
+                    ScopedResourceBindingModel.scope_id == scope_id,
+                    ScopedResourceBindingModel.resource_type == resource_type,
+                    ScopedResourceBindingModel.resource_id == resource_id,
+                ],
+                resource_type,
+            )
             binding = await upsert_scoped_resource_binding_in_session(
                 session,
                 provider=provider,
@@ -312,20 +372,18 @@ class ScopedResourceBindingService:
         resource_type = normalize_key(resource_type, "resource_type")
         resource_id = normalize_required_string(resource_id, "resource_id")
 
-        stmt = (
-            sa.delete(ScopedResourceBindingModel)
-            .where(
-                ScopedResourceBindingModel.provider == provider,
-                ScopedResourceBindingModel.scope_type == scope_type,
-                ScopedResourceBindingModel.scope_id == scope_id,
-                ScopedResourceBindingModel.resource_type == resource_type,
-                ScopedResourceBindingModel.resource_id == resource_id,
-            )
-            .returning(ScopedResourceBindingModel.id)
-        )
+        conditions = [
+            ScopedResourceBindingModel.provider == provider,
+            ScopedResourceBindingModel.scope_type == scope_type,
+            ScopedResourceBindingModel.scope_id == scope_id,
+            ScopedResourceBindingModel.resource_type == resource_type,
+            ScopedResourceBindingModel.resource_id == resource_id,
+        ]
+        stmt = sa.delete(ScopedResourceBindingModel).where(*conditions).returning(ScopedResourceBindingModel.id)
 
         db = await self._database_provider()
         async with db.async_session_factory() as session:
+            await _guard_unclassified_creation_receipts(session, conditions, resource_type)
             result = await session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
             if deleted_id is not None:
@@ -356,12 +414,14 @@ class ScopedResourceBindingService:
             ScopedResourceBindingModel.scope_id == scope_id,
         ]
         if resource_type is not None:
-            conditions.append(ScopedResourceBindingModel.resource_type == normalize_key(resource_type, "resource_type"))
+            resource_type = normalize_key(resource_type, "resource_type")
+            conditions.append(ScopedResourceBindingModel.resource_type == resource_type)
 
         stmt = sa.delete(ScopedResourceBindingModel).where(*conditions).returning(ScopedResourceBindingModel.id)
 
         db = await self._database_provider()
         async with db.async_session_factory() as session:
+            await _guard_unclassified_creation_receipts(session, conditions, resource_type)
             result = await session.execute(stmt)
             deleted_ids = result.scalars().all()
             if deleted_ids:
