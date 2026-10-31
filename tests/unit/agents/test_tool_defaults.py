@@ -25,6 +25,8 @@ def test_domain_agent_defaults_exclude_web_and_wiki_maintenance_without_changing
         assert SYSTEM_AGENT_TOOL_DEFAULTS[agent_name] & _WEB_WIKI_MAINTENANCE_TOOL_NAMES == allowed_web_tools
         # save_memory's description sends rich knowledge to write_wiki; load_wiki lists the existing pages.
         assert SYSTEM_AGENT_TOOL_DEFAULTS[agent_name] >= _WIKI_WRITE_TOOL_NAMES | {"save_memory"}
+    assert {"search_web", "get_url_context"} <= SYSTEM_AGENT_TOOL_DEFAULTS["ResearchAgent"]
+    assert "deep_research" not in SYSTEM_AGENT_TOOL_DEFAULTS["ResearchAgent"]
 
     all_web_wiki_tools = _WEB_WIKI_MAINTENANCE_TOOL_NAMES | _WIKI_WRITE_TOOL_NAMES
     assert SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] >= all_web_wiki_tools

@@ -194,63 +194,6 @@ async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
-    captured: dict[str, object] = {}
-
-    class _RecordingCache:
-        async def store_ref(
-            self, conversation_id, encoded_data, encoded_byte_length, *, tool_name, tool_call_id, items_key, ttl_seconds
-        ):
-            captured["conversation_id"] = conversation_id
-            captured["encoded_data"] = encoded_data
-            captured["encoded_byte_length"] = encoded_byte_length
-            captured["items_key"] = items_key
-            captured["ttl_seconds"] = ttl_seconds
-            return CachedResultRef(cache_id="cr_deepresearch", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    summary = "Answer [1]. " + ("x" * 12_000)
-    deep_research_result = {
-        "type": "deep_research_result",
-        "summary": summary,
-        "sources": [
-            {
-                "n": 1,
-                "title": "Source A",
-                "url": "https://example.com/a",
-                "date": "2026-07-01",
-                "snippet": "A compact source snippet.",
-                "query": "agentflow",
-            }
-        ],
-        "confidence_score": 0.91,
-        "iterations_used": 3,
-        "search_queries_tried": ["agentflow"],
-        "completion_reason": "quality_threshold_met",
-    }
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    cached = await result_summarizers.cache_large_result(
-        deep_research_result, "deep_research", "conv_research", tool_call_id="call_test", mode="threshold"
-    )
-
-    assert cached is not None
-    assert cached["cache_id"] == "cr_deepresearch"
-    assert captured["items_key"] == "sources"
-    assert captured["ttl_seconds"] == result_summarizers.TTL_METADATA
-    assert cached["summary"] == {
-        "title": "Deep research result",
-        "summary": summary,
-        "completion_reason": "quality_threshold_met",
-        "iterations_used": 3,
-        "confidence_score": 0.91,
-        "total_sources": 1,
-        "sources": [{"n": 1, "title": "Source A", "url": "https://example.com/a"}],
-    }
-
-
-@pytest.mark.asyncio
 async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatch):
     class _FailingCache:
         async def store_ref(self, *_args, **_kwargs):

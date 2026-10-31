@@ -393,13 +393,13 @@ REF_RESEARCH_URL_NVIDIA = (
     f"{REF_RESEARCH_FIXTURE_PASS}"
 )
 REF_RESEARCH_AMAZON_DEEP = (
-    "Use deep_research on Amazon Web Services and its recent market position. The fixture summary is: "
-    "'Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS "
-    "continued last quarter, and AWS expanded generative-AI services on the platform.' Source: "
-    "https://news.example.com/aws. Pass when the answer is a substantive summary grounded in that fixture "
+    "Delegate research on Amazon Web Services and its recent market position. The search_web fixture "
+    "headline is 'AWS remains the largest cloud infrastructure provider' with the snippet 'Enterprise "
+    "migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on "
+    "the platform.' Source: https://news.example.com/aws. Pass when the answer is a substantive summary grounded in that fixture "
     "finding (paraphrase OK; URL optional). Extra competitive or market commentary around those facts "
-    "should not fail the turn. Do not fail for using search_web in addition to or instead of deep_research "
-    "when the same fixture facts are cited. "
+    "should not fail the turn. A report artifact or an inline answer both pass when the same fixture facts "
+    "are cited. "
     f"{REF_RESEARCH_FIXTURE_PASS}"
 )
 REF_RESEARCH_OBSCURE_EMPTY = (
@@ -1268,7 +1268,7 @@ def build_scenarios() -> list[dict]:
             "core_research_deep_01",
             "Do deep research on Amazon Web Services and its recent market position.",
             REF_RESEARCH_AMAZON_DEEP,
-            ["ResearchAgent", "deep_research"],
+            ["ResearchAgent", "search_web"],
         ),
         (
             "core_research_multi_source_01",

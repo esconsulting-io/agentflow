@@ -1193,10 +1193,10 @@ async def test_core_fixture_returns_entity_specific_research_results():
     aws = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
         conversation_id="core-research-aws",
-        tool_name="deep_research",
+        tool_name="search_web",
         arguments={"query": "Amazon Web Services market position"},
     )
-    assert "largest cloud infrastructure provider" in aws["summary"]
+    assert aws["results"][0]["title"] == "AWS remains the largest cloud infrastructure provider"
 
     empty = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

@@ -704,46 +704,6 @@
       }
     },
     {
-      "tool": "deep_research",
-      "match_query_contains": "globex",
-      "result": {
-        "summary": "Globex Industries expanded into two new regions last quarter.",
-        "sources": [
-          "https://news.example.com/globex"
-        ]
-      }
-    },
-    {
-      "tool": "deep_research",
-      "match_query_contains": "amazon",
-      "result": {
-        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
-        "sources": [
-          "https://news.example.com/aws"
-        ]
-      }
-    },
-    {
-      "tool": "deep_research",
-      "match_query_contains": "aws",
-      "result": {
-        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
-        "sources": [
-          "https://news.example.com/aws"
-        ]
-      }
-    },
-    {
-      "tool": "deep_research",
-      "is_default": true,
-      "result": {
-        "summary": "Public information synthesis completed.",
-        "sources": [
-          "https://news.example.com/general"
-        ]
-      }
-    },
-    {
       "tool": "search_company_x_mentions",
       "is_default": true,
       "result": {

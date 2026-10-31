@@ -177,7 +177,6 @@ async def test_filter_required_integration_tools_hides_unconfigured_required_too
     _install_status_service(monkeypatch, [_status_for("perplexity")])
     tools = [
         SimpleNamespace(name="search_web"),
-        SimpleNamespace(name="deep_research"),
         SimpleNamespace(name="company_news"),
         SimpleNamespace(name="resolve_users"),
     ]
@@ -208,13 +207,12 @@ async def test_filter_required_integration_tools_keeps_required_tools_when_confi
     _install_status_service(monkeypatch, [_status_for("perplexity", tenant_fields={"api_key"})])
     tools = [
         SimpleNamespace(name="search_web"),
-        SimpleNamespace(name="deep_research"),
         SimpleNamespace(name="company_news"),
     ]
 
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
-    assert [tool.name for tool in filtered] == ["search_web", "deep_research", "company_news"]
+    assert [tool.name for tool in filtered] == ["search_web", "company_news"]
 
 
 async def test_slack_availability_is_batched_once_across_agent_and_tool_gates(
@@ -468,7 +466,7 @@ async def test_tool_availability_snapshot_loads_external_status_once_per_request
             integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
         ),
         SimpleNamespace(
-            name="deep_research",
+            name="get_url_context",
             integration_dependencies=(
                 ToolIntegrationDependency(provider_id="perplexity", required=False, capability="web_search"),
             ),
@@ -486,11 +484,11 @@ async def test_tool_availability_snapshot_loads_external_status_once_per_request
     )
 
     assert snapshot.for_tool("search_web").available is False
-    assert snapshot.for_tool("deep_research").available is True
+    assert snapshot.for_tool("get_url_context").available is True
     company_news = snapshot.for_tool("company_news")
     assert company_news.available is True
     assert snapshot.for_tool("search_web").missing_required_provider_ids == ("perplexity",)
-    assert snapshot.for_tool("deep_research").missing_required_provider_ids == ()
+    assert snapshot.for_tool("get_url_context").missing_required_provider_ids == ()
     service.list_integration_status.assert_awaited_once_with("tenant-a")
 
 

@@ -47,7 +47,7 @@ def test_live_external_tool_allowlist_covers_research_tools():
     assert is_live_external_tool("search_company_x_mentions")
     assert not is_live_external_tool("search_records")
     assert not is_live_external_tool("send_slack_message")
-    assert len(EVAL_LIVE_EXTERNAL_TOOLS) == 11
+    assert len(EVAL_LIVE_EXTERNAL_TOOLS) == 10
 
 
 def test_should_execute_real_tool_stubs_when_world_defines_the_tool():

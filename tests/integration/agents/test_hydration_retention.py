@@ -40,7 +40,6 @@ import tools.internal.cached_result  # noqa: F401
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
 import tools.knowledge.read_kb_document  # noqa: F401
-import tools.research.deep_research  # noqa: F401
 import tools.research.search_web  # noqa: F401
 import tools.research.url_context  # noqa: F401
 import tools.youtube.youtube_tools  # noqa: F401
@@ -48,7 +47,6 @@ import tools.youtube.youtube_tools  # noqa: F401
 pytestmark = [pytest.mark.integration]
 
 EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
-    "deep_research",
     "get_cached_result",
     "get_url_context",
     "get_youtube_transcript",
@@ -182,7 +180,7 @@ def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
     monkeypatch.setattr("framework.context_usage._count_tokens", lambda _model, text: len(text))
     monkeypatch.setattr("framework.context_usage._model_context_window", lambda _model: 200_000)
 
-    tool_names = ("get_url_context", "deep_research", "get_youtube_transcript")
+    tool_names = ("get_url_context", "retrieval", "get_youtube_transcript")
     history = [_user("gather everything")]
     for index, tool_name in enumerate(tool_names, start=1):
         call_id = f"call_large_{index}"
@@ -409,7 +407,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=1,
-                content="please run deep research",
+                content="please read that page",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -417,11 +415,11 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="tool_request",
                 seq=2,
-                call_id="call_deep_research_1",
+                call_id="call_url_context_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="deep_research",
-                input_data={"query": "retention"},
+                tool_name="get_url_context",
+                input_data={"url": "https://example.com/retention"},
                 status="running",
                 started_at=base_ts,
             ),
@@ -430,10 +428,10 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="tool_response",
                 seq=3,
-                call_id="call_deep_research_1",
+                call_id="call_url_context_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="deep_research",
+                tool_name="get_url_context",
                 output_data=full_output,
                 status="completed",
                 started_at=base_ts,
@@ -444,7 +442,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 part_type="agent_text",
                 seq=4,
                 call_id="root_1",
-                content="loaded deep research",
+                content="read the page",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -452,7 +450,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=5,
-                content="summarize that research",
+                content="summarize that page",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -479,17 +477,17 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
         evict_stale_tool_results(history)
 
         tool_messages = [
-            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "deep_research"
+            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "get_url_context"
         ]
         assert len(tool_messages) == 1
         _assert_stub(
             tool_messages[0]["content"],
-            tool_name="deep_research",
-            call_id="call_deep_research_1",
+            tool_name="get_url_context",
+            call_id="call_url_context_1",
         )
         assert (
             await get_cached_result(
-                "call_deep_research_1",
+                "call_url_context_1",
                 runtime=build_tool_runtime_context(
                     call_id="hydrate-retained",
                     conversation_id=conversation_id,
@@ -502,7 +500,9 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
         )
 
         active_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
-        response_parts = [p for p in active_parts if p.part_type == "tool_response" and p.tool_name == "deep_research"]
+        response_parts = [
+            p for p in active_parts if p.part_type == "tool_response" and p.tool_name == "get_url_context"
+        ]
         assert len(response_parts) == 1
         assert response_parts[0].output_data == full_output
     finally:

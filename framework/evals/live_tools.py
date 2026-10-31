@@ -26,7 +26,6 @@ FIXTURE_EVAL_ALWAYS_LIVE_TOOLS: frozenset[str] = frozenset(
 EVAL_LIVE_EXTERNAL_TOOLS: frozenset[str] = frozenset(
     {
         "search_web",
-        "deep_research",
         "company_news",
         "get_company_filings_sec",
         "get_company_news_newsapi",

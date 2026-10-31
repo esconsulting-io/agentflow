@@ -189,7 +189,6 @@ _TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0)
 _ENRICHMENT_LLM = LLMConfig("openai/gpt-5.4-mini", 1.0, 4096)
 _AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
 _REFLECTION_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 1024)
-_PLANNING_LLM = LLMConfig("openai/gpt-5.4-mini", 0.5, 2048)
 _TITLE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 100)
 _GOAL_JUDGE_LLM = LLMConfig(_model_env("DEFAULT_GOAL_JUDGE_LLM_MODEL", _TOOL_LLM.model), 0.0, 1400)
 _RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
@@ -252,11 +251,6 @@ GOAL_JUDGE_MODE = os.getenv("GOAL_JUDGE_MODE", "always")
 if GOAL_JUDGE_MODE not in {"always", "sample", "off"}:
     raise ValueError("GOAL_JUDGE_MODE must be one of always, sample, off")
 GOAL_JUDGE_SAMPLE_RATE = _unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
-
-# Research phase configs (use existing LLM configs with custom temperatures)
-DEFAULT_RESEARCH_QUERY_LLM_CONFIG: dict[str, Any] = {"model": _PLANNING_LLM.model, "temperature": 0.5}
-DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: dict[str, Any] = {"model": _REFLECTION_LLM.model, "temperature": 0.1}
-DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: dict[str, Any] = {"model": _AGENT_LLM.model, "temperature": 0.2}
 
 
 # ============ CONCURRENCY DEFAULTS ============
@@ -620,11 +614,6 @@ DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
 # (instead of dropping the image). These bound the per-turn captioning cost.
 RETRIEVAL_QUERY_CAPTION_MAX_IMAGES = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_IMAGES", "4"))
 RETRIEVAL_QUERY_CAPTION_MAX_CHARS = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_CHARS", "600"))
-
-# ============ RESEARCH TOOL CONFIGURATION ============
-DEFAULT_RESEARCH_MAX_ITERATIONS = 3
-DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
-DEFAULT_RESEARCH_SOURCES_PER_QUERY = 3
 
 # ============ RECOMMENDER DEFAULTS ============
 DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
@@ -1050,13 +1039,6 @@ __all__ = [
     "DEFAULT_ENRICHMENT_LLM_MODEL",
     "DEFAULT_ENRICHMENT_LLM_TEMPERATURE",
     "DEFAULT_ENRICHMENT_MAX_TOKENS",
-    # Research tool configuration
-    "DEFAULT_RESEARCH_MAX_ITERATIONS",
-    "DEFAULT_RESEARCH_QUALITY_THRESHOLD",
-    "DEFAULT_RESEARCH_SOURCES_PER_QUERY",
-    "DEFAULT_RESEARCH_QUERY_LLM_CONFIG",
-    "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
-    "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Content packs
     "AGENTFLOW_BASE_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",

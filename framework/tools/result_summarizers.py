@@ -128,20 +128,6 @@ def dataset_profile_summarizer(
     return summarize
 
 
-def _summarize_deep_research(result: dict[str, Any]) -> dict[str, Any]:
-    """Keep the cited report and the [n] -> url mapping; drop per-source snippets and the query log."""
-    sources = result["sources"]
-    return {
-        "title": "Deep research result",
-        "summary": result["summary"],
-        "completion_reason": result["completion_reason"],
-        "iterations_used": result["iterations_used"],
-        "confidence_score": result["confidence_score"],
-        "total_sources": len(sources),
-        "sources": [{"n": source["n"], "title": source["title"], "url": source["url"]} for source in sources],
-    }
-
-
 def _summarize_youtube_transcript(result: dict) -> dict:
     transcript = result["transcript"]
     preview = transcript[:1200]
@@ -199,7 +185,6 @@ class DatasetDeclaration(NamedTuple):
 
 _REGISTRY: dict[str, _CacheConfig] = {
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),
-    "deep_research": _CacheConfig(_summarize_deep_research, "sources", TTL_METADATA),
 }
 
 _ARTIFACT_SUMMARIZERS_INIT_LOCK = threading.Lock()

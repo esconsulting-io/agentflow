@@ -210,35 +210,6 @@ class AgentConfig(BaseAgentInfo):
         return cls(**merged)
 
 
-DeepResearchCompletionReason: TypeAlias = Literal[
-    "quality_threshold_met", "max_iterations_reached", "assessment_unavailable", "no_new_queries"
-]
-
-
-class DeepResearchSource(BaseModel):
-    """One citable deep_research source; ``n`` is the ``[n]`` marker the summary uses for it."""
-
-    n: int
-    title: str
-    url: str
-    date: str
-    snippet: str
-    query: str
-
-
-class DeepResearchOutcome(BaseModel):
-    """Model-facing deep_research result."""
-
-    summary: str
-    sources: list[DeepResearchSource]
-    # None when the research could not be assessed (gap analysis failed);
-    # a fabricated number would misreport confidence, so unavailable stays null.
-    confidence_score: float | None
-    iterations_used: int
-    search_queries_tried: list[str]
-    completion_reason: DeepResearchCompletionReason
-
-
 class RetrievalResult(BaseModel):
     """Model for knowledge base retrieval results."""
 

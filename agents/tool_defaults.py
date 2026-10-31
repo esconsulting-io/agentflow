@@ -121,7 +121,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     "ModelCouncilAgent": frozenset({"get_url_context", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
-        "deep_research",
         "get_url_context",
         "search_web",
     },
