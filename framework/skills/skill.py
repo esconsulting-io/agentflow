@@ -241,12 +241,15 @@ async def list_skills(
     agent_id: str | None = None,
     scope: list[str] | None = None,
     include_disabled: bool = False,
+    include_unavailable: bool = False,
     session: AsyncSession | None = None,
     names: list[str] | None = None,
 ) -> list[Skill]:
     """Skills visible to an agent, sorted by name.
 
     - ``agent_id=None`` returns every enabled, active skill in the tenant.
+    - ``include_unavailable`` retains globally paused metadata for active registrations.
+      ``include_disabled`` additionally includes removed agent registrations.
     - ``scope`` is an allowlist intersect (skill ids) for per-call narrowing;
       it can't grant skills the agent isn't already entitled to via the
       ``agent_skills`` junction.
@@ -254,7 +257,8 @@ async def list_skills(
     params = {} if names is None else {"names": names}
     async with session_scope(db, session) as scoped_session:
         if agent_id:
-            disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
+            assignment_filter = "" if include_disabled else "AND a.is_active = true"
+            availability_filter = "" if include_disabled or include_unavailable else "AND s.enabled = true"
             name_filter = "" if names is None else "AND s.name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(
@@ -265,13 +269,13 @@ async def list_skills(
                     "FROM skills s "
                     "JOIN agent_skills a ON s.id = a.skill_id "
                     "WHERE a.agent_id = :agent_id AND s.is_active = true "
-                    f"{disabled_filter} {name_filter} "
+                    f"{assignment_filter} {availability_filter} {name_filter} "
                     "ORDER BY s.name"
                 ),
                 {**params, "agent_id": agent_id},
             )
         else:
-            disabled_filter = "" if include_disabled else "AND enabled = true"
+            disabled_filter = "" if include_disabled or include_unavailable else "AND enabled = true"
             name_filter = "" if names is None else "AND name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(

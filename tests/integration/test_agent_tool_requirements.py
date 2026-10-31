@@ -1056,3 +1056,57 @@ async def test_config_resource_deleted_after_preread_returns_422_without_mutatio
     assert (await db.get_agent(root)).description == before
     assert (await assignments(db, root))["planning"].assignment_source == "user"
     assert await (db.get_skills(root) if kind == "skill" else db.get_artifacts(root)) == []
+
+
+async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_removed_assignments(state, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.endpoints import skills
+    from app.middleware.auth0_middleware import get_current_user
+    from config.settings import settings
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    db, root, _ = state
+    await db.update_agent(root, {"is_system_agent": False})
+    skill = await db.create_db_skill(
+        name=root, description="paused registration", body="", required_tools=["search_web"], created_by_user_id=None
+    )
+    await db.assign_skill(root, skill["id"])
+    await db.set_db_skill_available(skill["id"], False)
+    admin = authenticated_principal_fixture(
+        user_id="dev|local-dev-user", tenant_name=os.environ["TENANT"], token_scopes=("agentflow:admin",)
+    )
+    ordinary = authenticated_principal_fixture(user_id="ordinary-user", tenant_name=os.environ["TENANT"])
+    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
+
+    async def database():
+        return db
+
+    monkeypatch.setattr(skills, "get_database", database)
+    monkeypatch.setattr("framework.services.agent_catalog_service.get_database", database)
+    app = FastAPI()
+    app.include_router(skills.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: admin
+    path = f"/api/v1/agents/{root}/skills"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(path)).json() == []
+        paused = await client.get(path, params={"include_unavailable": "true"})
+        assert paused.status_code == 200
+        assert [(row["id"], row["registered_to_agent"], row["available_in_catalog"]) for row in paused.json()] == [
+            (skill["id"], True, False)
+        ]
+        assert "search_web" not in await assignments(db, root)
+        app.dependency_overrides[get_current_user] = lambda: ordinary
+        assert (await client.get(path, params={"include_unavailable": "true"})).status_code == 403
+        app.dependency_overrides[get_current_user] = lambda: admin
+        await db.unassign_skill(root, skill["id"])
+        for available in (False, True):
+            await db.set_db_skill_available(skill["id"], available)
+            assert (await client.get(path)).json() == []
+            assert (await client.get(path, params={"include_unavailable": "true"})).json() == []
+            historical = await client.get(path, params={"include_disabled": "true"})
+            assert historical.status_code == 200
+            assert [(row["id"], row["registered_to_agent"]) for row in historical.json()] == [(skill["id"], False)]
+        assert await db.get_skills(root) == []
+        assert "search_web" not in await assignments(db, root)

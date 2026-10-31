@@ -74,7 +74,9 @@ async def test_agent_skills_include_registered_support_files(monkeypatch: pytest
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False, session=None) -> list[Skill]:
+    async def _list_skills(
+        *, db: _FakeDB, agent_id: str, include_disabled: bool = False, include_unavailable: bool = False, session=None
+    ) -> list[Skill]:
         assert agent_id == "agent-1"
         assert include_disabled is False
         return [brand, magazine]
@@ -148,7 +150,9 @@ async def test_agent_skills_file_query_count_is_constant(
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False, session=None) -> list[Skill]:
+    async def _list_skills(
+        *, db: _FakeDB, agent_id: str, include_disabled: bool = False, include_unavailable: bool = False, session=None
+    ) -> list[Skill]:
         query_counts["catalog"] += 1
         assert agent_id == "agent-db-id"
         return skills

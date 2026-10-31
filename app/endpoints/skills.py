@@ -650,15 +650,24 @@ async def update_skill_availability(
 async def get_agent_skills(
     id: str = Path(..., description="The agent ID"),
     include_disabled: Annotated[bool, Query(description="Include disabled agent-skill assignments")] = False,
+    include_unavailable: Annotated[
+        bool, Query(description="Include globally paused skills still registered to this agent")
+    ] = False,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    if include_disabled:
+    if include_disabled or include_unavailable:
         await _require_skill_admin(current_user)
     db = await get_database()
     async with agent_metadata_read_session(db, agent_id=id) as session:
         agent = await get_active_agent_catalog_entry(id, session=session)
         agent_db_id = _resolve_agent_db_id(agent, id)
-        skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled, session=session)
+        skills = await list_skills(
+            db=db,
+            agent_id=agent_db_id,
+            include_disabled=include_disabled,
+            include_unavailable=include_unavailable,
+            session=session,
+        )
         agents_map = visible_agent_associations(
             await db.get_agent_names_by_skill([s.id for s in skills], session=session), principal=current_user
         )
