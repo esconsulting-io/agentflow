@@ -26,7 +26,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.read_budget import prompt_database_read
+from framework.utils.prompt_read_budget import prompt_database_read
 
 MAX_WIKI_PATH_CHARS = 500
 

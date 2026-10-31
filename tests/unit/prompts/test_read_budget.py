@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.prompts.read_budget import prompt_database_read, prompt_database_reads
+from framework.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
 
 pytestmark = pytest.mark.unit
 
