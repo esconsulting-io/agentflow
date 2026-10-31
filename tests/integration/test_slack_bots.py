@@ -1,4 +1,4 @@
-"""Different agent bots can share a Slack workspace without sharing credentials or state."""
+"""Bot credentials stay isolated while workspace user links remain shared."""
 
 import uuid
 
@@ -114,6 +114,135 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
         ).bot_token == "xoxb-bot-1"
     finally:
         get_encryption_service.cache_clear()
+
+
+async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(processing_tenant):
+    from datetime import datetime, timezone
+
+    import sqlalchemy as sa
+
+    from framework.database.connection import get_database
+    from framework.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
+
+    agent_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    bots = [SlackIntegrationService(bot_id=uuid.uuid4()) for _ in agent_ids]
+    shared_team, other_team = (f"T{uuid.uuid4().hex}" for _ in range(2))
+    original_time = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    async with get_async_session() as session:
+        session.add_all([Agent(id=id_, name=f"Unlink {id_}") for id_ in agent_ids])
+        await session.flush()
+        session.add_all(
+            [
+                SlackBot(id=bot.bot_id, agent_id=agent_id, name="Unlink bot", is_active=False)
+                for bot, agent_id in zip(bots, agent_ids, strict=True)
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                SlackInstallation(
+                    bot_id=bot.bot_id, slack_team_id=team, encrypted_bot_token="test-only", is_enabled=False
+                )
+                for bot, team in ((bots[0], shared_team), (bots[1], shared_team), (bots[1], other_team))
+            ]
+        )
+        await session.commit()
+    try:
+        shared = await bots[0].upsert_user_link(
+            tenant_id=processing_tenant,
+            slack_team_id=shared_team,
+            slack_user_id="UMEMBER",
+            auth0_user_id="auth0|member",
+            email="member@example.test",
+            linked_by_user_id="original-admin",
+        )
+        other = await bots[1].upsert_user_link(
+            tenant_id=processing_tenant,
+            slack_team_id=other_team,
+            slack_user_id="UMEMBER",
+            auth0_user_id="auth0|other",
+            email="other@example.test",
+            linked_by_user_id="other-admin",
+        )
+        async with get_async_session() as session:
+            await session.execute(
+                sa.update(SlackUserLink).where(SlackUserLink.id == shared.id).values(updated_at=original_time)
+            )
+            await session.commit()
+        assert (
+            await bots[0].deactivate_user_link(
+                tenant_id=processing_tenant, link_id=other.id, updated_by_user_id="unlink-admin"
+            )
+            is False
+        )
+        assert (
+            await bots[0].deactivate_user_link(
+                tenant_id=processing_tenant, link_id=uuid.uuid4(), updated_by_user_id="unlink-admin"
+            )
+            is False
+        )
+        statements = []
+
+        def capture(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement)
+
+        db = await get_database()
+        sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            assert (
+                await bots[0].deactivate_user_link(
+                    tenant_id=processing_tenant, link_id=shared.id, updated_by_user_id="unlink-admin"
+                )
+                is True
+            )
+        finally:
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+        assert len(statements) == 1
+        assert statements[0].startswith("UPDATE slack_user_links ")
+        async with get_async_session() as session:
+            inactive = await session.get(SlackUserLink, shared.id)
+            assert inactive.is_active is False
+            assert inactive.linked_by_user_id == "unlink-admin"
+            assert inactive.updated_at > original_time
+            untouched = await session.get(SlackUserLink, other.id)
+            assert (untouched.is_active, untouched.linked_by_user_id) == (True, "other-admin")
+        assert (
+            await bots[1].deactivate_user_link(
+                tenant_id=processing_tenant, link_id=shared.id, updated_by_user_id="second-admin"
+            )
+            is True
+        )
+        for bot in bots:
+            assert (
+                await bot.find_user_link_by_slack_user(
+                    tenant_id=processing_tenant, slack_team_id=shared_team, slack_user_id="UMEMBER"
+                )
+                is None
+            )
+        replacement = await bots[1].upsert_user_link(
+            tenant_id=processing_tenant,
+            slack_team_id=shared_team,
+            slack_user_id="UMEMBER",
+            auth0_user_id="auth0|relinked",
+            email="relinked@example.test",
+            linked_by_user_id="relink-admin",
+        )
+        assert replacement.id != shared.id
+        active = await bots[0].find_user_link_by_slack_user(
+            tenant_id=processing_tenant, slack_team_id=shared_team, slack_user_id="UMEMBER"
+        )
+        assert (active.id, active.auth0_user_id) == (replacement.id, "auth0|relinked")
+    finally:
+        async with get_async_session() as session:
+            await session.execute(
+                sa.delete(SlackUserLink).where(SlackUserLink.slack_team_id.in_([shared_team, other_team]))
+            )
+            await session.execute(
+                sa.delete(SlackInstallation).where(SlackInstallation.bot_id.in_([bot.bot_id for bot in bots]))
+            )
+            await session.execute(sa.delete(SlackBot).where(SlackBot.id.in_([bot.bot_id for bot in bots])))
+            await session.execute(sa.delete(Agent).where(Agent.id.in_(agent_ids)))
+            await session.commit()
 
 
 @pytest.mark.parametrize("pending_file_error", [None, "file_not_found", "file_deleted"])

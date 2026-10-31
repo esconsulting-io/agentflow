@@ -1187,6 +1187,31 @@ class SlackIntegrationService:
             await session.refresh(link)
             return link
 
+    async def deactivate_user_link(
+        self,
+        *,
+        tenant_id: str,
+        link_id: uuid.UUID,
+        updated_by_user_id: str,
+    ) -> bool:
+        """Deactivate a workspace link accessible through this bot's installations."""
+        actor = _normalize_non_empty(updated_by_user_id, field_name="updated_by_user_id", max_length=255)
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            result = await session.execute(
+                sa.update(SlackUserLink)
+                .where(
+                    SlackUserLink.id == link_id,
+                    SlackUserLink.slack_team_id.in_(
+                        sa.select(SlackInstallation.slack_team_id).where(SlackInstallation.bot_id == self.bot_id)
+                    ),
+                )
+                .values(is_active=False, linked_by_user_id=actor, updated_at=utc_now_aware())
+                .returning(SlackUserLink.id)
+            )
+            matched = result.scalar_one_or_none() is not None
+            await session.commit()
+            return matched
+
     async def link_user_from_matching_email(
         self,
         *,
@@ -1217,6 +1242,7 @@ class SlackIntegrationService:
         slack_team_id: str,
         slack_user_id: str,
         user_id: str,
+        auth0_subject: str,
         auth0_email: str | None,
         display_name: str | None = None,
     ) -> SlackUserLink:
@@ -1225,7 +1251,7 @@ class SlackIntegrationService:
             tenant_id=tenant_id,
             slack_team_id=slack_team_id,
             slack_user_id=slack_user_id,
-            auth0_user_id=user_id,
+            auth0_user_id=auth0_subject,
             email=auth0_email,
             display_name=display_name,
             linked_by_user_id=user_id,

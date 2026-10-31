@@ -6,10 +6,10 @@ from datetime import datetime
 from typing import Annotated, Any, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import MAIN_AGENT_NAME, settings
@@ -20,9 +20,11 @@ from framework.services.slack_integration_service import (
     SlackInstallationDisabledError,
     SlackInstallationNotFoundError,
     SlackIntegrationError,
+    SlackIntegrationService,
     SlackOAuthRedirectUriError,
     get_slack_integration_service,
 )
+from framework.slack.principal import linked_user_principal_id
 
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
 
@@ -35,6 +37,28 @@ async def _require_slack_admin(
         detail="Tenant admin permission required for Slack integration settings.",
     )
     return current_user
+
+
+def _current_slack_user_subject(principal: AuthenticatedPrincipal) -> str:
+    require_user_principal(principal, detail="Slack account linking requires a human user.")
+    if principal.identity.provider != "auth0":
+        raise HTTPException(422, detail="Slack account linking requires an Auth0 identity.")
+    try:
+        linked_id = linked_user_principal_id(principal.identity.subject)
+    except RuntimeError as exc:
+        raise HTTPException(503, detail="Slack account identity provider is not configured.") from exc
+    if linked_id != principal.user_id:
+        raise HTTPException(422, detail="Slack account linking requires the configured Auth0 issuer.")
+    return principal.identity.subject
+
+
+async def _require_link_installation(service: SlackIntegrationService, tenant_id: str, slack_team_id: str) -> None:
+    try:
+        await service.require_enabled_installation(tenant_id=tenant_id, slack_team_id=slack_team_id)
+    except SlackInstallationNotFoundError as exc:
+        raise HTTPException(404, detail="Slack workspace installation not found for this bot.") from exc
+    except SlackInstallationDisabledError as exc:
+        raise HTTPException(409, detail="Slack workspace installation is disabled.") from exc
 
 
 class SlackSettingsResponse(BaseModel):
@@ -235,11 +259,14 @@ class SlackHealthResponse(BaseModel):
     last_test_error: str | None = None
 
 
-class SlackUserLinkRequest(BaseModel):
+class SlackCurrentUserLinkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    slack_team_id: str = Field(..., min_length=1, max_length=64)
-    slack_user_id: str = Field(..., min_length=1, max_length=64)
+    slack_team_id: str = Field(pattern=r"^T[A-Z0-9]+$", max_length=64)
+    slack_user_id: str = Field(pattern=r"^[UW][A-Z0-9]+$", max_length=64)
+
+
+class SlackUserLinkRequest(SlackCurrentUserLinkRequest):
     auth0_user_id: str = Field(..., min_length=1, max_length=255)
     email: str | None = Field(default=None, max_length=320)
     display_name: str | None = Field(default=None, max_length=255)
@@ -431,6 +458,8 @@ async def get_slack_oauth_install_url(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackOAuthInstallUrlResponse:
+    if current_user.principal_type == "user":
+        _current_slack_user_subject(current_user)
     service = get_slack_integration_service(bot_id)
     try:
         resolved_state = await service.create_oauth_state(
@@ -456,6 +485,7 @@ async def exchange_slack_oauth_code(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackInstallationResponse:
+    subject = _current_slack_user_subject(current_user) if current_user.principal_type == "user" else None
     service = get_slack_integration_service(bot_id)
     try:
         await service.consume_oauth_state(
@@ -479,12 +509,13 @@ async def exchange_slack_oauth_code(
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     installation_row = cast(Any, installation)
-    if installation_row.installed_by_slack_user_id:
+    if installation_row.installed_by_slack_user_id and subject is not None:
         await service.link_installing_admin(
             tenant_id=current_user.tenant_name,
             slack_team_id=installation_row.slack_team_id,
             slack_user_id=installation_row.installed_by_slack_user_id,
             user_id=current_user.user_id,
+            auth0_subject=subject,
             auth0_email=current_user.email,
             display_name=current_user.name,
         )
@@ -638,7 +669,9 @@ async def upsert_slack_user_link(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackUserLinkResponse:
-    link = await get_slack_integration_service(bot_id).upsert_user_link(
+    service = get_slack_integration_service(bot_id)
+    await _require_link_installation(service, current_user.tenant_name, request.slack_team_id)
+    link = await service.upsert_user_link(
         tenant_id=current_user.tenant_name,
         slack_team_id=request.slack_team_id,
         slack_user_id=request.slack_user_id,
@@ -648,3 +681,38 @@ async def upsert_slack_user_link(
         linked_by_user_id=current_user.user_id,
     )
     return _user_link_response(link)
+
+
+@router.post("/user-links/me", response_model=SlackUserLinkResponse)
+async def link_current_slack_user(
+    request: SlackCurrentUserLinkRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
+) -> SlackUserLinkResponse:
+    subject = _current_slack_user_subject(current_user)
+    service = get_slack_integration_service(bot_id)
+    await _require_link_installation(service, current_user.tenant_name, request.slack_team_id)
+    link = await service.upsert_user_link(
+        tenant_id=current_user.tenant_name,
+        slack_team_id=request.slack_team_id,
+        slack_user_id=request.slack_user_id,
+        auth0_user_id=subject,
+        email=current_user.email,
+        display_name=current_user.name,
+        linked_by_user_id=current_user.user_id,
+    )
+    return _user_link_response(link)
+
+
+@router.delete("/user-links/{link_id}", status_code=204, response_class=Response)
+async def unlink_slack_user(
+    link_id: uuid.UUID,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
+) -> Response:
+    changed = await get_slack_integration_service(bot_id).deactivate_user_link(
+        tenant_id=current_user.tenant_name, link_id=link_id, updated_by_user_id=current_user.user_id
+    )
+    if not changed:
+        raise HTTPException(404, detail="Slack user link not found for this bot.")
+    return Response(status_code=204)

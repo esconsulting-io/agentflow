@@ -19,7 +19,9 @@ A worker failure during a paid turn is not automatically redispatched. The norma
 
 ## Configure a bot
 
-In the agent's **Slack** tab, a tenant admin creates a binding, chooses commands, saves that Slack app's credentials, and saves its workspace installation. Callback URLs are generated for the binding. This setup is separate from any host application's user-connected Slack account.
+In an existing agent’s **Integrations** tab, beside **Guardrails**, a tenant admin creates a Slack bot binding, chooses commands, and saves that Slack app’s credentials. Copy the displayed OAuth callback URL into the Slack app's redirect allowlist, then choose **Connect to Slack**. The return flow restores the selected bot and workspace. Slack app creation, command registration, and enabling Socket Mode still happen in Slack's app console; generated URLs are shown in setup. This setup is separate from any host application's user-connected Slack account.
+
+OAuth automatically links the human installer using the verified login subject. Under linked accounts, choose **My account** or select another person from the host application's tenant user directory, then enter their Slack member ID. The UI does not infer identity from an email address. Unlinking disables the workspace mapping for every bot in that workspace; links are shared by workspace, not duplicated per bot. App credentials and manual token installation remain advanced setup options.
 
 The same control plane is available under `/api/v1/admin/slack`:
 
@@ -27,7 +29,8 @@ The same control plane is available under `/api/v1/admin/slack`:
 - `GET /settings?bot_id=...` returns credential presence and callback URLs; `PUT /settings?bot_id=...` saves encrypted credentials. Plaintext secrets are never returned.
 - `GET /oauth/install-url?bot_id=...` starts OAuth; `POST /oauth/exchange?bot_id=...` exchanges its code and bot-scoped state. Pass the same bot ID throughout the flow.
 - `PUT /installations/{team_id}?bot_id=...` supports an existing development app's bot token. OAuth is preferred for production installation.
-- `POST /user-links` links a Slack member ID to the user's Auth0 subject, with optional email/display name. This is tenant-admin controlled; an arbitrary Slack ID cannot authenticate an AgentFlow user.
+- `GET /user-links?slack_team_id=...&bot_id=...` lists workspace mappings. `POST /user-links?bot_id=...` links a Slack member ID to a selected user's Auth0 subject, with optional email/display name. `POST /user-links/me?bot_id=...` derives the current human's subject from their verified identity. Both writes require an enabled installation for the selected bot.
+- `DELETE /user-links/{link_id}?bot_id=...` deactivates a mapping only within a workspace installed for that bot, including disabled installations for cleanup. All linking operations require tenant-admin permission; arbitrary Slack IDs cannot authenticate AgentFlow users.
 - `GET /health?bot_id=...` and `POST /installations/{team_id}/test?bot_id=...` inspect the selected binding and test its installation.
 
 Existing callers that omit `bot_id` address the explicit default binding migrated from the original integration. They do not select the first configured bot.
