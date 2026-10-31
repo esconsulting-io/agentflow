@@ -46,13 +46,13 @@ from framework.guardrails.plan_cache import invalidate_agent_guardrail_cache
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.brand_value_utils import has_brand_value
 from framework.services.tenant_llm_service import (
     get_available_guardrail_model_ids,
     get_tenant_llm_service,
 )
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
@@ -673,7 +673,6 @@ async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
     affects many agent displays).
     """
     db = await get_database()
-    from framework.services.agent_tool_assignment_service import session_scope
 
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(
