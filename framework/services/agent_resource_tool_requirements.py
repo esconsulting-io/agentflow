@@ -46,8 +46,10 @@ async def lock_catalog_resource_assignments(
 ) -> None:
     """Lock the selected graph before agent/tool locks and read edges under SHARE.
 
-    Explicit IDs must be active. Missing derived rows are not created: bootstrap
-    can seed a producer before all its playbooks have been inserted. One bulk
+    Explicit KB/skill/artifact IDs must be active. Tool IDs expand the graph;
+    the assignment writer validates their exact selection under its locks,
+    retaining previously assigned catalog-disabled tools. Missing derived rows
+    are not created: bootstrap can seed a producer before its playbooks. One bulk
     read per resource kind and graph depth keeps cost independent of consumers.
     """
     if knowledge_base_ids:

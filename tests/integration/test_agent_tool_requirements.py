@@ -8,7 +8,7 @@ from sqlalchemy import event, text
 
 from app.endpoints.management import _build_tool_info
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, ArtifactModel, SkillModel
+from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
@@ -1009,8 +1009,8 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
             await session.commit()
 
 
-@pytest.mark.parametrize("kind", ["skill", "artifact"])
-async def test_config_resource_deleted_after_preread_returns_422_without_mutation(state, monkeypatch, kind):
+@pytest.mark.parametrize("kind", ["skill", "artifact", "tool-deleted", "tool-disabled"])
+async def test_config_resource_invalidated_after_preread_returns_422_without_mutation(state, monkeypatch, kind):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -1018,44 +1018,71 @@ async def test_config_resource_deleted_after_preread_returns_422_without_mutatio
 
     db, root, _ = state
     resource_id = str(uuid4())
+    resource_kind = kind.split("-")[0]
+    if resource_kind == "skill":
+        model = SkillModel(id=resource_id, name=root, description="invalidated during save")
+    elif resource_kind == "artifact":
+        model = ArtifactModel(id=resource_id, name=root, label="Deleted", description="invalidated during save")
+    else:
+        model = ToolModel(
+            id=resource_id, name=root, description="invalidated during save", source="custom", is_active=True
+        )
     async with db.async_session_factory() as session:
         await session.execute(text("UPDATE agents SET is_system_agent=false WHERE id=:id"), {"id": root})
-        session.add(
-            SkillModel(id=resource_id, name=root, description="deleted during save")
-            if kind == "skill"
-            else ArtifactModel(id=resource_id, name=root, label="Deleted", description="deleted during save")
-        )
+        session.add(model)
         await session.commit()
     await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
     before = (await db.get_agent(root)).description
-    real_validate = management.validate_skill_ids if kind == "skill" else management.validate_artifact_ids
+    before_tools = await assignments(db, root)
+    validator_name = f"validate_{resource_kind}_ids"
+    real_validate = getattr(management, validator_name)
+    real_write = db.update_agent_configuration_in_session
+    writes = []
 
-    async def delete_after_read(db, ids, **kwargs):
+    async def invalidate_after_read(db, ids, **kwargs):
         result = await real_validate(db, ids, **kwargs)
         if kind == "skill":
             await db.delete_db_skill(resource_id)
-        else:
+        elif kind == "artifact":
             await db.archive_db_artifact(resource_id, root)
+        else:
+            async with db.async_session_factory() as session:
+                mutation = "DELETE FROM tools" if kind == "tool-deleted" else "UPDATE tools SET is_active=false"
+                await session.execute(text(mutation + " WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
+                await session.commit()
         return result
+
+    async def observe_write(*args, **kwargs):
+        writes.append(kwargs)
+        return await real_write(*args, **kwargs)
 
     async def database():
         return db
 
     monkeypatch.setattr(management, "get_database", database)
-    monkeypatch.setattr(
-        management, "validate_skill_ids" if kind == "skill" else "validate_artifact_ids", delete_after_read
-    )
+    monkeypatch.setattr(management, validator_name, invalidate_after_read)
+    monkeypatch.setattr(db, "update_agent_configuration_in_session", observe_write)
     app = FastAPI()
     app.add_api_route("/agents/{agent_id}/config", management._apply_agent_config_updates, methods=["PATCH"])
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.patch(
-            f"/agents/{root}/config", json={"description": "must not persist", f"{kind}_ids": [resource_id]}
-        )
-    assert response.status_code == 422
-    assert response.json() == {"detail": f"{kind.title()} ids not found or inactive: {resource_id}"}
-    assert (await db.get_agent(root)).description == before
-    assert (await assignments(db, root))["planning"].assignment_source == "user"
-    assert await (db.get_skills(root) if kind == "skill" else db.get_artifacts(root)) == []
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.patch(
+                f"/agents/{root}/config",
+                json={"description": "must not persist", f"{resource_kind}_ids": [resource_id]},
+            )
+        assert response.status_code == 422
+        assert response.json() == {"detail": f"{resource_kind.title()} ids not found or inactive: {resource_id}"}
+        assert (await db.get_agent(root)).description == before
+        assert await assignments(db, root) == before_tools
+        assert await db.get_skills(root) == []
+        assert await db.get_artifacts(root) == []
+        if resource_kind == "tool":
+            assert len(writes) == 1  # Rejected by the actual writer after the public preread succeeded.
+    finally:
+        if resource_kind == "tool":
+            async with db.async_session_factory() as session:
+                await session.execute(text("DELETE FROM tools WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
+                await session.commit()
 
 
 async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_removed_assignments(state, monkeypatch):
