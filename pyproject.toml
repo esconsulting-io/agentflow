@@ -63,7 +63,8 @@ dependencies = [
     "pydantic-settings>=2.0.0",
     "pyjwt>=2.15.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.21.2",
+    # CVE-2026-119203 through CVE-2026-119209: crafted PDFs cause unbounded runtime or memory use.
+    "pypdf>=6.21.4",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
