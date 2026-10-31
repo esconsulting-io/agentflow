@@ -60,6 +60,7 @@ def _expected_skill_fields(
         "editable": editable,
         "managed": managed,
         "revision": skill.revision,
+        "owner_scope": skill.owner_scope.model_dump() if skill.owner_scope is not None else None,
         "created_by_user_id": skill.created_by_user_id,
         "created_at": skill.created_at,
         "updated_at": skill.updated_at,

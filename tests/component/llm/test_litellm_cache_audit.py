@@ -8,6 +8,7 @@ ensures every hash is unique and the Redis round-trip is wasted).
 
 from __future__ import annotations
 
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -68,12 +69,66 @@ def test_cache_call_types_include_embedding_and_rerank(monkeypatch):
     assert "arerank" in call_types
 
 
-def test_cache_uses_redis_backend_when_redis_url_set(monkeypatch):
-    enable_cache_mock = _fresh_service(monkeypatch, redis_url="redis://localhost:6379")
-    call_kwargs = enable_cache_mock.call_args.kwargs
-    assert call_kwargs.get("type") == "redis"
-    assert call_kwargs.get("host") == "localhost"
-    assert call_kwargs.get("port") == 6379
+@pytest.mark.parametrize(
+    "redis_url,tls,port,db,username,password",
+    [
+        pytest.param("redis://cache.invalid:6379/0", False, 6379, 0, None, None, id="plain"),
+        pytest.param("rediss://cache.invalid:6380/7", True, 6380, 7, None, None, id="tls"),
+        pytest.param(
+            "redis://cache-user:p%40ss%3Aword@cache.invalid:6381/2",
+            False,
+            6381,
+            2,
+            "cache-user",
+            "p@ss:word",
+            id="plain-auth-db",
+        ),
+        pytest.param(
+            "rediss://cache-user:p%40ss%3Aword@cache.invalid:6380/7?ssl_cert_reqs=required",
+            True,
+            6380,
+            7,
+            "cache-user",
+            "p@ss:word",
+            id="tls-auth-db",
+        ),
+    ],
+)
+def test_cache_preserves_redis_connection_settings(monkeypatch, redis_url, tls, port, db, username, password):
+    """Core's cache arguments must produce the intended real sync and async Redis connections."""
+    import litellm
+    from litellm.caching.caching import Cache
+    from litellm.caching.redis_cache import RedisCache
+    from redis import Redis
+    from redis.asyncio.connection import Connection as AsyncConnection, SSLConnection as AsyncSSLConnection
+    from redis.connection import Connection, SSLConnection
+
+    for name in tuple(os.environ):
+        if name.startswith("REDIS_"):
+            monkeypatch.delenv(name)
+    # Cache registers callbacks globally; keep those changes local to this test.
+    for name in ("input_callback", "success_callback", "_async_success_callback"):
+        monkeypatch.setattr(litellm, name, list(getattr(litellm, name)))
+    # Keep the real cache and connection-pool construction; only network probes are replaced.
+    monkeypatch.setattr(Redis, "info", MagicMock(return_value={"redis_version": "7.0"}))
+    monkeypatch.setattr(RedisCache, "_setup_health_pings", lambda _self: None)
+    enable_cache = _fresh_service(monkeypatch, redis_url=redis_url)
+    cache = Cache(**enable_cache.call_args.kwargs)
+    assert cache.type == "redis"
+    pools = (
+        (cache.cache.redis_client.connection_pool, SSLConnection if tls else Connection),
+        (cache.cache.async_redis_conn_pool, AsyncSSLConnection if tls else AsyncConnection),
+    )
+    for pool, connection_class in pools:
+        assert pool.connection_class is connection_class
+        connection = pool.connection_class(**pool.connection_kwargs)
+        assert connection.host == "cache.invalid"
+        assert connection.port == port
+        assert connection.db == db
+        assert connection.username == username
+        assert connection.password == password
+        if "ssl_cert_reqs=required" in redis_url:
+            assert pool.connection_kwargs["ssl_cert_reqs"] == "required"
 
 
 def test_cache_falls_back_to_local_when_redis_url_absent(monkeypatch):
