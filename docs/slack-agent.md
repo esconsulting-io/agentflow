@@ -19,7 +19,15 @@ A worker failure during a paid turn is not automatically redispatched. The norma
 
 ## Configure a bot
 
-In an existing agent’s **Integrations** tab, beside **Guardrails**, a tenant admin creates a Slack bot binding, chooses commands, and saves that Slack app’s credentials. Copy the displayed OAuth callback URL into the Slack app's redirect allowlist, then choose **Connect to Slack**. The return flow restores the selected bot and workspace. Slack app creation, command registration, and enabling Socket Mode still happen in Slack's app console; generated URLs are shown in setup. This setup is separate from any host application's user-connected Slack account.
+In an existing agent’s **Integrations** tab, beside **Guardrails**, a tenant admin chooses a bot name and at least one slash command, then selects **Create and connect bot**. Each binding creates a separate Slack app and bot identity. The first command supplies its Slack bot username; the app display name is limited to 35 characters.
+
+First enable bot creation once for the tenant: generate a Slack app configuration token in Slack's app dashboard and enter its **refresh token** under **Enable Slack bot creation**. This authority is scoped to the Slack user and workspace that issued it and is shared across the tenant's agents. The server verifies and encrypts the replacement access/refresh pair; secrets are write-only. Access tokens refresh on use, without another worker. Slack's final installation consent screen remains required for each bot.
+
+Automatic creation uses the deployment's public HTTPS command and interactivity callbacks, validates the manifest, creates the Slack app, saves its credentials, and configures callbacks before starting the existing state-bound OAuth flow. It supports slash commands; Events API subscriptions and local Socket Mode are advanced setup. A new Socket Mode app still needs a per-app connection token from Slack's console. Localhost callbacks cannot be provisioned as public HTTP endpoints.
+
+The saved app ID is reused after configuration failure. Concurrent creation and uncertain creation outcomes never automatically create another app. If Slack's create response is lost or reports a possible partial success, inspect the Slack app dashboard and recover using advanced manual credentials. Explicitly saving manual credentials transfers this binding out of automated app management; older provisioning requests cannot overwrite that choice.
+
+To attach an existing app, save its credentials under advanced settings, copy the displayed OAuth callback URL into Slack's redirect allowlist, configure its commands/callbacks, and choose **Connect to Slack**. OAuth returns to the selected agent, bot, and workspace. This setup is separate from any host application's user-connected Slack account.
 
 OAuth automatically links the human installer using the verified login subject. Under linked accounts, choose **My account** or select another person from the host application's tenant user directory, then enter their Slack member ID. The UI does not infer identity from an email address. Unlinking disables the workspace mapping for every bot in that workspace; links are shared by workspace, not duplicated per bot. App credentials and manual token installation remain advanced setup options.
 
@@ -27,6 +35,7 @@ The same control plane is available under `/api/v1/admin/slack`:
 
 - `GET /bots`, `POST /bots`, and `PUT /bots/{bot_id}` list/create/edit bindings. Agent IDs must identify an active agent in the tenant.
 - `GET /settings?bot_id=...` returns credential presence and callback URLs; `PUT /settings?bot_id=...` saves encrypted credentials. Plaintext secrets are never returned.
+- `GET /provisioning` reads safe tenant creation-authority status. `PUT /provisioning` verifies and encrypts an administrator-supplied configuration refresh token. `POST /bots/{bot_id}/provision` creates/configures the saved binding with server-generated callbacks and an explicit OAuth redirect.
 - `GET /oauth/install-url?bot_id=...` starts OAuth; `POST /oauth/exchange?bot_id=...` exchanges its code and bot-scoped state. Pass the same bot ID throughout the flow.
 - `PUT /installations/{team_id}?bot_id=...` supports an existing development app's bot token. OAuth is preferred for production installation.
 - `GET /user-links?slack_team_id=...&bot_id=...` lists workspace mappings. `POST /user-links?bot_id=...` links a Slack member ID to a selected user's Auth0 subject, with optional email/display name. `POST /user-links/me?bot_id=...` derives the current human's subject from their verified identity. Both writes require an enabled installation for the selected bot.

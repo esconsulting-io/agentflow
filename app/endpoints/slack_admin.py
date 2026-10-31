@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictStr, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.database.migration_models import SlackInstallation, SlackUserLink
+from framework.security.redaction import redact_text
+from framework.services.slack_app_provisioning_service import (
+    SlackAppProvisioningService,
+    SlackProvisioningConflictError,
+    SlackProvisioningError,
+    SlackProvisioningNotConfiguredError,
+)
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
     SlackAppSettings,
@@ -25,6 +32,7 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
 )
 from framework.slack.principal import linked_user_principal_id
+from framework.slack.provisioning_models import SlackProvisioningStatus
 
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
 
@@ -78,6 +86,7 @@ class SlackSettingsResponse(BaseModel):
     bot_scopes: str | None = None
     user_scopes: str | None = None
     default_agent_ref: str
+    provisioning: SlackProvisioningStatus | None = None
 
 
 class SlackBotRequest(BaseModel):
@@ -383,6 +392,7 @@ async def _settings_response(
         signing_secret_last_four=app_settings.signing_secret_last_four,
         app_token_last_four=app_settings.app_token_last_four,
         socket_mode_enabled=app_settings.app_token_configured,
+        provisioning=app_settings.provisioning,
         redirect_uri=settings.SLACK_REDIRECT_URI,
         event_request_url=str(
             request.url_for("receive_tenant_slack_event", tenant_id=tenant_id).include_query_params(bot_id=str(bot_id))
@@ -716,3 +726,94 @@ async def unlink_slack_user(
     if not changed:
         raise HTTPException(404, detail="Slack user link not found for this bot.")
     return Response(status_code=204)
+
+
+class SlackProvisionerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: SecretStr = Field(min_length=1, max_length=4096)
+
+
+class SlackProvisionerResponse(BaseModel):
+    configured: bool
+    slack_team_id: str | None
+    expires_at: AwareDatetime | None
+
+
+class SlackBotProvisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    redirect_uri: str = Field(min_length=1, max_length=2048)
+
+
+class SlackBotProvisionResponse(BaseModel):
+    app_id: str = Field(pattern=r"^A[A-Z0-9]+$")
+    status: Literal["ready"] = "ready"
+
+
+def _provisioning_http_error(exc: ValueError | SlackProvisioningError) -> HTTPException:
+    if isinstance(exc, (SlackProvisioningNotConfiguredError, SlackProvisioningConflictError)):
+        status_code = 409
+    else:
+        status_code = 400 if isinstance(exc, ValueError) else 502
+    return HTTPException(status_code, detail=redact_text(str(exc)))
+
+
+@router.get("/provisioning", response_model=SlackProvisionerResponse)
+async def get_slack_provisioner(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+) -> SlackProvisionerResponse:
+    try:
+        result = await SlackAppProvisioningService().get_authorization_status(tenant_id=current_user.tenant_name)
+    except (ValueError, SlackProvisioningError) as exc:
+        raise _provisioning_http_error(exc) from exc
+    return SlackProvisionerResponse(
+        configured=result.configured, slack_team_id=result.slack_team_id, expires_at=result.expires_at
+    )
+
+
+@router.put("/provisioning", response_model=SlackProvisionerResponse)
+async def configure_slack_provisioner(
+    body: SlackProvisionerRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+) -> SlackProvisionerResponse:
+    try:
+        result = await SlackAppProvisioningService().configure_authorization(
+            tenant_id=current_user.tenant_name,
+            refresh_token=body.refresh_token.get_secret_value(),
+            user_id=current_user.user_id,
+        )
+    except (ValueError, SlackProvisioningError) as exc:
+        raise _provisioning_http_error(exc) from exc
+    return SlackProvisionerResponse(
+        configured=result.configured, slack_team_id=result.slack_team_id, expires_at=result.expires_at
+    )
+
+
+@router.post("/bots/{bot_id}/provision", response_model=SlackBotProvisionResponse)
+async def provision_slack_bot(
+    bot_id: uuid.UUID,
+    body: SlackBotProvisionRequest,
+    request: Request,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+) -> SlackBotProvisionResponse:
+    try:
+        result = await SlackAppProvisioningService().provision_bot(
+            tenant_id=current_user.tenant_name,
+            bot_id=bot_id,
+            user_id=current_user.user_id,
+            redirect_uri=body.redirect_uri,
+            command_request_url=str(
+                request.url_for(
+                    "receive_tenant_slack_command", tenant_id=current_user.tenant_name
+                ).include_query_params(bot_id=str(bot_id))
+            ),
+            interactivity_request_url=str(
+                request.url_for(
+                    "receive_tenant_slack_interactivity", tenant_id=current_user.tenant_name
+                ).include_query_params(bot_id=str(bot_id))
+            ),
+        )
+    except (ValueError, SlackProvisioningError) as exc:
+        raise _provisioning_http_error(exc) from exc
+    return SlackBotProvisionResponse(app_id=result.app_id)

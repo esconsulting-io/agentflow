@@ -45,6 +45,7 @@ from framework.integrations.shared_grants import (
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import redact_text, redact_value
+from framework.slack.provisioning_models import PROVISIONING_KEY, SlackProvisioningStatus
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
@@ -230,6 +231,7 @@ class SlackAppSettings:
     agent_id: str | None = None
     bot_scopes: tuple[str, ...] = ()
     is_active: bool = False
+    provisioning: SlackProvisioningStatus | None = None
 
 
 @dataclass(frozen=True)
@@ -537,6 +539,11 @@ class SlackIntegrationService:
             agent_id=str(row.agent_id),
             bot_scopes=tuple(row.bot_scopes),
             is_active=bool(row.is_active),
+            provisioning=(
+                SlackProvisioningStatus.model_validate(metadata[PROVISIONING_KEY])
+                if PROVISIONING_KEY in metadata
+                else None
+            ),
         )
 
     async def save_app_settings(
@@ -571,6 +578,10 @@ class SlackIntegrationService:
             row = result.scalar_one_or_none()
             encrypted_credentials = _credentials_dict(row.encrypted_credentials if row is not None else {})
             metadata = _credentials_dict(row.credentials_metadata if row is not None else {})
+
+            if any(value is not _UNSET for value in updates.values()):
+                # Explicit credential edits take ownership away from automatic app provisioning.
+                metadata.pop(PROVISIONING_KEY, None)
 
             for field_id, raw_value in updates.items():
                 if raw_value is _UNSET:
