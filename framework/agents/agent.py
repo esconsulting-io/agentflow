@@ -3985,16 +3985,10 @@ class Agent(PromptMixin, Executable):
                 allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
-            artifact_types_result: dict[str, Any] = {}
-            with trace_recorder.capture(
-                "resolve_allowed_artifact_types",
-                "Resolve allowed artifact types",
-                result=artifact_types_result,
-            ):
-                allowed_artifact_types = await self._resolve_allowed_artifact_types(
-                    request_context, artifacts=runtime_resources.artifacts if runtime_resources is not None else None
-                )
-                artifact_types_result["artifact_type_count"] = len(allowed_artifact_types or [])
+            allowed_artifact_types = await self._resolve_allowed_artifact_types(
+                request_context, artifacts=runtime_resources.artifacts if runtime_resources is not None else None
+            )
+            request_context_result["artifact_type_count"] = len(allowed_artifact_types or [])
             context.budget_context = request_context.budget_context
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
         _record_request_context_custom_metrics(context, request_context)

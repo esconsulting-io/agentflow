@@ -13,8 +13,10 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
+from framework.models.executable import EventType
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
+from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.settings import user_settings_fixture
 
@@ -592,6 +594,11 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
         enable_reflection=False,
     )
     agent._db_agent_id = "agent-db-id"
+    monkeypatch.setattr("framework.agents.agent.get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
     prompt_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         prompt_configs={"agent-db-id": {"block_ids": ["role"]}},
@@ -667,8 +674,8 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
 
     async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
-        async for _ in gen:
-            pass
+        async for event in gen:
+            assert event.type is not EventType.ERROR, event.content
         return []
 
     async def _fake_try_acquire_request_lock(**kwargs):  # noqa: ARG001

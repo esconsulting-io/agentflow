@@ -420,5 +420,5 @@ async def test_delete_skill_invalidates_tenant_runtime_caches(monkeypatch: pytes
     assert deleted_ids == [skill.id]
     # Deleting a skill deactivates its catalog row for every attached agent,
     # so cached agent trees across the tenant must be rebuilt.
-    runtime_invalidation.assert_awaited_once_with(tools=False, operation="skill deletion")
+    runtime_invalidation.assert_awaited_once_with(tools=True, operation="skill deletion")
     assert response.message == "Skill 'custom-skill' deleted."

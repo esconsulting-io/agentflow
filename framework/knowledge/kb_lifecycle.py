@@ -75,7 +75,7 @@ async def _delete_kb_database_state(kb_id: str, kb_name: str) -> tuple[dict[str,
                     sa.text(
                         "SELECT r.agent_id FROM agent_knowledge_bases r JOIN agents a ON a.id = r.agent_id "
                         "WHERE r.knowledge_base_id = CAST(:id AS uuid) "
-                        "AND r.is_active = true AND a.is_active = true ORDER BY r.agent_id"
+                        "AND r.is_active = true ORDER BY r.agent_id"
                     ),
                     {"id": kb_id},
                 )

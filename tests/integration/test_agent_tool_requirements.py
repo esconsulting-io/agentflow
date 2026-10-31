@@ -326,7 +326,8 @@ async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_im
     assert {"planning", "update_plan", "load_skill"}.isdisjoint(rows)
 
 
-async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state):
+@pytest.mark.parametrize("inactive", [False, True], ids=["active-owner", "inactive-owner"])
+async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state, inactive):
     """Deletion releases implicit grants, preserving shared, explicit and disabled choices."""
     db, root, _ = state
     counts = []
@@ -349,6 +350,12 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state):
             for agent_id in agent_ids:
                 await db.assign_skill(agent_id, str(skill_id))
             await db.assign_skill(shared, str(shared_id))
+            if inactive:
+                async with db.async_session_factory() as session:
+                    await session.execute(
+                        text("UPDATE agents SET is_active=false WHERE id=ANY(:ids)"), {"ids": agent_ids}
+                    )
+                    await session.commit()
             statements = []
 
             def record(_conn, _cursor, statement, _parameters, _context, _many, statements=statements):
@@ -360,9 +367,16 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state):
             finally:
                 event.remove(db.engine.sync_engine, "before_cursor_execute", record)
             counts.append(len(statements))
+            if inactive:
+                async with db.async_session_factory() as session:
+                    await session.execute(
+                        text("UPDATE agents SET is_active=true WHERE id=ANY(:ids)"), {"ids": agent_ids}
+                    )
+                    await session.commit()
             for index, agent_id in enumerate(managed):
                 rows = await assignments(db, agent_id)
                 assert "load_skill" not in rows
+                assert rows["get_cached_result"].is_active is True
                 if index == 0:
                     assert rows["search_web"].is_active is False
                     assert rows["search_web"].assignment_source == "user"
@@ -392,7 +406,10 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state):
     assert counts[0] == counts[1]
 
 
-async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_missing_loader(state, monkeypatch):
+@pytest.mark.parametrize("inactive", [False, True], ids=["active-owner", "inactive-owner"])
+async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_missing_loader(
+    state, monkeypatch, inactive
+):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -432,11 +449,18 @@ async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_m
             await db.assign_artifact(agent_id, str(artifact_id))
         await db.assign_artifact(root, str(other_id))
         await db.assign_tool_to_agent(explicit, loader_id)
+        if inactive:
+            await db.update_agent(root, {"is_active": False})
+            await db.update_agent(explicit, {"is_active": False})
         assert await db.archive_db_artifact(str(artifact_id), artifact_name) is True
         assert (await assignments(db, root))["load_artifact_spec"].is_active is True
         assert await db.archive_db_artifact(str(artifact_id), artifact_name) is False
         assert await db.archive_db_artifact(str(other_id), other_name) is True
         assert "load_artifact_spec" not in await assignments(db, root)
+        if inactive:
+            await db.update_agent(root, {"is_active": True})
+            await db.update_agent(explicit, {"is_active": True})
+        await require_active_agent_tools(db, root, ["get_cached_result"])
         assert (await assignments(db, explicit))["load_artifact_spec"].assignment_source == "user"
         assert set(await db.get_artifacts(root)) == {str(artifact_id), str(other_id)}
         with pytest.raises(AgentToolAuthorityError, match="load_artifact_spec"):
@@ -594,7 +618,8 @@ async def test_bulk_default_resources_preserve_opt_outs_and_seed_with_flat_query
 
 
 @pytest.mark.parametrize("kind", ["skill", "artifact"])
-async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_owner(state, kind):
+@pytest.mark.parametrize("inactive", [False, True], ids=["active-owner", "inactive-owner"])
+async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_owner(state, kind, inactive):
     db, root, explicit = state
     ids = [uuid4(), uuid4()]
     table = "skills" if kind == "skill" else "artifacts"
@@ -617,10 +642,21 @@ async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_ow
             await assign(root, str(resource_id))
         await assign(explicit, str(ids[0]))
         await db.assign_tool_to_agent(explicit, await tool_id(db, tool))
+        if inactive:
+            await db.update_agent(root, {"is_active": False})
+            await db.update_agent(explicit, {"is_active": False})
+            async with db.async_session_factory() as session:
+                assert root not in await get_agent_tool_requirements(session)
+                requested = await get_agent_tool_requirements(session, [root])
+                assert "get_cached_result" in requested[root]
         await toggle(str(ids[0]), False)
         assert (await assignments(db, root))[tool].is_active
         await toggle(str(ids[1]), False)
         assert tool not in await assignments(db, root)
+        if inactive:
+            await db.update_agent(root, {"is_active": True})
+            await db.update_agent(explicit, {"is_active": True})
+        await require_active_agent_tools(db, root, ["get_cached_result"])
         assert set(await get(root)) == {str(key) for key in ids}
         assert (await assignments(db, explicit))[tool].assignment_source == "user"
         with pytest.raises(AgentToolAuthorityError, match=tool):

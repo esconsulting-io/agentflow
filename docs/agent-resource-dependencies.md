@@ -87,9 +87,15 @@ Skill requirement edits, availability changes, archive/restore, and deletion con
 A missing required tool rolls back the metadata, files, revision, and grants together. Metadata dependency writers
 serialize before locking resource rows; ordinary assignments use compatible shared resource locks and stay parallel.
 The locks cover transitive producer and playbook dependencies before agent assignment locks. Consumer reconciliation
-uses bulk queries rather than one transaction per agent. KB deletion locks its owners before changing junctions,
-preventing a deletion/unassignment lock cycle. Admin assignment reads can include paused KB metadata without
+uses bulk queries rather than one transaction per agent. It includes inactive resource owners so reactivation cannot
+restore stale grants; tenant-wide default scans still target active agents only. KB deletion locks its owners before
+changing junctions, preventing a deletion/unassignment lock cycle. Admin assignment reads can include paused KB metadata without
 expanding ordinary reads or signed runtime scopes.
+
+Partial edits leave omitted tool selections untouched and converge requirements after the new resource roots are
+written. They do not reconstruct and rewrite a preserved tool snapshot after taking agent locks. The settings tool
+returns and audits effective committed tool IDs, including required companions. A resource deleted after the request
+preread produces HTTP 422 without persisting scalar or assignment changes.
 
 An authorized selection already in flight when a resource is paused may retain that paused resource as durable user
 intent. It provides no implicit capability until re-enabled. Missing or deleted resource identities are rejected.

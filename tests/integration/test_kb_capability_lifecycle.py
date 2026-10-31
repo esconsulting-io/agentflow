@@ -170,14 +170,22 @@ async def _assignment_rows(db, agent_id: str):
 
 
 @pytest.mark.parametrize("independent_search", [False, True])
-async def test_kb_pause_restores_implicit_tools_without_changing_saved_owners(lifecycle_state, independent_search):
+@pytest.mark.parametrize("inactive", [False, True], ids=["active-owner", "inactive-owner"])
+async def test_kb_pause_restores_implicit_tools_without_changing_saved_owners(
+    lifecycle_state, independent_search, inactive
+):
     db, state = lifecycle_state
     if independent_search:
         await db.assign_tool_to_agent(state.agent_id, state.retrieval_id)
     await db.assign_knowledge_base(state.agent_id, state.kb_id)
     for available in (False, False, True):
+        if inactive:
+            await db.update_agent(state.agent_id, {"is_active": False})
         result = await db.set_db_knowledge_base_available(state.kb_id, available)
         assert result["available"] is available
+        if inactive:
+            await db.update_agent(state.agent_id, {"is_active": True})
+        await require_active_agent_tools(db, state.agent_id, ["get_cached_result"])
         assert await db.get_knowledge_bases(state.agent_id) == [state.kb_id]
         rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
         if available or independent_search:
@@ -220,8 +228,9 @@ async def test_kb_enablement_rolls_back_when_required_reader_is_disabled(lifecyc
 
 
 @pytest.mark.parametrize("independent_search", [False, True])
+@pytest.mark.parametrize("inactive", [False, True], ids=["active-owner", "inactive-owner"])
 async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots(
-    lifecycle_state, monkeypatch, independent_search
+    lifecycle_state, monkeypatch, independent_search, inactive
 ):
     from datetime import datetime, timedelta, timezone
     from unittest.mock import AsyncMock
@@ -280,10 +289,15 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
             lambda _tenant: SimpleNamespace(delete_kb_files=AsyncMock(return_value=0)),
         )
         monkeypatch.setattr("framework.knowledge.kb_lifecycle.cleanup_kb_data", AsyncMock())
+        if inactive:
+            await db.update_agent(state.agent_id, {"is_active": False})
         result = await delete_kb_resources_by_identity(
             kb_id=state.kb_id, kb_name=other_id, include_legacy_uploads=False
         )
         assert result.verified is True
+        if inactive:
+            await db.update_agent(state.agent_id, {"is_active": True})
+        await require_active_agent_tools(db, state.agent_id, ["get_cached_result"])
         assert await db.get_knowledge_bases(state.agent_id) == []
         rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
         assert set(rows) == (set(KB_CAPABILITY_TOOL_NAMES) if independent_search else set())

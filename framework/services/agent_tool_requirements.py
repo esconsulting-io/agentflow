@@ -54,7 +54,7 @@ async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind,
                     "UNION SELECT a.agent_id FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
                     "JOIN owners o ON o.kind = 'skill' AND o.name = s.name WHERE a.is_active = true) "
                     "SELECT c.agent_id FROM consumers c JOIN agents a ON a.id = c.agent_id "
-                    "WHERE a.is_active = true ORDER BY c.agent_id"
+                    "ORDER BY c.agent_id"
                 ),
                 {"owners": json.dumps(owners)},
             )
@@ -75,7 +75,7 @@ async def sync_agents_for_tool_skill(db: Any, skill_name: str, *, session: Async
 async def get_agent_tool_requirements(
     session: AsyncSession, agent_ids: Collection[str] | None = None
 ) -> dict[str, dict[str, ToolRequirement]]:
-    """Read every requirement for a set of agents in one set-based query."""
+    """Read explicit owners, including inactive ones; tenant scans target active agents."""
     if agent_ids is not None and not agent_ids:
         return {}
     from framework.artifacts.catalog import NON_LLM_AUTHORED_ARTIFACT_TYPES
@@ -88,8 +88,9 @@ async def get_agent_tool_requirements(
     rows = await session.execute(
         text("""
             WITH RECURSIVE targets AS (
-                SELECT id FROM agents WHERE is_active = true
-                AND (CAST(:agent_ids AS text[]) IS NULL OR id = ANY(CAST(:agent_ids AS text[])))
+                SELECT id FROM agents
+                WHERE (CAST(:agent_ids AS text[]) IS NULL AND is_active = true)
+                   OR id = ANY(CAST(:agent_ids AS text[]))
             ), dependencies AS (
                 SELECT owner_kind, owner, kind, name, reason
                 FROM jsonb_to_recordset(CAST(:dependencies AS jsonb))
