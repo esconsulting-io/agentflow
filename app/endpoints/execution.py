@@ -173,6 +173,7 @@ from framework.services.conversation_root_turn_service import (
     RootTurnLease,
     bind_root_turn,
     check_current_root_turn,
+    detached_root_turn,
 )
 from framework.services.conversation_service import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
@@ -695,12 +696,16 @@ def _schedule_auto_title_if_needed(
 ) -> None:
     if not prepared_run.should_auto_title or not _conversation_needs_auto_title(conversation):
         return
-    fire_and_forget(
-        _generate_title_background(
-            conversation.id, prepared_run.capability_query, budget_context=prepared_run.request_context.budget_context
-        ),
-        description="generate conversation title",
-    )
+    # The title outlives the turn, so it must not inherit the turn's root-turn authority.
+    with detached_root_turn():
+        fire_and_forget(
+            _generate_title_background(
+                conversation.id,
+                prepared_run.capability_query,
+                budget_context=prepared_run.request_context.budget_context,
+            ),
+            description="generate conversation title",
+        )
 
 
 class ConversationResolveResult(NamedTuple):

@@ -38,6 +38,7 @@ from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.async_tasks import fire_and_forget
 
@@ -1402,10 +1403,13 @@ class ConversationMemoryManager:
 
         self._inflight_summaries[inflight_key] = target_covered_seq
         logger.info("Background summarization scheduled", data=log_data)
-        fire_and_forget(
-            _background_summarize(),
-            description="background conversation summarization",
-        )
+        # Summarization outlives the turn that scheduled it, so it must not inherit that
+        # turn's root-turn authority; the checkpoint CAS owns its write ordering.
+        with detached_root_turn():
+            fire_and_forget(
+                _background_summarize(),
+                description="background conversation summarization",
+            )
         if on_scheduled is not None:
             try:
                 on_scheduled()

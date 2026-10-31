@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_root_turn_service import (
     RootTurnAuthorityLost,
     RootTurnAuthorityUnavailable,
+    RootTurnLease,
     acquire_root_turn,
     bind_root_turn,
     release_root_turn,
@@ -245,7 +247,10 @@ async def test_work_spawned_in_a_turn_writes_after_clean_release_and_fails_after
     assert (await ConversationService.get_conversation(conversation.id)).title == "written after release"
 
 
-async def test_auto_title_scheduled_in_turn_persists_after_turn_release(conversation, processing_tenant):
+@pytest.mark.parametrize("turn_end", ["clean_release", "release_in_flight", "authority_lost"])
+async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
+    conversation, processing_tenant, monkeypatch, turn_end
+):
     prepared_run = SimpleNamespace(
         should_auto_title=True,
         capability_query="Quarterly pipeline review for Acme",
@@ -254,16 +259,45 @@ async def test_auto_title_scheduled_in_turn_persists_after_turn_release(conversa
     await ConversationService.update_conversation(conversation.id, title="New Conversation")
     pending = await ConversationService.get_conversation(conversation.id)
     title_service = conversation_title_generation.title_service
+    # The shared service's admission lock binds to the first loop that waits on it; each test owns its loop.
+    monkeypatch.setattr(title_service, "_inflight_lock", asyncio.Lock())
     already_running = set(async_tasks._background_tasks)
-    # Hold the title service's admission so the title runs only after the turn released.
-    async with (
-        title_service._inflight_lock,
-        hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease,
-    ):
+
+    async def run_title() -> None:
+        title_service._inflight_lock.release()
+        (title_task,) = set(async_tasks._background_tasks) - already_running
+        await asyncio.wait_for(title_task, timeout=30)
+
+    async def held_turn() -> RootTurnLease:
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+            with bind_root_turn(lease):
+                _schedule_auto_title_if_needed(prepared_run, conversation=pending)
+                if turn_end == "authority_lost":
+                    lease.revoke(RootTurnAuthorityLost("Root-turn lease was expired or replaced"))
+        return lease
+
+    async def turn_releasing_while_title_writes() -> RootTurnLease:
+        grant = await acquire_root_turn(conversation.id, RealTestDataFactory.create_unique_id("title-attempt"))
+        assert grant is not None
+        lease = RootTurnLease(grant.authority, time.monotonic() + 60)
         with bind_root_turn(lease):
             _schedule_auto_title_if_needed(prepared_run, conversation=pending)
-    (title_task,) = set(async_tasks._background_tasks) - already_running
-    await asyncio.wait_for(title_task, timeout=30)
+            # The database no longer names this owner, but the owner has not yet marked its lease released.
+            await release_root_turn(grant.authority)
+            await run_title()
+        return lease
+
+    # Hold the title service's admission so the title writes only once the turn is ending.
+    await title_service._inflight_lock.acquire()
+    turn = turn_releasing_while_title_writes() if turn_end == "release_in_flight" else held_turn()
+    (outcome,) = await asyncio.gather(asyncio.create_task(turn), return_exceptions=True)
+    if turn_end == "authority_lost":
+        assert isinstance(outcome, RootTurnAuthorityLost)
+    else:
+        assert isinstance(outcome, RootTurnLease)
+        assert outcome.lost is None
+    if turn_end != "release_in_flight":
+        await run_title()
     persisted = await ConversationService.get_conversation(conversation.id)
     assert persisted.title == title_service.get_fallback_title("Quarterly pipeline review for Acme", 60)
 

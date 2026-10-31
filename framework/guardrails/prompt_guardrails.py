@@ -49,6 +49,7 @@ from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
+from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import (
@@ -144,13 +145,15 @@ def _schedule_prompt_guardrails(
     """Launch prompt guardrail evaluation without gating the chat response."""
     if not job.user_text.strip():
         return
-    fire_and_forget(
-        _run_prompt_guardrails(
-            job,
-            execution_plan=execution_plan,
-        ),
-        description=f"prompt-guardrails:{job.conversation_id}:{job.root_call_id}",
-    )
+    # The evaluation and any block it applies outlive the turn, so they must not inherit its root-turn authority.
+    with detached_root_turn():
+        fire_and_forget(
+            _run_prompt_guardrails(
+                job,
+                execution_plan=execution_plan,
+            ),
+            description=f"prompt-guardrails:{job.conversation_id}:{job.root_call_id}",
+        )
 
 
 async def prepare_prompt_guardrails(
