@@ -691,8 +691,8 @@ async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness
 
 
 async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_response(harness):
-    migration_path = Path(__file__).parents[2] / "migrations" / "versions" / "0264_dataset_source_lookup.py"
-    spec = importlib.util.spec_from_file_location("migration_0264_dataset_source_lookup", migration_path)
+    migration_path = Path(__file__).parents[2] / "migrations" / "versions" / "0269_dataset_source_lookup.py"
+    spec = importlib.util.spec_from_file_location("migration_0269_dataset_source_lookup", migration_path)
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
