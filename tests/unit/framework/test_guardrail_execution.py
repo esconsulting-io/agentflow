@@ -97,6 +97,7 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
     assert [item.slug for item in plan.prompt_background] == ["pii_detection"]
     assert [item.slug for item in plan.response_blocking] == [
         "maximum_response_length",
+        "citation_markup",
         "email_html_compatibility",
     ]
     assert plan.response_background == ()

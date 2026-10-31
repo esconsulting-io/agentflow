@@ -11,6 +11,7 @@ from sqlalchemy import text
 from framework.bootstrap import tenant_bootstrap
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    CITATION_MARKUP_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -134,6 +135,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             PROMPT_INJECTION_GUARDRAIL_ID,
             MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
             EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
+            CITATION_MARKUP_GUARDRAIL_ID,
         }
         default = settings[PII_GUARDRAIL_ID]
         assert default["model"] in default["available_models"]
