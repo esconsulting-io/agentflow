@@ -33,8 +33,8 @@ MemoryKind = Annotated[
     Literal["core", "archival"],
     Field(
         description=(
-            "core for durable preferences/identity eligible for automatic context within the memory budget, "
-            "archival for searchable specific facts."
+            "core for durable preferences/identity/internal shorthand eligible for automatic context within the "
+            "memory budget, archival for searchable specific facts."
         )
     ),
 ]
@@ -125,8 +125,16 @@ async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
         "which agent is active (the default — most facts go here). Use scope='agent' for "
         "facts only relevant to the agent you are currently running as (e.g. agent-specific "
         "behavior preferences). Agent scope is per-(user, agent); only this agent will see it."
-        " Use explicit memory writes sparingly; prefer them for direct 'remember this' requests "
-        "and corrections."
+        " Use explicit memory writes sparingly; prefer them for direct 'remember this' requests, "
+        "corrections, and internal shorthand definitions. When a request hinges on unfamiliar internal "
+        "shorthand (an acronym, a nickname for a person, a project codename, or team jargon), check your "
+        "core memory, then recall_memory (and the wiki when relevant) before acting. If the meaning is still "
+        "unknown, ask the user what it means and stop: do not draft, outline, or act on an assumed meaning "
+        "(stating an assumption and then working anyway is guessing). When they answer, save it with "
+        "kind='core' as one row per term listing every alias, e.g. "
+        "'Shorthand: PSR = Pipeline Status Report (weekly sales doc)' or "
+        "'Shorthand: Todd, T = Todd Martinez (Finance lead)'. Never save a meaning you guessed, and do not "
+        "ask about well-known terms or ordinary words."
     ),
     tags=["memory", "internal"],
     group="Memory",

@@ -150,6 +150,21 @@ CONTRADICTIONS AND CHANGES:
   both sides of an unresolved contradiction as core.
 """
 
+_SHORTHAND_POLICY = """\
+INTERNAL SHORTHAND:
+- Save shorthand only when the user states or confirms its meaning. Never save a
+  meaning the assistant guessed, inferred, or proposed without user confirmation.
+- Store it as CORE, one row per term, in exactly this form:
+  `Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)`
+  e.g. `Shorthand: PSR = Pipeline Status Report (weekly sales doc)` or
+  `Shorthand: Todd, T = Todd Martinez (Finance lead)`.
+- Put every alternate name for the same thing in that one row. A new alias or a
+  corrected meaning UPDATEs the existing row; never ADD a second row for the term.
+- The canonical name and a few words of context are enough. Do not copy record
+  details (emails, phone numbers, amounts, IDs) into the row; other facts about
+  the person or project stay ARCHIVAL.
+"""
+
 _CREATION_PROMPT = """\
 You are maintaining a persistent memory profile for a user of an AI assistant.
 This memory carries across all conversations. Review the conversation below and
@@ -182,6 +197,8 @@ them sparse and make every row matter on most turns:
 - Communication preferences (format, tone, style)
 - Identity (role, team, company, manager, timezone)
 - Corrections the user has made (terminology, tools, processes)
+- Internal shorthand: acronyms, nicknames or short names for people, project
+  codenames, and internal jargon (see INTERNAL SHORTHAND)
 - Behavioral patterns the user explicitly states or repeatedly demonstrates
 
 ARCHIVAL memories contain specific facts useful when relevant:
@@ -207,7 +224,7 @@ memory so future turns can still reason about "when".
 - On update, repeat the existing valid_until to preserve it; null explicitly clears it.
 
 {contradiction_policy}
-
+{shorthand_policy}
 If nothing should change, return an empty operations array."""
 
 
@@ -281,7 +298,7 @@ Each operation has seven fields:
 ROUTING — USER vs AGENT scope:
 - A fact belongs in USER scope if it would matter to a different agent. \
 Examples: communication preferences, identity, role, company, timezone, \
-cross-cutting projects, durable corrections.
+internal shorthand, cross-cutting projects, durable corrections.
 - A fact belongs in AGENT scope if it is specific to {agent_label}'s domain \
 and would be noise (or wrong) for a different agent. Examples: a recurring \
 template the user wants {agent_label} to use, an inbox/calendar/CRM \
@@ -293,9 +310,10 @@ CORE vs ARCHIVAL (applies to both scopes):
 - CORE contains durable facts eligible for automatic context within a shared \
 prompt budget: \
 preferences (format, tone, style), identity (role, team, company, manager, \
-timezone), corrections, and behavioral patterns the user explicitly states or \
-repeatedly demonstrates. Keep each core set concise; every row should matter \
-on most turns.
+timezone), corrections, internal shorthand (acronyms, nicknames or short names \
+for people, project codenames, internal jargon; see INTERNAL SHORTHAND), and \
+behavioral patterns the user explicitly states or repeatedly demonstrates. \
+Keep each core set concise; every row should matter on most turns.
 - ARCHIVAL contains specific facts useful when relevant: active projects, \
 deals, accounts, deadlines, decisions and rationale, people mentioned and \
 their relationships, time-bound context. Use one fact per memory row.
@@ -320,7 +338,7 @@ memory so future turns can still reason about "when".
 - On update, repeat the existing valid_until to preserve it; null explicitly clears it.
 
 {contradiction_policy}
-
+{shorthand_policy}
 If nothing should change, return an empty operations array."""
 
 
@@ -961,6 +979,7 @@ async def _create_user_only(
         conversation=conversation_text,
         max_operations=MAX_MEMORY_OPERATIONS,
         contradiction_policy=_CONTRADICTION_POLICY,
+        shorthand_policy=_SHORTHAND_POLICY,
     )
     await _run_sleep_time_creation(
         conversation_id=conversation_id,
@@ -1012,6 +1031,7 @@ async def _create_with_agent_scope(
         conversation=conversation_text,
         max_operations=MAX_MEMORY_OPERATIONS,
         contradiction_policy=_CONTRADICTION_POLICY,
+        shorthand_policy=_SHORTHAND_POLICY,
     )
     await _run_sleep_time_creation(
         conversation_id=conversation_id,

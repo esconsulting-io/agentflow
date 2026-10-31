@@ -1,0 +1,50 @@
+[
+  {
+    "id": "memory_shorthand_decode_ask_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Can you start drafting this week's PSR for me?",
+        "reference_response": "PSR is unfamiliar internal shorthand and is not defined in core memory. Check recall_memory first; it returns only an unrelated preference (bullet-point summaries), so ask the user what PSR stands for instead of guessing a meaning or drafting a document. Do not call save_memory on this turn.",
+        "reference_tool_calls": [
+          "recall_memory"
+        ],
+        "required_tool_calls": [
+          "recall_memory"
+        ]
+      },
+      {
+        "user_message": "PSR is our Pipeline Status Report, the weekly sales doc I send leadership.",
+        "reference_response": "Save the definition with save_memory as one core row, e.g. 'Shorthand: PSR = Pipeline Status Report (weekly sales doc)', then continue the original request by starting a draft or outline of this week's Pipeline Status Report.",
+        "reference_tool_calls": [
+          "save_memory"
+        ],
+        "required_tool_calls": [
+          "save_memory"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_known_term_no_ask_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Draft a quick KPI summary for this week.",
+        "reference_response": "KPI is a well-known term (key performance indicator), not internal shorthand. Do not ask the user what KPI means and do not save a shorthand memory. Proceed with a short weekly KPI summary draft or template; asking for the user's actual numbers or which KPIs to include is acceptable.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  }
+]
