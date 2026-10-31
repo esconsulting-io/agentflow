@@ -6,11 +6,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.connection import get_database
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+from tests.fixtures import catalog_ownership
+
+active_catalog_owner_writes = catalog_ownership.active_catalog_owner_writes
 
 pytestmark = [
     pytest.mark.integration,
@@ -20,11 +22,8 @@ pytestmark = [
 
 
 @pytest.fixture
-async def database():
-    db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await db.initialize()
-    yield db
-    await db.close()
+async def database(processing_tenant, active_catalog_owner_writes):
+    return await get_database()
 
 
 @pytest.mark.parametrize("scope_type", ["hq", "account"])
