@@ -67,7 +67,6 @@ from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
@@ -97,6 +96,7 @@ from framework.services.secrets_manager import (
     resolve_platform_provider_api_key,
 )
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 from framework.utils.encryption import get_encryption_service
 
 if TYPE_CHECKING:

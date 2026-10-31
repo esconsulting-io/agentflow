@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from uuid import uuid4
 
@@ -12,9 +13,11 @@ from sqlalchemy import event, text
 
 from app.endpoints import artifact_types, mcp, skills
 from framework.artifacts.catalog import get_artifact
+from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.connection import parse_database_url, set_current_tenant
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.mcp import service as mcp_service
+from framework.skills import get_skill
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -110,7 +113,7 @@ async def catalog_fixture(monkeypatch, count):
 
 
 @pytest.mark.parametrize("count", [1, 50])
-@pytest.mark.parametrize("kind,sql_count", [("skills", 3), ("artifacts", 2), ("mcp", 3), ("connections", 2)])
+@pytest.mark.parametrize("kind,sql_count", [("skills", 4), ("artifacts", 3), ("mcp", 3), ("connections", 2)])
 async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypatch, count, kind, sql_count):
     async with catalog_fixture(monkeypatch, count) as (db, ids, body, principal, agent_name):
         statements = []
@@ -157,6 +160,8 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
             assert len(own) == count
             assert {row["id"] for row in own} == set(ids)
             assert len(statements) == sql_count
+            ownership_queries = [statement for statement in statements if "AS receipts" in statement]
+            assert len(ownership_queries) == (1 if kind in {"skills", "artifacts"} else 0)
             assert len(checkouts) == len(checkins) == 1
             assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
             assert all("body" not in row for row in own)
@@ -178,6 +183,123 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
         if kind == "artifacts":
             detail = await get_artifact(db, ids[0])
             assert detail.body == body
+        if kind not in {"skills", "artifacts"}:
+            return
+        owner = {"provider": "external", "scope_type": "hq", "scope_id": "owned"}
+        malformed = {**owner, "provider": "\t"}
+        controls = [uuid4(), uuid4()]
+        previous_principal = get_auth_principal()
+        scoped_principal = authenticated_principal_fixture(
+            user_id=principal.user_id,
+            tenant_name=os.environ["TENANT"],
+            runtime_provider="external",
+            runtime_scope_path=({"provider": "external", "scopeType": "hq", "scopeId": "owned"},),
+        )
+        try:
+            async with db.async_session_factory() as session, session.begin():
+                await session.execute(
+                    text(f"UPDATE {kind} SET owner_scope=CAST(:owner AS jsonb) WHERE id=CAST(:id AS uuid)"),
+                    {"owner": json.dumps(malformed), "id": ids[0]},
+                )
+                assert (
+                    await session.execute(
+                        text(
+                            "SELECT convalidated FROM pg_constraint WHERE conname=:name "
+                            "AND conrelid=CAST(:table AS regclass)"
+                        ),
+                        {"name": f"ck_{kind}_owner_scope", "table": kind},
+                    )
+                ).scalar_one() is True
+                for index, ident in enumerate(controls):
+                    if kind == "skills":
+                        statement = (
+                            "INSERT INTO skills(id,name,description,body,is_active,owner_scope) "
+                            "VALUES(:id,:name,'Fixture',:body,true,CAST(:owner AS jsonb))"
+                        )
+                    else:
+                        statement = (
+                            "INSERT INTO artifacts(id,name,description,body,label,is_active,owner_scope) "
+                            "VALUES(:id,:name,'Fixture',:body,'Fixture',true,CAST(:owner AS jsonb))"
+                        )
+                    await session.execute(
+                        text(statement),
+                        {
+                            "id": ident,
+                            "name": f"control_{agent_name}_{index}",
+                            "body": body,
+                            "owner": json.dumps(owner) if index == 0 else None,
+                        },
+                    )
+            set_auth_principal(scoped_principal)
+            statements.clear()
+            checkouts.clear()
+            checkins.clear()
+            event.listen(engine, "before_cursor_execute", query)
+            event.listen(engine, "checkout", checkout)
+            event.listen(engine, "checkin", checkin)
+            try:
+                result = (
+                    await skills.get_skills(include_files=True, current_user=scoped_principal)
+                    if kind == "skills"
+                    else await artifact_types.get_artifact_types(current_user=scoped_principal)
+                )
+                own_ids = set(ids) | {str(ident) for ident in controls}
+                assert {row["id"] for row in result if row["id"] in own_ids} == own_ids - {ids[0]}
+                assert len(statements) == sql_count
+                assert len(checkouts) == len(checkins) == 1
+                assert len([sql for sql in statements if "AS receipts" in sql]) == 1
+            finally:
+                event.remove(engine, "before_cursor_execute", query)
+                event.remove(engine, "checkout", checkout)
+                event.remove(engine, "checkin", checkin)
+            read = get_skill if kind == "skills" else get_artifact
+            assert await read(db, ids[0]) is None
+            assert await read(db, f"catalog_{agent_name}_000") is None
+            assert (await read(db, str(controls[0]))).owner_scope.model_dump() == owner
+            assert (await read(db, str(controls[1]))).owner_scope is None
+            set_auth_principal(
+                authenticated_principal_fixture(
+                    user_id=principal.user_id,
+                    tenant_name=os.environ["TENANT"],
+                    runtime_provider="external",
+                    runtime_scope_path=({"provider": "external", "scopeType": "hq", "scopeId": "sibling"},),
+                )
+            )
+            assert await read(db, str(controls[0])) is None
+            assert (await read(db, str(controls[1]))).owner_scope is None
+            assert db.engine.sync_engine.pool.checkedout() == 0
+
+            # The row snapshot can predate the authoritative ownership query.
+            # Repair in the same read transaction after its cursor has fetched
+            # the malformed snapshot, so only the fresh resolver sees the owner.
+            repaired = []
+
+            def repair_after_snapshot(conn, cursor, statement, parameters, context, executemany):
+                if (
+                    not repaired
+                    and statement.startswith("SELECT")
+                    and f"FROM {kind}" in statement
+                    and "LIMIT 1" in statement
+                ):
+                    repaired.append(True)
+                    conn.execute(
+                        text(f"UPDATE {kind} SET owner_scope=CAST(:owner AS jsonb) WHERE id=CAST(:id AS uuid)"),
+                        {"owner": json.dumps(owner), "id": ids[0]},
+                    )
+
+            set_auth_principal(scoped_principal)
+            event.listen(engine, "after_cursor_execute", repair_after_snapshot)
+            try:
+                refreshed = await read(db, ids[0])
+                assert repaired == [True]
+                assert refreshed.owner_scope.model_dump() == owner
+                assert db.engine.sync_engine.pool.checkedout() == 0
+            finally:
+                event.remove(engine, "after_cursor_execute", repair_after_snapshot)
+        finally:
+            set_auth_principal(previous_principal)
+            async with db.async_session_factory() as session, session.begin():
+                await session.execute(text(f"DELETE FROM {kind} WHERE id=ANY(:ids)"), {"ids": controls})
 
 
 async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monkeypatch):
