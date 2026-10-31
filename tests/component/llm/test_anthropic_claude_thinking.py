@@ -255,7 +255,7 @@ async def test_adaptive_xhigh_rejected_on_4_6_generation(service, model):
     # LiteLLM rejects output_config effort="xhigh" for the 4.6 generation at
     # request-build time, so the specs must not declare it and the registry
     # mapping must fail loudly instead of letting the provider 400.
-    assert AnthropicConfig._validate_effort_for_model(model, "xhigh", "anthropic") is not None
+    assert AnthropicConfig._validate_effort_for_model(model, "xhigh", custom_llm_provider="anthropic") is not None
 
     with pytest.raises(ValueError, match="not supported by model"):
         await service.create_chat_completion(
