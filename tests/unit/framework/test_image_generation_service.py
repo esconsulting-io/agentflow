@@ -11,9 +11,10 @@ from PIL import Image
 import pytest
 
 from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.request_price_ceiling import price_request_reservation
 from framework.observability.usage_context import LLMUsageContext
-from framework.services import openai_image_service as images
+from framework.services import image_generation_service as images
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -56,6 +57,8 @@ def provider(monkeypatch):
 
 async def generate():
     return await images.generate_image(
+        model="openai/gpt-image-1.5",
+        options=images.ImageGenerationOptions(),
         prompt="a blue raccoon",
         tenant_id="tenant_a",
         principal_user_id="human",
@@ -66,7 +69,7 @@ async def generate():
 
 async def test_image_request_is_admitted_then_settled_at_captured_rates(provider):
     _, dispatched, admission, settlement, png = provider
-    assert await generate() == png
+    assert (await generate()).data == png
     assert len(dispatched) == 1
     admission.assert_awaited_once()
     receipt = settlement.call_args.kwargs
@@ -88,7 +91,7 @@ async def test_no_provider_request_when_budget_admission_fails(provider):
 async def test_paid_invalid_media_is_settled_before_failure_and_never_retried(provider):
     payload, dispatched, _, settlement, _ = provider
     payload["data"] = []
-    with pytest.raises(images.ImageGenerationError, match="exactly one image"):
+    with pytest.raises(images.ImageGenerationError, match="exactly one supported image"):
         await generate()
     settlement.assert_awaited_once()
     assert len(dispatched) == 1
@@ -96,8 +99,8 @@ async def test_paid_invalid_media_is_settled_before_failure_and_never_retried(pr
 
 def test_image_admission_estimate_uses_captured_prices_without_claiming_a_cost_ceiling():
     snapshot = snapshot_provider_rate_card(
-        rate_card=images.image_rate_card(),
-        model_name=images.IMAGE_MODEL,
+        rate_card=code_catalog_rate_card(model="openai/gpt-image-1.5", provider="openai", operation="image_generation"),
+        model_name="openai/gpt-image-1.5",
         operation=images.IMAGE_OPERATION,
         request_dimensions={},
         ceiling_usd=Decimal(0),
@@ -107,7 +110,7 @@ def test_image_admission_estimate_uses_captured_prices_without_claiming_a_cost_c
         snapshot,
         context_window=None,
         request_params={
-            "model": "gpt-image-1.5",
+            "model": "openai/gpt-image-1.5",
             "prompt": "blue",
             "n": 1,
             "quality": "medium",
@@ -117,3 +120,80 @@ def test_image_admission_estimate_uses_captured_prices_without_claiming_a_cost_c
     assert estimate.operation == "image_generation"
     assert estimate.ceiling_usd == Decimal("0.033812")
     assert estimate.conservative is False
+
+
+async def test_google_image_uses_its_provider_and_prices_image_and_thinking_tokens(provider):
+    payload, dispatched, admission, settlement, png = provider
+    payload.clear()
+    payload.update(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png).decode()}}]
+                    }
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 10,
+                "candidatesTokenCount": 1120,
+                "thoughtsTokenCount": 8,
+                "totalTokenCount": 1138,
+                "candidatesTokensDetails": [{"modality": "IMAGE", "tokenCount": 1120}],
+            },
+        }
+    )
+    result = await images.generate_image(
+        model="gemini/gemini-3.1-flash-image",
+        options=images.ImageGenerationOptions(size="1K", aspect_ratio="1:1"),
+        prompt="A blue raccoon",
+        tenant_id="tenant_a",
+        principal_user_id="human",
+        usage_context=LLMUsageContext(agent_name="ExampleAgent"),
+        usage_event_key="image:google",
+    )
+    assert result.data == png
+    assert (result.width, result.height, result.model) == (1024, 1024, "gemini/gemini-3.1-flash-image")
+    assert len(dispatched) == 1
+    import json
+
+    request = dispatched[0]
+    assert (
+        str(request.url)
+        == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent"
+    )
+    assert request.headers["x-goog-api-key"] == "test-provider-key"
+    assert "authorization" not in request.headers
+    assert json.loads(request.content)["generationConfig"] == {
+        "responseModalities": ["IMAGE"],
+        "imageConfig": {"imageSize": "1K", "aspectRatio": "1:1"},
+        "maxOutputTokens": 32768,
+    }
+    assert settlement.call_args.kwargs["total_cost_usd"] == Decimal("0.067229")
+    assert admission.call_args.kwargs["model"] == "gemini/gemini-3.1-flash-image"
+
+
+@pytest.mark.parametrize(
+    "model,options",
+    [
+        ("openai/gpt-image-1.5", {"size": "4K"}),
+        ("openai/gpt-image-1.5", {"background": "transparent", "output_format": "jpeg"}),
+        ("gemini/gemini-3.1-flash-image", {"quality": "high"}),
+        ("gemini/gemini-3.1-flash-image", {"aspect_ratio": "bad"}),
+    ],
+)
+async def test_unsupported_image_options_fail_before_admission_or_provider_dispatch(provider, model, options):
+    _, dispatched, admission, settlement, _ = provider
+    with pytest.raises(images.ImageGenerationError):
+        await images.generate_image(
+            model=model,
+            options=images.ImageGenerationOptions(**options),
+            prompt="A raccoon",
+            tenant_id="tenant_a",
+            principal_user_id="human",
+            usage_context=LLMUsageContext(agent_name="ExampleAgent"),
+            usage_event_key="image:invalid",
+        )
+    assert dispatched == []
+    admission.assert_not_awaited()
+    settlement.assert_not_awaited()

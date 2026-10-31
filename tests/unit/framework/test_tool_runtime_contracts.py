@@ -9,7 +9,7 @@ from framework.services.tool_service import (
 )
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
-from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
 from framework.utils.encryption import get_encryption_service
 
@@ -339,3 +339,33 @@ def test_bounded_jsonable_small_container_still_serialized():
     payload = {"a": 1, "b": ["x", "y"], "c": None}
 
     assert _bounded_tool_result_to_jsonable(payload) == payload
+
+
+@pytest.mark.asyncio
+async def test_hidden_runtime_does_not_mask_tool_failure_or_make_it_retryable():
+    async def failing_tool(query: str, *, runtime: ToolRuntimeContext):
+        assert runtime.conversation.history[0]["content"] == "prior request"
+        raise RuntimeError("Storage bucket is not provisioned")
+
+    tool = Tool(
+        name="failing_runtime_tool",
+        description="Failure boundary probe",
+        func=failing_tool,
+        strict_runtime_contract=True,
+    )
+    events = [
+        event
+        async for event in tool.run(
+            input={"query": "save"},
+            runtime=build_tool_runtime_context(
+                call_id="runtime-failure",
+                conversation_id="runtime-failure-conversation",
+                conversation_history=[{"role": "user", "content": "prior request"}],
+            ),
+        )
+    ]
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0]["error_type"] == "EXECUTION_ERROR"
+    assert errors[0]["error_message"] == "Storage bucket is not provisioned"
+    assert errors[0]["retryable"] is False

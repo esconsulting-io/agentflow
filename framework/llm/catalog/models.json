@@ -1,7 +1,7 @@
 {
   "captured_at": "2026-10-09",
   "catalog_id": "agentflow-core-2026-10-09",
-  "content_sha256": "653baa9f2463d69ccb4c8319356a1597954b41e747d73c7e8368085bae2986ae",
+  "content_sha256": "411385add0e61685dad951904c5d603b92897cf532a778c734b712737c755931",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -53,7 +53,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -112,7 +113,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -180,7 +182,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "c1cebf9355e50c01d0fd464e690bab54b15632aa65ec84f012c4cff92063a19a",
@@ -247,7 +250,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -309,7 +313,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -371,7 +376,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "05af085d007b9aaeaac1ba191911286250e28418a691222db75c5f148c492947",
@@ -436,7 +442,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -498,7 +505,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "260355e74d3eb4b4b609034740a151fe0288f68bc7629b6d0fe06f892d7ea02d",
@@ -562,7 +570,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "b7778f3474f4d6d3f521c694f70ffca14f7c00489f2048f313d604fa98ac4398",
@@ -622,7 +631,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "551f6ed3de0d84905955e319bf36b992de60d49f365c0909faa89208dc766f99",
@@ -682,7 +692,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -738,7 +749,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -797,7 +809,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -865,7 +878,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "c6713303613ee57c58c83ba49519b3d0cf29ac65e7d2ff45f7570b64985a7306",
@@ -930,7 +944,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "84a6d0e97c87bc4fef207ab0196d15ffd34af1ec493c3abe470cf9eaf4d4ff8c",
@@ -994,7 +1009,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "d4615287ff26dac56661b0cd22120c8992c782881490b1350a46a20248718c19",
@@ -1052,7 +1068,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -1111,7 +1128,8 @@
         "thinking_mechanism": "adaptive",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -1174,7 +1192,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "c4a9bd9a9ac2b3c991b020550cd0547adc83cfd31ea49b7fd95d9b3599a38d59",
@@ -1232,7 +1251,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "f5168824da1496e6b7aa6b93cbb8d74893c44ead53c45eb3b6b10e2d23fc15c2",
@@ -1297,7 +1317,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "83ed8b2e8e4874c3871254cd7010110743080f580c14ced4bf3407cff919a9d3",
@@ -1364,7 +1385,8 @@
         "thinking_mechanism": "budget",
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "a9473a1aa1327c9ffbeebafb13c499bb80b431924d5eb9e916a91c0f5c70ad7d",
@@ -1427,7 +1449,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "581fbd86bee98d7326cc0877f932f9dadd251870542568fe3434c32c7aa58e74",
@@ -1490,7 +1513,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "4102a52dc36359d5df9a3f4faa292c0b9e1ddcb378dd2b81f1996ecfa59334da",
@@ -1558,7 +1582,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "af04968f0652d6898164e37cc50f35e337798242a5292766f3ce6e50ad8497a9",
@@ -1621,13 +1646,93 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "9c8336f434291fb47fbc92ff80c938176e0dd5de41bbc5fc6efd9453d34a6ac9",
         "kind": "pi",
         "model_id": "gemini-3-flash-preview",
         "provider": "google"
+      }
+    },
+    "gemini/gemini-3.1-flash-image": {
+      "spec": {
+        "name": "Gemini 3.1 Flash Image",
+        "context_window": null,
+        "provider": "google",
+        "description": "Text-to-image generation; use generate_image rather than chat completion.",
+        "cost_per_1k_tokens": {
+          "input": "0.0005",
+          "output": "0.003",
+          "cached": null,
+          "cache_write": null
+        },
+        "reasoning": {
+          "state": "unsupported",
+          "effort_support": "unknown",
+          "supported_efforts": [],
+          "supports_max_tokens": null,
+          "default_effort": null,
+          "provider_default_effort": null,
+          "supports_enabled": false,
+          "supports_disabled": false
+        },
+        "long_context_token_threshold": null,
+        "long_context_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "max_tokens": 32768,
+        "default_temperature": 0.0,
+        "min_temperature": 0.0,
+        "max_temperature": 2.0,
+        "supports_vision": false,
+        "image_generation": {
+          "sizes": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "qualities": [],
+          "output_formats": [
+            "png"
+          ],
+          "backgrounds": [],
+          "aspect_ratios": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "4:5",
+            "5:4",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default_size": "1K",
+          "default_quality": null,
+          "image_output_cost_per_1k_tokens": "0.06",
+          "pricing_source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-image"
+        },
+        "supports_tools": false,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": false,
+        "supported_text_verbosity": null,
+        "supports_prompt_caching": false,
+        "supported_prompt_cache_ttls": [],
+        "thinking_mechanism": null,
+        "supported_sampling_params": [],
+        "top_p_min": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "released_at": "2026-02-26",
+        "catalog_source": null,
+        "catalog_discovered_at": null
+      },
+      "upstream": {
+        "source_url": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-image",
+        "reviewed_at": "2026-10-30"
       }
     },
     "gemini/gemini-3.1-flash-lite": {
@@ -1684,7 +1789,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -1749,7 +1855,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "d632a418ae7b3c6ed8a9bf5b4c9b73d7b7ea42712ed15d65d99649322030352f",
@@ -1812,7 +1919,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -1870,7 +1978,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -1950,7 +2059,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -2033,7 +2143,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "b2fe9ff5e5857826c6861ac8a0183ec3512778126123461d660be8892b4193e3",
@@ -2100,7 +2211,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "8fc3787df8fdeab3fe5b7102b611abf46c257c2ebb68c06b03a05ecd73bcdc1a",
@@ -2168,7 +2280,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "b2223400c07b2b38557cc9db0ba657dcc4590b9ae4fe6a4a386556aa65d08f75",
@@ -2240,7 +2353,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "ac242060769765ae93f6754b119da78755f8d05cab4a8193d4f2d4e2973c5bac",
@@ -2310,7 +2424,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "34e3d9856a405381539d868e0aeb390377bd7cd830cc14c734fef748255da134",
@@ -2383,7 +2498,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -2453,7 +2569,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -2523,7 +2640,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -2602,7 +2720,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -2687,7 +2806,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -2771,7 +2891,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",
@@ -2780,6 +2901,84 @@
           "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
           "https://developers.openai.com/api/docs/pricing"
         ]
+      }
+    },
+    "openai/gpt-image-1.5": {
+      "spec": {
+        "name": "GPT Image 1.5",
+        "context_window": null,
+        "provider": "openai",
+        "description": "Text-to-image generation; use generate_image rather than chat completion.",
+        "cost_per_1k_tokens": {
+          "input": "0.005",
+          "output": "0.032",
+          "cached": null,
+          "cache_write": null
+        },
+        "reasoning": {
+          "state": "unsupported",
+          "effort_support": "unknown",
+          "supported_efforts": [],
+          "supports_max_tokens": null,
+          "default_effort": null,
+          "provider_default_effort": null,
+          "supports_enabled": false,
+          "supports_disabled": false
+        },
+        "long_context_token_threshold": null,
+        "long_context_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "max_tokens": 32768,
+        "default_temperature": 0.0,
+        "min_temperature": 0.0,
+        "max_temperature": 2.0,
+        "supports_vision": false,
+        "image_generation": {
+          "sizes": [
+            "1024x1024",
+            "1536x1024",
+            "1024x1536"
+          ],
+          "qualities": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "output_formats": [
+            "png",
+            "jpeg",
+            "webp"
+          ],
+          "backgrounds": [
+            "auto",
+            "opaque",
+            "transparent"
+          ],
+          "aspect_ratios": [],
+          "default_size": "1024x1024",
+          "default_quality": "medium",
+          "image_output_cost_per_1k_tokens": "0.032",
+          "pricing_source": "https://developers.openai.com/api/docs/pricing#image-generation"
+        },
+        "supports_tools": false,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": false,
+        "supported_text_verbosity": null,
+        "supports_prompt_caching": false,
+        "supported_prompt_cache_ttls": [],
+        "thinking_mechanism": null,
+        "supported_sampling_params": [],
+        "top_p_min": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "released_at": "2025-12-16",
+        "catalog_source": null,
+        "catalog_discovered_at": null
+      },
+      "upstream": {
+        "source_url": "https://developers.openai.com/api/docs/pricing#image-generation",
+        "reviewed_at": "2026-10-30"
       }
     },
     "openrouter/anthropic/claude-haiku-4.5": {
@@ -2831,7 +3030,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "921e44dee2017a7038d6b67c42844a010e2b72a0b5bef2f01f37afb9387dd4c3",
@@ -2884,7 +3084,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -2939,7 +3140,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "da649ee1487d9980fc37dc4a12665ba79ab31ccbc19eb0849f329c7605f5e4cf",
@@ -2997,7 +3199,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -3052,7 +3255,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "8fb54ea438a862c4d2b92358c6008de5075e4805bc0c4985516f5d3f799b2f7d",
@@ -3110,7 +3314,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "3689258acb25773b0ab67adb7d5cbaaca25df3d47b65860df05708ccc48c55e0",
@@ -3168,7 +3373,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "763864977420f08d501d67b9eaa4415d4b8271fdf389d1acbfc73f597008edc7",
@@ -3226,7 +3432,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -3281,7 +3488,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "6fdc42b9d99760aa3654f8456f3eed0b6417e5447bf0ddad1da2e939081aa8ff",
@@ -3339,7 +3547,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "e522eee8ad4d2f1e691f67b6d2893a84bc88e8bbe171a333aa4eafa91dc37271",
@@ -3397,7 +3606,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -3452,7 +3662,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -3507,7 +3718,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "78daba65098780e8c08549db24e150bb330ee4c8a2ac3405e47b62694f32ce52",
@@ -3565,7 +3777,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "468899e98ee3a78af2e5fa954a9626da6037dba14a198ca8dbcadb1a48d65b92",
@@ -3623,7 +3836,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -3678,7 +3892,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "fc5ad91ec408ef52edec8c046df3ab60511621d30edee50bf89786513c82396d",
@@ -3736,7 +3951,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "4cc88f62ae7bd748d4a8894e678db7baf0ea86858e6f2a6f6bfc9a086f7080af",
@@ -3794,7 +4010,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "f125d124d89fbda212ed54efff6ea27731b028942f52b09e753ea2dad8f974ec",
@@ -3852,7 +4069,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "2041ce00b9c4247a57fcb14898c834239ad5957fc68c35510069cba365b25eb4",
@@ -3910,7 +4128,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "42db2ceb9333261db15c41d1b4b1e3d6556ad00c48f8c93619146d7cebf61a74",
@@ -3968,7 +4187,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4023,7 +4243,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "727de74b7a96ca14e43fb3a3e8dbcb2ea1c03d75595971cb46e55ccbf7bd73c9",
@@ -4081,7 +4302,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4136,7 +4358,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4191,7 +4414,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "d5d9503f4e345216b23d63ae4773d0d3a481a002d333eeb29bfacf3d5bb79b36",
@@ -4249,7 +4473,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4304,7 +4529,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "5d2136875f657188ee7cf09278acc6624b44dc76af4540203f9f9da2413f1ddb",
@@ -4365,7 +4591,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "49c6de178023798ca0e22d0a194ed0de6a56ce17259e926698eeada3813dce06",
@@ -4423,7 +4650,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "6337e7fbe5a0e89d8df11010181632be4aa191896a1198236f7c7c595916ffe6",
@@ -4481,7 +4709,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "97d12bc0135c357510b819dacc4abf25a1c6bc9234744ed47dfc7655b4ae3529",
@@ -4539,7 +4768,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4598,7 +4828,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4653,7 +4884,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "ceb5e1b15993f92d2ffee267918677b212843d25b997947199c656b58b178d9b",
@@ -4715,7 +4947,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "a02985b6e15e36bb129d507b9226b1bb3e255ba2efa85dc1c5dd12ec66d758bb",
@@ -4778,7 +5011,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4838,7 +5072,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4893,7 +5128,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "agentflow"
@@ -4953,7 +5189,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "entry_sha256": "2430c71d874388a20a71757d891800ab07b2a67b32456ad472e89695449d9110",
@@ -5019,7 +5256,8 @@
         "thinking_mechanism": null,
         "top_p_max": null,
         "top_p_max_inclusive": true,
-        "top_p_min": null
+        "top_p_min": null,
+        "image_generation": null
       },
       "upstream": {
         "kind": "first_party",

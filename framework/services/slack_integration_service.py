@@ -227,6 +227,9 @@ class SlackAppSettings:
     app_token_last_four: str | None
     last_tested_at: datetime | None
     last_test_error: str | None
+    agent_id: str | None = None
+    bot_scopes: tuple[str, ...] = ()
+    is_active: bool = False
 
 
 @dataclass(frozen=True)
@@ -531,6 +534,9 @@ class SlackIntegrationService:
             app_token_last_four=_metadata_last_four(metadata, SLACK_APP_TOKEN_FIELD),
             last_tested_at=row.last_tested_at,
             last_test_error=row.last_test_error,
+            agent_id=str(row.agent_id),
+            bot_scopes=tuple(row.bot_scopes),
+            is_active=bool(row.is_active),
         )
 
     async def save_app_settings(
@@ -681,6 +687,8 @@ class SlackIntegrationService:
         expires_at = now + timedelta(seconds=SLACK_OAUTH_STATE_TTL_SECONDS)
 
         async with self._database_for_tenant(tenant) as db, db.async_session_factory() as session:
+            if await session.get(SlackBot, self.bot_id) is None:
+                raise SlackAppNotConfiguredError("Slack bot not found.")
             await session.execute(
                 sa.delete(SlackOAuthState)
                 .where(SlackOAuthState.bot_id == self.bot_id)

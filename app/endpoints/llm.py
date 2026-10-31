@@ -52,11 +52,14 @@ from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
+    ImageGenerationCapabilities,
+    ImageGenerationModelId,
     LLMGenerationConfig,
     ReasoningConfig,
     ReasoningEffortValue,
     background_reasoning_for_model,
     get_agentflow_model_catalog_ids,
+    get_image_generation_model_ids,
     get_model_access_catalog_ids,
     get_model_category,
     get_model_provider,
@@ -100,6 +103,7 @@ from framework.services.bedrock_llm import (
     validate_bedrock_region,
     validate_bedrock_secret_value,
 )
+from framework.services.image_generation_service import available_image_generation_models
 from framework.services.tenant_external_api_key_service import (
     get_tenant_external_api_key_service,
     is_external_api_key_provider,
@@ -996,6 +1000,8 @@ class LLMConfigListResponse(BaseModel):
     helper_models: dict[str, str | None]
     default_reflection_model: str | None
     resolved_reflection_model: str | None
+    default_image_generation_model: str | None
+    available_image_generation_models: list[str]
     disabled_providers: list[str]
     provider_options: list[APIKeyProviderOption]
 
@@ -1037,13 +1043,19 @@ class LLMReflectionDefaultRequest(BaseModel):
     )
 
 
+class LLMImageGenerationDefaultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    default_image_generation_model: ImageGenerationModelId | None = None
+
+
 class LLMModelOption(BaseModel):
     id: str
     provider: str
     name: str
-    category: Literal["chat", "embedding", "rerank"]
+    category: Literal["chat", "embedding", "rerank", "image_generation"]
     catalog_source: str | None = None
     supports_vision: bool
+    image_generation: ImageGenerationCapabilities | None = None
     supports_tools: bool
     pricing_mode: Literal["rate_card", "provider_receipt", "unavailable"]
     rate_card_id: str | None = None
@@ -1172,8 +1184,10 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
     catalog_model_ids = set(get_agentflow_model_catalog_ids())
     persisted_enabled_model_ids = set(policy.enabled_models)
-    persisted_enabled_chat_model_ids = {
-        model_id for model_id in persisted_enabled_model_ids if get_model_category(model_id) == "chat"
+    persisted_enabled_selectable_model_ids = {
+        model_id
+        for model_id in persisted_enabled_model_ids
+        if get_model_category(model_id) in {"chat", "image_generation"}
     }
     candidate_options = [
         _model_option_from_id(model_id)
@@ -1229,12 +1243,16 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         allowed_models=sort_model_ids_for_display(
             model_id for config in configuration_responses for model_id in config.allowed_models
         ),
-        enabled_models=sort_model_ids_for_display(persisted_enabled_chat_model_ids),
+        enabled_models=sort_model_ids_for_display(persisted_enabled_selectable_model_ids),
         available_chat_models=sort_model_ids_for_display(invocable_chat_model_ids),
         enabled_embedding_models=sort_model_ids_for_display(policy.enabled_embedding_models),
         helper_models=visible_helper_models,
         default_reflection_model=visible_default_reflection_model,
         resolved_reflection_model=resolved_reflection_model,
+        default_image_generation_model=policy.default_image_generation_model,
+        available_image_generation_models=await available_image_generation_models(
+            tenant_id, policy=policy, configurations=configs
+        ),
         disabled_providers=sorted(policy.disabled_providers),
         provider_options=_api_key_provider_options(),
     )
@@ -1259,6 +1277,7 @@ def _model_option_from_id(
         category=get_model_category(model_id),
         catalog_source=get_model_catalog_provenance(model_id) or (spec.catalog_source if spec else None),
         supports_vision=supports_vision(model_id),
+        image_generation=spec.image_generation if spec else None,
         supports_tools=supports_tools(model_id),
         pricing_mode=availability.pricing_mode,
         cost_per_1k_tokens=public_rate_table(spec.cost_per_1k_tokens) if spec else None,
@@ -1309,9 +1328,23 @@ async def _model_options_for_tenant(
     tenant_id: str,
     *,
     refresh_bedrock: bool = False,
-    category: Literal["rerank"] | None = None,
+    category: Literal["rerank", "image_generation"] | None = None,
 ) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
     service = get_tenant_llm_service()
+    if category == "image_generation":
+        configs, policy, _ = await service.get_model_configuration_snapshot(tenant_id)
+        available = await available_image_generation_models(tenant_id, policy=policy, configurations=configs)
+        return [
+            _model_option_from_id(model).model_copy(
+                update={
+                    "available": model in available,
+                    "availability_reason": None
+                    if model in available
+                    else "Configure this provider and allow its image model in tenant settings.",
+                }
+            )
+            for model in get_image_generation_model_ids()
+        ], []
     if category == "rerank":
         # A rerank picker needs only its operation's credential probe. Unrelated
         # Bedrock discovery must not prevent editing this search-only setting.
@@ -1373,6 +1406,7 @@ async def _model_options_for_tenant(
         if (
             model_id in SUPPORTED_EMBEDDING_MODEL_IDS
             or model_id in SUPPORTED_RERANK_MODEL_IDS
+            or model_id in get_image_generation_model_ids()
             or is_model_catalog_candidate(model_id)
             or is_catalog_model(model_id)
             or model_id in discovered_model_ids
@@ -1383,7 +1417,12 @@ async def _model_options_for_tenant(
     agentflow_catalog_models = [
         _model_option_from_id(model_id)
         for model_id in dict.fromkeys(
-            [*get_model_access_catalog_ids(), *SUPPORTED_EMBEDDING_MODEL_IDS, *sorted(SUPPORTED_RERANK_MODEL_IDS)]
+            [
+                *get_model_access_catalog_ids(),
+                *SUPPORTED_EMBEDDING_MODEL_IDS,
+                *sorted(SUPPORTED_RERANK_MODEL_IDS),
+                *get_image_generation_model_ids(),
+            ]
         )
     ]
     byo_credential_models = [
@@ -1782,14 +1821,33 @@ async def set_llm_reflection_default(
     return await _configuration_list_response(current_user.tenant_name)
 
 
+@router.put("/config/image-generation-default", response_model=LLMConfigListResponse)
+async def set_llm_image_generation_default(
+    request: LLMImageGenerationDefaultRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Choose the tenant image model; null inherits an available configured provider."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_default_image_generation_model(
+            current_user.tenant_name,
+            request.default_image_generation_model,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _configuration_list_response(current_user.tenant_name)
+
+
 @router.get("/config/model-options", response_model=LLMModelOptionsResponse)
 async def get_llm_model_options(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
     refresh: bool = False,
-    category: Annotated[Literal["rerank"] | None, Query()] = None,
+    category: Annotated[Literal["rerank", "image_generation"] | None, Query()] = None,
 ):
     """Return the AgentFlow chat catalog plus non-chat BYO credential models."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    if category != "image_generation":
+        await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     try:
         catalog_options, credential_options = await _model_options_for_tenant(

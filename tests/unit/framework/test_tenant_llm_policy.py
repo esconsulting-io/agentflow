@@ -1653,6 +1653,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
             ],
             dict.fromkeys(default_agentflow_helper_models()),
             None,
+            None,
         )
     )
 
@@ -1685,6 +1686,7 @@ async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() ->
             ],
             dict.fromkeys(default_agentflow_helper_models()),
             None,
+            None,
         )
     )
 
@@ -1710,6 +1712,7 @@ async def test_get_model_policy_keeps_embedding_availability_separate_from_legac
             ),
             [],
             dict.fromkeys(default_agentflow_helper_models()),
+            None,
             None,
         )
     )

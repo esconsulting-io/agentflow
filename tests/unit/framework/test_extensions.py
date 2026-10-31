@@ -17,6 +17,7 @@ from framework.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
     ExtensionLoadError,
+    ExtensionLoadResult,
     ExtensionRegistry,
     InvalidExtensionError,
     RequestUserProfile,
@@ -471,6 +472,58 @@ def test_extension_descriptors_expose_all_content_roots_before_registration_call
     finally:
         for module_name in module_names:
             sys.modules.pop(module_name, None)
+
+
+@pytest.mark.parametrize("provide_auth", [True, False])
+def test_reentrant_extension_loading_validates_only_completed_registration(provide_auth: bool):
+    from framework.plugins.registry import PluginProviderNotFoundError
+
+    registry = ExtensionRegistry()
+    providers = PluginRegistry()
+    selection = PluginProviderSelection(runtime_auth_provider="customer")
+    module_name = "reentrant_provider_extension"
+    module = ModuleType(module_name)
+    completed: list[str] = []
+
+    class CustomerAuth:
+        async def authenticate(self, *, token: str) -> AuthPrincipal:
+            return AuthPrincipal(provider="customer", issuer="https://issuer.example", subject=token)
+
+    auth = CustomerAuth()
+
+    def check_ready() -> None:
+        if completed != ["registered"]:
+            raise RuntimeError("Extension registration is incomplete")
+
+    def load() -> ExtensionLoadResult:
+        return load_configured_extensions(
+            module_names=[module_name],
+            provider_selection=selection,
+            registry=registry,
+            provider_registry=providers,
+            raise_on_failure=True,
+        )
+
+    def register() -> None:
+        register_extension_readiness_check("customer.registration", check_ready)
+        load()  # Import-time consumers may request the same composition again.
+        if provide_auth:
+            providers.register_provider("runtime_auth", "customer", auth)
+        completed.append("registered")
+
+    module.extension = AgentFlowExtension(id="reentrant-provider", version="1.0.0", register=register)
+    sys.modules[module_name] = module
+    try:
+        if provide_auth:
+            result = load()
+            assert result.loaded_count == 1
+            assert providers.get_runtime_auth_provider("customer") is auth
+        else:
+            with pytest.raises(PluginProviderNotFoundError, match="Configured runtime_auth provider 'customer'"):
+                load()
+        assert completed == ["registered"]
+    finally:
+        sys.modules.pop(module_name, None)
 
 
 @pytest.mark.asyncio

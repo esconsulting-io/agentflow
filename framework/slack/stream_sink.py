@@ -4,9 +4,11 @@ from collections.abc import Mapping, Sequence
 import inspect
 from typing import Any
 
+from slack_sdk.errors import SlackApiError
+
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
-from framework.slack.block_kit import SlackRenderedResponse
+from framework.slack.block_kit import SlackRenderedResponse, markdown_text_block
 from framework.slack.mrkdwn import apply_slack_broad_mention_policy
 
 logger = get_logger()
@@ -460,15 +462,24 @@ class SlackStreamSink:
 
 
 async def post_slack_message(slack_client: Any, *, channel_id: str, thread_ts: str | None, text: str) -> None:
-    """Post a single Slack message using the same client compatibility path as streams."""
+    """Post agent Markdown using the same native renderer as Slack streams."""
     response = await _call_slack_api(
         slack_client,
         "chat.postMessage",
         channel=channel_id,
         thread_ts=thread_ts,
-        text=_outbound_slack_text(text),
+        markdown_text=_outbound_slack_text(text),
     )
     _ensure_ok(response)
+
+
+async def delete_slack_message(slack_client: Any, *, channel_id: str, ts: str) -> None:
+    """Remove a bot message; retries may find it already deleted."""
+    try:
+        await slack_client.chat_delete(channel=channel_id, ts=ts)
+    except SlackApiError as exc:
+        if exc.response["error"] != "message_not_found":
+            raise
 
 
 async def post_slack_blocks_message(
@@ -545,7 +556,7 @@ def _blocks_with_optional_markdown_prefix(
     if not markdown_text:
         return list(blocks)
     return [
-        {"type": "section", "text": {"type": "mrkdwn", "text": _outbound_slack_text(markdown_text)}},
+        markdown_text_block(markdown_text),
         *blocks,
     ]
 

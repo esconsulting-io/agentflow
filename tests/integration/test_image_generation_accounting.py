@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from config.settings import settings
 from framework.budget import funder_runtime
 from framework.observability.usage_context import LLMUsageContext
-from framework.services import openai_image_service as images
+from framework.services import image_generation_service as images
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -66,13 +66,15 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         key = "image:" + uuid.uuid4().hex
         result = await images.generate_image(
+            model="openai/gpt-image-1.5",
+            options=images.ImageGenerationOptions(),
             prompt="a raccoon",
             tenant_id="es268-disposable",
             principal_user_id="test-user",
             usage_context=LLMUsageContext(agent_name="ExampleAgent", budget_context=context),
             usage_event_key=key,
         )
-        assert result == png.getvalue()
+        assert result.data == png.getvalue()
         assert len(dispatches) == 1
         async with sessions() as session:
             attempt = (
@@ -89,7 +91,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
                 .one()
             )
             assert attempt["phase"] == "settled"
-            assert attempt["model_name"] == images.IMAGE_MODEL
+            assert attempt["model_name"] == "openai/gpt-image-1.5"
             assert attempt["reserved_ceiling_usd"] == Decimal("0.033837")
             usage = (
                 await session.execute(
@@ -104,11 +106,12 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
 
 
 async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(processing_tenant, monkeypatch):
+    from app.slack_turn_handler import SlackAgentTurnHandler
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.attachments import get_attachment_metadata
     from framework.bootstrap.resource_catalog import sync_resource_defaults
     from framework.database.connection import get_async_session, get_database
-    from framework.database.migration_models import Agent, Conversation
+    from framework.database.migration_models import Agent, Conversation, PersistenceOutbox
     from framework.models.executable import EventType
     from framework.services.artifact_service import ArtifactService
     from framework.tools.runtime_context import build_tool_runtime_context
@@ -126,7 +129,10 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
         await session.commit()
         session.add(Conversation(id=conversation_id, agent_id=agent_id, owner_user_id=user_id))
         await session.commit()
-    provider = AsyncMock(return_value=b"generated-media")
+    provider = AsyncMock(
+        return_value=images.GeneratedImage(b"generated-media", "image/png", "png", 1024, 1024, "openai/gpt-image-1.5")
+    )
+    monkeypatch.setattr(image_tool, "resolve_image_generation_model", AsyncMock(return_value="openai/gpt-image-1.5"))
     storage = SimpleNamespace(
         upload_file=AsyncMock(return_value="attachments/test-output.png"), delete_file=AsyncMock()
     )
@@ -157,12 +163,102 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
         "image_file_id": result["image_file_id"],
         "filename": "generated-image.png",
         "content_type": "image/png",
+        "width": 1024,
+        "height": 1024,
+        "model": "openai/gpt-image-1.5",
     }
     attachment = await get_attachment_metadata(result["image_file_id"], tenant=processing_tenant)
     assert attachment["conversation_id"] == conversation_id
     assert attachment["agent_id"] == agent_id
     assert attachment["uploaded_by_user_id"] == user_id
+    handler = SlackAgentTurnHandler(tenant_id=processing_tenant, slack_client=None)
+    deliver = handler._artifact_delivery_callback(
+        SimpleNamespace(team_id="TIMAGE", channel_id="CIMAGE", thread_ts=None, user_id="UIMAGE"),
+        SimpleNamespace(principal_user_id=user_id),
+        SimpleNamespace(last_conversation_id=conversation_id),
+    )
+    marker = (
+        f'<artifact-marker type="generated_image" id="{artifact.id}" '
+        'stream_status="complete" has_renderable_payload="true" />'
+    )
+    delivery_match = sa.and_(
+        PersistenceOutbox.handler == "slack_upload_file",
+        PersistenceOutbox.payload["conversation_id"].astext == conversation_id,
+    )
+    try:
+        assert await deliver(f"**Before**\n{marker}\nAfter") is True
+        async with get_async_session() as session:
+            payload = (await session.execute(sa.select(PersistenceOutbox.payload).where(delivery_match))).scalar_one()
+        assert payload["parts"] == [
+            {"kind": "text", "value": "**Before**\n"},
+            {"kind": "file", "value": result["image_file_id"]},
+            {"kind": "text", "value": "\nAfter"},
+        ]
+        assert payload["file_ids"] == [result["image_file_id"]]
+    finally:
+        async with get_async_session() as session:
+            await session.execute(sa.delete(PersistenceOutbox).where(delivery_match))
+            await session.commit()
     assert provider.call_args.kwargs["usage_context"].agent_id == agent_id
     assert provider.call_args.kwargs["principal_user_id"] == user_id
     provider.assert_awaited_once()
     storage.upload_file.assert_awaited_once()
+
+
+async def test_image_model_settings_inherit_override_clear_and_enforce_provider_policy(processing_tenant, monkeypatch):
+    from framework.database.connection import get_async_session, get_database
+    from framework.database.migration_models import Agent
+    from framework.services.tenant_llm_service import TenantLLMService
+
+    service = TenantLLMService()
+    keys = {"google": "google-test-only"}
+    monkeypatch.setattr(service, "_get_platform_api_key", AsyncMock(side_effect=lambda provider: keys.get(provider)))
+    monkeypatch.setattr(images, "get_tenant_llm_service", lambda: service)
+    agent_id = str(uuid.uuid4())
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text(
+                "INSERT INTO tenant_config (id) VALUES ('00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING"
+            )
+        )
+        session.add(Agent(id=agent_id, name="Image-capable ordinary agent"))
+        await session.commit()
+    # Enable image models through the same tenant settings mutation used by the UI.
+    await service.set_model_availability(
+        processing_tenant,
+        disabled_providers=[],
+        enabled_models=["gemini/gemini-3.8-flash", "gemini/gemini-3.1-flash-image", "openai/gpt-image-1.5"],
+        updated_by="admin",
+    )
+    # A Google-only tenant can use the shared tool without an OpenAI key.
+    assert await images.resolve_image_generation_model(processing_tenant, agent_id) == "gemini/gemini-3.1-flash-image"
+    with pytest.raises(ValueError, match="Configure credentials"):
+        await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
+    keys["openai"] = "openai-test-only"
+    await service.set_default_image_generation_model(
+        processing_tenant, "gemini/gemini-3.1-flash-image", updated_by="admin"
+    )
+    db = await get_database()
+    configured = await db.update_agent(agent_id, {"image_generation_model": "openai/gpt-image-1.5"})
+    assert configured.image_generation_model == "openai/gpt-image-1.5"
+    assert await images.resolve_image_generation_model(processing_tenant, agent_id) == "openai/gpt-image-1.5"
+    # A disabled explicit override must fail; it must not silently spend with another provider.
+    async with get_async_session() as session:
+        await session.execute(sa.text("UPDATE tenant_config SET llm_disabled_providers='[\"openai\"]'::jsonb"))
+        await session.commit()
+    with pytest.raises(images.ImageGenerationError, match="disabled or not allowed"):
+        await images.resolve_image_generation_model(processing_tenant, agent_id)
+    cleared = await db.update_agent(agent_id, {"image_generation_model": None})
+    assert cleared.image_generation_model is None
+    assert await images.resolve_image_generation_model(processing_tenant, agent_id) == "gemini/gemini-3.1-flash-image"
+    # Removing an image from platform availability must disable even a saved tenant default.
+    await service.set_model_availability(
+        processing_tenant,
+        disabled_providers=[],
+        enabled_models=["gemini/gemini-3.8-flash", "openai/gpt-image-1.5"],
+        updated_by="admin",
+    )
+    with pytest.raises(images.ImageGenerationError, match="disabled or not allowed"):
+        await images.resolve_image_generation_model(processing_tenant, agent_id)
+    with pytest.raises(ValueError, match="does not support image generation"):
+        await service.set_default_image_generation_model(processing_tenant, "openai/gpt-5.4-mini", updated_by="admin")

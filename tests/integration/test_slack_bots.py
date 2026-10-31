@@ -6,7 +6,11 @@ import pytest
 
 from framework.database.connection import get_async_session
 from framework.database.migration_models import Agent, Conversation
-from framework.services.slack_integration_service import SlackInstallationDisabledError, SlackIntegrationService
+from framework.services.slack_integration_service import (
+    SlackAppNotConfiguredError,
+    SlackInstallationDisabledError,
+    SlackIntegrationService,
+)
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -19,6 +23,9 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
     conversation_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
     bots = [SlackIntegrationService(bot_id=uuid.uuid4()) for _ in agent_ids]
     try:
+        # Fresh tenants have no implicit bot: OAuth must fail clearly before inserting a state with a missing FK.
+        with pytest.raises(SlackAppNotConfiguredError, match="Slack bot not found"):
+            await bots[0].create_oauth_state(tenant_id=processing_tenant, admin_user_id="slack-owner")
         async with get_async_session() as session:
             session.add_all([Agent(id=id, name=f"Agent {index}") for index, id in enumerate(agent_ids)])
             await session.commit()
@@ -65,6 +72,10 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
                 conversation_id=conversation_ids[index],
             )
         for index, service in enumerate(bots):
+            app_settings = await service.get_app_settings(tenant_id=processing_tenant)
+            assert app_settings.agent_id == agent_ids[index]
+            assert app_settings.bot_scopes == ("commands", "chat:write")
+            assert app_settings.is_active is True
             credentials = await service.get_app_credentials(tenant_id=processing_tenant)
             assert credentials.signing_secret == f"signing-secret-{index}"
             tokens = await service.get_installation_tokens(tenant_id=processing_tenant, slack_team_id="T12345")
@@ -105,42 +116,53 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
         get_encryption_service.cache_clear()
 
 
+@pytest.mark.parametrize("pending_file_error", [None, "file_not_found", "file_deleted"])
 async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejects_relinked_user(
-    processing_tenant, monkeypatch
+    processing_tenant, monkeypatch, pending_file_error
 ):
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     import httpx
+    from slack_sdk.errors import SlackApiError
     import sqlalchemy as sa
 
     from config.settings import settings
     from framework.database.migration_models import Attachment, PersistenceOutbox
-    from framework.services.outbox_service import TerminalOutboxError
+    from framework.services.outbox_service import TerminalOutboxError, _apply_with_claim
     from framework.slack import file_delivery
     from framework.slack.principal import linked_user_principal_id
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     monkeypatch.setattr(settings, "AUTH0_ISSUER", "https://tenant.auth0.test")
+    monkeypatch.setattr(settings, "SLACK_BROAD_MENTION_POLICY", "block")
     get_encryption_service.cache_clear()
     bot = SlackIntegrationService(bot_id=uuid.uuid4())
-    agent_id, conversation_id, file_id = (str(uuid.uuid4()) for _ in range(3))
+    agent_id, conversation_id, image_id, text_id = (str(uuid.uuid4()) for _ in range(4))
     async with get_async_session() as session:
-        session.add(Agent(id=agent_id, name="Output agent"))
+        session.add(Agent(id=agent_id, name=f"Output agent {agent_id}"))
         await session.commit()
         session.add(
             Conversation(id=conversation_id, agent_id=agent_id, owner_user_id=linked_user_principal_id("auth0|author"))
         )
         await session.commit()
-        session.add(
-            Attachment(
-                id=file_id,
-                conversation_id=conversation_id,
-                filename="image.png",
-                file_type="png",
-                file_size=3,
-                file_path="",
-                extra_metadata={"s3_key": "test-only"},
-            )
+        session.add_all(
+            [
+                Attachment(
+                    id=file_id,
+                    conversation_id=conversation_id,
+                    filename=filename,
+                    content_type=content_type,
+                    file_type=extension,
+                    file_size=3,
+                    file_path="",
+                    extra_metadata={"s3_key": "test-only"},
+                )
+                for file_id, filename, content_type, extension in (
+                    (image_id, "image.png", "image/png", "png"),
+                    (text_id, "notes.txt", "text/plain", "txt"),
+                )
+            ]
         )
         await session.commit()
     await bot.save_bot(
@@ -166,33 +188,67 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         auth0_user_id="auth0|author",
         email="author@example.test",
     )
+    slack_ids = {"image.png": "FIMAGE", "notes.txt": "FTEXT"}
+    # An existing private completion must not be repeated when only the post needs retrying.
+    completed = set(slack_ids.values()) if pending_file_error is None else set()
     shares = {}
-    complete_calls = []
+    complete_calls, post_calls, http_uploads, delete_calls = [], [], [], []
+    progress_deleted = False
+    fail_text_upload = True
 
     class Slack:
-        async def files_getUploadURLExternal(self, **kwargs):
-            assert kwargs == {"filename": "image.png", "length": 3}
-            return {"upload_url": "https://files.slack.com/upload/test", "file_id": "FSAVED"}
+        async def files_getUploadURLExternal(self, *, filename, length):
+            nonlocal fail_text_upload
+            assert length == 3
+            if filename == "notes.txt" and fail_text_upload:
+                fail_text_upload = False
+                raise ConnectionError("second upload temporarily unavailable")
+            return {"upload_url": f"https://files.slack.com/upload/{filename}", "file_id": slack_ids[filename]}
 
         async def files_info(self, *, file):
-            assert file == "FSAVED"
-            return {"file": {"shares": shares}}
+            if file not in completed:
+                raise SlackApiError("Upload is not finalized", {"ok": False, "error": pending_file_error})
+            return {"file": {"shares": shares.get(file, {}), "permalink": f"https://slack.test/files/{file}"}}
 
         async def files_completeUploadExternal(self, **kwargs):
             complete_calls.append(kwargs)
-            shares["public"] = {"COUTPUT": [{"thread_ts": None}]}
-            # Slack accepted the share, but the connection lost its response.
-            raise TimeoutError("response lost")
+            completed.update(file["id"] for file in kwargs["files"])
+            return {"ok": True}
+
+        async def chat_delete(self, **kwargs):
+            nonlocal progress_deleted
+            assert shares, "Keep progress until the response has been posted"
+            delete_calls.append(kwargs)
+            if not progress_deleted:
+                progress_deleted = True
+                raise TimeoutError("delete response lost")
+            raise SlackApiError("Already deleted", {"ok": False, "error": "message_not_found"})
+
+        async def chat_postMessage(self, **kwargs):
+            post_calls.append(kwargs)
+            assert completed == {"FIMAGE", "FTEXT"}
+            for file in completed:
+                shares[file] = {"private": {"COUTPUT": [{"thread_ts": None}]}}
+            # Slack accepted the entire ordered response, but its acknowledgement was lost.
+            raise TimeoutError("post response lost")
+
+    def accept_upload(request):
+        http_uploads.append((request.url.path, request.content))
+        return httpx.Response(200)
 
     monkeypatch.setattr(file_delivery, "AsyncWebClient", lambda **_kwargs: Slack())
-    monkeypatch.setattr(file_delivery, "fetch_attachment_bytes", AsyncMock(return_value=b"png"))
+    monkeypatch.setattr(
+        file_delivery,
+        "fetch_attachment_bytes",
+        AsyncMock(side_effect=lambda file_id, **_: {image_id: b"png", text_id: b"txt"}[file_id]),
+    )
     real_http = httpx.AsyncClient
     monkeypatch.setattr(
-        file_delivery.httpx,
-        "AsyncClient",
-        lambda **kwargs: real_http(**kwargs, transport=httpx.MockTransport(lambda _request: httpx.Response(200))),
+        file_delivery,
+        "httpx",
+        SimpleNamespace(AsyncClient=lambda **kwargs: real_http(**kwargs, transport=httpx.MockTransport(accept_upload))),
     )
-    delivery = file_delivery.SlackFileDelivery(
+    delivery = file_delivery.SlackResponseDelivery(
         tenant_id=processing_tenant,
         bot_id=bot.bot_id,
         team_id="TOUTPUT",
@@ -201,23 +257,85 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         user_id="UAUTHOR",
         principal_user_id=linked_user_principal_id("auth0|author"),
         conversation_id=conversation_id,
-        file_id=file_id,
-    )
-    async with get_async_session() as session:
-        await file_delivery.upload_file(delivery.model_dump(mode="json"), session=session)
-        await session.commit()
-    async with get_async_session() as session:
-        saved = (
-            await session.execute(
-                sa.select(PersistenceOutbox.payload).where(PersistenceOutbox.handler == "slack_share_file")
+        parts=[
+            file_delivery.SlackOutputPart(kind=kind, value=value)
+            for kind, value in (
+                ("text", "**Before** <!here>"),
+                ("file", image_id),
+                ("text", "Between files"),
+                ("file", text_id),
+                ("text", "**After**"),
             )
-        ).scalar_one()
-    assert saved["slack_file_id"] == "FSAVED"
-    with pytest.raises(TimeoutError, match="response lost"):
-        await file_delivery.share_file(saved)
-    await file_delivery.share_file(saved)
-    assert complete_calls == [{"files": [{"id": "FSAVED"}], "channel_id": "COUTPUT", "thread_ts": None}]
-    file_delivery.fetch_attachment_bytes.assert_awaited_once()
+        ],
+        file_ids=[image_id, text_id],
+        progress_ts="progress-ts",
+    )
+
+    async def pending_delivery():
+        async with get_async_session() as session:
+            return (
+                await session.execute(
+                    sa.select(PersistenceOutbox).where(
+                        PersistenceOutbox.payload["conversation_id"].astext == conversation_id
+                    )
+                )
+            ).scalar_one_or_none()
+
+    async def apply(row):
+        await _apply_with_claim(str(row.id), row.handler, row.payload)
+
+    await file_delivery.queue_response_delivery(delivery)
+    await apply(await pending_delivery())
+    checkpoint = await pending_delivery()
+    assert checkpoint.handler == "slack_upload_file"
+    assert checkpoint.payload["uploads"] == {
+        image_id: {"slack_file_id": "FIMAGE", "filename": "image.png", "content_type": "image/png"}
+    }
+    await apply(checkpoint)
+    failed = await pending_delivery()
+    assert failed.id == checkpoint.id
+    assert failed.attempts == 1
+    assert "second upload temporarily unavailable" in failed.last_error
+    assert failed.payload == checkpoint.payload
+    await apply(failed)
+    saved = await pending_delivery()
+    assert saved.handler == "slack_share_file"
+    assert saved.payload["uploads"][image_id] == checkpoint.payload["uploads"][image_id]
+    assert saved.payload["uploads"][text_id] == {
+        "slack_file_id": "FTEXT",
+        "filename": "notes.txt",
+        "content_type": "text/plain",
+    }
+    await apply(saved)
+    uncertain = await pending_delivery()
+    assert uncertain.id == saved.id
+    assert uncertain.attempts == 1
+    assert "post response lost" in uncertain.last_error
+    assert delete_calls == []
+    await apply(uncertain)
+    cleanup_pending = await pending_delivery()
+    assert cleanup_pending.id == saved.id
+    assert cleanup_pending.attempts == 2
+    assert "delete response lost" in cleanup_pending.last_error
+    await apply(cleanup_pending)
+    assert await pending_delivery() is None
+    assert delete_calls == [{"channel": "COUTPUT", "ts": "progress-ts"}] * 2
+    assert complete_calls == ([] if pending_file_error is None else [{"files": [{"id": "FIMAGE"}, {"id": "FTEXT"}]}])
+    assert post_calls == [
+        {
+            "channel": "COUTPUT",
+            "thread_ts": None,
+            "text": "**Before** &lt;!here&gt;\nimage.png\nBetween files\nnotes.txt\n**After**",
+            "blocks": [
+                {"type": "markdown", "text": "**Before** &lt;!here&gt;"},
+                {"type": "image", "slack_file": {"id": "FIMAGE"}, "alt_text": "image.png"},
+                {"type": "markdown", "text": "Between files"},
+                {"type": "markdown", "text": "[notes.txt](https://slack.test/files/FTEXT)"},
+                {"type": "markdown", "text": "**After**"},
+            ],
+        }
+    ]
+    assert http_uploads == [("/upload/image.png", b"png"), ("/upload/notes.txt", b"txt")]
     await bot.upsert_user_link(
         tenant_id=processing_tenant,
         slack_team_id="TOUTPUT",
@@ -226,7 +344,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         email="other@example.test",
     )
     with pytest.raises(TerminalOutboxError, match="no longer linked"):
-        await file_delivery.share_file(saved)
+        await file_delivery.share_file(saved.payload)
+    assert len(post_calls) == 1
     get_encryption_service.cache_clear()
 
 
@@ -263,7 +382,8 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
     def client(token):
         result = SimpleNamespace(
             chat_postEphemeral=AsyncMock(return_value={"ok": True}),
-            chat_postMessage=AsyncMock(return_value={"ok": True, "ts": "1.2"}),
+            chat_postMessage=AsyncMock(side_effect=[{"ok": True, "ts": "progress-ts"}, {"ok": True, "ts": "reply-ts"}]),
+            chat_delete=AsyncMock(return_value={"ok": True}),
         )
         clients[token] = result
         return result
@@ -343,7 +463,8 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
             ).one()
         assert tuple(status) == ("completed", actor)
         assert calls[-1] == (agent_id, actor, f"request {index}", str(service.bot_id))
-        clients[f"xoxb-command-{index}"].chat_postMessage.assert_awaited_once()
+        assert clients[f"xoxb-command-{index}"].chat_postMessage.await_count == 2
+        clients[f"xoxb-command-{index}"].chat_delete.assert_awaited_once_with(channel="CCOMMAND", ts="progress-ts")
     assert len(calls) == 2
 
     # An expired execution lease must not replay an agent with potentially paid or external actions.

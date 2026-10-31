@@ -1628,7 +1628,7 @@ class Tool(Executable):
 
         if self.strict_runtime_contract:
             if self._runtime_param_name is not None:
-                validated_args[self._runtime_param_name] = runtime
+                validated_args = {**validated_args, self._runtime_param_name: runtime}
         elif self._accepts_var_kwargs:
             validated_args = {**validated_args, **framework_kwargs}
         else:

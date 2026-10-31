@@ -6,7 +6,7 @@ import inspect
 from typing import Any, Protocol
 
 from config.settings import MAIN_AGENT_NAME
-from framework.artifacts.markers import split_artifact_markers
+from framework.artifacts.markers import iter_artifact_markers, split_artifact_markers
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
@@ -79,7 +79,7 @@ class SlackAgentBridge:
         coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
         status_callback: Callable[[str], Awaitable[None]] | None = None,
         streaming_enabled: bool = True,
-        artifact_callback: Callable[[list[str]], Awaitable[None]] | None = None,
+        artifact_callback: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self._runtime_service = runtime_service
         self._slack_client = slack_client
@@ -130,7 +130,6 @@ class SlackAgentBridge:
         block_render_candidate = True
         last_status: str | None = None
         rendered_chars = 0
-        artifact_ids: dict[str, None] = {}
 
         try:
             stream = await _resolve_stream(self._runtime_service.stream_turn(request))
@@ -143,8 +142,14 @@ class SlackAgentBridge:
                 if delta:
                     saw_answer_delta = True
                     answer_parts.append(delta)
-                    prose, ids = split_artifact_markers("".join(answer_parts))
-                    artifact_ids.update(dict.fromkeys(ids))
+                    if not self._streaming_enabled:
+                        continue
+                    raw_answer = "".join(answer_parts)
+                    prose, ids = split_artifact_markers(raw_answer)
+                    if ids and self._artifact_callback is not None:
+                        # Once an artifact is presented, keep the following text
+                        # with it for ordered durable delivery instead of streaming past it.
+                        prose = raw_answer[: next(iter_artifact_markers(raw_answer)).start()]
                     # Retain an incomplete server marker across chunk boundaries.
                     opening = prose.rfind("<")
                     suffix = prose[opening:] if opening >= 0 else ""
@@ -169,18 +174,28 @@ class SlackAgentBridge:
                     final_text = _final_text(event)
                     if final_text:
                         answer_parts.append(final_text)
-            answer_text, ids = split_artifact_markers("".join(answer_parts))
-            artifact_ids.update(dict.fromkeys(ids))
-            if self._artifact_callback is not None and artifact_ids:
+            raw_answer = "".join(answer_parts)
+            answer_text, ids = split_artifact_markers(raw_answer)
+            if self._artifact_callback is not None and ids:
+                prefix_chars = rendered_chars if sink.started else 0
+                if sink.started:
+                    await sink.finish()
                 try:
-                    await self._artifact_callback(list(artifact_ids))
+                    handled = await self._artifact_callback(raw_answer[prefix_chars:])
                 except Exception as exc:
                     raise SlackOutputDeliveryError("Saved output files could not be queued for Slack.") from exc
+                if handled:
+                    return answer_text.strip() or None
+                # Non-file artifacts retain the ordinary prose response.
+                remaining_text = answer_text[prefix_chars:].strip()
+                if remaining_text:
+                    await post_slack_message(
+                        self._slack_client, channel_id=turn.channel_id, thread_ts=turn.thread_ts, text=remaining_text
+                    )
+                return answer_text.strip() or None
             if rendered_chars and len(answer_text) > rendered_chars:
                 await sink.append(answer_text[rendered_chars:])
             answer_text = answer_text.strip()
-            if not answer_text and artifact_ids and self._artifact_callback is not None:
-                return None
             if block_render_candidate:
                 rendered = render_slack_response(answer_text)
                 await sink.finish_rendered(rendered)

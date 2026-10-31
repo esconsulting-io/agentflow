@@ -1790,7 +1790,7 @@ def _preflight_provider_rate_card(
         "chat_completion": {"input_tokens", "output_tokens"},
         "embedding": {"input_tokens"},
         "tts": {"input_characters"},
-        "image_generation": {"input_tokens", "output_tokens"},
+        "image_generation": {"input_tokens", "output_tokens", "output_image_tokens"},
     }.get(operation, set())
     if operation == "rerank":
         rerank_meters = meters & {"input_tokens", "search_queries"}

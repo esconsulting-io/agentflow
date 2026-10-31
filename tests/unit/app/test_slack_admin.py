@@ -70,15 +70,15 @@ def _app_settings(*, app_token_configured: bool = False) -> SimpleNamespace:
         app_token_last_four="xapp" if app_token_configured else None,
         last_tested_at=datetime(2026, 1, 3, tzinfo=timezone.utc),
         last_test_error=None,
+        agent_id="agent-selected",
+        bot_scopes=("commands", "chat:write"),
+        is_active=True,
     )
 
 
 @pytest.mark.asyncio
 async def test_slack_settings_returns_tenant_app_status_and_callback_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def get_app_settings(self, *, tenant_id):
             assert tenant_id == "tenant-a"
             return _app_settings()
@@ -87,6 +87,8 @@ async def test_slack_settings_returns_tenant_app_status_and_callback_urls(monkey
 
     result = await slack_admin.get_slack_settings(request=_FakeRequest(), current_user=_admin_user())
 
+    assert result.default_agent_ref == "agent-selected"
+    assert result.bot_scopes == "commands,chat:write"
     assert result.client_id == "123.abc"
     assert result.client_secret_last_four == "cret"
     assert (
@@ -104,9 +106,6 @@ async def test_save_slack_settings_updates_tenant_app_credentials(monkeypatch: p
     calls: list[dict] = []
 
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def save_app_settings(self, **kwargs):
             calls.append(kwargs)
             return _app_settings()
@@ -144,9 +143,6 @@ async def test_slack_health_includes_install_event_and_test_readiness(monkeypatc
     )
 
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def list_installations(self, *, tenant_id, include_disabled):
             assert tenant_id == "tenant-a"
             assert include_disabled is True
@@ -185,9 +181,6 @@ async def test_slack_health_reports_socket_mode_from_tenant_app_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def list_installations(self, *, tenant_id, include_disabled):
             return [_installation()]
 
@@ -219,9 +212,6 @@ async def test_slack_health_includes_latest_event_error_when_latest_event_failed
     )
 
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def list_installations(self, *, tenant_id, include_disabled):
             assert tenant_id == "tenant-a"
             assert include_disabled is True
@@ -255,9 +245,6 @@ async def test_slack_installation_test_returns_connection_result(monkeypatch: py
     tested_at = datetime(2026, 1, 5, tzinfo=timezone.utc)
 
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def test_installation_connection(self, *, tenant_id, slack_team_id):
             assert tenant_id == "tenant-a"
             assert slack_team_id == "T123"
@@ -284,9 +271,6 @@ async def test_slack_installation_test_returns_connection_result(monkeypatch: py
 @pytest.mark.asyncio
 async def test_oauth_install_url_persists_server_state(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def create_oauth_state(self, *, tenant_id, admin_user_id, redirect_uri):
             assert tenant_id == "tenant-a"
             assert admin_user_id == "auth0|admin"
@@ -313,9 +297,6 @@ async def test_oauth_install_url_persists_server_state(monkeypatch: pytest.Monke
 @pytest.mark.asyncio
 async def test_oauth_install_url_rejects_invalid_redirect_uri(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def create_oauth_state(self, **_kwargs):
             raise slack_admin.SlackOAuthRedirectUriError("redirect_uri must use http or https")
 
@@ -341,9 +322,6 @@ async def test_oauth_exchange_consumes_state_before_installing_and_links_admin(
     calls: list[str] = []
 
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def consume_oauth_state(self, *, tenant_id, admin_user_id, state, redirect_uri):
             assert tenant_id == "tenant-a"
             assert admin_user_id == "auth0|admin"
@@ -395,9 +373,6 @@ async def test_oauth_exchange_consumes_state_before_installing_and_links_admin(
 @pytest.mark.asyncio
 async def test_oauth_exchange_rejects_invalid_state(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSlackService:
-        async def require_bot(self, *, tenant_id):
-            return SimpleNamespace(agent_id="agent-selected", bot_scopes=["commands", "chat:write"], is_active=True)
-
         async def consume_oauth_state(self, **_kwargs):
             raise ValueError("Invalid or expired Slack OAuth state.")
 

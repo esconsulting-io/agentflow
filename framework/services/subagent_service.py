@@ -26,6 +26,7 @@ from framework.llm.model_registry import (
     apply_llm_config_update,
     build_llm_config,
     normalize_supported_model_id,
+    validate_image_generation_model_id,
     validate_json_schema_model_id,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -412,6 +413,7 @@ class SubAgentService:
         enable_reflection: bool = False,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
         reflection_model: str | None = None,
+        image_generation_model: str | None = None,
         reflection_criteria: str | None = None,
         require_approval: bool = False,
         voice: str = "default",
@@ -426,6 +428,8 @@ class SubAgentService:
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
+        if image_generation_model is not None:
+            validate_image_generation_model_id(image_generation_model)
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
         tenant_name = require_prompt_cache_tenant_name()
@@ -503,6 +507,7 @@ class SubAgentService:
             prompt_chips=prompt_chips,
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
+            image_generation_model=image_generation_model,
             reflection_criteria=reflection_criteria,
             max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
@@ -595,6 +600,8 @@ class SubAgentService:
             return None
 
         updates = dict(updates)
+        if updates.get("image_generation_model") is not None:
+            validate_image_generation_model_id(updates["image_generation_model"])
         if "reflection_model" in updates:
             updates["reflection_model"] = _validate_reflection_model(updates["reflection_model"])
         if parent_agent_id is not None:
@@ -629,6 +636,7 @@ class SubAgentService:
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
+            "image_generation_model",
             "reflection_criteria",
             "tool_ids",
             "kb_ids",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 
@@ -40,13 +41,33 @@ def code_catalog_rate_card(*, model: str, provider: str, operation: str = "chat_
             return card
     except (ExtensionModelPricingNotEffectiveError, ExtensionModelPricingProvenanceMismatchError) as exc:
         raise ProviderRateCardMissingEntryError(f"No effective reviewed extension price for {model!r}") from exc
-    if operation == "chat_completion":
+    if operation in {"chat_completion", "image_generation"}:
         try:
             spec = get_code_model_spec(canonical)
         except KeyError as exc:
             raise ProviderRateCardMissingEntryError(f"No reviewed code price for {model!r}") from exc
         priced_model = bedrock_pricing_model_id(model) if provider == "bedrock" else canonical
-        entries = model_spec_rate_card_entries(model=priced_model, spec=spec)
+        if operation == "image_generation":
+            if spec.image_generation is None or spec.cost_per_1k_tokens is None:
+                raise ProviderRateCardMissingEntryError(f"No reviewed image price for {model!r}")
+            prices = {
+                "input_tokens": spec.cost_per_1k_tokens["input"],
+                "output_tokens": spec.cost_per_1k_tokens["output"],
+                "output_image_tokens": Decimal(spec.image_generation.image_output_cost_per_1k_tokens),
+            }
+            entries = tuple(
+                ProviderRateEntry(
+                    model=canonical,
+                    operation=operation,
+                    meter=meter,
+                    unit="token",
+                    unit_size=Decimal(1000),
+                    unit_price=price,
+                )
+                for meter, price in prices.items()
+            )
+        else:
+            entries = model_spec_rate_card_entries(model=priced_model, spec=spec)
         version = get_code_catalog_digest()
         effective_from = datetime.fromisoformat(get_code_catalog_metadata()["captured_at"]).replace(tzinfo=timezone.utc)
     else:

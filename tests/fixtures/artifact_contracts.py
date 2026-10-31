@@ -5,6 +5,9 @@ from __future__ import annotations
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "generated_image": {
         "title": "Mountain landscape",
+        "width": 1024,
+        "height": 1024,
+        "model": "openai/gpt-image-1.5",
         "image_file_id": "image-file-1",
         "filename": "landscape.png",
         "content_type": "image/png",

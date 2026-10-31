@@ -462,6 +462,7 @@ def _build_agent_config_response(
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         reflection_model=config.reflection_model,
+        image_generation_model=config.image_generation_model,
         reflection_criteria=config.reflection_criteria,
         tool_ids=visible_tool_ids,
         kb_ids=kb_ids,
@@ -1235,6 +1236,7 @@ async def _apply_agent_config_updates(
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
+            "image_generation_model",
             "reflection_criteria",
         }
         if config_update.model_fields_set - allowed_system_fields:
@@ -1246,8 +1248,9 @@ async def _apply_agent_config_updates(
     updates = config_update.model_dump(exclude_none=True)
     if prompt_chips_was_set and config_update.prompt_chips is None:
         updates["prompt_chips"] = None
-    # Explicit null on reflection_model means "switch to inherit" — carry it
-    # through the exclude_none dump so the column is cleared, not preserved.
+    # Explicit null on model overrides restores inheritance; preserve it through exclude_none.
+    if "image_generation_model" in config_update.model_fields_set:
+        updates["image_generation_model"] = config_update.image_generation_model
     if "reflection_model" in config_update.model_fields_set and config_update.reflection_model is None:
         updates["reflection_model"] = None
     # Explicit null or empty string on reflection_criteria means "clear the rubric

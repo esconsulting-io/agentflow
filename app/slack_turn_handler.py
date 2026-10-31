@@ -10,6 +10,7 @@ import httpx
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
 from framework.artifacts.defaults import artifact_server_managed_content_keys
+from framework.artifacts.markers import iter_artifact_markers
 from framework.attachments import collect_file_ids_from_artifact_content
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.logging.enhanced_logger import get_logger
@@ -35,7 +36,7 @@ from framework.slack.events import (
     regenerate_message_id,
     slack_origin_id,
 )
-from framework.slack.file_delivery import SlackFileDelivery, queue_file_deliveries
+from framework.slack.file_delivery import SlackOutputPart, SlackResponseDelivery, queue_response_delivery
 from framework.slack.file_ingest import SlackFileIngestError, ingest_slack_file
 from framework.slack.follow_up_prompts import (
     build_slack_follow_up_messages,
@@ -55,6 +56,7 @@ from framework.slack.stream_sink import (
     SlackStreamError,
     _call_slack_api,
     _ensure_ok,
+    delete_slack_message,
     post_slack_blocks_message,
     post_slack_message,
     update_slack_blocks_message,
@@ -327,39 +329,56 @@ class SlackAgentTurnHandler:
             )
 
     def _artifact_delivery_callback(
-        self, turn: SlackTurn, context: _ResolvedTurnContext, runtime: AgentFlowSlackRuntimeService
+        self,
+        turn: SlackTurn,
+        context: _ResolvedTurnContext,
+        runtime: AgentFlowSlackRuntimeService,
+        *,
+        progress_ts: str | None = None,
     ):
-        async def deliver(artifact_ids: list[str]) -> None:
+        async def deliver(content: str) -> bool:
             conversation_id = runtime.last_conversation_id
             if conversation_id is None:
                 raise RuntimeError("Slack output has no persisted conversation.")
             artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-            selected = set(artifact_ids)
-            file_ids: set[str] = set()
-            for artifact in artifacts:
-                if artifact.id in selected and artifact.state.get("stream_status") == "complete":
+            by_id = {artifact.id: artifact for artifact in artifacts}
+            parts: list[SlackOutputPart] = []
+            file_ids: dict[str, None] = {}
+            cursor = 0
+            for marker in iter_artifact_markers(content):
+                if marker.start() > cursor:
+                    parts.append(SlackOutputPart(kind="text", value=content[cursor : marker.start()]))
+                artifact = by_id.get(marker.group("artifact_id"))
+                if artifact is not None and artifact.state.get("stream_status") == "complete":
                     keys = artifact_server_managed_content_keys(artifact.artifact_type)
-                    file_ids.update(
+                    for file_id in sorted(
                         collect_file_ids_from_artifact_content(
                             {key: value for key, value in artifact.content.items() if key in keys}
                         )
-                    )
-            await queue_file_deliveries(
-                [
-                    SlackFileDelivery(
-                        tenant_id=self._tenant_id,
-                        bot_id=self._integration_service.bot_id,
-                        team_id=turn.team_id,
-                        channel_id=turn.channel_id,
-                        thread_ts=turn.thread_ts,
-                        user_id=turn.user_id,
-                        principal_user_id=_require_mapped(context.principal_user_id),
-                        conversation_id=conversation_id,
-                        file_id=file_id,
-                    )
-                    for file_id in sorted(file_ids)
-                ]
+                    ):
+                        file_ids[file_id] = None
+                        parts.append(SlackOutputPart(kind="file", value=file_id))
+                cursor = marker.end()
+            if not file_ids:
+                return False
+            if cursor < len(content):
+                parts.append(SlackOutputPart(kind="text", value=content[cursor:]))
+            await queue_response_delivery(
+                SlackResponseDelivery(
+                    tenant_id=self._tenant_id,
+                    bot_id=self._integration_service.bot_id,
+                    team_id=turn.team_id,
+                    channel_id=turn.channel_id,
+                    thread_ts=turn.thread_ts,
+                    user_id=turn.user_id,
+                    principal_user_id=_require_mapped(context.principal_user_id),
+                    conversation_id=conversation_id,
+                    parts=parts,
+                    file_ids=list(file_ids),
+                    progress_ts=progress_ts,
+                )
             )
+            return True
 
         return deliver
 
@@ -372,21 +391,38 @@ class SlackAgentTurnHandler:
                 text=UNMAPPED_SLACK_USER_MESSAGE,
             )
             return
-        # This also verifies channel participation before starting a paid agent turn.
-        await context.slack_client.chat_postEphemeral(
+        # Posting verifies channel participation before a paid turn, and its
+        # persisted timestamp lets delivery remove the progress message afterward.
+        progress = await context.slack_client.chat_postMessage(
             channel=turn.channel_id,
-            user=turn.user_id,
             text="Working on your request…",
         )
-        agent_id = await self._resolve_runtime_agent_id()
-        runtime = self._build_runtime(context)
-        await SlackAgentBridge(
-            runtime_service=runtime,
-            slack_client=context.slack_client,
-            agent_ref=agent_id,
-            streaming_enabled=False,
-            artifact_callback=self._artifact_delivery_callback(turn, context, runtime),
-        ).handle_turn(self._runtime_turn(turn))
+        progress_ts = progress["ts"]
+        if not isinstance(progress_ts, str) or not progress_ts:
+            raise RuntimeError("Slack did not acknowledge the progress message.")
+        queued_files = False
+        try:
+            agent_id = await self._resolve_runtime_agent_id()
+            runtime = self._build_runtime(context)
+            deliver_files = self._artifact_delivery_callback(turn, context, runtime, progress_ts=progress_ts)
+
+            async def deliver(content: str) -> bool:
+                nonlocal queued_files
+                queued_files = await deliver_files(content)
+                return queued_files
+
+            await SlackAgentBridge(
+                runtime_service=runtime,
+                slack_client=context.slack_client,
+                agent_ref=agent_id,
+                streaming_enabled=False,
+                artifact_callback=deliver,
+            ).handle_turn(self._runtime_turn(turn))
+        finally:
+            # File responses clear progress only after their durable Slack post.
+            # Text/error responses are already published when the bridge returns.
+            if not queued_files:
+                await delete_slack_message(context.slack_client, channel_id=turn.channel_id, ts=progress_ts)
 
     async def handle_regenerate(self, action: SlackRegenerateAction) -> None:
         """Re-run a thread's failed turn when a participant clicks the Regenerate button.

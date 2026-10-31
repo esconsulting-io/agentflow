@@ -52,6 +52,7 @@ from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
+    ImageGenerationModelId,
     JsonSchemaModelId,
     build_llm_config,
     validate_llm_config_update,
@@ -223,6 +224,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     # Omitted/null stores null (inherit the tenant/global judge); a concrete id
     # pins this agent's judge (validated schema-capable).
     reflection_model: JsonSchemaModelId | None = None
+    image_generation_model: ImageGenerationModelId | None = None
     reflection_criteria: ReflectionCriteria | None = Field(
         default=None,
         description="Optional per-agent addendum appended to the reflection judge rubric.",
@@ -345,6 +347,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     # Null is a MEANINGFUL update here: it switches the agent to inherit the
     # tenant/global judge. Exempted from the null-guard below.
     reflection_model: JsonSchemaModelId | None = None
+    image_generation_model: ImageGenerationModelId | None = None
     reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     require_approval: StrictBool | SkipJsonSchema[None] = None
     voice: str | SkipJsonSchema[None] = None
@@ -363,7 +366,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
             field_name
             for field_name in self.model_fields_set
             - assignment_fields
-            - {"prompt_chips", "reflection_model", "reflection_criteria"}
+            - {"prompt_chips", "reflection_model", "image_generation_model", "reflection_criteria"}
             if getattr(self, field_name) is None
         )
         if invalid_fields:
@@ -438,6 +441,7 @@ class SubAgentResponse(BaseModel):
     retrieval_mode: RetrievalMode = "both"
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
+    image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None
     require_approval: bool
     voice: str
@@ -475,6 +479,7 @@ class SubAgentConfigResponse(BaseModel):
     enable_reflection: bool
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
+    image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None
     require_approval: bool
     max_reflection_attempts: int
@@ -537,6 +542,7 @@ async def _build_sub_agent_response(
         enable_reflection=agent.enable_reflection,
         retrieval_mode=agent.retrieval_mode,
         reflection_model=agent.reflection_model,
+        image_generation_model=agent.image_generation_model,
         reflection_criteria=agent.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         voice=agent.voice,
@@ -777,6 +783,7 @@ async def create_sub_agent(
             enable_reflection=request.enable_reflection,
             max_reflection_attempts=request.max_reflection_attempts,
             reflection_model=request.reflection_model,
+            image_generation_model=request.image_generation_model,
             reflection_criteria=request.reflection_criteria,
             require_approval=request.require_approval,
             voice=request.voice,
@@ -924,6 +931,7 @@ async def get_sub_agent_config(
         default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
+        image_generation_model=sub_config.image_generation_model,
         reflection_criteria=sub_config.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
@@ -959,6 +967,8 @@ async def update_sub_agent(
             updates["prompt_chips"] = None
         # Explicit null on reflection_model means "switch to inherit" — carry it
         # through the exclude_none dump so the column is cleared, not preserved.
+        if "image_generation_model" in request.model_fields_set:
+            updates["image_generation_model"] = request.image_generation_model
         if "reflection_model" in request.model_fields_set and request.reflection_model is None:
             updates["reflection_model"] = None
         # Explicit null or empty string on reflection_criteria means "clear the

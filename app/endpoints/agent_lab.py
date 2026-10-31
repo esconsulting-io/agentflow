@@ -2121,6 +2121,7 @@ async def promote_agent_lab_lane(
         enable_reflection=enable_reflection,
         max_reflection_attempts=source_agent.max_reflection_attempts,
         reflection_model=source_agent.reflection_model,
+        image_generation_model=source_agent.image_generation_model,
         reflection_criteria=source_agent.reflection_criteria,
         parent_ids=[parent_agent_id],
         block_ids=block_ids,

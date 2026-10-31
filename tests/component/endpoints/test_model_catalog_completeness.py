@@ -14,6 +14,7 @@ from framework.llm import provider_model_access
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
+    get_image_generation_model_ids,
     get_model_access_catalog_ids,
     get_supported_embedding_model_ids,
 )
@@ -39,7 +40,10 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", control_url)
     expected_invocable_ids = set(get_agentflow_model_catalog_ids())
     embedding_ids = set(get_supported_embedding_model_ids())
-    expected_visible_ids = set(get_model_access_catalog_ids()) | embedding_ids | set(SUPPORTED_RERANK_MODEL_IDS)
+    image_ids = set(get_image_generation_model_ids())
+    expected_visible_ids = (
+        set(get_model_access_catalog_ids()) | embedding_ids | image_ids | set(SUPPORTED_RERANK_MODEL_IDS)
+    )
     assert expected_invocable_ids
     assert expected_invocable_ids <= expected_visible_ids
 
@@ -148,5 +152,10 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     assert {
         item["id"] for item in options_response.json()["agentflow_catalog_models"] if item["category"] == "rerank"
     } == set(SUPPORTED_RERANK_MODEL_IDS)
+    assert {
+        item["id"]
+        for item in options_response.json()["agentflow_catalog_models"]
+        if item["category"] == "image_generation"
+    } == image_ids
     assert models_ids == expected_invocable_ids
     assert models_ids <= options_ids

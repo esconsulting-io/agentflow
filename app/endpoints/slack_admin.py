@@ -16,7 +16,6 @@ from config.settings import MAIN_AGENT_NAME, settings
 from framework.database.migration_models import SlackInstallation, SlackUserLink
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
-    SlackAppNotConfiguredError,
     SlackAppSettings,
     SlackInstallationDisabledError,
     SlackInstallationNotFoundError,
@@ -345,12 +344,8 @@ async def save_slack_settings(
 async def _settings_response(
     request: Request, tenant_id: str, app_settings: SlackAppSettings, bot_id: uuid.UUID
 ) -> SlackSettingsResponse:
-    try:
-        bot = await get_slack_integration_service(bot_id).require_bot(tenant_id=tenant_id)
-    except SlackAppNotConfiguredError as exc:
-        if bot_id != DEFAULT_SLACK_BOT_ID:
-            raise HTTPException(404, detail="Slack bot not found.") from exc
-        bot = None
+    if app_settings.agent_id is None and bot_id != DEFAULT_SLACK_BOT_ID:
+        raise HTTPException(404, detail="Slack bot not found.")
     return SlackSettingsResponse(
         client_id=app_settings.client_id,
         client_id_configured=app_settings.client_id_configured,
@@ -370,14 +365,14 @@ async def _settings_response(
                 bot_id=str(bot_id)
             )
         ),
-        bot_scopes=",".join(bot.bot_scopes) if bot is not None and bool(bot.bot_scopes) else settings.SLACK_BOT_SCOPES,
+        bot_scopes=",".join(app_settings.bot_scopes) if app_settings.bot_scopes else settings.SLACK_BOT_SCOPES,
         command_request_url=str(
             request.url_for("receive_tenant_slack_command", tenant_id=tenant_id).include_query_params(
                 bot_id=str(bot_id)
             )
         ),
         user_scopes=settings.SLACK_USER_SCOPES,
-        default_agent_ref=str(bot.agent_id) if bot is not None else MAIN_AGENT_NAME,
+        default_agent_ref=app_settings.agent_id if app_settings.agent_id is not None else MAIN_AGENT_NAME,
     )
 
 
@@ -404,17 +399,9 @@ async def get_slack_health(
         and app_settings.client_secret_configured
         and app_settings.signing_secret_configured
     )
-    try:
-        bot = await service.require_bot(tenant_id=current_user.tenant_name)
-    except SlackAppNotConfiguredError as exc:
-        if bot_id != DEFAULT_SLACK_BOT_ID:
-            raise HTTPException(404, detail="Slack bot not found.") from exc
-        bot = None
-    status = (
-        "ok"
-        if configured and enabled_count > 0 and user_links and bot is not None and bool(bot.is_active)
-        else "misconfigured"
-    )
+    if app_settings.agent_id is None and bot_id != DEFAULT_SLACK_BOT_ID:
+        raise HTTPException(404, detail="Slack bot not found.")
+    status = "ok" if configured and enabled_count > 0 and user_links and app_settings.is_active else "misconfigured"
     return SlackHealthResponse(
         status=status,
         client_id_configured=app_settings.client_id_configured,
@@ -422,7 +409,7 @@ async def get_slack_health(
         signing_secret_configured=app_settings.signing_secret_configured,
         app_token_configured=app_settings.app_token_configured,
         socket_mode_enabled=app_settings.app_token_configured,
-        default_agent_ref=str(bot.agent_id) if bot is not None else MAIN_AGENT_NAME,
+        default_agent_ref=app_settings.agent_id if app_settings.agent_id is not None else MAIN_AGENT_NAME,
         installations_total=len(installations),
         installations_enabled=enabled_count,
         last_installation_at=last_installation_row.updated_at if last_installation_row is not None else None,

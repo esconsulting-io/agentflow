@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import re
 
 ARTIFACT_ID_PATTERN = re.compile(r"^art_[A-Za-z0-9_-]{1,128}$")
@@ -56,26 +57,29 @@ def scan_markdown_code_state(
     return fence_char, fence_length, inline_length
 
 
-def split_artifact_markers(content: str) -> tuple[str, list[str]]:
-    """Separate visible prose from valid server marker IDs outside Markdown code."""
-    ids: dict[str, None] = {}
-    parts: list[str] = []
+def iter_artifact_markers(content: str) -> Iterator[re.Match[str]]:
+    """Yield valid presentation markers outside Markdown code, retaining their positions."""
     fence_char: str | None = None
     fence_length = 0
     inline_length = 0
     cursor = 0
     for marker in ARTIFACT_MARKER_TAG_PATTERN.finditer(content):
-        parts.append(content[cursor : marker.start()])
         fence_char, fence_length, inline_length = scan_markdown_code_state(
-            content[cursor : marker.start()],
-            fence_char,
-            fence_length,
-            inline_length,
+            content[cursor : marker.start()], fence_char, fence_length, inline_length
         )
-        if fence_char is not None or inline_length:
-            parts.append(marker.group(0))
-        else:
-            ids[marker.group("artifact_id")] = None
+        if fence_char is None and not inline_length:
+            yield marker
+        cursor = marker.end()
+
+
+def split_artifact_markers(content: str) -> tuple[str, list[str]]:
+    """Separate visible prose from valid server marker IDs outside Markdown code."""
+    ids: dict[str, None] = {}
+    parts: list[str] = []
+    cursor = 0
+    for marker in iter_artifact_markers(content):
+        parts.append(content[cursor : marker.start()])
+        ids[marker.group("artifact_id")] = None
         cursor = marker.end()
     parts.append(content[cursor:])
     return "".join(parts), list(ids)

@@ -24,24 +24,7 @@ def price_request_reservation(
     if snapshot.operation == "chat_completion":
         return estimate_token_reservation(snapshot, input_tokens=input_tokens, request_params=request_params)
     if snapshot.operation == "image_generation":
-        # This estimate is valid only for the single, fixed output contract in
-        # openai_image_service. It is an admission estimate, never a spend receipt.
-        if (
-            snapshot.provider != "openai"
-            or snapshot.model_name != "openai/gpt-image-1.5"
-            or request_params.get("model") != "gpt-image-1.5"
-            or request_params.get("size") != "1024x1024"
-            or request_params.get("quality") != "medium"
-            or request_params.get("n") != 1
-            or type(request_params.get("n")) is not int
-            or not isinstance(request_params.get("prompt"), str)
-            or not request_params["prompt"]
-        ):
-            raise AuthorityUnavailable("Unsupported image admission request")
-        estimate = image_request_estimate(request_params)
-        return estimate_token_reservation(
-            snapshot, input_tokens=estimate["input_tokens"], request_params={"max_tokens": estimate["output_tokens"]}
-        )
+        return estimate_image_reservation(snapshot, image_request_estimate(request_params))
     if snapshot.operation == "rerank":
         if snapshot.provider != "cohere":
             raise AuthorityUnavailable("This rerank provider has no certified admission bound")
@@ -73,13 +56,59 @@ def price_request_reservation(
     return replace(snapshot, conservative=True, ceiling_usd=ceiling)
 
 
+def estimate_image_reservation(snapshot: AttemptPriceSnapshot, quantities: Mapping[str, Any]) -> AttemptPriceSnapshot:
+    """Price captured image/text token estimates; actual usage settles independently."""
+    meters = {"input_tokens", "output_tokens", "output_image_tokens"}
+    if snapshot.operation != "image_generation" or set(quantities) != meters:
+        raise AuthorityUnavailable("Image admission requires exact token estimate inputs")
+    if any(type(value) is not int or value < 0 for value in quantities.values()):
+        raise AuthorityUnavailable("Image token estimates must be nonnegative integers")
+    if {rate.meter for rate in snapshot.rates} != meters or any(
+        rate.unit != "token" or rate.dimensions for rate in snapshot.rates
+    ):
+        raise AuthorityUnavailable("Image admission requires captured prices for its token meters")
+    ceiling = sum(Decimal(quantities[rate.meter]) * rate.unit_price / rate.unit_size for rate in snapshot.rates)
+    ceiling = ceiling.quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
+    usd_units(ceiling)
+    return replace(snapshot, conservative=False, ceiling_usd=ceiling)
+
+
 def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
-    # GPT Image 1.5 medium square output is 1056 image tokens. See the provider's
-    # image-generation guide. Actual response usage always settles the full cost.
+    from framework.llm.image_generation import ImageGenerationOptions
+    from framework.llm.model_registry import get_model_spec, validate_image_generation_model_id
+
+    model = request_params.get("model")
+    if not isinstance(model, str):
+        raise AuthorityUnavailable("Image admission requires an exact model ID")
+    try:
+        validate_image_generation_model_id(model)
+        options = ImageGenerationOptions.model_validate(
+            {key: request_params[key] for key in ImageGenerationOptions.model_fields if key in request_params}
+        ).for_model(model)
+    except (ValueError, TypeError, RuntimeError) as exc:
+        raise AuthorityUnavailable("Unsupported image admission request") from exc
     prompt = request_params.get("prompt")
-    if not isinstance(prompt, str) or not prompt:
-        raise AuthorityUnavailable("Image admission requires a nonempty text prompt")
-    return {"input_tokens": len(prompt.encode("utf-8")), "output_tokens": 1056}
+    if (
+        not isinstance(prompt, str)
+        or not prompt
+        or type(request_params.get("n")) is not int
+        or request_params["n"] != 1
+    ):
+        raise AuthorityUnavailable("Image admission requires one output and a nonempty text prompt")
+    if get_model_spec(model).provider == "openai":
+        image_tokens = {"low": 272, "medium": 1056, "high": 4160}[options.quality]
+        if options.size != "1024x1024":
+            image_tokens = {"low": 400, "medium": 1584, "high": 6240}[options.quality]
+        text_tokens = 0
+    else:
+        image_tokens = {"1K": 1120, "2K": 1680, "4K": 2520}[options.size]
+        text_tokens = get_model_spec(model).max_tokens  # Explicit output limit, including thinking.
+    assert text_tokens is not None
+    return {
+        "input_tokens": len(prompt.encode("utf-8")),
+        "output_tokens": text_tokens,
+        "output_image_tokens": image_tokens,
+    }
 
 
 def estimate_cohere_rerank_reservation(

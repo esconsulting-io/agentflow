@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -274,7 +275,7 @@ async def test_slack_turn_handler_posts_setup_message_for_unmapped_user() -> Non
         {
             "channel": "D123",
             "thread_ts": "1737678000.123456",
-            "text": UNMAPPED_SLACK_USER_MESSAGE,
+            "markdown_text": UNMAPPED_SLACK_USER_MESSAGE,
         }
     ]
 
@@ -1366,3 +1367,29 @@ async def test_binding_route_carries_persisted_route() -> None:
 )
 async def test_binding_route_falls_back_to_app_mention(binding) -> None:
     assert _binding_route(binding) == "app_mention"
+
+
+@pytest.mark.asyncio
+async def test_command_setup_failure_removes_its_progress_message():
+    from framework.slack.commands import SlackCommand
+
+    client = SimpleNamespace(
+        chat_postMessage=AsyncMock(return_value={"ok": True, "ts": "progress-ts"}),
+        chat_delete=AsyncMock(return_value={"ok": True}),
+    )
+    handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=client)
+    handler._resolve_turn_context = AsyncMock(return_value=SimpleNamespace(is_mapped=True, slack_client=client))
+    handler._resolve_runtime_agent_id = AsyncMock(side_effect=RuntimeError("Agent unavailable"))
+    turn = SlackCommand(
+        invocation_id=uuid4(),
+        api_app_id="ATEST",
+        team_id="TTEST",
+        channel_id="CTEST",
+        user_id="UTEST",
+        command="/example",
+        text="request",
+    ).to_turn()
+    with pytest.raises(RuntimeError, match="Agent unavailable"):
+        await handler._handle_command(turn)
+    client.chat_postMessage.assert_awaited_once_with(channel="CTEST", text="Working on your request…")
+    client.chat_delete.assert_awaited_once_with(channel="CTEST", ts="progress-ts")

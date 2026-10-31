@@ -11,7 +11,9 @@ Slack is a transport into the normal agent runtime. Tools, instructions, memory,
 3. The worker rechecks the Slack user link and installation, then invokes `AgentFlowSlackRuntimeService` and the standard chat execution path under the linked human identity. Receipt and job identities prevent duplicate callbacks from starting another turn.
 4. New Slack threads use the bound agent. Existing threads retain their original conversation and agent after a binding is edited. Conversation origins and message IDs include the bot ID.
 5. Replies stream into Slack threads. Slash-command replies are buffered and posted to the invoking channel. Commands require the bot to be in the channel; the private progress message verifies that before paid execution.
-6. Server-managed files in presented artifacts are queued on the existing persistence outbox. The upload and share are separate durable steps. The share step retains Slack's file ID and checks existing shares after an uncertain response. Delivery retries reuse the saved attachment; they never invoke the agent or regenerate media.
+6. Server-managed files and surrounding text are queued as an ordered response on the existing persistence outbox. Each upload checkpoints its reserved Slack file ID before proceeding to the next file. Files are finalized privately, then posted together with native Markdown and inline image blocks in the agent's presentation order. Other file formats use Slack file permalinks. The share step checks existing file shares after an uncertain post response. Delivery retries reuse the saved attachment and reserved uploads; they never invoke the agent or regenerate media.
+
+Slash-command progress uses a temporary bot message in the channel. Its timestamp follows file responses through the outbox, which removes progress only after the final response is shared. Cleanup retries reconcile the existing file share and never repost the answer. Text responses and synchronous failures clear progress when execution returns. Slack's `chat.postEphemeral` messages cannot be deleted through the Web API, so older private progress notices disappear when the client reloads.
 
 A worker failure during a paid turn is not automatically redispatched. The normal batch lease/recovery machinery records the interrupted job. Thread participants can use the existing Regenerate action to explicitly request another turn. Delivery errors remain in the outbox with retry state; permanent identity/attachment violations are parked for operator review. If the database is unavailable when queueing files, the turn fails with a saved-output notice instead of a Regenerate action; retrieve the existing attachment from its conversation rather than running the agent again.
 
@@ -46,7 +48,17 @@ Invite the bot to the test channel and create the Slack user link before testing
 
 `generate_image` is an ordinary assignable tool, usable by any agent through Slack or web chat. It creates a `generated_image` artifact with an `image_file_id` in the normal attachment store. Assign the artifact to agents that should advertise image output. The SPA displays the authenticated image and offers download.
 
-The initial provider implementation supports one 1024×1024 medium PNG using OpenAI GPT Image 1.5. It resolves tenant OpenAI credentials and uses existing provider admission and durable usage settlement. Actual token usage determines the charge. A timeout is not automatically retried. The provider/model preset is owned by this shared capability, independently of the agent's chat model.
+Image models use the existing model catalog, tenant provider integrations, allowlists, and credential policy. Supported catalog entries are OpenAI GPT Image 1.5 and Google Gemini 3.1 Flash Image. Vision input support alone does not make a model capable of generating images.
+
+Choose a tenant default in LLM settings or an override in the agent settings. Clearing the override restores tenant selection. If neither is selected, the tool chooses an available image-generation model using the tenant's existing provider configuration. An explicitly selected model with unavailable credentials or a disabled provider fails clearly; it does not silently switch providers. The agent's conversational model is independent of its image model.
+
+The tool accepts `size`, `quality`, `aspect_ratio`, `background`, and `output_format`. Supported values and defaults come from the selected model's catalog capabilities; incompatible options fail before provider dispatch. Each call generates one image. Existing provider admission and durable usage settlement capture actual input, text/thinking output, and image-output token charges. Timeouts are not automatically retried.
+
+The result includes `artifact_ids`, `image_file_id`, actual dimensions, model, and a ready-to-use `<artifact ref="art_ID" />` display reference. Agents can present the saved artifact again without generating another image, or compose references inside the existing `<gallery>` layout. File IDs can be reused by artifacts that accept normal attachment references. The SPA renders the stored image with its actual aspect ratio and authenticated download. The tool result gives the calling model structured references; it does not attach image pixels to the model's context.
+
+`generate_image` is not automatically attached to every new agent. Assign it and the `generated_image` artifact through the existing agent catalog, or declare initial assignments in an extension manifest. Pic's assignments and prompt live in the Syncly extension.
+
+Slack's native Markdown rendering handles bold, lists, links, and code in buffered replies as well as streamed replies. Native Markdown payloads follow Slack's documented 12,000-character limit; the complete answer remains in AgentFlow. Streamed text before the first file can appear immediately; subsequent text stays with the file delivery to preserve order.
 
 ## Workers and configuration
 
@@ -59,6 +71,8 @@ Shared settings remain `SLACK_EVENT_MAX_AGE_SECONDS`, `SLACK_BROAD_MENTION_POLIC
 ## Migration and release
 
 Migration `0268_slack_bots` preserves the original app's encrypted credentials and installation identities in a default binding to its existing MainAgent. It scopes existing receipts, OAuth states, and threads to that binding, namespaces conversation origins without changing conversation IDs or owners, and upgrades pending outbox payloads.
+
+Migration `0269_image_model_settings` adds nullable tenant-default and agent-override image model settings; existing agents retain automatic selection until configured.
 
 Use a **strict maintenance** deployment: pause/drain old web, Socket Mode, and background workers before applying the migration, then start the matching new versions together. Old writers cannot insert into the new non-null bot ID columns. Drain or resolve interrupted paid provider attempts using the existing accounting runbook; do not automatically regenerate them.
 

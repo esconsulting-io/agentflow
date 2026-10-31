@@ -238,7 +238,7 @@ async def test_bridge_reports_terminal_failures_with_fresh_post_message() -> Non
         {
             "channel": "D123",
             "thread_ts": "1737678000.123456",
-            "text": "I hit an internal error while processing that request.",
+            "markdown_text": "I hit an internal error while processing that request.",
         }
     ]
 
@@ -585,7 +585,7 @@ async def test_bridge_returns_terminal_text_when_no_deltas_stream() -> None:
         {
             "channel": "D123",
             "thread_ts": "1737678000.123456",
-            "text": "Terminal answer",
+            "markdown_text": "Terminal answer",
         }
     ]
 
@@ -753,7 +753,7 @@ async def test_regenerate_conflict_posts_already_updated_notice() -> None:
 
     posts = [kwargs for name, kwargs in client.calls if name == "chat.postMessage"]
     assert len(posts) == 1
-    assert posts[0]["text"] == REGENERATE_ALREADY_UPDATED_TEXT
+    assert posts[0]["markdown_text"] == REGENERATE_ALREADY_UPDATED_TEXT
     # The conflict notice carries no Regenerate button (no blocks): retrying is pointless.
     assert "blocks" not in posts[0]
 
@@ -775,26 +775,30 @@ async def test_non_regenerate_failure_still_posts_generic_internal_error() -> No
 
     posts = [kwargs for name, kwargs in client.calls if name == "chat.postMessage"]
     assert len(posts) == 1
-    assert posts[0]["text"] == "I hit an internal error while processing that request."
+    assert posts[0]["markdown_text"] == "I hit an internal error while processing that request."
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delivery_fails", [False, True])
-async def test_generated_artifact_markers_are_delivered_once_and_never_leak_into_slack_text(delivery_fails):
+@pytest.mark.parametrize("streaming_enabled", [False, True])
+async def test_file_response_keeps_following_text_with_artifact_and_preserves_queue_failure(
+    delivery_fails, streaming_enabled
+):
     from unittest.mock import AsyncMock
 
     marker = (
         '<artifact-marker type="generated_image" id="art_image123" '
         'stream_status="complete" has_renderable_payload="true" />'
     )
+    intro, tail = "Here is your image. ", "\n\nAfter the image: **more options**."
 
     class Runtime:
         async def stream_turn(self, request):
-            for chunk in ["Here is your image. ", marker[:8], marker[8:40], marker[40:], marker]:
+            for chunk in [intro, marker[:8], marker[8:40], marker[40:], tail]:
                 yield {"type": "delta", "content": chunk}
 
     client = type("Client", (), {"chat_postMessage": AsyncMock(return_value={"ok": True, "ts": "1.2"})})()
-    delivered = AsyncMock(side_effect=RuntimeError("Queue unavailable") if delivery_fails else None)
+    delivered = AsyncMock(return_value=True, side_effect=RuntimeError("Queue unavailable") if delivery_fails else None)
     turn = normalize_slack_event(
         {
             "team_id": "T123",
@@ -809,23 +813,24 @@ async def test_generated_artifact_markers_are_delivered_once_and_never_leak_into
         }
     )
     bridge = SlackAgentBridge(
-        runtime_service=Runtime(), slack_client=client, streaming_enabled=False, artifact_callback=delivered
+        runtime_service=Runtime(),
+        slack_client=client,
+        streaming_enabled=streaming_enabled,
+        artifact_callback=delivered,
     )
     if delivery_fails:
         from framework.slack.agent_bridge import SlackOutputDeliveryError
 
         with pytest.raises(SlackOutputDeliveryError, match="Saved output files could not be queued"):
             await bridge.handle_turn(turn)
-        delivered.assert_awaited_once_with(["art_image123"])
-        posts = client.chat_postMessage.call_args_list
-        assert [post.kwargs["text"] for post in posts] == [
-            "Here is your image.",
+    else:
+        assert await bridge.handle_turn(turn) == (intro + tail).strip()
+    delivered.assert_awaited_once_with(("" if streaming_enabled else intro) + marker + tail)
+    posts = [call.kwargs["markdown_text"] for call in client.chat_postMessage.call_args_list]
+    expected = [intro.strip()] if streaming_enabled else []
+    if delivery_fails:
+        expected.append(
             "Your response was saved, but I couldn't send its files to Slack. "
-            "Open the conversation in AgentFlow to retrieve them.",
-        ]
-        assert all("blocks" not in post.kwargs for post in posts)
-        return
-    result = await bridge.handle_turn(turn)
-    assert result == "Here is your image."
-    delivered.assert_awaited_once_with(["art_image123"])
-    assert client.chat_postMessage.call_args.kwargs["text"].strip() == "Here is your image."
+            "Open the conversation in AgentFlow to retrieve them."
+        )
+    assert posts == expected
