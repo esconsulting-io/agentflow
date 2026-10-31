@@ -64,7 +64,8 @@ Code-managed KB manifests retain their explicit per-agent initial defaults; tena
 authorized assignments. Global availability and signed runtime scope continue to limit reads without deleting the
 saved assignment. This audit adds no name/tag inference, no customer KB in core, and no schema migration.
 
-Regression coverage exercises assigned KBs in all three retrieval modes, explicit empty run scopes, shared reader
+Regression coverage exercises assigned KBs in all three retrieval modes (inherited settings and explicit overrides),
+explicit empty run scopes, shared reader
 ownership, independent search choices, last-KB removal, new-agent defaults, and unchanged durable registrations.
 The automatic-mode regression fails before the fix because attachment required the reader after automatic-mode
 filtering hid it. Runtime resolution adds no database reads; dependency convergence remains one set-based graph.

@@ -172,17 +172,19 @@ async def _assignment_rows(db, agent_id: str):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["automatic", "tool_calls", "both"])
-async def test_kb_runtime_tools_follow_search_mode_and_explicit_scope(lifecycle_state, mode):
+@pytest.mark.parametrize("use_override", [False, True])
+async def test_kb_runtime_tools_follow_search_mode_and_explicit_scope(lifecycle_state, mode, use_override):
     from framework.execution.runtime_context import RuntimeContext
 
     db, state = lifecycle_state
     await db.assign_knowledge_base(state.agent_id, state.kb_id)
     registry = DatabaseBackedRegistry(cache_enabled=False)
     agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
+    agent.config.retrieval_mode = ("both" if mode == "automatic" else "automatic") if use_override else mode
     prepared = await agent.with_runtime_tool_catalog()
     for scope in ([state.kb_id], []):
         names = prepared.resolve_selected_tool_names(
-            None, request_context=RuntimeContext(knowledge_bases=scope, retrieval_mode=mode)
+            None, request_context=RuntimeContext(knowledge_bases=scope, retrieval_mode=mode if use_override else None)
         )
         expected = set(KB_CAPABILITY_TOOL_NAMES) if scope and mode != "automatic" else set()
         assert set(KB_CAPABILITY_TOOL_NAMES).intersection(names) == expected

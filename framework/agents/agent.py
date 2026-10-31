@@ -1074,7 +1074,9 @@ class Agent(PromptMixin, Executable):
         try:
             from framework.services.run_tool_catalog import run_tool_names
 
-            required_run_tools = run_tool_names(kwargs.get("request_context"))
+            required_run_tools = run_tool_names(
+                kwargs.get("request_context"), configured_retrieval_mode=self.config.retrieval_mode
+            )
             agent = await self.with_runtime_tool_catalog() if required_run_tools else self
             async for event in super(Agent, agent).run(input=input, **kwargs):
                 yield event
@@ -1447,7 +1449,7 @@ class Agent(PromptMixin, Executable):
         from framework.services.run_tool_catalog import run_tool_names
 
         candidates = getattr(self, "_run_tool_candidates", {})
-        required = run_tool_names(request_context)
+        required = run_tool_names(request_context, configured_retrieval_mode=self.config.retrieval_mode)
         automatic = required.intersection(candidates)
         enforced = required if getattr(self, "_run_tool_candidates", None) is not None else automatic
         if getattr(self, "_run_tool_candidates", None) is not None and (missing := required - set(self.list_tools())):
