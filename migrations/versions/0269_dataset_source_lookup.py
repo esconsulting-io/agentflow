@@ -17,8 +17,8 @@ it expires within its TTL and a ref to it asks the model to re-run the tool.
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0264_dataset_source_lookup"
-down_revision = "0263_agent_retrieval_mode"
+revision = "0269_dataset_source_lookup"
+down_revision = "0267_catalog_owner_activation"
 branch_labels = None
 depends_on = None
 
