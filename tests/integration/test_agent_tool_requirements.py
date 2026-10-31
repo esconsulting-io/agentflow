@@ -824,3 +824,199 @@ async def test_artifact_seed_restoration_converges_existing_direct_owners(state)
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM artifacts WHERE id=CAST(:id AS uuid)"), {"id": artifact_id})
             await session.commit()
+
+
+async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_agent_lock(state, monkeypatch):
+    """A partial settings edit and an existing producer's playbook edit converge without deadlock."""
+    import asyncio
+
+    import framework.database._catalog_mixin as catalog
+
+    db, root, _ = state
+    skill = await db.create_db_skill(name=root, description="partial edit", body="", created_by_user_id=None)
+    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
+    planning = await db.get_db_skill(name="planning", include_disabled=True)
+    locked, partial_ready = asyncio.Event(), asyncio.Event()
+    real_locker = catalog.lock_catalog_resource_assignments
+    real_update = db.update_agent_configuration_in_session
+
+    async def pause_metadata(session, **kwargs):
+        if kwargs.get("tool_names") == ["search_web"]:
+            locked.set()
+            await partial_ready.wait()
+        await real_locker(session, **kwargs)
+
+    async def release_metadata(*args, **kwargs):
+        partial_ready.set()
+        return await real_update(*args, **kwargs)
+
+    monkeypatch.setattr(catalog, "lock_catalog_resource_assignments", pause_metadata)
+    monkeypatch.setattr(db, "update_agent_configuration_in_session", release_metadata)
+    writer = asyncio.create_task(db.update_db_skill(planning["id"], required_tools=["search_web"]))
+    partial = None
+    try:
+        await asyncio.wait_for(locked.wait(), timeout=5)
+        partial = asyncio.create_task(SubAgentService.update_sub_agent(root, {"skill_ids": [skill["id"]]}))
+        await asyncio.wait_for(asyncio.gather(writer, partial), timeout=10)
+        rows = await assignments(db, root)
+        assert rows["planning"].assignment_source == "user"
+        assert rows["search_web"].config[REQUIREMENT_CONFIG_KEY] is True
+        assert await db.get_skills(root) == [skill["id"]]
+    finally:
+        partial_ready.set()
+        for task in (writer, partial):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        await db.update_db_skill(planning["id"], required_tools=planning["required_tools"])
+
+
+async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_conflicts(state, monkeypatch):
+    from framework.exceptions import ToolError
+    from framework.tools.runtime_context import build_tool_runtime_context
+    from tools.settings import edit_settings as settings
+
+    db, root, _ = state
+
+    async def database():
+        return db
+
+    monkeypatch.setattr(settings, "get_database", database)
+    monkeypatch.setattr("framework.services.admin_audit_log_service.get_database", database)
+    monkeypatch.setattr(settings, "get_is_tenant_admin", lambda: True)
+    runtime = build_tool_runtime_context(
+        call_id="resource-settings", tenant_id=os.environ["TENANT"], user_id=str(uuid4()), agent_id=root
+    )
+    skill = await db.create_db_skill(
+        name=root, description="settings", body="", required_tools=["search_web"], created_by_user_id=None
+    )
+    async with db.async_session_factory() as session:
+        await session.execute(text("UPDATE agents SET is_system_agent=false WHERE id=:id"), {"id": root})
+        await session.commit()
+    search = await tool_id(db, "search_web")
+    planner = await tool_id(db, "planning")
+    await db.assign_tool_to_agent(root, planner, config={"independent": True})
+    await db.assign_tool_to_agent(root, search)
+    await db.unassign_tool_from_agent(root, search)
+
+    async def edit(skill_ids=None, *, description=None, tool_ids=None):
+        changes = []
+        if skill_ids is not None:
+            changes.append({"path": "resources.skillIds", "value": skill_ids})
+        if tool_ids is not None:
+            changes.append({"path": "resources.toolIds", "value": tool_ids})
+        if description is not None:
+            changes.append({"path": "profile.description", "value": description})
+        return await settings.edit_settings(
+            scope="agent",
+            changes=[settings.EditSettingChange.model_validate(change) for change in changes],
+            runtime=runtime,
+        )
+
+    try:
+
+        async def effective_ids():
+            async with db.async_session_factory() as session:
+                return set(
+                    (
+                        await session.execute(
+                            text("SELECT tool_id::text FROM agent_tools WHERE agent_id=:id AND is_active=true"),
+                            {"id": root},
+                        )
+                    ).scalars()
+                )
+
+        result = await edit([skill["id"]], tool_ids=[planner])
+        assert result.values[0].value == [skill["id"]]
+        assert set(result.values[1].value) == await effective_ids()
+        rows = await assignments(db, root)
+        assert rows["planning"].assignment_source == "user"
+        assert rows["planning"].config["independent"] is True
+        assert rows["search_web"].config[USER_DISABLED_CONFIG_KEY] is True
+        await edit([])
+        rows = await assignments(db, root)
+        assert rows["search_web"].is_active is False
+        assert rows["search_web"].assignment_source == "user"
+        assert rows["planning"].assignment_source == "user"
+        cleared = await edit(tool_ids=[])
+        expected = await effective_ids()
+        assert expected
+        assert set(cleared.values[0].value) == expected
+        async with db.async_session_factory() as session:
+            after = (
+                await session.execute(
+                    text("SELECT after FROM admin_audit_events WHERE resource_id=:id ORDER BY created_at DESC LIMIT 1"),
+                    {"id": root},
+                )
+            ).scalar_one()
+        assert set(after["resources.toolIds"]) == expected
+        before = (await db.get_agent(root)).description
+        async with db.async_session_factory() as session:
+            await session.execute(text("UPDATE tools SET is_active=false WHERE id=CAST(:id AS uuid)"), {"id": search})
+            await session.commit()
+
+        with pytest.raises(ToolError, match="Unable to update agent settings"):
+            await edit([skill["id"]], description="must roll back")
+        assert (await db.get_agent(root)).description == before
+        assert await db.get_skills(root) == []
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT count(*) FROM admin_audit_events WHERE resource_id=:id"), {"id": root}
+                )
+                == 3
+            )
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("UPDATE tools SET is_active=true WHERE id=CAST(:id AS uuid)"), {"id": search})
+            await session.execute(text("DELETE FROM admin_audit_events WHERE resource_id=:id"), {"id": root})
+            await session.commit()
+
+
+@pytest.mark.parametrize("kind", ["skill", "artifact"])
+async def test_config_resource_deleted_after_preread_returns_422_without_mutation(state, monkeypatch, kind):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.endpoints import management
+
+    db, root, _ = state
+    resource_id = str(uuid4())
+    async with db.async_session_factory() as session:
+        await session.execute(text("UPDATE agents SET is_system_agent=false WHERE id=:id"), {"id": root})
+        session.add(
+            SkillModel(id=resource_id, name=root, description="deleted during save")
+            if kind == "skill"
+            else ArtifactModel(id=resource_id, name=root, label="Deleted", description="deleted during save")
+        )
+        await session.commit()
+    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
+    before = (await db.get_agent(root)).description
+    real_validate = management.validate_skill_ids if kind == "skill" else management.validate_artifact_ids
+
+    async def delete_after_read(db, ids, **kwargs):
+        result = await real_validate(db, ids, **kwargs)
+        if kind == "skill":
+            await db.delete_db_skill(resource_id)
+        else:
+            await db.archive_db_artifact(resource_id, root)
+        return result
+
+    async def database():
+        return db
+
+    monkeypatch.setattr(management, "get_database", database)
+    monkeypatch.setattr(
+        management, "validate_skill_ids" if kind == "skill" else "validate_artifact_ids", delete_after_read
+    )
+    app = FastAPI()
+    app.add_api_route("/agents/{agent_id}/config", management._apply_agent_config_updates, methods=["PATCH"])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.patch(
+            f"/agents/{root}/config", json={"description": "must not persist", f"{kind}_ids": [resource_id]}
+        )
+    assert response.status_code == 422
+    assert response.json() == {"detail": f"{kind.title()} ids not found or inactive: {resource_id}"}
+    assert (await db.get_agent(root)).description == before
+    assert (await assignments(db, root))["planning"].assignment_source == "user"
+    assert await (db.get_skills(root) if kind == "skill" else db.get_artifacts(root)) == []

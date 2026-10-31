@@ -323,7 +323,6 @@ class _AgentCatalogMixin:
         guardrail_ids: list[str] | None = None,
         artifact_assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
         tool_approval_overrides: dict[str, bool] | None = None,
-        preserve_existing_tool_sources: bool = False,
         add_artifact_ids: bool = False,
     ) -> None:
         await lock_catalog_resource_assignments(
@@ -360,7 +359,6 @@ class _AgentCatalogMixin:
                 session,
                 agent_id,
                 tool_ids,
-                preserve_existing_sources=preserve_existing_tool_sources,
             )
         else:
             await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
@@ -399,7 +397,6 @@ class _AgentCatalogMixin:
         artifact_ids: list[str] | None = None,
         guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
-        preserve_existing_tool_sources: bool = False,
     ) -> AgentConfig | None:
         await lock_catalog_resource_assignments(
             session, knowledge_base_ids=kb_ids, skill_ids=skill_ids, artifact_ids=artifact_ids, tool_ids=tool_ids
@@ -420,7 +417,6 @@ class _AgentCatalogMixin:
             artifact_ids=artifact_ids,
             guardrail_ids=guardrail_ids,
             tool_approval_overrides=tool_approval_overrides,
-            preserve_existing_tool_sources=preserve_existing_tool_sources,
         )
         return self._agent_to_data(db_agent)
 
@@ -435,7 +431,6 @@ class _AgentCatalogMixin:
         artifact_ids: list[str] | None = None,
         guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
-        preserve_existing_tool_sources: bool = False,
     ) -> AgentConfig | None:
         """Persist one exact agent configuration snapshot atomically."""
         try:
@@ -450,7 +445,6 @@ class _AgentCatalogMixin:
                     artifact_ids=artifact_ids,
                     guardrail_ids=guardrail_ids,
                     tool_approval_overrides=tool_approval_overrides,
-                    preserve_existing_tool_sources=preserve_existing_tool_sources,
                 )
                 if updated is None:
                     return None
@@ -776,8 +770,6 @@ class _AgentCatalogMixin:
         session: AsyncSession,
         agent_id: str,
         tool_ids: list[str],
-        *,
-        preserve_existing_sources: bool = False,
     ) -> None:
         desired_ids = validate_tool_assignment_ids(tool_ids)
         await lock_catalog_resource_assignments(session, tool_ids=desired_ids)
@@ -840,18 +832,16 @@ class _AgentCatalogMixin:
                         AND (managed.config->>'_managed_by_tool_requirement' = 'true'
                              OR managed.config->>'_managed_by_kb_capability' = 'true')
                   )
-                  AND (NOT :preserve_sources OR t.id = ANY(CAST(:tool_ids AS uuid[])))
                 ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                     is_active = EXCLUDED.is_active,
                     config = agent_tools.config - 'disabled_reason',
-                    assignment_source = CASE WHEN :preserve_sources THEN agent_tools.assignment_source ELSE 'user' END,
+                    assignment_source = 'user',
                     updated_at = CURRENT_TIMESTAMP
             """),
             {
                 "agent_id": agent_id,
                 "tool_ids": desired_ids,
                 "required_names": list(requirements),
-                "preserve_sources": preserve_existing_sources,
             },
         )
         await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)

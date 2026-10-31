@@ -19,7 +19,6 @@ from framework.knowledge.kb_capabilities import (
 )
 from framework.models.agent_models import AgentConfig
 from framework.registry import tool_registry
-from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
@@ -522,29 +521,20 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("requested_tool_ids", "expected_preserve"), [(None, True), ([], False)])
-async def test_tool_snapshots_preserve_kb_capability_lifecycle(
+@pytest.mark.parametrize("requested_tool_ids", [None, []])
+async def test_partial_and_exact_tool_edits_preserve_kb_capability_lifecycle(
     lifecycle_state,
     requested_tool_ids: list[str] | None,
-    expected_preserve: bool,
 ):
     db, state = lifecycle_state
 
     async with db.async_session_factory() as session:
-        tool_ids, preserve_sources = await resolve_agent_tool_snapshot(
-            session,
-            state.agent_id,
-            requested_tool_ids=requested_tool_ids,
-        )
-        assert tool_ids == []
-        assert preserve_sources is expected_preserve
         await db.update_agent_configuration_in_session(
             session,
             state.agent_id,
             {},
-            tool_ids=tool_ids,
+            tool_ids=requested_tool_ids,
             kb_ids=[state.kb_id],
-            preserve_existing_tool_sources=preserve_sources,
         )
         await session.commit()
 
@@ -556,11 +546,15 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
     # A later exact tool save includes the hydrated capability ids, but that
     # round-trip must not convert marker-owned rows into durable user choices.
     async with db.async_session_factory() as session:
-        current_tool_ids, _ = await resolve_agent_tool_snapshot(
-            session,
-            state.agent_id,
-            requested_tool_ids=None,
-        )
+        current_tool_ids = [
+            row.tool_id
+            for row in (
+                await session.execute(
+                    text("SELECT tool_id::text AS tool_id FROM agent_tools WHERE agent_id=:id AND is_active=true"),
+                    {"id": state.agent_id},
+                )
+            ).all()
+        ]
         await db.update_agent_configuration_in_session(
             session,
             state.agent_id,
@@ -573,18 +567,12 @@ async def test_tool_snapshots_preserve_kb_capability_lifecycle(
     assert all(row.assignment_source == "system_default" for row in rows.values())
 
     async with db.async_session_factory() as session:
-        tool_ids, preserve_sources = await resolve_agent_tool_snapshot(
-            session,
-            state.agent_id,
-            requested_tool_ids=requested_tool_ids,
-        )
         await db.update_agent_configuration_in_session(
             session,
             state.agent_id,
             {},
-            tool_ids=tool_ids,
+            tool_ids=requested_tool_ids,
             kb_ids=[],
-            preserve_existing_tool_sources=preserve_sources,
         )
         await session.commit()
 

@@ -553,16 +553,6 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
     monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=runtime_agent))
     monkeypatch.setattr(
         management,
-        "resolve_agent_tool_snapshot",
-        AsyncMock(
-            side_effect=lambda _session, _agent_id, *, requested_tool_ids, **_kwargs: (
-                list(requested_tool_ids) if requested_tool_ids is not None else [],
-                requested_tool_ids is None,
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        management,
         "get_active_agent_tool_assignments",
         AsyncMock(
             return_value={
@@ -596,10 +586,6 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             icon_color="green",
             prompt_chips=None,
             mention_type_keys=None,
-            tool_ids=[tool_id],
-            kb_ids=[kb_id],
-            skill_ids=[skill_id],
-            artifact_ids=[artifact_id],
         ),
     )
 
@@ -610,13 +596,12 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
     assert update_payload["prompt_chips"] is None
     assert "icon_color" not in update_payload
     assert db.update_agent_configuration_in_session.await_args.kwargs == {
-        "tool_ids": [tool_id],
-        "kb_ids": [kb_id],
-        "skill_ids": [skill_id],
-        "artifact_ids": [artifact_id],
+        "tool_ids": None,
+        "kb_ids": None,
+        "skill_ids": None,
+        "artifact_ids": None,
         "guardrail_ids": None,
         "tool_approval_overrides": None,
-        "preserve_existing_tool_sources": False,
     }
     assert response.icon_color == "green"
     assert response.prompt_chips_source == "default"

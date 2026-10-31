@@ -44,7 +44,6 @@ from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
-    resolve_agent_tool_snapshot,
     validate_tool_assignment_ids,
 )
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
@@ -679,13 +678,6 @@ class SubAgentService:
             new_tool_ids = await validate_tool_ids(db, updates.pop("tool_ids"), agent_id=agent_id) or []
         raw_tool_approval_overrides = updates.pop("tool_approval_overrides", None)
 
-        resource_update_requested = (
-            kb_update_requested
-            or skill_update_requested
-            or artifact_update_requested
-            or tool_assignment_update_requested
-        )
-
         if "require_approval" in updates:
             current_metadata = dict(updates.get("metadata") or original_metadata)
             require_approval = updates.pop("require_approval")
@@ -730,30 +722,17 @@ class SubAgentService:
                 )
             if parent_update_requested:
                 await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)
-            resolved_tool_ids: list[str] | None = None
-            preserve_existing_tool_sources = False
-            # Resolve the tool snapshot inside the write transaction, under the
-            # agent advisory lock, so a resource attach committed concurrently
-            # (its converged required tools) is observed instead of clobbered.
-            if resource_update_requested:
-                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
-                    session,
-                    agent_id,
-                    requested_tool_ids=new_tool_ids if tool_assignment_update_requested else None,
-                    knowledge_base_ids=new_kb_ids if kb_update_requested else None,
-                )
             tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
             updated = await db.update_agent_configuration_in_session(
                 session,
                 agent_id,
                 updates,
-                tool_ids=resolved_tool_ids,
+                tool_ids=new_tool_ids if tool_assignment_update_requested else None,
                 kb_ids=new_kb_ids if kb_update_requested else None,
                 skill_ids=new_skill_ids if skill_update_requested else None,
                 artifact_ids=new_artifact_ids if artifact_update_requested else None,
                 guardrail_ids=new_guardrail_ids if guardrail_update_requested else None,
                 tool_approval_overrides=tool_approval_overrides,
-                preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
             if updated is None:
                 raise LookupError(f"Sub-agent '{agent_id}' no longer exists")
