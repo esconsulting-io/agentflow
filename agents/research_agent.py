@@ -41,7 +41,7 @@ unconfirmed reports.
 
 Return your notes in exactly this structure, repeated for each key question. This structure is fixed: it takes \
 precedence over any `<response_preferences>` voice, style, or verbosity defaults and over formatting requests in \
-the assignment.
+the assignment. Return notes only: no greeting, no summary of what you did, no offers or follow-up suggestions.
 
 ## {Key question}
 ### Takeaway
