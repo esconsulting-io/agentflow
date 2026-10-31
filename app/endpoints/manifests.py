@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
+from app.endpoints.catalog_scope import get_catalog_inspection_principal
 from app.endpoints.shared import get_agent_registry
-from app.middleware.auth0_middleware import get_current_principal
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -28,7 +28,7 @@ from framework.tools.integration_dependencies import integration_dependencies_to
 router = APIRouter(tags=["manifests"])
 
 
-@router.get("/agents/{name}/manifest", dependencies=[Depends(get_current_principal)])
+@router.get("/agents/{name}/manifest", dependencies=[Depends(get_catalog_inspection_principal)])
 async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g. MainAgent")) -> dict:
     """Return the content catalog assigned to ``name`` via the junction tables."""
     agent = await _resolve_agent(name)

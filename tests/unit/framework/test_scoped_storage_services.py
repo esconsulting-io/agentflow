@@ -418,12 +418,13 @@ async def test_scoped_resource_binding_list_for_path_preserves_path_order() -> N
 
 @pytest.mark.asyncio
 async def test_scoped_resource_binding_clear_scope_returns_deleted_count() -> None:
-    session = _RecordingSession(_Result(rows=["binding-1", "binding-2"]), _Result())
+    session = _RecordingSession(_Result(), _Result(rows=["binding-1", "binding-2"]), _Result())
     service = ScopedResourceBindingService(database_provider=_database_provider(session))
 
     deleted_count = await service.clear_scope_bindings(provider="external", scope_type="account", scope_id="acct-1")
 
     assert deleted_count == 2
-    assert "DELETE FROM scoped_resource_bindings" in _postgres_sql(session.statements[0])
-    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[1])
+    assert "SELECT scoped_resource_bindings.id" in _postgres_sql(session.statements[0])
+    assert "DELETE FROM scoped_resource_bindings" in _postgres_sql(session.statements[1])
+    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[2])
     assert session.commits == 1

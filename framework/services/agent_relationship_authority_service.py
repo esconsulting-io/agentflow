@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from framework.services.agent_tool_assignment_service import session_scope
+from framework.utils.db_session import session_scope
 
 
 class InactiveSubAgentRelationshipError(RuntimeError):

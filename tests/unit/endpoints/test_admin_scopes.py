@@ -1342,3 +1342,40 @@ async def test_tenant_mapping_crud_and_provider_resolution(scope_api_client: Sim
     assert delete_response.status_code == 200
     assert delete_response.json() == {"deleted": True}
     assert scope_api_client.tenant_mapping_service.deletes == [("teams", "team", "engineering")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["put", "delete"])
+@pytest.mark.parametrize("inactive", [True, False])
+async def test_binding_ownership_barrier_returns_exact_error(scope_api_client, monkeypatch, method, inactive):
+    from framework.services.catalog_ownership_activation import (
+        CatalogOwnershipActivationUnavailable,
+        CatalogOwnershipInactive,
+    )
+
+    error = CatalogOwnershipInactive() if inactive else CatalogOwnershipActivationUnavailable()
+    monkeypatch.setattr(
+        admin_scopes,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                id="11111111-1111-1111-1111-111111111111",
+                owner_scope=ScopeRef(provider="teams", scope_type="hq", scope_id="hq-1"),
+            )
+        ),
+    )
+    name = "upsert_binding" if method == "put" else "delete_binding"
+    monkeypatch.setattr(scope_api_client.binding_service, name, AsyncMock(side_effect=error))
+    payload = {
+        "provider_id": "teams",
+        "scope_type": "account",
+        "scope_id": "account-1",
+        "resource_type": "knowledge_base",
+        "resource_id": "kb-account",
+    }
+    if method == "put":
+        response = await scope_api_client.client.put("/api/v1/admin/scopes/resource-bindings", json=payload)
+    else:
+        response = await scope_api_client.client.delete("/api/v1/admin/scopes/resource-bindings", params=payload)
+    assert response.status_code == (409 if inactive else 503)
+    assert response.json() == {"detail": {"code": error.code, "message": str(error)}}
