@@ -1406,7 +1406,7 @@ async def _replay_turn(
         turn_target_agent_name=agent_name,
         user_message=user_message,
         response=response_text,
-        # Preserve duplicate names so the judge can count repeated tool use (e.g. parallel create_task).
+        # Preserve duplicate names so the judge can count repeated tool use (e.g. parallel create_tasks).
         tool_calls=tool_calls,
         direct_tool_calls=direct_tool_calls,
         sub_agent_calls=sub_agent_calls,

@@ -125,7 +125,7 @@ def _normalize_structured_tags_for_judge(text: str) -> str:
 _OUTBOUND_TOUCH_TOOLS = frozenset(
     {
         "create_meeting",
-        "create_task",
+        "create_tasks",
         "send_email",
         "send_slack_message",
     }

@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import re
 import time
-from typing import Any
+from typing import Any, NoReturn
 
 from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
 from framework.evals.fixture_accounts import resolve_fixture_account_key
@@ -612,87 +612,88 @@ def _effective_task_entries(
     return base
 
 
-def _assignees_from_entry(entry: dict[str, Any]) -> list[dict[str, str]]:
+_TASK_RECORD_TYPES = {
+    "account": "account",
+    "accounts": "account",
+    "contact": "contact",
+    "contacts": "contact",
+    "opportunity": "opportunity",
+    "opportunities": "opportunity",
+}
+
+
+def _assignees_from_entry(entry: dict[str, Any]) -> list[dict[str, Any]]:
     assignee_ids = entry.get("assignee_user_ids")
     if not isinstance(assignee_ids, list):
         return []
-    assignees: list[dict[str, str]] = []
-    for user_id in assignee_ids:
-        if not isinstance(user_id, str):
-            continue
-        name = "Alex Morgan" if user_id == "user-alex-001" else user_id
-        assignees.append({"id": user_id, "name": name})
-    return assignees
+    return [
+        {"user_id": user_id, "name": "Alex Morgan" if user_id == "user-alex-001" else user_id}
+        for user_id in assignee_ids
+        if isinstance(user_id, str)
+    ]
 
 
 def _record_from_entry(entry: dict[str, Any]) -> dict[str, str] | None:
     record_uuid = entry.get("record_uuid")
     if not isinstance(record_uuid, str):
         return None
-    record_type = entry.get("record_type")
     payload: dict[str, str] = {"uuid": record_uuid}
+    record_type = entry.get("record_type")
     if isinstance(record_type, str):
-        payload["type"] = record_type
+        payload["type"] = _TASK_RECORD_TYPES[record_type.lower()]
     record_name = entry.get("record_name")
     if isinstance(record_name, str) and record_name:
         payload["name"] = record_name
     return payload
 
 
-def _task_payload_from_entry(task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "uuid": task_id,
-        "name": entry.get("name", "Task"),
-        "completedAt": entry.get("completedAt"),
-        "priority": entry.get("priority", "medium"),
-    }
-    if due_at := entry.get("dueAt"):
-        payload["dueAt"] = due_at
-    if description := entry.get("description"):
-        payload["description"] = description
-    assignees = _assignees_from_entry(entry)
-    if assignees:
-        payload["assignees"] = assignees
-    if record := _record_from_entry(entry):
-        payload["record"] = record
-    if meeting_uuid := entry.get("meeting_uuid"):
-        payload["meetingUuid"] = meeting_uuid
-    return payload
+def _task_row_from_entry(task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """A fixture task as a ``search_tasks`` / ``get_task`` row."""
+    row: dict[str, Any] = {"task_uuid": task_id, "name": entry.get("name", "Task")}
+    _overlay_task_fields(row, entry)
+    return row
 
 
-def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
+def _overlay_task_fields(row: dict[str, Any], entry: dict[str, Any]) -> None:
     if name := entry.get("name"):
-        task["name"] = name
+        row["name"] = name
     if "description" in entry:
-        task["description"] = entry["description"]
+        row["description"] = entry["description"]
     if "dueAt" in entry:
-        task["dueAt"] = entry["dueAt"]
-    if entry.get("status") == "completed" or entry.get("completedAt"):
-        task["completedAt"] = entry.get("completedAt") or task.get("completedAt")
-    elif entry.get("status") == "open":
-        task["completedAt"] = None
-    if priority := entry.get("priority"):
-        task["priority"] = priority
-    assignees = _assignees_from_entry(entry)
-    if assignees:
-        task["assignees"] = assignees
+        if entry["dueAt"]:
+            row["due_date"] = str(entry["dueAt"])[:10]
+        else:
+            row.pop("due_date", None)
+    completed_at = entry.get("completedAt")
+    if entry.get("status") == "completed" or completed_at:
+        row["status"] = "completed"
+        if completed_at:
+            row["completed_at"] = completed_at
+    else:
+        row["status"] = "open"
+        row.pop("completed_at", None)
+    row["priority"] = entry.get("priority") or row.get("priority") or "medium"
+    if "assignee_user_ids" in entry:
+        row["assignees"] = _assignees_from_entry(entry)
+    else:
+        row.setdefault("assignees", [])
     if "record_uuid" in entry:
         if entry["record_uuid"] is None:
-            task.pop("record", None)
+            row.pop("record", None)
         elif record := _record_from_entry(entry):
-            existing_record = task.get("record")
+            existing_record = row.get("record")
             if isinstance(existing_record, dict) and existing_record.get("uuid") == record["uuid"]:
                 existing_record.update(record)
             else:
-                task["record"] = record
+                row["record"] = record
     if "meeting_uuid" in entry:
         if entry["meeting_uuid"] is None:
-            task.pop("meetingUuid", None)
+            row.pop("due_meeting", None)
         else:
-            task["meetingUuid"] = entry["meeting_uuid"]
+            row["due_meeting"] = {"meeting_uuid": entry["meeting_uuid"]}
 
 
-def _task_argument_mismatch(tool_name: str, arguments: dict[str, Any], message: str) -> None:
+def _task_argument_mismatch(tool_name: str, arguments: dict[str, Any], message: str) -> NoReturn:
     raise FixtureDispatchError(
         message,
         tool_name=tool_name,
@@ -701,64 +702,79 @@ def _task_argument_mismatch(tool_name: str, arguments: dict[str, Any], message: 
     )
 
 
-def _task_request_fields_from_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Map create_task / update_task request fields for fixture echo-back."""
-    for field_name in ("clear_record_link", "clear_meeting_link"):
-        value = arguments.get(field_name)
-        if value is not None and not isinstance(value, bool):
-            _task_argument_mismatch(tool_name, arguments, f"{field_name} must be true or false")
+def _task_items(tool_name: str, arguments: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    items = arguments.get(key)
+    if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
+        _task_argument_mismatch(tool_name, arguments, f"{key} must be a non-empty list of objects")
+    return items
 
-    record_type = arguments.get("record_type")
-    record_uuid = arguments.get("record_uuid")
-    if (record_type is None) != (record_uuid is None):
-        _task_argument_mismatch(tool_name, arguments, "record_type and record_uuid must be provided together")
-    if arguments.get("clear_record_link") is True and (record_type is not None or record_uuid is not None):
-        _task_argument_mismatch(
-            tool_name,
-            arguments,
-            "clear_record_link cannot be combined with record_type or record_uuid",
-        )
-    meeting_uuid = arguments.get("meeting_uuid")
-    if arguments.get("clear_meeting_link") is True and meeting_uuid is not None:
-        _task_argument_mismatch(tool_name, arguments, "clear_meeting_link cannot be combined with meeting_uuid")
-    if (
-        tool_name == "update_task"
-        and arguments.get("due_at") is not None
-        and (meeting_uuid is not None or arguments.get("clear_meeting_link") is True)
-    ):
-        _task_argument_mismatch(
-            tool_name,
-            arguments,
-            "due_at cannot be combined with meeting_uuid or clear_meeting_link",
-        )
 
-    fields: dict[str, Any] = {}
-    if isinstance(name := arguments.get("name"), str) and name.strip():
-        fields["name"] = name
-    if isinstance(description := arguments.get("description"), str) and description.strip():
-        fields["description"] = description
-    if isinstance(due_at := arguments.get("due_at"), str) and due_at.strip():
-        fields["dueAt"] = due_at
-    if arguments.get("priority") in ("high", "medium", "low"):
-        fields["priority"] = arguments["priority"]
-    assignees = arguments.get("assignee_user_ids")
-    if isinstance(assignees, list):
-        cleaned = [item for item in assignees if isinstance(item, str) and item]
-        if cleaned:
-            fields["assignee_user_ids"] = cleaned
-    if isinstance(record_uuid := arguments.get("record_uuid"), str) and record_uuid.strip():
+def _task_lookup_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """A single-task ``create_tasks`` call matches create templates by that task's own fields."""
+    items = arguments.get("tasks")
+    if tool_name == "create_tasks" and isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict):
+        return dict(items[0])
+    return arguments
+
+
+def _new_task_fields(tool_name: str, arguments: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    """Map one ``create_tasks`` item to fixture task state."""
+    if item.get("kind") == "follow_up" and not item.get("meeting_uuid"):
+        _task_argument_mismatch(tool_name, arguments, "kind=follow_up needs meeting_uuid")
+    if item.get("meeting_uuid") and item.get("kind", "task") == "task" and item.get("due_date"):
+        _task_argument_mismatch(tool_name, arguments, "a task is due on due_date or at meeting_uuid, not both")
+    fields: dict[str, Any] = {"status": "open"}
+    for source, target in (("name", "name"), ("description", "description"), ("due_date", "dueAt")):
+        if isinstance(value := item.get(source), str) and value.strip():
+            fields[target] = value
+    if item.get("priority") in ("high", "medium", "low"):
+        fields["priority"] = item["priority"]
+    assignees = item.get("assignee_user_ids")
+    fields["assignee_user_ids"] = (
+        [user for user in assignees if isinstance(user, str) and user]
+        if isinstance(assignees, list)
+        else ["user-alex-001"]
+    )
+    if isinstance(record_uuid := item.get("record_uuid"), str) and record_uuid.strip():
         fields["record_uuid"] = record_uuid
-    if isinstance(record_type := arguments.get("record_type"), str) and record_type.strip():
-        fields["record_type"] = record_type
-    if isinstance(meeting_uuid := arguments.get("meeting_uuid"), str) and meeting_uuid.strip():
+    if isinstance(meeting_uuid := item.get("meeting_uuid"), str) and meeting_uuid.strip():
         fields["meeting_uuid"] = meeting_uuid
-    if arguments.get("clear_record_link") is True:
-        fields["record_type"] = None
-        fields["record_uuid"] = None
-    if arguments.get("clear_meeting_link") is True:
-        fields["meeting_uuid"] = None
-    if tool_name == "update_task" and ("meeting_uuid" in fields or arguments.get("clear_meeting_link") is True):
+    return fields
+
+
+def _task_update_fields(
+    tool_name: str, arguments: dict[str, Any], item: dict[str, Any], entry: dict[str, Any]
+) -> dict[str, Any]:
+    """Map one ``update_tasks`` item onto a fixture task's current state."""
+    if sum(bool(item.get(key)) for key in ("due_date", "due_meeting_uuid", "clear_due")) > 1:
+        _task_argument_mismatch(tool_name, arguments, "set one of due_date, due_meeting_uuid or clear_due")
+    if item.get("record_uuid") and item.get("clear_record"):
+        _task_argument_mismatch(tool_name, arguments, "record_uuid and clear_record conflict")
+    fields: dict[str, Any] = {}
+    if isinstance(item.get("completed"), bool):
+        fields["status"] = "completed" if item["completed"] else "open"
+        fields["completedAt"] = entry.get("completion_at") if item["completed"] else None
+    for source, target in (("name", "name"), ("description", "description"), ("due_date", "dueAt")):
+        if isinstance(value := item.get(source), str) and value.strip():
+            fields[target] = value
+    if item.get("priority") in ("high", "medium", "low"):
+        fields["priority"] = item["priority"]
+    if isinstance(meeting_uuid := item.get("due_meeting_uuid"), str) and meeting_uuid.strip():
+        fields["meeting_uuid"] = meeting_uuid
         fields["dueAt"] = None
+    if item.get("clear_due") is True:
+        fields["dueAt"] = None
+        fields["meeting_uuid"] = None
+    add = [user for user in item.get("add_assignee_user_ids") or [] if isinstance(user, str)]
+    remove = {user for user in item.get("remove_assignee_user_ids") or [] if isinstance(user, str)}
+    if add or remove:
+        current = [user for user in entry.get("assignee_user_ids") or [] if user not in remove]
+        fields["assignee_user_ids"] = current + [user for user in add if user not in current]
+    if isinstance(record_uuid := item.get("record_uuid"), str) and record_uuid.strip():
+        fields["record_uuid"] = record_uuid
+        fields["record_name"] = None
+    if item.get("clear_record") is True:
+        fields["record_uuid"] = None
     return fields
 
 
@@ -856,45 +872,94 @@ def _apply_task_write_echo(
     arguments: dict[str, Any],
     result: Any,
     state_updates: dict[str, Any],
+    entries: dict[str, dict[str, Any]],
 ) -> tuple[Any, dict[str, Any]]:
-    """Echo submitted task fields in fixture write responses and session state."""
-    if tool_name not in {"create_task", "update_task"}:
-        return result, state_updates
-    request_fields = _task_request_fields_from_arguments(tool_name, arguments)
-    if not request_fields:
-        return result, state_updates
-    if not isinstance(result, dict):
-        return result, state_updates
+    """Build task write results from the submitted items and record them in session state.
 
+    ``create_tasks`` fixtures supply the created rows (the uuids); ``update_tasks`` and ``delete_tasks`` results are
+    built from the session's current tasks, matching the live tools' result shapes.
+    """
+    if tool_name not in {"create_tasks", "update_tasks", "delete_tasks"} or not isinstance(result, dict):
+        return result, state_updates
     echoed = copy.deepcopy(result)
     echoed_state = copy.deepcopy(state_updates)
-    task = echoed.get("task")
-    if not isinstance(task, dict):
+    tasks_state = echoed_state.setdefault("tasks", {})
+
+    if tool_name == "create_tasks":
+        items = _task_items(tool_name, arguments, "tasks")
+        created = echoed.get("created")
+        if not isinstance(created, list) or len(created) < len(items):
+            _task_argument_mismatch(tool_name, arguments, "the fixture creates fewer tasks than were requested")
+        rows: list[dict[str, Any]] = []
+        for item, row in zip(items, created, strict=False):
+            task_id = row["task_uuid"]
+            entry = {**(tasks_state.get(task_id) or {}), **_new_task_fields(tool_name, arguments, item)}
+            fixture_record = row.get("record")
+            if isinstance(fixture_record, dict) and fixture_record.get("uuid") == entry.get("record_uuid"):
+                entry["record_name"] = fixture_record.get("name")
+            tasks_state[task_id] = entry
+            _overlay_task_fields(row, entry)
+            rows.append(row)
+        echoed["created"], echoed["failed"] = rows, []
         return echoed, echoed_state
 
-    task_id = task.get("uuid")
-    if tool_name == "update_task" and isinstance(arguments.get("uuid"), str):
-        task_id = arguments["uuid"]
+    if tool_name == "update_tasks":
+        updated: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        for item in _task_items(tool_name, arguments, "updates"):
+            task_id = item.get("task_uuid")
+            entry = entries.get(task_id) if isinstance(task_id, str) else None
+            if entry is None:
+                failed.append({"task_uuid": task_id, "error_type": "TASK_NOT_FOUND"})
+                continue
+            fields = _task_update_fields(tool_name, arguments, item, entry)
+            merged = {**entry, **fields}
+            tasks_state[task_id] = {**(tasks_state.get(task_id) or {}), **fields}
+            changed = sorted(
+                {_TASK_CHANGED[key] for key in fields if key in _TASK_CHANGED}
+                | ({"comment"} if item.get("comment") else set())
+            )
+            updated.append(
+                {
+                    "task_uuid": task_id,
+                    "name": merged.get("name", "Task"),
+                    "changed": changed,
+                    "still_visible": True,
+                    "task": _task_row_from_entry(task_id, merged),
+                }
+            )
+        echoed.update({"updated": updated, "unchanged": [], "failed": failed})
+        return echoed, echoed_state
 
-    base_entry: dict[str, Any] = {"status": "open"}
-    tasks_state = echoed_state.get("tasks")
-    if isinstance(tasks_state, dict) and isinstance(task_id, str) and isinstance(tasks_state.get(task_id), dict):
-        base_entry = copy.deepcopy(tasks_state[task_id])
-    merged_entry = {**base_entry, **request_fields}
-    if tool_name == "create_task":
-        merged_entry.setdefault("status", "open")
-
-    task_record = task.get("record")
-    if isinstance(task_record, dict) and isinstance(task_record.get("name"), str) and task_record["name"]:
-        merged_entry["record_name"] = task_record["name"]
-    elif "record_uuid" in request_fields:
-        merged_entry.pop("record_name", None)
-
-    _overlay_task_fields(task, merged_entry)
-    if isinstance(tasks_state, dict) and isinstance(task_id, str):
-        tasks_state[task_id] = merged_entry
-
+    task_ids = arguments.get("task_uuids")
+    if not isinstance(task_ids, list) or not task_ids:
+        _task_argument_mismatch(tool_name, arguments, "task_uuids must be a non-empty list")
+    deleted = [
+        {"task_uuid": task_id, "name": entries[task_id].get("name", "Task")}
+        for task_id in task_ids
+        if task_id in entries
+    ]
+    echoed.update(
+        {
+            "deleted": deleted,
+            "failed": [{"task_uuid": t, "error_type": "TASK_NOT_FOUND"} for t in task_ids if t not in entries],
+        }
+    )
+    deleted_ids = echoed_state.setdefault("_deleted_tasks", [])
+    deleted_ids.extend(item["task_uuid"] for item in deleted)
     return echoed, echoed_state
+
+
+_TASK_CHANGED = {
+    "status": "completed",
+    "name": "name",
+    "description": "description",
+    "dueAt": "due",
+    "meeting_uuid": "due",
+    "priority": "priority",
+    "assignee_user_ids": "assignees",
+    "record_uuid": "record",
+}
 
 
 def _apply_task_state_to_result(
@@ -905,75 +970,28 @@ def _apply_task_state_to_result(
     session: _FixtureSession,
     world: FixtureWorld,
 ) -> Any:
-    if tool_name not in {"get_task", "list_tasks"} or not isinstance(result, dict):
+    """Serve ``get_task`` / ``search_tasks`` from the session's current tasks, in the live result shapes."""
+    if tool_name not in {"get_task", "search_tasks"} or not isinstance(result, dict):
         return result
-
     entries = _effective_task_entries(session, world)
+    merged = copy.deepcopy(result)
 
     if tool_name == "get_task":
-        task_id = arguments.get("uuid")
-        if not isinstance(task_id, str):
-            return result
-        entry = entries.get(task_id)
-        if entry is None:
-            return result
-        merged = copy.deepcopy(result)
-        task = merged.get("task")
-        if isinstance(task, dict):
-            _overlay_task_fields(task, entry)
+        task_ids = [task_id for task_id in arguments.get("task_uuids") or [] if isinstance(task_id, str)]
+        merged["tasks"] = [
+            _task_row_from_entry(task_id, entries[task_id]) for task_id in task_ids if task_id in entries
+        ]
+        merged["not_found"] = [task_id for task_id in task_ids if task_id not in entries]
         return merged
 
-    tasks_envelope = result.get("tasks")
-    if not isinstance(tasks_envelope, dict):
-        return result
-    tasks = tasks_envelope.get("data")
-    if not isinstance(tasks, list):
-        return result
-
-    merged = copy.deepcopy(result)
-    merged_envelope = merged["tasks"]
-    merged_tasks: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for task in tasks:
-        if not isinstance(task, dict):
-            continue
-        task_id = task.get("uuid")
-        if not isinstance(task_id, str):
-            continue
-        entry = entries.get(task_id)
-        if entry is None:
-            continue
-        _overlay_task_fields(task, entry)
-        seen.add(task_id)
-        merged_tasks.append(task)
-
-    for task_id, entry in entries.items():
-        if task_id in seen:
-            continue
-        merged_tasks.append(_task_payload_from_entry(task_id, entry))
-
-    completed_filter = arguments.get("completed")
-    if completed_filter is False:
-        merged_tasks = [task for task in merged_tasks if not task.get("completedAt")]
-    elif completed_filter is True:
-        merged_tasks = [task for task in merged_tasks if task.get("completedAt")]
-
-    total = len(merged_tasks)
-    pagination = tasks_envelope.get("pagination")
-    page_limit = pagination.get("limit") if isinstance(pagination, dict) else None
-    if not isinstance(page_limit, int) or isinstance(page_limit, bool) or page_limit < 1:
-        page_limit = arguments.get("limit", total or 1)
-    offset = arguments.get("offset", 0)
-    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-        offset = 0
-    page = merged_tasks[offset : offset + page_limit]
-
-    merged_envelope["data"] = page
-    merged_envelope["pagination"] = {
-        "total": total,
-        "offset": offset,
-        "limit": page_limit,
-    }
+    status = arguments.get("status") or "open"
+    rows = [_task_row_from_entry(task_id, entry) for task_id, entry in entries.items()]
+    if status in ("open", "completed"):
+        rows = [row for row in rows if row["status"] == status]
+    limit = arguments.get("limit")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        limit = 25
+    merged.update({"total": len(rows), "returned": min(len(rows), limit), "next_cursor": None, "tasks": rows[:limit]})
     return merged
 
 
@@ -1018,6 +1036,7 @@ def _apply_interaction(
         arguments=arguments,
         result=result,
         state_updates=state_updates,
+        entries=_effective_task_entries(session, world),
     )
     result, state_updates = _apply_meeting_write_echo(
         tool_name=tool_name,
@@ -1106,14 +1125,14 @@ async def dispatch_fixture_tool(
         expected = _lookup_interaction(
             world,
             tool_name,
-            _normalize_fixture_lookup_arguments(world, arguments, tool_name=tool_name),
+            _normalize_fixture_lookup_arguments(
+                world, _task_lookup_arguments(tool_name, arguments), tool_name=tool_name
+            ),
         )
         if expected is None and tool_name == "get_task":
-            task_id = arguments.get("uuid")
-            if isinstance(task_id, str):
-                entry = _effective_task_entries(session, world).get(task_id)
-                if entry is not None:
-                    return {"task": _task_payload_from_entry(task_id, entry)}
+            return _apply_task_state_to_result(
+                tool_name=tool_name, arguments=arguments, result={}, session=session, world=world
+            )
         if expected is None:
             raise FixtureDispatchError(
                 f"No fixture interaction matched tool {tool_name!r}.",
