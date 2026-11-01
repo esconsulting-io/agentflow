@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -14,7 +15,7 @@ from app.endpoints import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts import follow_up
-from framework.database.base import ArtifactData
+from framework.database.base import ArtifactContentConflict, ArtifactData
 from framework.exceptions import OptimisticLockError
 from framework.goals.models import GoalRunData, GoalSnapshot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -117,6 +118,7 @@ def test_update_artifact_content_returns_404_when_artifact_missing():
         updated_by_part_id=canonical_test_user_id("auth0|user_123"),
         user_id=canonical_test_user_id("auth0|user_123"),
         expected_version=None,
+        expected_updated_at=None,
     )
 
 
@@ -149,6 +151,7 @@ def test_update_artifact_content_replaces_content_successfully():
         updated_by_part_id=canonical_test_user_id("auth0|user_123"),
         user_id=canonical_test_user_id("auth0|user_123"),
         expected_version=None,
+        expected_updated_at=None,
     )
 
 
@@ -244,6 +247,7 @@ def test_update_artifact_content_maps_expected_version_conflict_to_409():
         updated_by_part_id=canonical_test_user_id("auth0|user_123"),
         user_id=canonical_test_user_id("auth0|user_123"),
         expected_version=1,
+        expected_updated_at=None,
     )
 
 
@@ -622,7 +626,7 @@ def test_record_artifact_action_duplicate_event_id_does_not_queue_goal_progress(
     queue_goal_progress_mock.assert_not_awaited()
 
 
-def test_record_artifact_action_duplicate_follow_up_event_id_does_not_queue_artifact_follow_up():
+def test_record_artifact_action_duplicate_preserves_follow_up_identity():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     artifact = _artifact(
@@ -655,7 +659,6 @@ def test_record_artifact_action_duplicate_follow_up_event_id_does_not_queue_arti
             "write_artifact_action_part",
             new=AsyncMock(return_value=("ctx_action_art_choice_choice_selected_evt_1", False)),
         ) as write_action_mock,
-        patch.object(artifacts, "_queue_artifact_action_follow_up", new_callable=AsyncMock) as queue_follow_up_mock,
     ):
         response = client.post(
             "/artifacts/art_choice/action",
@@ -672,7 +675,81 @@ def test_record_artifact_action_duplicate_follow_up_event_id_does_not_queue_arti
     assert payload["triggers_follow_up"] is True
     assert payload["follow_up_part_id"] == "msg_art_art_choice_choice_selected_evt_1"
     write_action_mock.assert_awaited_once()
-    queue_follow_up_mock.assert_not_awaited()
+
+
+def test_form_action_enforces_access_snapshot_and_server_owned_summary():
+    """The HTTP boundary commits one bounded intent and never trusts client question labels."""
+    source = (
+        '@surface review catalog=basic\n@root\n<Form id="review" title="Project review">'
+        + "".join(f'<Input id="answer{i}" type="text" label="Question {i}" />' for i in range(20))
+        + "</Form>"
+    )
+    spec = _choice_artifact_spec()
+    spec.name, spec.mdx_source = "custom_review", source
+    artifact = _artifact(artifact_id="art_review", artifact_type=spec.name, content={})
+    db = SimpleNamespace(get_conversation_part=AsyncMock(return_value=None))
+    summary = {
+        "formId": "review",
+        "definitionHash": hashlib.sha256(source.encode()).hexdigest(),
+        "expectedUpdatedAt": artifact.updated_at.isoformat(),
+        "values": {f"answer{i}": f"Response {i}" for i in range(20)},
+    }
+    body = {"actionName": "form_submitted", "eventId": "response_1", "summary": summary}
+    client = TestClient(_build_test_app(_test_user))
+    with (
+        patch.object(artifacts.ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(artifacts, "get_database", new=AsyncMock(return_value=db)),
+        patch.object(artifacts, "_lookup_artifact", new=AsyncMock(return_value=spec)),
+        patch.object(artifacts, "get_event_actions", return_value=frozenset()),
+        patch.object(artifacts, "require_conversation_access", new=AsyncMock()) as access,
+        patch.object(artifacts, "_set_request_tool_context", new=AsyncMock()),
+        patch.object(
+            artifacts, "write_artifact_action_part", new=AsyncMock(return_value=("accepted_response", True))
+        ) as write,
+    ):
+        response = client.post("/artifacts/art_review/action", json=body)
+        assert response.status_code == 200
+        assert response.json() == {
+            "ok": True,
+            "part_id": "accepted_response",
+            "triggers_follow_up": True,
+            "follow_up_part_id": "msg_art_art_review_form_submitted_response_1",
+        }
+        db.get_conversation_part.assert_awaited_once()
+        write.assert_awaited_once()
+        intent = write.await_args.kwargs
+        assert intent["expected_updated_at"] == artifact.updated_at.isoformat()
+        assert intent["outbox_intent"][1]["summary"] == {
+            "form_id": "review",
+            "title": "Project review",
+            "responses": [
+                {"input_id": f"answer{i}", "label": f"Question {i}", "value": f"Response {i}"} for i in range(20)
+            ],
+        }
+
+        # A stale view and a write-time concurrent edit both return a conflict, not acceptance.
+        body["summary"] = {**summary, "definitionHash": "0" * 64}
+        assert client.post("/artifacts/art_review/action", json=body).status_code == 409
+        assert write.await_count == 1
+        body["summary"] = summary
+        write.side_effect = ArtifactContentConflict("The artifact changed")
+        assert client.post("/artifacts/art_review/action", json=body).status_code == 409
+        assert write.await_count == 2
+
+        # A previously committed receipt survives a later declaration change without a second write.
+        spec.mdx_source = source.replace("Project review", "Updated review")
+        for replaced_at in (None, datetime(2026, 10, 16, tzinfo=timezone.utc)):
+            db.get_conversation_part.return_value = SimpleNamespace(replaced_at=replaced_at)
+            response = client.post("/artifacts/art_review/action", json=body)
+            assert response.status_code == 200
+            assert response.json()["follow_up_part_id"] == "msg_art_art_review_form_submitted_response_1"
+            assert write.await_count == 2
+
+        # No receipt lookup may reveal an accepted response to someone who cannot write the chat.
+        db.get_conversation_part.reset_mock()
+        access.side_effect = HTTPException(403, "Write access required")
+        assert client.post("/artifacts/art_review/action", json=body).status_code == 403
+        db.get_conversation_part.assert_not_awaited()
 
 
 def test_tenant_artifact_read_requires_admin_and_preserves_missing_conversation():
@@ -700,3 +777,34 @@ def test_tenant_artifact_read_requires_admin_and_preserves_missing_conversation(
         get_chat.return_value = None
         assert client.get("/artifacts/conversation/missing?scope=tenant").status_code == 404
         assert read.await_count == 1
+
+
+def test_content_snapshot_token_is_opaque_and_maps_conflicts_without_writes():
+    client = TestClient(_build_test_app(_test_user))
+    token = "2026-10-15T19:01:02.123456+00:00"
+    with patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_content_for_user",
+        new=AsyncMock(side_effect=OptimisticLockError("This artifact changed. Refresh it before editing.")),
+    ) as update:
+        result = client.patch(
+            "/artifacts/art_board/content", json={"content": {"cards": []}, "expectedUpdatedAt": token}
+        )
+        assert result.status_code == 409
+        assert result.json()["detail"] == "This artifact changed. Refresh it before editing."
+        assert update.await_args.kwargs["expected_updated_at"] == token
+        update.reset_mock()
+        for invalid in (
+            {"expectedUpdatedAt": 42},
+            {"expectedUpdatedAt": ""},
+            {"expectedUpdatedAt": token, "expectedVersion": 1},
+            {
+                "expectedUpdatedAt": token,
+                "ops": [{"stepId": "step_1", "operation": "set_status", "status": "completed"}],
+            },
+        ):
+            payload = {"content": {"cards": []}, **invalid}
+            if "ops" in invalid:
+                payload.pop("content")
+            assert client.patch("/artifacts/art_board/content", json=payload).status_code == 422
+        update.assert_not_awaited()

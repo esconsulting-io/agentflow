@@ -129,3 +129,4 @@ def test_completion_follow_up_seed_keeps_its_event_chip():
     }
     assistant = next(message for message in messages if message.get("role") == "assistant")
     assert "request_user_part_id" not in assistant
+    assert assistant["metadata"]["trigger_seed_part_id"] == "msg_bg_sub_agent_sub_call_1"

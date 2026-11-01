@@ -11,7 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
 
-from framework.artifacts.a2mdx_components import validate_component_values
+from framework.artifacts.a2mdx_components import FormInput, form_input_definition, validate_component_values
 from framework.artifacts.state_models import ArtifactStreamStatus
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
@@ -105,6 +105,19 @@ class _MdxBlocks:
     data: dict[str, JsonValue]
     root: str
     forms: dict[str, _FormNodes]
+
+
+@dataclass(frozen=True, slots=True)
+class CustomArtifactForm:
+    id: str
+    title: str
+    inputs: tuple[FormInput, ...]
+
+    def validate_values(self, values: dict[str, JsonValue]) -> None:
+        if set(values) != {item.id for item in self.inputs}:
+            raise ValueError("Form responses must contain exactly the declared input IDs")
+        for item in self.inputs:
+            item.validate_value(values[item.id], submitting=True)
 
 
 def _reject_surrounding_whitespace(value: str) -> str:
@@ -376,6 +389,21 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
                         A2mdxAssetReference("Caption", cast(str, track["file_id"]), (key, index, "file_id"))
                     )
     return references
+
+
+def custom_artifact_forms(source: str, content: dict[str, JsonValue]) -> dict[str, CustomArtifactForm]:
+    """Resolve only forms actually declared by the validated saved definition."""
+    document = _parse_a2mdx_blocks(source)
+    data = {**document.data, **content}
+    _validate_component_values(document.root, data, content=content)
+    return {
+        form_id: CustomArtifactForm(
+            id=form_id,
+            title=nodes.attributes["title"],
+            inputs=tuple(form_input_definition(attributes, data) for attributes in nodes.inputs),
+        )
+        for form_id, nodes in document.forms.items()
+    }
 
 
 class CustomArtifactMdxDocument(BaseModel):

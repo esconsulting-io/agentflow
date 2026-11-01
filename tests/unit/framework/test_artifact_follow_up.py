@@ -266,6 +266,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     )
     assert runner_kwargs["run_on_duplicate_seed"] is True
     assert runner_kwargs["extra_metadata"] == {
+        "fully_hidden": True,
         "artifact_id": "art_123",
         "artifact_type": "choice_card",
         "action_name": "choice_selected",

@@ -366,6 +366,48 @@ JavaScript, CSS, and user-defined colors are not accepted.
 Example data: `{"rows":[{"label":"September, 2026","actual":42.125,"target":50}]}`.
 
 
+## Forms and responses
+
+`Form` groups user-entered answers and sends one response to the owning chat. Required literal `title`;
+optional literal `submit_label` (default `Send to chat`). It must contain 1–20 `Input` descendants and cannot nest
+another Form. Use existing Column/Grid/Card layout components inside the form. `Input` is a leaf with no text
+or children; it cannot appear outside a Form. Every component still needs a unique stable id.
+
+`Input` requires literal `type` and `label`. Its id is the submitted answer key. Supported types are `text`,
+`textarea`, `number`, `select`, and `checkbox`. `required="true"` requires nonblank text, a selected option, a
+number, or a checked checkbox. Optional `max_length` (1–4000, default 1000) applies only to text/textarea.
+Numbers support literal JSON `min`, `max`, and positive `step`; steps align from min, or zero when min is absent.
+Select inputs require a literal JSON `options` array of 1–100 unique `{value,label}` string pairs. Empty values
+are reserved for no selection. Only `initial` may use a whole data binding; number/checkbox literal initial values
+must be JSON numbers/booleans. Defaults are empty text/selection, null number, and false checkbox.
+
+```a2mdx
+@surface project-review catalog=basic
+@root
+<Form id="review" title="Project review" submit_label="Send response">
+  <Input id="summary" type="text" label="Summary" required="true" initial="{{/initial_summary}}" />
+  <Grid id="fields" columns="2">
+    <Input id="score" type="number" label="Score" min="0" max="5" step="0.25" />
+    <Input id="region" type="select" label="Region" options='[{"value":"n","label":"North"},{"value":"s","label":"South"}]' />
+  </Grid>
+  <Input id="followup" type="checkbox" label="Follow up" />
+  <Input id="notes" type="textarea" label="Notes" />
+</Form>
+```
+
+Pair this example with `example_data={"initial_summary":""}`. Preview controls are usable, but submission is
+available only in a saved runtime artifact in chat. Responses do not modify the artifact's source data. The server
+validates exact typed answers against the saved declaration, derives labels, rejects stale definitions/views,
+and records one durable `form_submitted` action plus its agent-follow-up job atomically. An accepted event ID remains
+a receipt even when conversation history is superseded; retrying it neither restores that history nor queues another
+follow-up. Action payloads and the server-labeled summaries must each fit the shared 16 KiB action-summary limit.
+Retrying an unconfirmed
+response reuses its event id. Accepted responses stay accepted after later artifact edits. The form confirms
+`Sent to chat`; this confirms persistence, not completion of the agent's reply. Starting another response is explicit.
+Action summaries are limited to 16 KiB including server-derived labels; keep forms concise. Do not add executable
+attributes, tool names, arbitrary event names, HTML form controls, or JavaScript. `Button action="copy"` is a separate local clipboard action; it never submits a form. Buttons without an action remain disabled.
+
+
 ## Kanban boards
 
 `Kanban` is a leaf board view with required `label`, literal JSON `columns`, and bound `rows`. Declare one to eight
