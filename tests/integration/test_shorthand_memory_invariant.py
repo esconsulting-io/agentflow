@@ -127,7 +127,10 @@ async def test_parallel_add_and_update_leave_exactly_one_row(user_id: str) -> No
             runtime=build_tool_runtime_context(call_id="call_parallel_add"),
         ),
         memory_tools.save_memory(
-            corrected, memory_id=existing.id, runtime=build_tool_runtime_context(call_id="call_parallel_update")
+            corrected,
+            memory_id=existing.id,
+            expected_updated_at=existing.updated_at.isoformat(),
+            runtime=build_tool_runtime_context(call_id="call_parallel_update"),
         ),
         return_exceptions=True,
     )

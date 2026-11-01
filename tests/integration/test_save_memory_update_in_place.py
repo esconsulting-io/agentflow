@@ -1,4 +1,4 @@
-"""Real-Postgres contracts for save_memory rewriting an existing row through memory_id."""
+"""Real-Postgres contracts for save_memory rewriting an existing row through memory_id + expected_updated_at."""
 
 from __future__ import annotations
 
@@ -69,22 +69,28 @@ async def test_memory_id_rewrites_the_existing_row_in_place(memory_case: SaveMem
     """Fails if an update adds a second row, changes the id, or leaves the old content active."""
     existing = await memory_service.create_memory(memory_case.user_id, "Shorthand: ABC = Alpha Beta Chart", "core")
 
-    result = await _save("Shorthand: ABC, AB = Alpha Beta Chart (weekly)", memory_id=existing.id)
+    result = await _save(
+        "Shorthand: ABC, AB = Alpha Beta Chart (weekly)",
+        memory_id=existing.id,
+        expected_updated_at=existing.updated_at.isoformat(),
+    )
 
-    assert result == f"Memory updated. id={existing.id}"
+    assert result == f"Memory saved. id={existing.id}"
     assert await _active_core(memory_case.user_id) == [(existing.id, "Shorthand: ABC, AB = Alpha Beta Chart (weekly)")]
 
 
 async def test_memory_id_cannot_rewrite_another_agents_row(memory_case: SaveMemoryCase) -> None:
-    """Fails if the active agent can rewrite another agent's agent-scope memory under either scope."""
+    """Fails if the active agent can rewrite another agent's agent-scope memory."""
     other = await memory_service.create_memory(
         memory_case.user_id, "Other agent convention", "core", scope="agent", agent_id=OTHER_AGENT
     )
 
+    with pytest.raises(ToolError, match="not found in this user's active agent scope"):
+        await _save("Hijacked", memory_id=other.id, expected_updated_at=other.updated_at.isoformat())
     scopes: tuple[Literal["agent", "user"], ...] = ("agent", "user")
     for scope in scopes:
-        with pytest.raises(ToolError, match="scope does not match existing row"):
-            await _save("Hijacked", scope=scope, memory_id=other.id)
+        with pytest.raises(ToolError, match="omit kind and scope"):
+            await _save("Hijacked", scope=scope, memory_id=other.id, expected_updated_at=other.updated_at.isoformat())
 
     assert await _active_core(memory_case.user_id, scope="agent", agent_id=OTHER_AGENT) == [
         (other.id, "Other agent convention")
@@ -95,8 +101,8 @@ async def test_unknown_memory_id_is_rejected_without_writing(memory_case: SaveMe
     """Fails if an unknown memory_id silently creates a row instead of raising."""
     missing_id = "00000000-0000-4000-8000-00000000abcd"
 
-    with pytest.raises(ToolError, match=f"target not found: {missing_id}"):
-        await _save("Shorthand: XYZ = Something", memory_id=missing_id)
+    with pytest.raises(ToolError, match="not found in this user's active agent scope"):
+        await _save("Shorthand: XYZ = Something", memory_id=missing_id, expected_updated_at="2026-01-01T00:00:00")
 
     assert await memory_service.list_memories(memory_case.user_id) == []
 
@@ -108,7 +114,9 @@ async def test_memory_id_update_still_enforces_the_core_budget(memory_case: Save
     target = await memory_service.create_memory(memory_case.user_id, "Shorthand: ABC = Alpha Beta Chart", "core")
 
     with pytest.raises(ToolError, match="user core memory budget"):
-        await _save("Shorthand: ABC = " + "y" * 3983, memory_id=target.id)
+        await _save(
+            "Shorthand: ABC = " + "y" * 3983, memory_id=target.id, expected_updated_at=target.updated_at.isoformat()
+        )
 
     contents = dict(await _active_core(memory_case.user_id))
     assert contents[target.id] == "Shorthand: ABC = Alpha Beta Chart"
