@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.artifacts import specs as artifact_specs
+from framework.artifacts import Artifact, specs as artifact_specs
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
@@ -72,6 +73,7 @@ def _context_spec(
         requires_review=False,
         is_active=True,
         review_resolves_on=(),
+        mdx_source=None,
         updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
@@ -339,6 +341,7 @@ class _FakeArtifactDatabase:
         state: dict[str, Any],
         system_events: Sequence[dict[str, Any]] = (),
         *,
+        expected_updated_at: str | None = None,
         system_event_builder=None,
         review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
@@ -359,6 +362,7 @@ class _FakeArtifactDatabase:
         system_events: Sequence[dict[str, Any]] = (),
         *,
         expected_content: dict[str, Any] | None = None,
+        expected_updated_at: str | None = None,
         system_event_builder=None,
         review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
@@ -837,6 +841,7 @@ class _FakeContentDatabase:
         expected_version: int | None = None,
         preserve_content_keys: Sequence[str] = (),
         *,
+        expected_updated_at: str | None = None,
         system_event_builder=None,
         review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData:
@@ -950,32 +955,6 @@ async def test_user_content_update_preserves_locked_server_managed_keys(
     assert db.persisted_content is not None
     assert db.persisted_content["title"] == "Ep 1 (edited)"
     assert db.persisted_content["audio_file_id"] == "att_regenerated"
-
-
-async def test_user_content_update_builds_summary_with_current_database(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    db = _FakeContentDatabase(_content_artifact("podcast_episode", {"title": "Ep 1"}))
-    _patch_artifact_service_database(monkeypatch, db)
-    seen_databases: list[_FakeContentDatabase] = []
-
-    async def _load_artifact_context_spec(
-        db_arg: _FakeContentDatabase,
-        _artifact_type: str,
-    ) -> tuple[None, None]:
-        seen_databases.append(db_arg)
-        return None, None
-
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
-
-    await ArtifactService.update_artifact_content_for_user(
-        artifact_id="art_1",
-        content={"title": "Ep 1 (edited)"},
-        updated_by_part_id="user_1",
-        user_id="user_1",
-    )
-
-    assert seen_databases == [db]
 
 
 async def test_user_content_update_validates_against_content_schema(
@@ -1867,6 +1846,48 @@ async def test_postgres_content_state_update_appends_explicit_system_events_to_b
     assert session.committed is True
 
 
+async def test_authored_revision_checks_managed_fields_against_the_locked_snapshot(monkeypatch):
+    current = ArtifactData(
+        id="art_1",
+        conversation_id="conv_1",
+        artifact_type="custom_revision",
+        content={"title": "Before", "server_id": "old"},
+        state={},
+    )
+    locked = ArtifactData(
+        id=current.id,
+        conversation_id=current.conversation_id,
+        artifact_type=current.artifact_type,
+        content={"title": "Before", "server_id": "new"},
+        state={},
+    )
+
+    async def persist(_id, _content, _state, _part, **kwargs):
+        assert kwargs["expected_content_hash"] == "0" * 64
+        return kwargs["content_transformer"](locked)
+
+    db = SimpleNamespace(
+        get_artifact=AsyncMock(return_value=current), update_artifact_content_state_with_system_events=persist
+    )
+    monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(artifact_service_module, "artifact_server_managed_content_keys", lambda _type: {"server_id"})
+    monkeypatch.setattr(
+        artifact_service_module,
+        "_validate_content_for_persistence",
+        AsyncMock(side_effect=lambda _db, _type, content, **_options: content),
+    )
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(ArtifactService, "_build_review_marker_projection", AsyncMock(return_value=None))
+    with pytest.raises(ArtifactContentPermissionError):
+        await ArtifactService.update_artifact_content_state_with_context(
+            current.id,
+            {"title": "After", "server_id": "old"},
+            {},
+            "part_revision",
+            expected_content_hash="0" * 64,
+        )
+
+
 def _plan_step(step_id: str, content: str, status: str, order: int) -> dict[str, Any]:
     return {"id": step_id, "content": content, "status": status, "order": order}
 
@@ -1969,7 +1990,7 @@ def test_describe_plan_delta_returns_none_for_malformed_steps() -> None:
 
 def _patch_plan_context_spec(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _load_artifact_context_spec(_db: Any, _artifact_type: str):
-        return SimpleNamespace(label="Plan"), None
+        return _context_spec(label="Plan", artifact_type=PLAN_ARTIFACT_TYPE), None
 
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
     monkeypatch.setitem(artifact_specs._CONTENT_SCHEMAS, PLAN_ARTIFACT_TYPE, DraftPlanContent)
@@ -2178,6 +2199,7 @@ class _ConflictOncePlanDatabase:
         expected_version: int | None = None,
         preserve_content_keys: Sequence[str] = (),
         *,
+        expected_updated_at: str | None = None,
         system_event_builder=None,
         review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData:
@@ -2389,3 +2411,38 @@ async def test_apply_plan_ops_checks_access_before_artifact_type(monkeypatch: py
     )
 
     assert updated is None
+
+
+async def test_user_custom_edit_validates_and_locks_the_same_catalog_snapshot(monkeypatch):
+    """A second catalog read cannot silently replace the schema used to validate an edit."""
+    content = {"cards": [{"id": "one", "title": "Exact card", "column": "todo"}]}
+    db = _FakeContentDatabase(_content_artifact("custom_board_snapshot", content))
+    source = (
+        '@surface board catalog=basic\n@root\n<Kanban id="board" label="Delivery" '
+        'columns=\'[{"id":"todo","title":"To do"},{"id":"done","title":"Done"}]\' rows="{{/cards}}" />'
+    )
+    spec = Artifact(
+        id="c7d39a6c-473c-40a6-9bea-c646a9d0f737",
+        name="custom_board_snapshot",
+        description="Owned snapshot board",
+        label="Board",
+        icon="ui-card",
+        body="",
+        default_status="Draft",
+        in_progress_status="",
+        mdx_source=source,
+        example_data=content,
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    changed = replace(spec, updated_at=spec.updated_at + timedelta(seconds=1))
+    lookup = AsyncMock(side_effect=[spec, changed])
+    persist = AsyncMock(wraps=db.update_artifact_content_with_system_events)
+    monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(artifact_service_module, "get_artifact", lookup)
+    monkeypatch.setattr(db, "update_artifact_content_with_system_events", persist)
+    await ArtifactService.update_artifact_content_for_user(
+        "art_1", content, "user_1", "user_1", expected_updated_at=db.artifact.updated_at.isoformat()
+    )
+    assert lookup.await_count == 1
+    assert persist.await_args.kwargs["review_marker_projection"].catalog_updated_at == spec.updated_at
+    assert db.persisted_content == content

@@ -30,6 +30,7 @@ ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
 NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
     {
         "ask_question",
+        "create_artifact",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
@@ -45,6 +46,8 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "move_wiki",
         *PLANNING_TOOL_NAMES,
         "read_conversation",
+        "read_artifact",
+        "update_artifact",
         "recall_memory",
         "retrieval",
         "save_memory",
