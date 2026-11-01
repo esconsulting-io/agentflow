@@ -56,7 +56,7 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
     )
     # Exercise real seed row locks/config persistence with an intentionally empty catalog.
     monkeypatch.setattr("framework.prompts.catalog.build_agent_prompt_block_catalog", lambda **_kwargs: [])
-    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog: [])
+    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog, **_kwargs: [])
     async with db.async_session_factory() as session:
         session.add_all([Agent(id=agent_id, name=name, is_system_agent=True) for agent_id, name in names.items()])
         session.add(Agent(id=user_agent_id, name="bootstrap-lock-user", is_system_agent=False, sub_agent_count=77))
@@ -140,7 +140,7 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
     """Neither config nor owned bodies may be read before the writer finishes."""
     db = await get_database()
     agent_id, block_name = str(uuid4()), f"bootstrap_choice_{uuid4().hex}"
-    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog: [block_name])
+    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog, **_kwargs: [block_name])
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name="BootstrapChoice", is_system_agent=False))
         await session.flush()
@@ -241,7 +241,8 @@ async def test_prompt_seed_converges_defaults_and_preserves_tenant_composition(p
             owner_agent_id=None,
             db_prompt_blocks=[],
             role=ExecutionType.SUB_AGENT.value,
-        )
+        ),
+        agent_name="bootstrap-seed-expected",
     )
 
     try:
