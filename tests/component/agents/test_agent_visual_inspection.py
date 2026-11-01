@@ -60,6 +60,7 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
     prepared = await agent._prepare_request_context(
         RuntimeContext(
             agent_invocation_mode=AgentInvocationMode.DIRECT,
+            interactive_client=True,
             artifact_viewer_id=viewer_id,
             prepared_runtime_prompt_block_names=["prepared"],
         ),

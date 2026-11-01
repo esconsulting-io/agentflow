@@ -24,7 +24,7 @@ from framework.extensions.contributions import extension_contribution_registry, 
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+from framework.streaming.artifact_parsers import get_artifact_types, invalidate_artifact_type_caches
 from framework.tools import result_summarizers
 from framework.tools.result_cache import get_result_cache
 from tests.fixtures.cache_ref_probe_summarizers import PROBE_TOOL, register_probe_summarizer
@@ -102,7 +102,12 @@ async def _cache(conversation_id: str, payload: dict[str, Any], *, tool_name: st
 
 
 def _middleware(conversation_id: str) -> ArtifactMiddleware:
-    return ArtifactMiddleware(conversation_id, RealTestDataFactory.create_unique_id("msg"))
+    # Every registered type (including the probe artifact) is assigned to the streaming agent under test.
+    return ArtifactMiddleware(
+        conversation_id,
+        RealTestDataFactory.create_unique_id("msg"),
+        allowed_artifact_types=frozenset(get_artifact_types()),
+    )
 
 
 def _feedback(middleware: ArtifactMiddleware) -> str:

@@ -2596,7 +2596,12 @@ async def test_streaming_validation_failure_ends_partial_state_and_gives_agent_t
         call_id="call_repair_stream", root_call_id="call_repair_stream", conversation_id="conv_repair_stream"
     )
     items = [
-        item async for item in agent.chat(messages=[{"role": "user", "content": "Draft a report."}], context=context)
+        item
+        async for item in agent.chat(
+            messages=[{"role": "user", "content": "Draft a report."}],
+            context=context,
+            allowed_artifact_types=frozenset({"report"}),
+        )
     ]
     payload = next(payload for _event, payload in items if payload is not None)
     assert captured["states"][-1]["stream_status"] == "error"
