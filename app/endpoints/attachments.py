@@ -5,6 +5,7 @@ File Attachment Endpoints.
 Handles file upload, processing, and management for agent conversations.
 """
 
+import mimetypes
 import os
 import shutil
 import tempfile
@@ -491,7 +492,6 @@ async def download_attachment(
     file_content = await s3_service.download_file(s3_key, return_content=True)
 
     # Determine appropriate media type for inline rendering
-    import mimetypes
 
     mime, _ = mimetypes.guess_type(metadata["original_name"])
     media_type = mime or "application/octet-stream"
@@ -500,12 +500,11 @@ async def download_attachment(
 
     logger.info(f"Serving download for attachment {file_id} from S3: {s3_key}")
 
-    response = Response(
+    return Response(
         content=file_content,
         media_type=media_type,
         headers=download_headers(metadata["original_name"], media_type),
     )
-    return response
 
 
 # Universal router with authentication required for all routes
@@ -514,6 +513,10 @@ universal_router = APIRouter(
     tags=["universal-attachments"],
     dependencies=[Depends(bind_selected_scope_partition)],
 )
+AttachmentMessageId = Annotated[
+    str | None,
+    Query(description="Optional destination message that references this attachment"),
+]
 
 
 # Recognized provenance tags for ``source``. Anything else is rejected up-front
@@ -759,9 +762,17 @@ async def get_universal_attachment_content(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
     artifact_id: Annotated[str | None, Query(description="Owning artifact context for attachment access")] = None,
+    message_id: AttachmentMessageId = None,
 ):
     """Get full text content of an attachment for preview."""
-    return await get_attachment_document_view(current_user=current_user, file_id=file_id, artifact_id=artifact_id)
+    if message_id is None:
+        return await get_attachment_document_view(current_user=current_user, file_id=file_id, artifact_id=artifact_id)
+    return await get_attachment_document_view(
+        current_user=current_user,
+        file_id=file_id,
+        artifact_id=artifact_id,
+        reference_message_id=message_id,
+    )
 
 
 @universal_router.get("/{file_id}/excerpt", response_model=AttachmentExcerptResponse)
@@ -815,6 +826,7 @@ async def download_universal_attachment(
             "the ondelete=SET NULL orphan-attachment race for replayed conversations."
         ),
     ),
+    message_id: AttachmentMessageId = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Download the original attachment file."""
@@ -826,8 +838,14 @@ async def download_universal_attachment(
             artifact_id=artifact_id_value,
             current_user=current_user,
         )
-    else:
+    elif message_id is None:
         metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    else:
+        metadata = await get_authorized_attachment_metadata(
+            file_id,
+            current_user,
+            reference_message_id=message_id,
+        )
 
     # Get file from S3 (no local fallback)
     s3_key = metadata.get("s3_key")
@@ -842,7 +860,6 @@ async def download_universal_attachment(
     file_content = await s3_service.download_file(s3_key, return_content=True)
 
     # Determine appropriate media type for inline rendering
-    import mimetypes
 
     mime, _ = mimetypes.guess_type(metadata["original_name"])
     media_type = mime or "application/octet-stream"
@@ -851,9 +868,8 @@ async def download_universal_attachment(
 
     logger.info(f"Serving universal download for attachment {file_id} from S3: {s3_key}")
 
-    response = Response(
+    return Response(
         content=file_content,
         media_type=media_type,
         headers=download_headers(metadata["original_name"], media_type),
     )
-    return response

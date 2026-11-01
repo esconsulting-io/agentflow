@@ -16,10 +16,20 @@ from framework.attachments import (
 )
 from framework.attachments.ingestion import get_attachment_metadata_by_ids
 from framework.attachments.metadata import attachment_belongs_to_conversation, metadata_conversation_id
+from framework.database.base import conversation_part_attachment_reference_ids
 from framework.database.connection import get_database, tenant_context
 from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import get_accessible_conversation_ids, require_conversation_access
 from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_service import ConversationService
+
+_INACCESSIBLE_STATUS_CODES = frozenset(
+    {
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_403_FORBIDDEN,
+        status.HTTP_404_NOT_FOUND,
+    }
+)
 
 
 def _metadata_value(metadata: dict[str, Any], key: str) -> Any | None:
@@ -64,6 +74,16 @@ def _require_unpadded_id(value: str, *, field_name: str) -> str:
     return value
 
 
+async def _require_attachment_metadata(file_id: str, tenant: str) -> dict[str, Any]:
+    metadata = await get_attachment_metadata(file_id, tenant=tenant)
+    if not metadata:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Attachment not found: {file_id}",
+        )
+    return metadata
+
+
 async def require_attachment_access(metadata: dict[str, Any], current_user: AuthenticatedPrincipal) -> None:
     """Require caller access to an attachment.
 
@@ -87,8 +107,31 @@ async def require_attachment_access(metadata: dict[str, Any], current_user: Auth
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
 
+async def require_attachment_access_via_message_reference(
+    *,
+    file_id: str,
+    message_id: str,
+    current_user: AuthenticatedPrincipal,
+) -> None:
+    """Authorize a cross-conversation attachment through its destination message."""
+    part = await ConversationService.get_conversation_part(message_id)
+    if part is None or file_id not in conversation_part_attachment_reference_ids(part):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
+
+    try:
+        await require_conversation_access(part.conversation_id, current_user.user_id)
+    except HTTPException as exc:
+        if exc.status_code in _INACCESSIBLE_STATUS_CODES:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found") from exc
+        raise
+
+
 async def get_authorized_attachment_metadata(
-    file_id: str, current_user: AuthenticatedPrincipal, *, artifact_id: str | None = None
+    file_id: str,
+    current_user: AuthenticatedPrincipal,
+    *,
+    artifact_id: str | None = None,
+    reference_message_id: str | None = None,
 ) -> dict[str, Any]:
     """Fetch attachment metadata and verify the caller can see it before content reads."""
     if artifact_id is not None:
@@ -96,10 +139,19 @@ async def get_authorized_attachment_metadata(
             file_id=file_id, artifact_id=artifact_id, current_user=current_user
         )
     file_id = _require_unpadded_id(file_id, field_name="file_id")
-    metadata = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
-    if not metadata:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Attachment not found: {file_id}")
-    await require_attachment_access(metadata, current_user)
+    if reference_message_id is not None:
+        reference_message_id = _require_unpadded_id(reference_message_id, field_name="message_id")
+    metadata = await _require_attachment_metadata(file_id, current_user.tenant_name)
+    try:
+        await require_attachment_access(metadata, current_user)
+    except HTTPException as exc:
+        if reference_message_id is None or exc.status_code not in _INACCESSIBLE_STATUS_CODES:
+            raise
+        await require_attachment_access_via_message_reference(
+            file_id=file_id,
+            message_id=reference_message_id,
+            current_user=current_user,
+        )
     return metadata
 
 
@@ -171,13 +223,7 @@ async def require_attachment_access_via_artifact(
     artifact_id = _require_unpadded_id(artifact_id, field_name="artifact_id")
 
     if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
-        metadata = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
-        if not metadata:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Attachment not found: {file_id}",
-            )
-        return metadata
+        return await _require_attachment_metadata(file_id, current_user.tenant_name)
 
     artifact = await ArtifactService.get_artifact(artifact_id)
     if artifact is None:
@@ -193,12 +239,7 @@ async def require_attachment_access_via_artifact(
     if file_id not in referenced_ids:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    metadata = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
-    if not metadata:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Attachment not found: {file_id}",
-        )
+    metadata = await _require_attachment_metadata(file_id, current_user.tenant_name)
 
     if not _metadata_matches_conversation(metadata, conversation_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
@@ -206,11 +247,7 @@ async def require_attachment_access_via_artifact(
     try:
         await require_conversation_access(conversation_id, current_user.user_id)
     except HTTPException as exc:
-        if exc.status_code in {
-            status.HTTP_401_UNAUTHORIZED,
-            status.HTTP_403_FORBIDDEN,
-            status.HTTP_404_NOT_FOUND,
-        }:
+        if exc.status_code in _INACCESSIBLE_STATUS_CODES:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied") from exc
         raise
 

@@ -308,6 +308,7 @@ async def get_attachment_document_view(
     file_id: str | None,
     agent_id: str | None = None,
     artifact_id: str | None = None,
+    reference_message_id: str | None = None,
 ) -> dict[str, Any]:
     """Fetch an uploaded attachment through the canonical viewer shape."""
     normalized_file_id = _required_query_value(file_id, "file_id")
@@ -318,9 +319,18 @@ async def get_attachment_document_view(
         agent = await get_active_agent_catalog_entry(normalized_agent_id)
         agent_scope_id = _resolve_agent_db_id(agent, normalized_agent_id)
 
-    metadata = await get_authorized_attachment_metadata(
-        normalized_file_id, current_user, artifact_id=_optional_query_value(artifact_id, "artifact_id")
-    )
+    normalized_artifact_id = _optional_query_value(artifact_id, "artifact_id")
+    if reference_message_id is None:
+        metadata = await get_authorized_attachment_metadata(
+            normalized_file_id, current_user, artifact_id=normalized_artifact_id
+        )
+    else:
+        metadata = await get_authorized_attachment_metadata(
+            normalized_file_id,
+            current_user,
+            artifact_id=normalized_artifact_id,
+            reference_message_id=reference_message_id,
+        )
 
     if agent_scope_id and metadata.get("agent_id") != agent_scope_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")

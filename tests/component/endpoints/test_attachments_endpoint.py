@@ -11,6 +11,7 @@ import pytest
 from app.endpoints import attachments
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
@@ -215,17 +216,29 @@ async def test_non_html_download_keeps_inline_disposition_and_nosniff():
         "s3_key": "attachments/agent/conv/report.pdf",
     }
     s3_service = _s3_service_for_download(b"%PDF-1.4 ...")
+    authorize = AsyncMock(return_value=metadata)
+    message_id = RealTestDataFactory.create_unique_id("destination-message")
 
     with (
-        patch.object(attachments, "get_authorized_attachment_metadata", new=AsyncMock(return_value=metadata)),
+        patch.object(attachments, "get_authorized_attachment_metadata", new=authorize),
         patch("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service),
     ):
-        response = await attachments.download_universal_attachment(file_id="file-pdf", current_user=_user())
+        user = _user()
+        response = await attachments.download_universal_attachment(
+            file_id="file-pdf",
+            message_id=message_id,
+            current_user=user,
+        )
 
     disposition = response.headers["content-disposition"]
     assert disposition.startswith("inline;"), disposition
     assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
+    authorize.assert_awaited_once_with(
+        "file-pdf",
+        user,
+        reference_message_id=message_id,
+    )
 
 
 @pytest.mark.asyncio
@@ -245,3 +258,26 @@ async def test_download_with_artifact_id_preserves_query_value_for_authorization
 
     assert exc_info.value.status_code == 400
     authorize.assert_awaited_once_with(file_id="file-audio", artifact_id=" art_1 ", current_user=user)
+
+
+@pytest.mark.asyncio
+async def test_universal_content_passes_message_reference_to_document_authorization():
+    user = _user()
+    file_id = RealTestDataFactory.create_uuid()
+    message_id = RealTestDataFactory.create_unique_id("destination-message")
+    get_document = AsyncMock(return_value={"filename": "notes.txt", "content": "hello"})
+
+    with patch.object(attachments, "get_attachment_document_view", new=get_document):
+        response = await attachments.get_universal_attachment_content(
+            current_user=user,
+            file_id=file_id,
+            message_id=message_id,
+        )
+
+    assert response == {"filename": "notes.txt", "content": "hello"}
+    get_document.assert_awaited_once_with(
+        current_user=user,
+        file_id=file_id,
+        artifact_id=None,
+        reference_message_id=message_id,
+    )

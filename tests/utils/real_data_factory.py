@@ -20,6 +20,11 @@ class RealTestDataFactory:
         return f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:8]}"
 
     @staticmethod
+    def create_uuid() -> str:
+        """Create a canonical UUID string for APIs that require one."""
+        return str(uuid.uuid4())
+
+    @staticmethod
     async def create_real_approval_request(
         tool_name: str = "test_restricted_tool", agent_name: str | None = None
     ) -> ApprovalRequest:
