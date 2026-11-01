@@ -1675,6 +1675,9 @@ async def _prepare_agent_chat_run(
         loaded_prompt_configs, loaded_db_prompt_blocks = await asyncio.gather(
             prompt_configs_task, all_db_prompt_blocks_task
         )
+        # Artifact-gated blocks (available_skills, available_artifacts) read this run's
+        # artifact types from the context; bind them here, in the task that builds the blocks.
+        await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=request.artifacts))
         return await _build_prompt_block_sources_for_agent(
             agent,
             prompt_configs=loaded_prompt_configs,

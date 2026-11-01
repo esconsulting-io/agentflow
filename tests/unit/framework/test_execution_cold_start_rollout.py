@@ -791,6 +791,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
             return set(selected_tools or ())
 
+        async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:  # noqa: ARG002
+            return frozenset()
+
         async def run(
             self,
             input: str,

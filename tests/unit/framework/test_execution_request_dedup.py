@@ -1424,6 +1424,9 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
+        async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:  # noqa: ARG002
+            return frozenset()
+
         def execute_as_tool(self, **_kwargs):  # noqa: ANN001
             async def _events():
                 if False:
@@ -1550,6 +1553,9 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
+
+        async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:  # noqa: ARG002
+            return frozenset()
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
@@ -5070,6 +5076,9 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
+        async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:  # noqa: ARG002
+            return frozenset()
+
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
@@ -5132,6 +5141,9 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
+
+        async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:  # noqa: ARG002
+            return frozenset()
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)

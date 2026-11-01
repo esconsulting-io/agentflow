@@ -137,6 +137,9 @@ class _StubAgent(SimpleNamespace):
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set(selected_tools or [])
 
+    async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:  # noqa: ARG002
+        return frozenset()
+
 
 @pytest.fixture
 def regenerate_client(monkeypatch: pytest.MonkeyPatch):
