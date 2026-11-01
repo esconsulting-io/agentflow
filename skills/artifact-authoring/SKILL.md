@@ -25,8 +25,11 @@ question in an assistant message. A brief handoff such as “Once you share that
    emitting a draft.
 2. Read `references/a2mdx-grammar.md` before drafting. Pick the smallest useful set of named components, choose A2MDX components that match each value, and write a
   representative example data object whose flat keys back any `{{/key}}` interpolations.
-3. Emit exactly one `draft_artifact_renderer` artifact. Omit `id` for a new draft so the server assigns it; on revision,
-  include only the exact `art_` id from the existing draft instead of creating a second draft.
+3. Call `validate_artifact` with the complete JSON object intended for the artifact body. If it returns errors, fix the
+   definition and call the tool again. Do not emit a draft until the exact final definition returns `valid: true`.
+4. Emit exactly one `draft_artifact_renderer` artifact using that call's `artifact_body_json` unchanged as the tag body.
+   Omit `id` for a new draft so the server assigns it; on revision, include only the exact `art_` id from the existing
+   draft instead of creating a second draft.
 
 ## Output contract
 
@@ -53,6 +56,10 @@ Required JSON keys only:
 - `example_data`: a JSON object whose flat keys match every `{{/key}}` reference in `mdx.source`. Omit keys for components
   whose values are written inline as text children. Every array in `example_data` must contain exactly one representative
   item.
+
+The validator checks the server persistence schema, A2MDX structure, and interpolation references. It does not run the
+SPA renderer or produce a screenshot; review the component tree and representative values yourself, and do not claim a
+visual render was checked.
 
 ## Non-goals
 

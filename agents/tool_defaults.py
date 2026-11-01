@@ -99,11 +99,11 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         }
     ),
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
-    # small set of read-only context tools: read the conversation, load
-    # artifact specs and skills, search the web/wiki for reference material,
-    # and recall memory. It MUST NOT receive any tool
-    # that could be misused to "render" the artifact (no html_canvas /
-    # motion_html_canvas / write_file / save_as_file / etc.).
+    # small set of context and validation tools: read the conversation, load
+    # artifact specs and skills, validate A2MDX drafts, search reference
+    # material, and recall memory. It MUST NOT receive tools that can render
+    # or write artifacts (no html_canvas / motion_html_canvas / write_file /
+    # save_as_file / etc.).
     "ArtifactAuthorAgent": frozenset(
         {
             "get_cached_result",
@@ -115,6 +115,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "recall_memory",
             "retrieval",
             "search_web",
+            "validate_artifact",
         }
     ),
     # The council is an internal tool implementation, not a normal delegated

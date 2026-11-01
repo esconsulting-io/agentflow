@@ -133,6 +133,8 @@ def test_import_internal_tool_modules_does_not_register_internal_capabilities():
     result = import_internal_tool_modules()
 
     assert "tools.internal.plan_update" in result.loaded_modules
+    assert "tools.internal.validate_artifact" in result.loaded_modules
+    assert tool_registry.get_tool("validate_artifact") is not None
     assert "tools.internal.goal_progress" not in result.loaded_modules
     assert tool_registry.get_tool("update_goal_progress") is None
     assert tool_registry.get_tool("reflection") is None
