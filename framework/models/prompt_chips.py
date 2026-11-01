@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 PROMPT_CHIP_MAX_ITEMS = 8
 PROMPT_CHIP_LABEL_MAX_LENGTH = 120
 PROMPT_CHIP_PROMPT_MAX_LENGTH = 4_000
+PROMPT_CHIP_TARGET_AGENT_NAME_MAX_LENGTH = 255
 
 PromptChipSource = Literal["default", "agent_override"]
 PromptChipIcon = Literal[
@@ -42,10 +43,18 @@ class PromptChip(BaseModel):
     icon: PromptChipIcon
     label: str = Field(strict=True, min_length=1, max_length=PROMPT_CHIP_LABEL_MAX_LENGTH)
     prompt: str = Field(strict=True, min_length=1, max_length=PROMPT_CHIP_PROMPT_MAX_LENGTH)
+    target_agent_name: str | None = Field(
+        default=None,
+        strict=True,
+        min_length=1,
+        max_length=PROMPT_CHIP_TARGET_AGENT_NAME_MAX_LENGTH,
+    )
 
-    @field_validator("label", "prompt")
+    @field_validator("label", "prompt", "target_agent_name")
     @classmethod
-    def validate_exact_text(cls, value: str) -> str:
+    def validate_exact_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
         if not value.strip():
             raise ValueError("prompt chip values cannot be blank")
         if value != value.strip():
@@ -58,16 +67,19 @@ DEFAULT_PROMPT_CHIPS: tuple[PromptChip, ...] = (
         icon="calendar",
         label="Upcoming meetings",
         prompt="Can you show me my upcoming meetings for the week?",
+        target_agent_name="MeetingsAgent",
     ),
     PromptChip(
         icon="clipboard_document_check",
         label="Outstanding tasks",
         prompt="Which of my tasks are still outstanding?",
+        target_agent_name="TasksAgent",
     ),
     PromptChip(
         icon="email",
         label="Recent Emails",
         prompt="Can you summarize my recent emails?",
+        target_agent_name="EmailsAgent",
     ),
 )
 

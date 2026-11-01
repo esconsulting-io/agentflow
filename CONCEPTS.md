@@ -30,7 +30,7 @@ The persisted relationship expressing an agent's choice to use a knowledge base.
 
 ## Prompt chip
 
-A welcome action with an icon, a display label, and the user-message prompt submitted when selected. Prompt-chip order is meaningful.
+A welcome action with an icon, a display label, and the user-message prompt submitted when selected. A chip can optionally name the chat agent that should receive its prompt. Prompt-chip order is meaningful.
 
 ## Default prompt chips
 
