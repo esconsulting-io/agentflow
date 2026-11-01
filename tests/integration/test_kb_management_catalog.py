@@ -189,8 +189,8 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
     assert await list_source_files(kb_id=UUID(kb.id), limit=1000) == before
 
 
-async def test_catalog_tracks_visible_source_processing_without_changing_searchable_counts(source_kb, owner):
-    """Pending/failure status follows readable originals, never denied or removed sources or old chunk counts."""
+async def test_catalog_projects_visible_sources_independently_of_global_job_state(source_kb, owner):
+    """Visible-file state ignores denied/removed files and global job state without changing indexed counts."""
     kb, database = source_kb
     await _set_access(kb, owner, scope_id="athens")
     sources = [_source(kb.id, identity) for identity in ("original", "added", "hidden", "removed")]
@@ -199,18 +199,21 @@ async def test_catalog_tracks_visible_source_processing_without_changing_searcha
         await _write(database, source, version)
     await database.retire_source(version=versions[-1])
     principal = _with_denials(owner, [f"{kb.id}/hidden"])
+    from framework.knowledge.processing_status import write_processing_status
+
     async with get_async_session() as session:
+        await write_processing_status(session, kb.id, "processing")
         await session.execute(
             sa.text("UPDATE kb_source_files SET state='failed' WHERE kb_id=:id AND document_id='hidden'"),
             {"id": UUID(kb.id)},
         )
         await session.commit()
     for state, expected in (
-        ("indexed", "completed"),
+        ("indexed", "ready"),
         ("queued", "queued"),
         ("processing", "processing"),
         ("failed", "failed"),
-        ("indexed", "completed"),
+        ("indexed", "ready"),
     ):
         async with get_async_session() as session:
             await session.execute(
@@ -223,6 +226,12 @@ async def test_catalog_tracks_visible_source_processing_without_changing_searcha
         row = response.json()[0]
         assert row["processing_status"] == expected
         assert (row["file_count"], row["document_count"], row["chunk_count"], row["index_state"]) == (2, 2, 2, "ready")
+        async with get_async_session() as session:
+            persisted_status = await session.scalar(
+                sa.text("SELECT config#>>'{source_config,processing_status}' FROM knowledge_bases WHERE id=:id"),
+                {"id": UUID(kb.id)},
+            )
+        assert persisted_status == "processing"
 
 
 async def test_catalog_filters_signed_kb_decisions_before_pagination_and_preserves_id_precedence(

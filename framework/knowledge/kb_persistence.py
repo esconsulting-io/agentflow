@@ -18,6 +18,7 @@ from framework.knowledge.chunking import (
     chonkie_token_chunking_fingerprint,
     semantic_chunking_fingerprint,
 )
+from framework.knowledge.processing_status import get_processing_status, with_processing_status
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -40,6 +41,7 @@ def source_kb_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
 
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
     config = copy.deepcopy(source_config or {})
+    config.pop("processing_status", None)
     config.pop("needs_reindex", None)
     config.pop("website_crawl", None)
     website = config.get("website")
@@ -139,7 +141,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
         "reranker_model": kb.reranker_model,
         "reranker_top_n": kb.reranker_top_n,
         "query_processor_config": kb.query_processor_config,
-        "source_config": kb.source_config,
+        "source_config": with_processing_status(kb.source_config, get_processing_status(kb.source_config)),
         "cache_fingerprint": build_kb_cache_fingerprint(kb),
     }
     if kb.source_type in {"url", "website"} and kb.source_paths:
@@ -176,7 +178,7 @@ async def mark_website_processing_status(
 ) -> None:
     """Merge website ingestion state and optionally change publication state.
 
-    Writes through ``source_config["website"]`` and persists via the KB's own
+    Writes through ``source_config["processing_status"]`` and persists via the KB's own
     ``save_to_database`` so status and ``is_active`` can be committed atomically.
     On failure, the in-memory ``source_config`` is rolled back to its previous
     value so the object stays consistent with the row.
@@ -184,7 +186,7 @@ async def mark_website_processing_status(
     previous_source_config = getattr(kb, "source_config", None)
     source_config = dict(previous_source_config or {})
     website_config = dict(source_config.get("website") or {})
-    website_config["processing_status"] = status
+    source_config = with_processing_status(source_config, status)
     if error:
         website_config["processing_error"] = error
     else:
@@ -193,9 +195,9 @@ async def mark_website_processing_status(
     kb.source_config = source_config
     try:
         if is_active is None:
-            await kb.save_to_database()
+            await kb.save_to_database(processing_status=status)
         else:
-            await kb.save_to_database(is_active=is_active)
+            await kb.save_to_database(is_active=is_active, processing_status=status)
     except Exception:
         kb.source_config = previous_source_config
         raise
@@ -245,7 +247,7 @@ async def touch_website_processing_heartbeat(kb_id: str) -> bool:
                 SET updated_at = CURRENT_TIMESTAMP
                 WHERE id = CAST(:kb_id AS uuid)
                   AND is_active = false
-                  AND config->'source_config'->'website'->>'processing_status' = 'processing'
+                  AND config->'source_config'->>'processing_status' = 'processing'
                 RETURNING id
                 """
             ),
@@ -267,14 +269,14 @@ async def start_provisional_website_ingestion(kb_id: str) -> bool:
                 UPDATE knowledge_bases
                 SET config = jsonb_set(
                         config,
-                        '{source_config,website,processing_status}',
+                        '{source_config,processing_status}',
                         to_jsonb(CAST('processing' AS text)),
                         true
                     ),
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = CAST(:kb_id AS uuid)
                   AND is_active = false
-                  AND config->'source_config'->'website'->>'processing_status' = 'queued'
+                  AND config->'source_config'->>'processing_status' = 'queued'
                   AND config->'source_config'->'website'->>'provisional_publication_protocol'
                       = :required_protocol
                 RETURNING id
@@ -306,7 +308,7 @@ async def claim_stale_provisional_website_ingestion(
                 UPDATE knowledge_bases
                 SET config = jsonb_set(
                         config #- '{source_config,website,processing_error}',
-                        '{source_config,website,processing_status}',
+                        '{source_config,processing_status}',
                         to_jsonb(CAST('cleanup_pending' AS text)),
                         true
                     ),
@@ -314,7 +316,7 @@ async def claim_stale_provisional_website_ingestion(
                 WHERE id = CAST(:kb_id AS uuid)
                   AND is_active = false
                   AND updated_at = :expected_updated_at
-                  AND config->'source_config'->'website'->>'processing_status' = :expected_status
+                  AND config->'source_config'->>'processing_status' = :expected_status
                 RETURNING id
                 """
             ),
@@ -347,8 +349,8 @@ async def publish_provisional_website_ingestion(
                     UPDATE knowledge_bases
                     SET config = jsonb_set(
                             config #- '{source_config,website,processing_error}',
-                            '{source_config,website,processing_status}',
-                            to_jsonb(CAST('completed' AS text)),
+                            '{source_config,processing_status}',
+                            to_jsonb(CAST('ready' AS text)),
                             true
                         ),
                         is_active = true,
@@ -361,7 +363,7 @@ async def publish_provisional_website_ingestion(
                           CAST(:expected_updated_at AS timestamptz) IS NULL
                           OR updated_at = CAST(:expected_updated_at AS timestamptz)
                       )
-                      AND config->'source_config'->'website'->>'processing_status' = :expected_status
+                      AND config->'source_config'->>'processing_status' = :expected_status
                       AND (
                           CAST(:required_protocol AS text) IS NULL
                           OR config->'source_config'->'website'->>'provisional_publication_protocol'

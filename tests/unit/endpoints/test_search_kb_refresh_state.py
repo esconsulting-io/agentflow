@@ -33,7 +33,7 @@ class _FakeSearchKB:
 
 
 class _FakeProcessingWebsiteKB(_FakeSearchKB):
-    source_config = {"website": {"processing_status": "queued"}}
+    source_config = {"processing_status": "queued", "website": {}}
 
 
 class _StaleEmbeddingKB(_FakeSearchKB):

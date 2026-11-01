@@ -1255,7 +1255,9 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
         updated_at=None,
     )
 
-    async def save_config():
+    async def save_config(*, processing_status=None):
+        if processing_status is not None:
+            kb.source_config["processing_status"] = processing_status
         record.config = build_kb_config_dict(kb)
 
     monkeypatch.setattr(kb, "save_to_database", save_config)
@@ -1334,7 +1336,9 @@ async def test_content_hash_upsert_preserves_source_membership_and_index_validit
     await kb._prepare_embedding_model()
     saved_configs = []
 
-    async def save_config():
+    async def save_config(*, processing_status=None):
+        if processing_status is not None:
+            kb.source_config["processing_status"] = processing_status
         from framework.knowledge.kb_persistence import build_kb_config_dict
 
         saved_configs.append(build_kb_config_dict(kb))

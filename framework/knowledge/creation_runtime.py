@@ -239,7 +239,7 @@ async def process_and_index_kb(
             for path, filename in zip(kb.source_paths, original_filenames, strict=True)
         }
         kb.source_paths = []
-    await kb.save_to_database(is_active=False)
+    await kb.save_to_database(is_active=False, processing_status="processing")
     indexed_documents = (
         await rebuild_provisional_kb(kb, file_sources=file_sources)
         if file_sources is not None
@@ -249,7 +249,7 @@ async def process_and_index_kb(
         raise ValueError("empty_source")
     # Completed extraction outcomes must survive the connection-only reload
     # used by search, including files which produced no readable content.
-    await kb.save_to_database(is_active=True)
+    await kb.save_to_database(is_active=True, processing_status="ready")
     logger.info(f"KB '{kb.name}' indexed {len(indexed_documents)} source files")
     return indexed_documents
 

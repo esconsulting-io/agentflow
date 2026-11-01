@@ -75,6 +75,7 @@ from framework.knowledge.kb_persistence import (
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.metadata_filters import metadata_field_sql
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
+from framework.knowledge.processing_status import get_processing_status, with_processing_status
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
@@ -1307,7 +1308,7 @@ class KnowledgeBase:
             raise
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
         if self._db_backed:
-            await self.save_to_database()
+            await self.save_to_database(processing_status="ready")
 
     async def _snapshot_existing_documents(self) -> list[dict[str, Any]]:
         """Capture full doc info (incl. document_id + s3_key) before a rebuild.
@@ -1723,7 +1724,7 @@ class KnowledgeBase:
             self.source_paths.append(source_path)
             self._source = None
         if self._db_backed:
-            await self.save_to_database()
+            await self.save_to_database(processing_status="ready")
 
     async def upsert(
         self, content_hash: str, documents: list[Document], metadata: dict[str, Any] | None = None
@@ -2151,7 +2152,7 @@ class KnowledgeBase:
 
         multi_vector_effective = bool(self.multi_vector_fields and multi_backend_supported)
         website_cfg = self.source_config.get("website") or {}
-        processing_status = website_cfg.get("processing_status") if self.source_type == "website" else "completed"
+        processing_status = get_processing_status(self.source_config)
         processing_error = website_cfg.get("processing_error")
         searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
         searchable_index_version = website_cfg.get("searchable_index_version")
@@ -2248,7 +2249,11 @@ class KnowledgeBase:
         }
 
     async def save_to_database(
-        self, *, is_active: bool | None = None, creation_ownership: CreationWorkerOwnership | None = None
+        self,
+        *,
+        is_active: bool | None = None,
+        creation_ownership: CreationWorkerOwnership | None = None,
+        processing_status: str | None = None,
     ) -> str:
         """Save KB to PostgreSQL."""
         db = await get_database()
@@ -2268,7 +2273,9 @@ class KnowledgeBase:
                 if is_active is not False:
                     raise ValueError("Creation workers may only save unpublished knowledge bases")
                 await lock_creation_worker_in_session(session, creation_ownership, kb_id=uuid.UUID(self._id))
-            result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id))
+            result = await session.execute(
+                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id).with_for_update()
+            )
             existing = result.scalar_one_or_none()
 
             if existing:
@@ -2293,6 +2300,11 @@ class KnowledgeBase:
                     existing.is_public = self.is_public
                     existing.created_by_user_id = self.created_by_user_id or existing.created_by_user_id
                     existing.description = self.description
+                    persisted_status = get_processing_status((existing.config or {}).get("source_config") or {})
+                    config["source_config"] = with_processing_status(
+                        config["source_config"],
+                        processing_status if processing_status is not None else persisted_status,
+                    )
                     existing.config = config
                     existing.s3_bucket = s3_bucket
                     existing.s3_prefix = s3_prefix
@@ -2307,6 +2319,8 @@ class KnowledgeBase:
                 # an unrelated metadata save. The insert branch below still seeds it
                 # because that row is brand new — no concurrent writer.
             else:
+                if processing_status is not None:
+                    config["source_config"] = with_processing_status(config["source_config"], processing_status)
                 kb_record = KnowledgeBaseModel(
                     id=uuid.UUID(self._id),
                     name=self.name,
@@ -2328,6 +2342,7 @@ class KnowledgeBase:
             await session.commit()
 
         self._db_backed = True
+        self.source_config = config["source_config"]
         self._s3_bucket = s3_bucket
         self._s3_prefix = s3_prefix
 

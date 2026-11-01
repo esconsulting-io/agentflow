@@ -21,6 +21,7 @@ from framework.batch.job_store import (
     JobMetadata,
     create_job_in_session,
     get_status,
+    lock_processing_claim_in_session,
     mark_completed,
     mark_failed,
     parse_job_metadata,
@@ -32,6 +33,7 @@ from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.processing_status import write_processing_status
 from framework.knowledge.source_files import (
     SourceFileRecord,
     SourceGenerationConflict,
@@ -82,7 +84,7 @@ def _source_config_with_status(
 ) -> dict[str, Any]:
     source_config = copy.deepcopy(kb.source_config or {})
     website_config = dict(source_config.get("website") or {})
-    website_config["processing_status"] = status
+    source_config["processing_status"] = status
     if error:
         website_config["processing_error"] = redact_text(error)
     else:
@@ -95,7 +97,7 @@ def _source_config_with_status(
         website_config["needs_refresh"] = True
     if finalization is not None:
         website_config[REFRESH_FINALIZATION_KEY] = copy.deepcopy(finalization)
-    elif status == "completed":
+    elif status == "ready":
         website_config.pop(REFRESH_FINALIZATION_KEY, None)
     if searchable_index is not None:
         website_config[SEARCHABLE_FINGERPRINT_KEY] = searchable_index[SEARCHABLE_FINGERPRINT_KEY]
@@ -125,15 +127,10 @@ async def _persist_website_status(
         searchable_index=searchable_index,
     )
     try:
-        await kb.save_to_database()
+        await kb.save_to_database(processing_status=status)
     except Exception:
         kb.source_config = previous
         raise
-
-
-async def _persist_queued_website_status(kb: KnowledgeBase) -> None:
-    """Persist the queued projection without making queueing depend on a worker."""
-    await _persist_website_status(kb, status="queued")
 
 
 def _refresh_finalization_marker(kb: KnowledgeBase) -> dict[str, Any] | None:
@@ -286,6 +283,7 @@ async def _submit_index_job(
         )
         if collision is not None:
             raise BatchJobAlreadyExists("Index job identity is already in use")
+        await write_processing_status(session, kb_id, "queued")
         await session.commit()
 
     return RefreshJobSubmission(job_id=job_id, status="queued"), True
@@ -305,24 +303,13 @@ async def submit_refresh_job(
     if not kb.source_paths:
         raise ValueError("Knowledge base has no website source URL configured")
 
-    submission, created = await _submit_index_job(
+    submission, _created = await _submit_index_job(
         kb_id=kb_id,
         operation=KB_REFRESH_OPERATION,
         user_id=user_id,
         tenant_id=tenant_id,
         budget_context=budget_context,
     )
-    if not created:
-        return submission
-
-    try:
-        await _persist_queued_website_status(kb)
-    except Exception as exc:  # noqa: BLE001 - queue durability must not be rolled back by status projection.
-        logger.warning(
-            "Queued KB refresh but could not persist the website status projection",
-            event="knowledge_base_refresh_queue_projection_failed",
-            data={"job_id": submission.job_id, "kb_id": kb_id, "error_type": type(exc).__name__},
-        )
     return submission
 
 
@@ -418,7 +405,7 @@ async def _complete_index_job(ownership: BatchJobOwnership, result: dict[str, An
 async def _persist_completed_refresh_projection(kb: KnowledgeBase, marker: dict[str, Any]) -> None:
     await _persist_website_status(
         kb,
-        status="completed",
+        status="ready",
         clear_refresh_flags=True,
         searchable_index={
             SEARCHABLE_FINGERPRINT_KEY: marker[SEARCHABLE_FINGERPRINT_KEY],
@@ -526,7 +513,7 @@ async def process_kb_refresh_job(
                 with contextlib.suppress(Exception):
                     await _persist_website_status(
                         kb,
-                        status="completed",
+                        status="processing",
                         clear_refresh_flags=True,
                         finalization=finalization_marker,
                         searchable_index={
@@ -606,6 +593,7 @@ async def process_kb_reindex_job(
     job_id = ownership.job_id
     versions: list[SourceVersion] = []
     kb_id: str | None = None
+    owns_kb_status = False
     try:
         raw_kb_id = request_payload.get("kb_id")
         if not isinstance(raw_kb_id, str):
@@ -631,6 +619,8 @@ async def process_kb_reindex_job(
             raise ValueError(f"Knowledge base '{kb_id}' not found")
         if kb.source_type in {"url", "website"}:
             raise ValueError("Durable reindex supports file-based knowledge bases only")
+        owns_kb_status = True
+        await _write_owned_reindex_status(ownership, kb_id, "processing")
         # Resolve the tenant model for the fingerprint without initializing
         # the index: cache repair must wait until ownership is validated.
         await kb._prepare_embedding_model()
@@ -650,12 +640,31 @@ async def process_kb_reindex_job(
         raise
     except Exception as exc:  # noqa: BLE001 - worker must terminalize every reindex failure.
         safe_error = redact_text(f"Knowledge-base reindex failed: {exc}")
+        if owns_kb_status and kb_id is not None:
+            try:
+                await _write_owned_reindex_status(ownership, kb_id, "failed")
+            except BatchJobClaimLost:
+                pass
+            except Exception as status_exc:  # noqa: BLE001 - projection failure must not strand the durable job.
+                logger.error(
+                    "Could not persist failed KB reindex status",
+                    event="knowledge_base_reindex_status_save_failed",
+                    data={"job_id": job_id, "kb_id": kb_id, "error_type": type(status_exc).__name__},
+                )
         await mark_failed(ownership, safe_error)
         logger.error(
             "KB reindex failed",
             event="knowledge_base_reindex_failed",
             data={"job_id": job_id, "kb_id": kb_id, "error_type": type(exc).__name__},
         )
+
+
+async def _write_owned_reindex_status(ownership: BatchJobOwnership, kb_id: str, status: str) -> None:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await lock_processing_claim_in_session(session, ownership)
+        await write_processing_status(session, kb_id, status)
+        await session.commit()
 
 
 __all__ = [

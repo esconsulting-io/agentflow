@@ -35,6 +35,7 @@ from framework.knowledge.kb_persistence import (
     publish_provisional_website_ingestion,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.processing_status import write_processing_status
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
@@ -48,6 +49,22 @@ from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
+
+
+async def test_stale_metadata_save_preserves_current_processing_status(source_kb):
+    kb, _database = source_kb
+    await kb.save_to_database(processing_status="ready")
+    stale = await KnowledgeBase.load_from_database(kb.id)
+    assert stale.to_dict()["processing_status"] == "ready"
+    async with get_async_session() as session:
+        await write_processing_status(session, kb.id, "failed")
+        await session.commit()
+    stale.description = "Edited after processing failed"
+    await stale.save_to_database()
+    reloaded = await KnowledgeBase.load_from_database(kb.id)
+    assert reloaded.description == "Edited after processing failed"
+    assert reloaded.to_dict()["processing_status"] == "failed"
+    assert "processing_status" not in reloaded.source_config.get("website", {})
 
 
 def _source(kb_id: str, document_id: str, *, filename="Quarterly résumé [final].pdf") -> SourceFileInput:
@@ -731,12 +748,12 @@ async def test_website_publication_obeys_persisted_fences_and_preserves_pause(so
                 "empty": publication == "empty-published",
                 "website": json.dumps(
                     {
+                        "processing_status": "queued" if publication == "stale-status" else "publish_pending",
                         "website": {
-                            "processing_status": "queued" if publication == "stale-status" else "publish_pending",
                             "provisional_publication_protocol": "older-protocol"
                             if publication == "wrong-protocol"
                             else WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
-                        }
+                        },
                     }
                 ),
             },
@@ -759,7 +776,7 @@ async def test_website_publication_obeys_persisted_fences_and_preserves_pause(so
                 await session.execute(
                     sa.text(
                         "SELECT is_active, source_index_empty, available, "
-                        "config->'source_config'->'website'->>'processing_status' AS status "
+                        "config->'source_config'->>'processing_status' AS status "
                         "FROM knowledge_bases WHERE id=:id"
                     ),
                     {"id": UUID(kb.id)},
@@ -773,7 +790,7 @@ async def test_website_publication_obeys_persisted_fences_and_preserves_pause(so
             expected,
             publication == "empty-published",
             False,
-            "completed" if expected else "queued" if publication == "stale-status" else "publish_pending",
+            "ready" if expected else "queued" if publication == "stale-status" else "publish_pending",
         )
         assert assignments == (1 if publication == "ready-main-agent" else 0)
     finally:
