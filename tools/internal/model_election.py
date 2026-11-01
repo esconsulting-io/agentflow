@@ -19,6 +19,7 @@ from framework.llm.model_registry import background_reasoning_for_model
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
+from framework.tools.clean_validation import AppliesWhen
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
@@ -58,35 +59,12 @@ CouncilSize = Annotated[
     int,
     Field(ge=_COUNCIL_SIZE_MIN, le=_COUNCIL_SIZE_MAX, description="Number of voting panelists to convene."),
 ]
-RoundCount = Annotated[
-    int,
-    Field(ge=_ROUNDS_MIN, le=_ROUNDS_MAX, description="Number of deliberation rounds to run before voting."),
-]
-MaxTurns = Annotated[
-    int,
-    Field(
-        ge=_MAX_TURNS_MIN,
-        le=_MAX_TURNS_MAX,
-        description="Maximum directed-orchestration speaker turns before the panel must vote.",
-    ),
-]
-BallotKind = Annotated[
-    Literal["true_false", "single_choice", "multi_choice"],
-    Field(
-        description=(
-            "Answer contract for the ballot. true_false uses the canonical options ['True', 'False']; "
-            "single_choice requires one option; multi_choice allows one or more options."
-        )
-    ),
-]
+RoundCount = Annotated[int, Field(ge=_ROUNDS_MIN, le=_ROUNDS_MAX)]
+MaxTurns = Annotated[int, Field(ge=_MAX_TURNS_MIN, le=_MAX_TURNS_MAX)]
+BallotKind = Literal["true_false", "single_choice", "multi_choice"]
 BallotOptions = Annotated[
     list[str] | tuple[str, ...] | None,
-    Field(
-        description=(
-            "Required for single_choice and multi_choice: 2-8 exact option strings. For true_false, omit this "
-            "or pass exactly ['True', 'False']."
-        )
-    ),
+    AppliesWhen("ballot_type", ("single_choice", "multi_choice"), required=True),
 ]
 OrchestrationMode = Annotated[
     Literal["round_robin", "directed"],
@@ -130,20 +108,7 @@ def _require_orchestration_mode(value: str) -> str:
     return value
 
 
-def _require_options(ballot_type: str, options: tuple[str, ...] | list[str] | None) -> list[str]:
-    if ballot_type == "true_false":
-        if options is not None and list(options) != ["True", "False"]:
-            raise _tool_error(
-                "true_false ballots must omit options or pass exactly ['True', 'False'].",
-                error_type="INVALID_BALLOT_OPTIONS",
-            )
-        return ["True", "False"]
-
-    if not isinstance(options, (list, tuple)):
-        raise _tool_error(
-            "options is required for single_choice and multi_choice ballots.",
-            error_type="INVALID_BALLOT_OPTIONS",
-        )
+def _require_options(options: tuple[str, ...] | list[str]) -> list[str]:
     if len(options) < _OPTIONS_MIN or len(options) > _OPTIONS_MAX:
         raise _tool_error(
             f"options must contain between {_OPTIONS_MIN} and {_OPTIONS_MAX} values.",
@@ -445,13 +410,16 @@ async def model_election(
     Args:
         question: The ballot question. Phrase it as the panel should consider it.
         ballot_type: Answer contract for the ballot: true_false, single_choice, or multi_choice.
-        options: Required for single_choice/multi_choice. For true_false, omit or pass exactly ['True', 'False'].
+        options: The 2-8 exact option strings the panel votes on. A true_false ballot always votes on
+            ['True', 'False'].
         council_size: Number of voting panelists, 2-5.
-        rounds: Round-robin deliberation rounds, 1-4.
+        rounds: Deliberation rounds before voting, 1-4. Used only when orchestration_mode is 'round_robin';
+            'directed' ignores it.
         deliberation_style: Casting center of gravity and member-level style enum.
         orchestration_mode: Speaker scheduling mode. round_robin hears every panelist by round; directed lets the
             hidden Director convene voting before max_turns.
-        max_turns: Maximum directed speaker turns.
+        max_turns: Maximum speaker turns before voting. Used only when orchestration_mode is 'directed';
+            'round_robin' ignores it.
 
     Returns:
         The answer, tally, votes, and ``artifact_ids`` containing the persisted deliberation.
@@ -462,7 +430,7 @@ async def model_election(
             "ballot_type must be one of: true_false, single_choice, multi_choice.",
             error_type="INVALID_BALLOT_TYPE",
         )
-    options_list = _require_options(ballot_type, options)
+    options_list = ["True", "False"] if options is None else _require_options(options)
     council_size = _require_panel_int_bound(
         council_size,
         field_name="council_size",

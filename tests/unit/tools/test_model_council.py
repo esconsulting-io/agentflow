@@ -554,21 +554,49 @@ async def test_bounds_reject_out_of_range_values():
         await _run_tool(question="Big question", council_size=3, rounds=3, max_turns=99)
 
 
-async def test_orchestration_mode_schema_is_strict():
+async def test_model_council_schema_states_which_orchestration_modes_use_rounds_and_max_turns():
+    """Fails when the provider-facing schema stops stating which orchestration_mode uses rounds and max_turns."""
     from tools.internal.model_council import model_council
 
-    schema = model_council.get().args_schema.model_json_schema()
-    mode_schema = schema["properties"]["orchestration_mode"]
-    max_turns_schema = schema["properties"]["max_turns"]
+    properties = model_council.get().get_tool_definition()["function"]["parameters"]["properties"]
 
-    assert mode_schema["default"] == "round_robin"
-    assert mode_schema["enum"] == ["round_robin", "directed", "independent"]
-    assert max_turns_schema["default"] == 12
-    assert max_turns_schema["minimum"] == 1
-    assert max_turns_schema["maximum"] == 20
-
-    with pytest.raises(Exception, match="orchestration_mode"):
-        await _run_tool(question="Big question", council_size=3, rounds=1, orchestration_mode="chaos")
+    assert {name: properties[name] for name in ("rounds", "orchestration_mode", "max_turns")} == {
+        "rounds": {
+            "default": 3,
+            "description": (
+                "How many debate rounds. Must be between 1 and 4. Default 3. Each\n"
+                "round, each council member speaks once, in order. The final round nudges\n"
+                "them toward convergence. Used only when orchestration_mode is 'round_robin';\n"
+                "'directed' and 'independent' ignore it."
+            ),
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer",
+        },
+        "orchestration_mode": {
+            "default": "round_robin",
+            "description": (
+                'Speaker scheduling mode. "round_robin" preserves the\n'
+                'fixed rounds behavior. "directed" uses a hidden Director to choose\n'
+                "only who speaks next and when to convene the panel for synthesis.\n"
+                '"independent" has each council member analyze the question alone, in\n'
+                "parallel, with no visibility into the others \u2014 a single pass \u2014 and\n"
+                "then synthesis reconciles their separate answers."
+            ),
+            "enum": ["round_robin", "directed", "independent"],
+            "type": "string",
+        },
+        "max_turns": {
+            "default": 12,
+            "description": (
+                "Maximum speaker turns before synthesis. Used only when\n"
+                "orchestration_mode is 'directed'; 'round_robin' and 'independent' ignore it."
+            ),
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer",
+        },
+    }
 
 
 async def test_deliberation_style_is_strict_tool_enum():
