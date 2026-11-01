@@ -56,7 +56,9 @@ async def _active_contents(user_id: str) -> list[tuple[str, str]]:
 
 async def test_overlapping_add_is_rejected_with_the_existing_id(user_id: str) -> None:
     """Fails if save_memory can add a second row for an already-defined term."""
-    existing = await memory_service.create_memory(user_id, "Shorthand: PSR = Pipeline Status Report (weekly)", "core")
+    existing = (
+        await memory_service.create_memory(user_id, "Shorthand: PSR = Pipeline Status Report (weekly)", "core")
+    ).memory
 
     with pytest.raises(ToolError, match=f"shorthand for 'psr' already exists as id={existing.id}; pass memory_id"):
         await memory_tools.save_memory(
@@ -69,14 +71,20 @@ async def test_overlapping_add_is_rejected_with_the_existing_id(user_id: str) ->
 
 async def test_alias_overlap_is_rejected_and_a_different_term_is_allowed(user_id: str) -> None:
     """Fails if an alias already owned by another row is accepted, or if unrelated terms are blocked."""
-    todd = await memory_service.create_memory(user_id, "Shorthand: Todd, T = Todd Martinez (Finance lead)", "core")
+    todd = (
+        await memory_service.create_memory(user_id, "Shorthand: Todd, T = Todd Martinez (Finance lead)", "core")
+    ).memory
 
     with pytest.raises(ShorthandMemoryError, match=f"shorthand for 't' already exists as id={todd.id}"):
         await memory_service.create_memory(user_id, "Shorthand: T = Tina Park (Design)", "core")
-    other = await memory_service.create_memory(user_id, "Shorthand: QBX = Quarterly Board Exhibit (deck)", "core")
-    agent_scoped = await memory_service.create_memory(
-        user_id, "Shorthand: T = Tina Park (Design)", "core", scope="agent", agent_id=ACTIVE_AGENT
-    )
+    other = (
+        await memory_service.create_memory(user_id, "Shorthand: QBX = Quarterly Board Exhibit (deck)", "core")
+    ).memory
+    agent_scoped = (
+        await memory_service.create_memory(
+            user_id, "Shorthand: T = Tina Park (Design)", "core", scope="agent", agent_id=ACTIVE_AGENT
+        )
+    ).memory
 
     assert {content for _id, content in await _active_contents(user_id)} == {
         "Shorthand: Todd, T = Todd Martinez (Finance lead)",
@@ -88,7 +96,9 @@ async def test_alias_overlap_is_rejected_and_a_different_term_is_allowed(user_id
 
 async def test_new_alias_row_with_an_existing_meaning_is_rejected(user_id: str) -> None:
     """Fails if an alias is stored as a second row for a meaning another row already defines."""
-    todd = await memory_service.create_memory(user_id, "Shorthand: Todd = Todd Martinez (Finance lead)", "core")
+    todd = (
+        await memory_service.create_memory(user_id, "Shorthand: Todd = Todd Martinez (Finance lead)", "core")
+    ).memory
 
     with pytest.raises(ShorthandMemoryError, match=f"with this meaning already exists as id={todd.id}"):
         await memory_service.create_memory(user_id, "Shorthand: T = Todd Martinez (Finance lead).", "core")
@@ -98,8 +108,12 @@ async def test_new_alias_row_with_an_existing_meaning_is_rejected(user_id: str) 
 
 async def test_update_into_another_rows_term_is_rejected(user_id: str) -> None:
     """Fails if rewriting one row can claim a term another active row already defines."""
-    psr = await memory_service.create_memory(user_id, "Shorthand: PSR = Pipeline Status Report (weekly)", "core")
-    rdx = await memory_service.create_memory(user_id, "Shorthand: RDX = Revenue Desk Exchange (weekly)", "core")
+    psr = (
+        await memory_service.create_memory(user_id, "Shorthand: PSR = Pipeline Status Report (weekly)", "core")
+    ).memory
+    rdx = (
+        await memory_service.create_memory(user_id, "Shorthand: RDX = Revenue Desk Exchange (weekly)", "core")
+    ).memory
 
     with pytest.raises(ShorthandMemoryError, match=f"shorthand for 'psr' already exists as id={psr.id}") as raised:
         await memory_service.apply_memory_operations(
@@ -118,7 +132,9 @@ async def test_update_into_another_rows_term_is_rejected(user_id: str) -> None:
 
 async def test_parallel_add_and_update_leave_exactly_one_row(user_id: str) -> None:
     """Fails if a parallel add racing an in-place update leaves two rows for the same term."""
-    existing = await memory_service.create_memory(user_id, "Shorthand: PSR = Pipeline Status Report (weekly)", "core")
+    existing = (
+        await memory_service.create_memory(user_id, "Shorthand: PSR = Pipeline Status Report (weekly)", "core")
+    ).memory
     corrected = "Shorthand: PSR = Partner Success Review (monthly partner deck)"
 
     await asyncio.gather(

@@ -67,7 +67,9 @@ async def _active_core(user_id: str, *, scope: Scope = "user", agent_id: str | N
 
 async def test_memory_id_rewrites_the_existing_row_in_place(memory_case: SaveMemoryCase) -> None:
     """Fails if an update adds a second row, changes the id, or leaves the old content active."""
-    existing = await memory_service.create_memory(memory_case.user_id, "Shorthand: ABC = Alpha Beta Chart", "core")
+    existing = (
+        await memory_service.create_memory(memory_case.user_id, "Shorthand: ABC = Alpha Beta Chart", "core")
+    ).memory
 
     result = await _save(
         "Shorthand: ABC, AB = Alpha Beta Chart (weekly)",
@@ -81,9 +83,11 @@ async def test_memory_id_rewrites_the_existing_row_in_place(memory_case: SaveMem
 
 async def test_memory_id_cannot_rewrite_another_agents_row(memory_case: SaveMemoryCase) -> None:
     """Fails if the active agent can rewrite another agent's agent-scope memory."""
-    other = await memory_service.create_memory(
-        memory_case.user_id, "Other agent convention", "core", scope="agent", agent_id=OTHER_AGENT
-    )
+    other = (
+        await memory_service.create_memory(
+            memory_case.user_id, "Other agent convention", "core", scope="agent", agent_id=OTHER_AGENT
+        )
+    ).memory
 
     with pytest.raises(ToolError, match="not found in this user's active agent scope"):
         await _save("Hijacked", memory_id=other.id, expected_updated_at=other.updated_at.isoformat())
@@ -111,7 +115,9 @@ async def test_memory_id_update_still_enforces_the_core_budget(memory_case: Save
     """Fails if rewriting a core row in place can grow user core memory past the budget."""
     for index in range(4):
         await memory_service.create_memory(memory_case.user_id, f"{index}" + "x" * 3997, "core")
-    target = await memory_service.create_memory(memory_case.user_id, "Shorthand: ABC = Alpha Beta Chart", "core")
+    target = (
+        await memory_service.create_memory(memory_case.user_id, "Shorthand: ABC = Alpha Beta Chart", "core")
+    ).memory
 
     with pytest.raises(ToolError, match="user core memory budget"):
         await _save(
