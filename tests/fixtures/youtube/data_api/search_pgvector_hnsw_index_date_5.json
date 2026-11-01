@@ -1,0 +1,237 @@
+{
+  "kind": "youtube#searchListResponse",
+  "etag": "gQ2-AtUYtC7JRQvv7yPZZzSAcz4",
+  "nextPageToken": "CAUQAA",
+  "regionCode": "US",
+  "pageInfo": {
+    "totalResults": 841,
+    "resultsPerPage": 5
+  },
+  "items": [
+    {
+      "kind": "youtube#searchResult",
+      "etag": "fluk-LzEr6IqtjcuPXDlHHnKy48",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "uuV2Y3Nhe9Y"
+      },
+      "snippet": {
+        "publishedAt": "2026-09-29T16:15:29Z",
+        "channelId": "UC55xpXzo5gUSmIujFhTU4Yg",
+        "title": "Vector databases: what they store, how HNSW search works, and when you actually need one",
+        "description": "A vector database stores embeddings with their metadata and answers nearest-neighbour queries through an approximate index, ...",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/uuV2Y3Nhe9Y/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "medium": {
+            "url": "https://i.ytimg.com/vi/uuV2Y3Nhe9Y/mqdefault.jpg",
+            "width": 320,
+            "height": 180
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/uuV2Y3Nhe9Y/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          },
+          "standard": {
+            "url": "https://i.ytimg.com/vi/uuV2Y3Nhe9Y/sddefault.jpg",
+            "width": 640,
+            "height": 480
+          },
+          "maxres": {
+            "url": "https://i.ytimg.com/vi/uuV2Y3Nhe9Y/maxresdefault.jpg",
+            "width": 1280,
+            "height": 720
+          }
+        },
+        "channelTitle": "FDE Interviews",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-09-29T16:15:29Z"
+      }
+    },
+    {
+      "kind": "youtube#searchResult",
+      "etag": "VSi0dgUB7sNABemzI7qaA5BNwB8",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "n75_dJi2u0o"
+      },
+      "snippet": {
+        "publishedAt": "2026-09-26T12:16:20Z",
+        "channelId": "UCizZhw5BZ9rVu7k1Hp_a5Uw",
+        "title": "pgvector — your $50 vector database is one free Postgres command #Shorts",
+        "description": "You're paying $50 a month for a vector database. Postgres — already running in your stack — does the same job for $0. pgvector ...",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/n75_dJi2u0o/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "medium": {
+            "url": "https://i.ytimg.com/vi/n75_dJi2u0o/mqdefault.jpg",
+            "width": 320,
+            "height": 180
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/n75_dJi2u0o/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          },
+          "standard": {
+            "url": "https://i.ytimg.com/vi/n75_dJi2u0o/sddefault.jpg",
+            "width": 640,
+            "height": 480
+          },
+          "maxres": {
+            "url": "https://i.ytimg.com/vi/n75_dJi2u0o/maxresdefault.jpg",
+            "width": 1280,
+            "height": 720
+          }
+        },
+        "channelTitle": "Teqners Insights",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-09-26T12:16:20Z"
+      }
+    },
+    {
+      "kind": "youtube#searchResult",
+      "etag": "99FLqyA5mrbIpa40gZ7L9orlAPU",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "N8RkEGVRe7I"
+      },
+      "snippet": {
+        "publishedAt": "2026-09-23T07:05:05Z",
+        "channelId": "UCMar7CF2EmCF1I2tw1tNVuQ",
+        "title": "SQL: The 10x Speedup That Quietly Halved Recommendation Quality #Shorts",
+        "description": "The 10x Speedup That Quietly Halved Recommendation Quality. Root cause: With ef_search at the default 40 and category filters ...",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/N8RkEGVRe7I/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "medium": {
+            "url": "https://i.ytimg.com/vi/N8RkEGVRe7I/mqdefault.jpg",
+            "width": 320,
+            "height": 180
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/N8RkEGVRe7I/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          },
+          "standard": {
+            "url": "https://i.ytimg.com/vi/N8RkEGVRe7I/sddefault.jpg",
+            "width": 640,
+            "height": 480
+          },
+          "maxres": {
+            "url": "https://i.ytimg.com/vi/N8RkEGVRe7I/maxresdefault.jpg",
+            "width": 1280,
+            "height": 720
+          }
+        },
+        "channelTitle": "TheCodeForge",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-09-23T07:05:05Z"
+      }
+    },
+    {
+      "kind": "youtube#searchResult",
+      "etag": "izQb-HPcWSEk92n50l6gYydc7n0",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "bJUakEQYqxI"
+      },
+      "snippet": {
+        "publishedAt": "2026-09-17T15:17:33Z",
+        "channelId": "UC9lzSALQL2FAu_5DhImHzmw",
+        "title": "pgvector Tutorial: Vector Search in Postgres from Scratch",
+        "description": "A 3-minute pgvector walkthrough: enable the extension, store embeddings, query nearest neighbors, and index with HNSW or ...",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/bJUakEQYqxI/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "medium": {
+            "url": "https://i.ytimg.com/vi/bJUakEQYqxI/mqdefault.jpg",
+            "width": 320,
+            "height": 180
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/bJUakEQYqxI/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          },
+          "standard": {
+            "url": "https://i.ytimg.com/vi/bJUakEQYqxI/sddefault.jpg",
+            "width": 640,
+            "height": 480
+          },
+          "maxres": {
+            "url": "https://i.ytimg.com/vi/bJUakEQYqxI/maxresdefault.jpg",
+            "width": 1280,
+            "height": 720
+          }
+        },
+        "channelTitle": "Tacnode",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-09-17T15:17:33Z"
+      }
+    },
+    {
+      "kind": "youtube#searchResult",
+      "etag": "GvmxDK8-Q3qOuNBDkOX1mOU6Y-A",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "z8ec202IjG8"
+      },
+      "snippet": {
+        "publishedAt": "2026-09-17T07:02:04Z",
+        "channelId": "UCm7x2MjOJjRDDRsouptwh-g",
+        "title": "Your filtered RAG query returns 3 of 10 rows #Shorts",
+        "description": "HNSW is a skip list where every level is a proximity graph. The search walk returns a fixed size candidate shortlist, and in pgvector ...",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/z8ec202IjG8/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "medium": {
+            "url": "https://i.ytimg.com/vi/z8ec202IjG8/mqdefault.jpg",
+            "width": 320,
+            "height": 180
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/z8ec202IjG8/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          },
+          "standard": {
+            "url": "https://i.ytimg.com/vi/z8ec202IjG8/sddefault.jpg",
+            "width": 640,
+            "height": 480
+          },
+          "maxres": {
+            "url": "https://i.ytimg.com/vi/z8ec202IjG8/maxresdefault.jpg",
+            "width": 1280,
+            "height": 720
+          },
+          "qhd": {
+            "url": "https://i.ytimg.com/vi/z8ec202IjG8/qhddefault.jpg",
+            "width": 2560,
+            "height": 1440
+          }
+        },
+        "channelTitle": "SynapByte",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-09-17T07:02:04Z"
+      }
+    }
+  ]
+}

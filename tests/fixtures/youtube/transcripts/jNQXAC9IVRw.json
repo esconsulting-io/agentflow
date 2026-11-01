@@ -1,0 +1,47 @@
+{
+  "note": "Recorded 2026-10-01; the watch page is reduced to its INNERTUBE_API_KEY and the player response to playabilityStatus and captions.",
+  "watch_html": "<html><head><script>ytcfg.set({\"INNERTUBE_API_KEY\": \"recorded-innertube-key\"});</script></head><body></body></html>",
+  "player": {
+    "playabilityStatus": {
+      "status": "OK"
+    },
+    "captions": {
+      "playerCaptionsTracklistRenderer": {
+        "captionTracks": [
+          {
+            "baseUrl": "https://www.youtube.com/api/timedtext?v=jNQXAC9IVRw&lang=en",
+            "name": {
+              "runs": [
+                {
+                  "text": "English"
+                }
+              ]
+            },
+            "vssId": ".en",
+            "languageCode": "en",
+            "isTranslatable": true,
+            "trackName": ""
+          },
+          {
+            "baseUrl": "https://www.youtube.com/api/timedtext?v=jNQXAC9IVRw&lang=de",
+            "name": {
+              "runs": [
+                {
+                  "text": "German"
+                }
+              ]
+            },
+            "vssId": ".de",
+            "languageCode": "de",
+            "isTranslatable": true,
+            "trackName": ""
+          }
+        ],
+        "translationLanguages": []
+      }
+    }
+  },
+  "timedtext": {
+    "en": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><transcript><text start=\"1.2\" dur=\"2.16\">All right, so here we are, in front of the\nelephants</text><text start=\"5.318\" dur=\"2.656\">the cool thing about these guys is that they\nhave really...</text><text start=\"7.974\" dur=\"4.642\">really really long trunks</text><text start=\"12.616\" dur=\"1.751\">and that&amp;#39;s cool</text><text start=\"14.421\" dur=\"1.312\">(baaaaaaaaaaahhh!!)</text><text start=\"16.881\" dur=\"2\">and that&amp;#39;s pretty much all there is to\nsay</text></transcript>"
+  }
+}

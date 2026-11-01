@@ -426,7 +426,7 @@ def _is_empty_search_result(result: Any) -> bool:
         return False
     if result.get("count") == 0:
         return True
-    for key in ("emails", "meetings", "records", "tasks", "results", "items"):
+    for key in ("emails", "meetings", "records", "tasks", "results", "items", "sources"):
         value = result.get(key)
         if isinstance(value, list) and len(value) == 0:
             return True

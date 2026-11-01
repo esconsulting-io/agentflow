@@ -393,6 +393,12 @@ async def _close_shared_http_client() -> None:
         await close_perplexity_http_clients()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared Perplexity HTTP client: {e}")
+    try:
+        from tools.research.url_context import close_url_context_sessions
+
+        await close_url_context_sessions()
+    except Exception as e:  # noqa: BLE001 — shutdown path must not raise
+        logger.debug(f"Error closing shared URL context sessions: {e}")
 
 
 def _get_all_tenant_names() -> set[str]:

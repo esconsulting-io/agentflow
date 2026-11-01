@@ -1140,7 +1140,7 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "latest Anthropic news"},
     )
-    assert "Anthropic" in anthropic["results"][0]["title"]
+    assert "Anthropic" in anthropic["sources"][0]["citation"]["title"]
 
     apple = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1148,7 +1148,7 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Apple Inc recent news"},
     )
-    assert "Apple" in apple["results"][0]["title"]
+    assert "Apple" in apple["sources"][0]["citation"]["title"]
 
     microsoft = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1156,7 +1156,7 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Microsoft cloud news"},
     )
-    assert "Microsoft" in microsoft["results"][0]["title"]
+    assert "Microsoft" in microsoft["sources"][0]["citation"]["title"]
 
     tesla_ticker = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1173,8 +1173,8 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "recent SEC filings for Tesla"},
     )
-    assert tesla_sec_search["results"][0]["title"] == "Tesla, Inc. Form 10-Q filed 2026-07-01"
-    assert tesla_sec_search["results"][0]["date"] == "2026-07-01"
+    assert tesla_sec_search["sources"][0]["citation"]["title"] == "Tesla, Inc. Form 10-Q filed 2026-07-01"
+    assert tesla_sec_search["sources"][0]["date"] == "2026-07-01"
 
     tesla_news = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1182,7 +1182,7 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Tesla quarterly update"},
     )
-    assert tesla_news["results"][0]["title"] == "Tesla quarterly update"
+    assert tesla_news["sources"][0]["citation"]["title"] == "Tesla quarterly update"
 
     aws = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1198,7 +1198,8 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "ZzzObscureHoldings999"},
     )
-    assert empty["results"] == []
+    assert empty["sources"] == []
+    assert empty["no_results_reason"] == "no_results_found"
 
     acme = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1206,7 +1207,7 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Acme Corp recent news"},
     )
-    assert "Acme" in acme["results"][0]["title"]
+    assert "Acme" in acme["sources"][0]["citation"]["title"]
 
     northwind_emails = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
