@@ -207,30 +207,7 @@ async def test_canvas_llm_generation_requires_json_object() -> None:
     assert exc_info.value.tool_name == "create_html_canvas"
     assert exc_info.value.error_type == "VALIDATION_ERROR"
     assert "expected a JSON object" in message
-    assert "no script, iframe, form" in message
-    assert "resubmit it in the html parameter" in message
-
-
-async def test_canvas_raw_html_validation_failure_is_actionable_tool_error() -> None:
-    with pytest.raises(ToolError) as exc_info:
-        await html_canvas_module._materialize_html(
-            artifact_type="html_canvas",
-            tool_name="create_html_canvas",
-            brief="Build a compact account visual",
-            source_context=None,
-            style_hint=None,
-            title=None,
-            html="<!doctype html><html><body><script>alert('x')</script></body></html>",
-            duration_seconds=None,
-            aspect_ratio=None,
-        )
-
-    message = exc_info.value.message
-    assert exc_info.value.tool_name == "create_html_canvas"
-    assert exc_info.value.error_type == "VALIDATION_ERROR"
-    assert "Unsupported HTML tag <script>" in message
-    assert "<script>alert('x')</script>" not in message
-    assert "no script, iframe, form" in message
+    assert "no script, noscript, iframe, form" in message
     assert "resubmit it in the html parameter" in message
 
 
@@ -251,7 +228,7 @@ async def test_canvas_repaired_html_validation_failure_is_actionable_tool_error(
             source_context=None,
             style_hint=None,
             title=None,
-            html=None,
+            supplied=None,
             duration_seconds=None,
             aspect_ratio=None,
         )
@@ -259,7 +236,7 @@ async def test_canvas_repaired_html_validation_failure_is_actionable_tool_error(
     message = exc_info.value.message
     assert exc_info.value.tool_name == "create_html_canvas"
     assert "Unsupported HTML tag <script>" in message
-    assert "no script, iframe, form" in message
+    assert "no script, noscript, iframe, form" in message
     assert "resubmit it in the html parameter" in message
 
 

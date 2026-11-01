@@ -41,6 +41,7 @@ Skeleton:
 ## Supported HTML
 
 - Inline CSS is supported.
+- Keep documents within 512 KB, 128 nesting levels, and 256 attributes per element.
 - Google Fonts stylesheet links are supported.
 - SVG is supported when embedded inline.
 - Data images, data video, data audio, and data fonts are allowed if small enough.
@@ -48,11 +49,12 @@ Skeleton:
 ## Unsupported HTML
 
 Do not include:
-- `<script>`
+- `<script>` or `<noscript>`
 - iframes, forms, inputs, embeds, objects, or frames
 - external images
 - CSS `@import`
-- remote CSS `url()`
+- remote CSS `url()` or `image-set()`
+- SVG `<set>`/`<animate>` targeting `href`
 - inline event handlers
 - navigation links or behaviors
 - same-origin assumptions

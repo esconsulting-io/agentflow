@@ -204,12 +204,13 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
     normalized = normalize_artifact_content(artifact_type, content)
     if artifact_type in {"html_canvas", "magazine"}:
         try:
-            validate_html_canvas_document(normalized.get("html"))
+            result = validate_html_canvas_document(normalized.get("html"))
         except HtmlValidationError as exc:
             raise ArtifactContentValidationError(
                 artifact_type,
                 [{"loc": ("html",), "msg": str(exc), "type": "value_error.html_safety"}],
             ) from exc
+        normalized["html"] = result.html
     elif artifact_type == "motion_html_canvas":
         try:
             result = validate_html_canvas_document(normalized.get("html"), require_motion=True)
@@ -218,6 +219,7 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
                 artifact_type,
                 [{"loc": ("html",), "msg": str(exc), "type": "value_error.html_safety"}],
             ) from exc
+        normalized["html"] = result.html
         normalized["duration_seconds"] = result.duration_seconds
         normalized["frame_count"] = result.frame_count
     return normalized

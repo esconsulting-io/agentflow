@@ -15,7 +15,7 @@ from artifacts.motion_html_canvas.progress import (
 from config.settings import DEFAULT_TOOL_LLM_CONFIG, DEFAULT_TOOL_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
-from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from framework.artifacts.html_safety import HtmlValidationError, HtmlValidationResult, validate_html_canvas_document
 from framework.artifacts.progress import (
     advance_artifact_progress,
     mark_artifact_cancelled,
@@ -48,8 +48,9 @@ _HTML_REPAIR_LIMIT = 50000
 _DEFAULT_ASPECT_RATIO: AspectRatio = "16:9"
 _ALLOWED_ASPECT_RATIOS = {"16:9", "1:1", "9:16"}
 _HTML_SANDBOX_CONTRACT = (
-    "HTML must be self-contained: no script, iframe, form, object/embed tags, inline event handlers, "
-    "navigation links, external images/resources, CSS url(), or @import; inline CSS and Google Fonts links only."
+    "HTML must be self-contained: no script, noscript, iframe, form, object/embed tags, inline event handlers, "
+    "navigation links, external images/resources (including SVG animation of href), CSS url() other than data: "
+    "images, image-set(), or @import; inline CSS and Google Fonts links only."
 )
 _HTML_RESUBMIT_INSTRUCTION = "Fix the HTML and resubmit it in the html parameter."
 
@@ -99,6 +100,13 @@ def _html_contract_tool_error(
         is_retryable=False,
         error_type="VALIDATION_ERROR",
     )
+
+
+def _validate_supplied_html(html: str, *, require_motion: bool, tool_name: str) -> HtmlValidationResult:
+    try:
+        return validate_html_canvas_document(html, require_motion=require_motion)
+    except HtmlValidationError as error:
+        raise _html_contract_tool_error(str(error), tool_name=tool_name) from None
 
 
 def _base_llm_config() -> dict[str, Any]:
@@ -157,8 +165,8 @@ Design requirements:
 - If the style hint names a template or visual system, preserve its palette, typography, spacing rhythm,
   density, and decorative vocabulary unless doing so would violate this contract.
 - Use inline CSS and optional Google Fonts stylesheet links only.
-- Do not include any <script>, iframe, form, object, embed, external images, remote CSS url(), @import,
-  inline event handlers, or navigation links.
+- Do not include any <script>, <noscript>, iframe, form, object, embed, external images, remote CSS url(),
+  image-set(), @import, inline event handlers, or navigation links.
 - Prefer CSS, SVG, gradients, layout, typography, and data-shaped visual treatments.
 - Fit in a bounded iframe without requiring tiny text or horizontal overflow.
 - Use accessible contrast and semantic HTML.
@@ -196,8 +204,8 @@ Motion contract:
 - Use aspect ratio {aspect_ratio}; design for a fixed stage that scales responsively.
 - Style frames so [data-active="true"] is visible and inactive frames are hidden or visually inert.
 - Use only inline CSS and optional Google Fonts stylesheet links.
-- Do not include iframes, forms, object/embed, external images, remote CSS url(), @import, inline event
-  handlers, or navigation links.
+- Do not include <noscript>, iframes, forms, object/embed, external images, remote CSS url(), image-set(),
+  @import, inline event handlers, or navigation links.
 
 Design requirements:
 - Treat this like short editorial motion graphics, not a webpage.
@@ -244,7 +252,7 @@ async def _materialize_html(
     source_context: str | None,
     style_hint: str | None,
     title: str | None,
-    html: str | None,
+    supplied: HtmlValidationResult | None,
     duration_seconds: int | None,
     aspect_ratio: str | None,
 ) -> dict[str, Any]:
@@ -266,34 +274,29 @@ async def _materialize_html(
         else _html_canvas_prompt(brief=brief, source_context=cleaned_source, style_hint=style_hint)
     )
 
-    supplied_html = bool(isinstance(html, str) and html.strip())
-    if supplied_html:
-        default_title = "Motion Canvas" if require_motion else "HTML Canvas"
-        candidate = {
-            "title": title or default_title,
-            "html": html,
+    if supplied is not None:
+        validation = supplied
+        candidate: dict[str, Any] = {
+            "title": title or ("Motion Canvas" if require_motion else "HTML Canvas"),
             "source_summary": cleaned_source[:240],
         }
     else:
         candidate = await _llm_json(prompt=prompt, response_format=response_format, tool_name=tool_name)
-
-    candidate_html = str(candidate.get("html") or "")
-    try:
-        validation = validate_html_canvas_document(candidate_html, require_motion=require_motion)
-    except HtmlValidationError as first_error:
-        if supplied_html:
-            raise _html_contract_tool_error(str(first_error), tool_name=tool_name) from None
-        repaired = await _llm_json(
-            prompt=_repair_prompt(original_prompt=prompt, invalid_html=candidate_html, error=str(first_error)),
-            response_format=response_format,
-            tool_name=tool_name,
-        )
-        candidate = repaired
         candidate_html = str(candidate.get("html") or "")
         try:
             validation = validate_html_canvas_document(candidate_html, require_motion=require_motion)
-        except HtmlValidationError as second_error:
-            raise _html_contract_tool_error(str(second_error), tool_name=tool_name) from second_error
+        except HtmlValidationError as first_error:
+            candidate = await _llm_json(
+                prompt=_repair_prompt(original_prompt=prompt, invalid_html=candidate_html, error=str(first_error)),
+                response_format=response_format,
+                tool_name=tool_name,
+            )
+            try:
+                validation = validate_html_canvas_document(
+                    str(candidate.get("html") or ""), require_motion=require_motion
+                )
+            except HtmlValidationError as second_error:
+                raise _html_contract_tool_error(str(second_error), tool_name=tool_name) from second_error
 
     final_title = str(title or candidate.get("title") or ("Motion Canvas" if require_motion else "HTML Canvas")).strip()
     source_summary = str(candidate.get("source_summary") or "").strip() or None
@@ -301,7 +304,7 @@ async def _materialize_html(
     if require_motion:
         content = {
             "title": final_title,
-            "html": candidate_html,
+            "html": validation.html,
             "duration_seconds": validation.duration_seconds or duration_seconds or 30,
             "aspect_ratio": target_aspect_ratio,
             "frame_count": validation.frame_count,
@@ -309,7 +312,7 @@ async def _materialize_html(
         }
         return content
 
-    return {"title": final_title, "html": candidate_html, "source_summary": source_summary}
+    return {"title": final_title, "html": validation.html, "source_summary": source_summary}
 
 
 async def _create_canvas_artifact(
@@ -337,6 +340,13 @@ async def _create_canvas_artifact(
         )
 
     is_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
+    # Supplied HTML is validated before the artifact row exists so a rejected
+    # document never leaves an errored artifact behind.
+    supplied = (
+        _validate_supplied_html(html, require_motion=is_motion, tool_name=tool_name)
+        if isinstance(html, str) and html.strip()
+        else None
+    )
     initial_content: dict[str, Any] = {
         "title": title or ("Motion Canvas" if is_motion else "HTML Canvas"),
         "html": "",
@@ -397,7 +407,7 @@ async def _create_canvas_artifact(
             source_context=source_context,
             style_hint=style_hint,
             title=title,
-            html=html,
+            supplied=supplied,
             duration_seconds=duration_seconds,
             aspect_ratio=aspect_ratio,
         )
@@ -500,7 +510,8 @@ async def create_html_canvas(
         html: Optional complete HTML document to validate and save instead of generating one.
             Supplied HTML is validated as-is; when validation fails, fix the violation and resubmit html.
             Must contain no script/iframe/form tags or external resources; inline CSS and Google Fonts links only.
-            Also exclude object/embed tags, inline event handlers, navigation links, CSS url(), and @import.
+            Also exclude noscript/object/embed tags, inline event handlers, navigation links, CSS url() other than
+            data: images, image-set(), and @import. The stored HTML is the validator's canonical serialization.
     """
     brief = _require_brief(brief, tool_name="create_html_canvas")
     async for item in _create_canvas_artifact(
@@ -555,7 +566,8 @@ async def create_motion_html_canvas(
         html: Optional complete motion HTML document to validate and save instead of generating one.
             Supplied HTML is validated as-is; when validation fails, fix the violation and resubmit html.
             Must contain no script/iframe/form tags or external resources; inline CSS and Google Fonts links only.
-            Also exclude object/embed tags, inline event handlers, navigation links, CSS url(), and @import.
+            Also exclude noscript/object/embed tags, inline event handlers, navigation links, CSS url() other than
+            data: images, image-set(), and @import. The stored HTML is the validator's canonical serialization.
     """
     brief = _require_brief(brief, tool_name="create_motion_html_canvas")
     if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
