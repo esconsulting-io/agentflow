@@ -35,7 +35,6 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.result_serialization import HISTORY_RESULT_PREVIEW_CHARS
 from tools.youtube.client_singleton import (
     MAX_YOUTUBE_SEARCH_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
@@ -48,9 +47,8 @@ logger = get_logger()
 
 MAX_YOUTUBE_QUERY_CHARS = 200
 MAX_YOUTUBE_VIDEO_REF_CHARS = 500
-# A transcript page must survive history serialization whole so a cached page stays readable through
-# get_cached_result; the margin keeps it below the per-string history preview limit.
-MAX_YOUTUBE_TRANSCRIPT_CHARS = HISTORY_RESULT_PREVIEW_CHARS - 500
+# Largest transcript page the tool returns whole; longer transcripts continue through the next_start_seconds cursor.
+MAX_YOUTUBE_TRANSCRIPT_CHARS = 11_500
 DEFAULT_YOUTUBE_TRANSCRIPT_CHARS = 8000
 MAX_YOUTUBE_TRANSCRIPT_START_SECONDS = 86400
 MAX_YOUTUBE_LANGUAGE_CODES = 5
