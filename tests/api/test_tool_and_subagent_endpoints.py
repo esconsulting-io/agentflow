@@ -1825,6 +1825,11 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
             return _runtime_scoped_principal()
 
         monkeypatch.setattr(direct_run_endpoints, "get_execution_principal", resolve_selected_scope)
+        # This test owns direct-tool context propagation. Its execution-principal
+        # stand-in does not provision the independently tested KB scope authority.
+        monkeypatch.setattr(
+            direct_run_endpoints, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None)
+        )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

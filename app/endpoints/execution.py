@@ -45,7 +45,10 @@ from app.endpoints.detached_stream import (
     _start_detached_sse_response,
 )
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from app.endpoints.knowledge_base_scope import (
+    bind_knowledge_base_scope_authority,
+    resolve_requested_agent_knowledge_base_scope,
+)
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     require_user_or_scoped_machine_principal_any,
@@ -2366,6 +2369,7 @@ async def chat_with_agent(
         id=id,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
         allow_root_agent_switch=True,
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
@@ -2634,6 +2638,7 @@ async def _chat_with_agent_impl(
     id: str,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
+    http_request: StarletteRequest | None = None,
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_fixture_set: str | None = None,
     eval_guardrails_enabled: bool | None = None,
@@ -2749,6 +2754,7 @@ async def _chat_with_agent_impl(
                 agent_name=agent.name,
                 requested_kb_ids=requested_kb_ids,
                 current_user=current_user,
+                http_request=http_request,
             )
         )
         artifact_types_task = asyncio.create_task(prime_tenant_artifact_types_best_effort(current_user.tenant_name))
@@ -2758,10 +2764,11 @@ async def _chat_with_agent_impl(
         if requested_kb_ids:
             # Non-empty KB selections can fail authorization; preserve the
             # contract that denied KBs reject before conversation access or
-            # creation. Omitted/empty selections cannot deny and continue to
-            # overlap with conversation resolution below.
+            # creation. Omitted/empty selections continue to overlap with
+            # conversation resolution and are awaited before execution.
             step_at = time.perf_counter()
             allowed_kb_ids = await allowed_kb_ids_task
+            await bind_knowledge_base_scope_authority(http_request, current_user)
             stamp_preflight("kb_scope_wait", step_at)
             set_knowledge_bases(allowed_kb_ids)
 
@@ -2884,10 +2891,12 @@ async def _chat_with_agent_impl(
         )
         stamp_preflight("tool_preflight_sync", step_at)
 
-        if not requested_kb_ids and not request.stream:
-            allowed_kb_ids = await allowed_kb_ids_task
-            if allowed_kb_ids is not None:
-                set_knowledge_bases(allowed_kb_ids)
+        if not requested_kb_ids:
+            await bind_knowledge_base_scope_authority(http_request, current_user)
+            if not request.stream:
+                allowed_kb_ids = await allowed_kb_ids_task
+                if allowed_kb_ids is not None:
+                    set_knowledge_bases(allowed_kb_ids)
 
         validate_applied_chat_configuration_changes(
             request=request,

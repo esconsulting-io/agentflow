@@ -116,6 +116,7 @@ from framework.services.agent_resource_tool_requirements import (
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.services.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
@@ -2371,14 +2372,19 @@ async def attach_agent_resource_with_required_tools(
     operation: str,
     resource_type: AgentResourceType,
     resource_id: str,
+    authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
 ) -> None:
     """Attach one agent resource transactionally and invalidate runtime state."""
     try:
+        authorization_kwargs = (
+            {"authorize_kb_assignment": authorize_kb_assignment} if authorize_kb_assignment is not None else {}
+        )
         await attach_agent_resource_with_required_tools_in_transaction(
             db,
             agent_db_id,
             resource_type=resource_type,
             resource_id=resource_id,
+            **authorization_kwargs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

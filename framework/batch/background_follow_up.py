@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
+from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.execution_contract import TERMINAL_OUTCOMES
@@ -59,6 +61,7 @@ def build_background_completion_follow_up_payload(
     result: Any,
     trigger_type: str | None = None,
     trigger_display: str | None = None,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> dict[str, Any]:
     if not isinstance(success, bool):
         raise ValueError("success must be a bool")
@@ -78,4 +81,19 @@ def build_background_completion_follow_up_payload(
             "trigger_display",
         ),
     }
+    if knowledge_base_scope is not None:
+        payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
     return payload
+
+
+def knowledge_base_scope_from_async_job_config(config: Mapping[str, Any]) -> KnowledgeBaseScopeProjection | None:
+    """Restore the KB authority carried by a sub-agent or tool job snapshot."""
+
+    for field_name in ("request_context", "tool_runtime"):
+        snapshot = config.get(field_name)
+        if not isinstance(snapshot, Mapping):
+            continue
+        raw_scope = snapshot.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+        if raw_scope is not None:
+            return KnowledgeBaseScopeProjection.from_payload(raw_scope)
+    return None

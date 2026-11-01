@@ -47,7 +47,10 @@ from framework.services.agent_resource_tool_requirements import (
     resolve_agent_tool_snapshot,
 )
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
-from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
+from framework.services.knowledge_base_assignments import (
+    KnowledgeBaseAssignmentAuthorizer,
+    validate_knowledge_base_ids,
+)
 from framework.services.prompt_config_service import (
     get_prompt_config_service,
     invalidate_prompt_block_caches,
@@ -422,6 +425,7 @@ class SubAgentService:
         tool_approval_overrides: dict[str, bool] | None = None,
         block_ids: list[str] | None = None,
         block_mutations: list[dict[str, Any]] | None = None,
+        authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
         enabled: bool = True,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
@@ -451,7 +455,11 @@ class SubAgentService:
         _created_at = utc_now_naive()
         agent_label = label if label else None
         selected_tool_ids = await validate_tool_ids(db, tool_ids)
-        validated_kb_ids = await validate_knowledge_base_ids(db, kb_ids)
+        validated_kb_ids = await validate_knowledge_base_ids(
+            db,
+            kb_ids,
+            authorize_assignment=authorize_kb_assignment,
+        )
         validated_skill_ids = await validate_skill_ids(db, skill_ids)
         validated_artifact_ids = await validate_artifact_ids(
             db,
@@ -528,6 +536,7 @@ class SubAgentService:
                 validated_kb_ids,
                 session=session,
                 lock_for_assignment=True,
+                authorize_assignment=authorize_kb_assignment,
             )
             await db.create_agent_in_session(session, agent_config)
             await session.flush()
@@ -586,6 +595,7 @@ class SubAgentService:
         agent_id: str,
         updates: dict[str, Any],
         parent_agent_id: str | None = None,
+        authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
         allow_unassigned: bool = False,
     ) -> AgentConfig | None:
         """Update a sub-agent (database isolation ensures tenant ownership)."""
@@ -642,11 +652,14 @@ class SubAgentService:
         original_metadata = dict(agent.metadata or {})
         kb_update_requested = "kb_ids" in updates
         new_kb_ids: list[str] = []
+        requested_kb_ids: list[str] = []
         if kb_update_requested:
+            requested_kb_ids = updates.pop("kb_ids")
             new_kb_ids = await validate_knowledge_base_ids(
                 db,
-                updates.pop("kb_ids"),
+                requested_kb_ids,
                 agent_id=agent_id,
+                authorize_assignment=authorize_kb_assignment,
             )
 
         if "label" in updates:
@@ -727,10 +740,11 @@ class SubAgentService:
             if kb_update_requested:
                 new_kb_ids = await validate_knowledge_base_ids(
                     db,
-                    new_kb_ids,
+                    requested_kb_ids,
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,
+                    authorize_assignment=authorize_kb_assignment,
                 )
             if parent_update_requested:
                 await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)

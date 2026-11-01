@@ -12,6 +12,10 @@ from framework.context.tool_context import get_tenant_id
 from framework.decorators.tool import tool
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
+from framework.goals.knowledge_base_context import (
+    GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
+    goal_knowledge_base_scope_payload,
+)
 from framework.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
     GOAL_JOURNAL_MAX_CHARS,
@@ -290,6 +294,10 @@ async def start_goal(
     if runtime.budget_context is None:
         raise _tool_error(tool_name, "start_goal requires the trusted budget context for this turn")
     metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY] = goal_budget_context_payload(runtime.budget_context)
+    if runtime.resources.knowledge_base_scope is not None:
+        metadata[GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY] = goal_knowledge_base_scope_payload(
+            runtime.resources.knowledge_base_scope
+        )
     boundaries = _optional_summary(operating_boundaries, field_name="operating_boundaries", tool_name=tool_name)
     if boundaries is not None:
         metadata["operating_boundaries"] = boundaries

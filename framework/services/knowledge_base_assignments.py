@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 import uuid
 
 import sqlalchemy as sa
 
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBaseAssignmentAuthorization:
+    """Scope decisions for one batched assignment projection."""
+
+    readable_ids: frozenset[str]
+    manageable_ids: frozenset[str]
+
+
+KnowledgeBaseAssignmentAuthorizer = Callable[[list[str], Any | None], Awaitable[KnowledgeBaseAssignmentAuthorization]]
 
 
 def runtime_visible_knowledge_base_ids(
@@ -41,6 +54,7 @@ async def validate_knowledge_base_ids(
     agent_id: str | None = None,
     session: Any | None = None,
     lock_for_assignment: bool = False,
+    authorize_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
 ) -> list[str]:
     """Validate available KBs while retaining existing disabled registrations."""
     if knowledge_bases is None:
@@ -52,6 +66,7 @@ async def validate_knowledge_base_ids(
 
     validated: list[str] = []
     seen: set[str] = set()
+    implicitly_retained: set[str] = set()
     uuid_ids: list[uuid.UUID] = []
     for raw_id in knowledge_bases:
         if not isinstance(raw_id, str):
@@ -74,17 +89,23 @@ async def validate_knowledge_base_ids(
     # active registrations may remain attached while scoped off so an unrelated
     # agent edit does not silently remove durable configuration; execution paths
     # still filter those registrations through the signed runtime policy.
-    from framework.context.tool_context import get_auth_principal
+    from framework.context.tool_context import get_auth_principal, get_knowledge_bases
     from framework.execution.scoped_runtime import runtime_resource_is_enabled
 
     principal = get_auth_principal()
+    selected_kb_ids = get_knowledge_bases()
 
     async def load_retained(active_session: Any) -> set[str]:
         if agent_id is None:
             return set()
-        query = sa.select(AgentKnowledgeBases.knowledge_base_id).where(
-            AgentKnowledgeBases.agent_id == agent_id,
-            AgentKnowledgeBases.is_active.is_(True),
+        query = (
+            sa.select(AgentKnowledgeBases.knowledge_base_id)
+            .join(KnowledgeBaseModel, KnowledgeBaseModel.id == AgentKnowledgeBases.knowledge_base_id)
+            .where(
+                AgentKnowledgeBases.agent_id == agent_id,
+                AgentKnowledgeBases.is_active.is_(True),
+                KnowledgeBaseModel.is_active.is_(True),
+            )
         )
         if lock_for_assignment:
             query = query.with_for_update(read=True)
@@ -126,25 +147,61 @@ async def validate_knowledge_base_ids(
                 resource_id=kb_id,
             )
         }
+        if selected_kb_ids is not None:
+            retained_denied.update(kb_id for kb_id in retained if kb_id not in selected_kb_ids)
+        if authorize_assignment is not None:
+            candidates = list(dict.fromkeys([*validated, *sorted(retained)]))
+            authorization = await authorize_assignment(candidates, active_session)
+            denied_by_owner_scope = [
+                kb_id
+                for kb_id in validated
+                if kb_id not in authorization.manageable_ids
+                and (kb_id not in retained or kb_id not in authorization.readable_ids)
+            ]
+            if denied_by_owner_scope:
+                raise ValueError(
+                    "Knowledge base ids are unavailable in this selected scope: " + ", ".join(denied_by_owner_scope)
+                )
+            denied_visible_removals = [
+                kb_id
+                for kb_id in sorted(retained)
+                if kb_id not in seen
+                and kb_id not in retained_denied
+                and kb_id in authorization.readable_ids
+                and kb_id not in authorization.manageable_ids
+            ]
+            if denied_visible_removals:
+                raise ValueError(
+                    "Knowledge base assignments cannot be removed from an inherited scope: "
+                    + ", ".join(denied_visible_removals)
+                )
+            # Preserve only assignments the selected scope cannot even read.
+            # They were omitted from the projected response and must not be
+            # detached by a full-form edit that could not include them.
+            retained_denied.update(kb_id for kb_id in retained if kb_id not in authorization.readable_ids)
+        denied_by_selected_scope = [
+            kb_id for kb_id in validated if selected_kb_ids is not None and kb_id not in selected_kb_ids
+        ]
         denied_by_runtime_scope = [
             kb_id
             for kb_id in validated
-            if kb_id not in retained
-            and not runtime_resource_is_enabled(
+            if not runtime_resource_is_enabled(
                 principal,
                 resource_type="knowledge_base",
                 resource_name=kb_id,
                 resource_id=kb_id,
             )
         ]
-        if denied_by_runtime_scope:
+        denied_by_execution_scope = list(dict.fromkeys([*denied_by_selected_scope, *denied_by_runtime_scope]))
+        if denied_by_execution_scope:
             raise ValueError(
-                "Knowledge base ids are unavailable in this execution scope: " + ", ".join(denied_by_runtime_scope)
+                "Knowledge base ids are unavailable in this execution scope: " + ", ".join(denied_by_execution_scope)
             )
         for kb_id in sorted(retained_denied):
             if kb_id in seen:
                 continue
             seen.add(kb_id)
+            implicitly_retained.add(kb_id)
             validated.append(kb_id)
             uuid_ids.append(uuid.UUID(kb_id))
         return await load_existing(active_session)
@@ -156,6 +213,13 @@ async def validate_knowledge_base_ids(
         existing = await validate_in_session(session)
 
     missing = [kb_id for kb_id in validated if kb_id not in existing]
+    stale_hidden = implicitly_retained.intersection(missing)
+    if stale_hidden:
+        # A KB can retire between the retained-assignment projection and the
+        # existence check when the compatibility preflight is not locked.
+        # Drop that stale implicit retention without disclosing its ID.
+        validated = [kb_id for kb_id in validated if kb_id not in stale_hidden]
+        missing = [kb_id for kb_id in missing if kb_id not in stale_hidden]
     if missing:
         raise ValueError(f"Knowledge base ids not found, inactive, or unavailable: {', '.join(missing)}")
 

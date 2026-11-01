@@ -1,15 +1,25 @@
 import asyncio
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import knowledge_base_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.knowledge_bases import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _owner_projection(monkeypatch):
+    # These tests own assignment/content authorization; the batched owner
+    # projection is covered at its helper and PostgreSQL boundaries.
+    async def readable_assigned_ids(_request, _principal, ids):
+        return ids
+
+    monkeypatch.setattr(knowledge_base_scope, "visible_knowledge_base_ids", readable_assigned_ids)
 
 
 def _user(user_id: str = canonical_test_user_id("auth0|reader")) -> AuthenticatedPrincipal:
@@ -94,58 +104,9 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
         "get_database",
         pytest.fail,
     )
-
-
-@pytest.mark.asyncio
-async def test_implicit_scoped_agent_kbs_filter_sibling_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
-    class AssignedDb:
-        pass
-
-    principal = _user().model_copy(
-        update={
-            "runtime_provider": "xplor",
-            "runtime_scope_path": ({"provider": "xplor", "scopeType": "hq", "scopeId": "hq-1"},),
-        }
-    )
-
-    async def list_assigned(**kwargs):
-        assert kwargs["agent_id"] == "agent-db-id"
-        return [
-            KnowledgeBase(
-                id="kb-hq-1",
-                name="HQ 1",
-                description=None,
-                owner_scope=ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),
-            ),
-            KnowledgeBase(
-                id="kb-hq-2",
-                name="HQ 2",
-                description=None,
-                owner_scope=ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-2"),
-            ),
-        ]
-
-    async def allows(_request, _current_user, _kb_id, *, owner_scope, selected_scope_path):
-        assert selected_scope_path == (ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),)
-        return owner_scope in selected_scope_path
-
-    async def prepare(request, _current_user):
-        assert isinstance(request, Request)
-
-    monkeypatch.setattr(knowledge_base_scope, "list_knowledge_bases", list_assigned)
-    monkeypatch.setattr(knowledge_base_scope, "selected_scope_allows_knowledge_base", allows)
-    monkeypatch.setattr(knowledge_base_scope, "prepare_knowledge_base_scope_access", prepare)
-
-    assert await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
-        db=AssignedDb(),
-        agent_db_id="agent-db-id",
-        agent_name="MainAgent",
-        requested_kb_ids=None,
-        current_user=principal,
-    ) == ["kb-hq-1"]
-
     assert (
         await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            db=None,
             agent_db_id="agent-db-id",
             agent_name="MainAgent",
             requested_kb_ids=None,
@@ -153,6 +114,31 @@ async def test_implicit_scoped_agent_kbs_filter_sibling_assignments(monkeypatch:
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_implicit_scope_does_not_copy_root_assignments_to_delegated_agents(monkeypatch) -> None:
+    from app.endpoints.knowledge_bases.scope_context import KnowledgeBaseScopeContext
+    from framework.context.tool_context import clear_context, get_knowledge_base_scope
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+
+    owner = ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    context = KnowledgeBaseScopeContext(authority=KnowledgeBaseScopeAuthority(selected_path=(owner,)))
+    monkeypatch.setattr(knowledge_base_scope, "resolve_knowledge_base_scope_context", AsyncMock(return_value=context))
+    request = Request({"type": "http", "headers": []})
+    try:
+        result = await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
+            db=object(),
+            agent_db_id="root",
+            agent_name="MainAgent",
+            requested_kb_ids=None,
+            current_user=_user(),
+            http_request=request,
+        )
+        assert result is None
+        assert get_knowledge_base_scope().authority.selected_path == (owner,)
+    finally:
+        clear_context()
 
 
 @pytest.mark.asyncio

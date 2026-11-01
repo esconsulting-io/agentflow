@@ -47,6 +47,7 @@ from framework.knowledge.creation_ownership import (
     lock_creation_worker_in_session,
     run_with_generated_resource_heartbeat,
 )
+from framework.knowledge.scope_policy import strict_knowledge_base_creation_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.plugins.contracts import ScopeRef
@@ -445,6 +446,8 @@ async def begin_operation_with_status(
                 scope_type=scope_type,
                 scope_id=scope_id,
             )
+        if strict_knowledge_base_creation_enabled() and owner_scope is None:
+            raise CreationConflictError("Creation requires a scoped knowledge-base operation")
         operation = KBCreationOperationModel(
             id=operation_id,
             tenant_id=tenant_id,
@@ -854,6 +857,8 @@ async def retry_operation(
         if await _action_was_replayed(session, operation.id, idempotency_key):
             return serialize_operation(operation, prior)
         _require_expected_version(operation, expected_version)
+        if strict_knowledge_base_creation_enabled() and _operation_owner_scope(operation) is None:
+            raise CreationConflictError("Retry requires a scoped knowledge-base creation operation")
         if prior.status != "failed_clean" or operation.terminal_intent != "failed":
             raise CreationConflictError("Retry is not allowed until cleanup is verified")
         if operation.retention_expires_at is None or operation.retention_expires_at <= _now():
@@ -2149,6 +2154,8 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
             job=ownership,
         )
         operation, manifests = await operation_execution_context(operation_id, tenant_id)
+        if strict_knowledge_base_creation_enabled() and _operation_owner_scope(operation) is None:
+            raise CreationConflictError("Creation requires a scoped knowledge-base operation")
         from framework.budget.context import BudgetContext, budget_context_scope
         from framework.context.tool_context import service_principal_context
 

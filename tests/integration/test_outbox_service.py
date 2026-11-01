@@ -420,6 +420,7 @@ class TestDrainOutbox:
                 wants_reply=True,
                 seq=seq,
                 child_is_terminal=False,
+                knowledge_base_scope=None,
             )
             async with db.async_session_factory() as session:
                 completed_status = await session.scalar(

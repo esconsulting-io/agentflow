@@ -8,6 +8,7 @@ import pytest
 from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
+from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.goals.models import GoalContinuationData, GoalContractError, GoalRunData, GoalSnapshot
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import lifecycle
@@ -102,6 +103,23 @@ async def test_checkpoint_goal_cannot_cancel_paused_goal(monkeypatch: pytest.Mon
         await checkpoint_goal(
             outcome="cancel",
             status_message="Cancelled by agent.",
+            **_runtime_kwargs(),
+        )
+
+    record_checkpoint.assert_not_awaited()
+
+
+async def test_checkpoint_goal_cannot_replace_persisted_kb_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_goal_feature(monkeypatch)
+    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
+    record_checkpoint = AsyncMock()
+    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
+
+    with pytest.raises(ToolError, match="cannot replace the server-issued goal knowledge-base scope"):
+        await checkpoint_goal(
+            outcome="continue",
+            summary="Continue under a wider scope.",
+            metadata={GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY: None},
             **_runtime_kwargs(),
         )
 

@@ -147,3 +147,20 @@ checks.
 Wikis and memories remain disabled throughout this rollout. Their enablement is
 a separate change gated on green composed-image KB isolation evidence and zero
 ownerless active resources.
+
+## Scope enforcement phases
+
+Set `AGENTFLOW_KB_SCOPE_ENFORCEMENT` identically on every API and worker replica:
+
+- `compatible` (the default) permits ownerless legacy requests without a
+  selected scope. Classified KBs always require their authorized scope.
+- `strict_creation` requires an authorized scope for new KB creation while
+  ownerless legacy reads remain available during the reviewed backfill.
+- `strict` requires an authorized selected or signed runtime scope for every KB
+  access path. Requests cannot bypass isolation by omitting the scope headers.
+
+Unknown values fail closed with `503`. Promote to `strict_creation` only at step
+8 above and to `strict` only at step 9, after every targeted tenant reports zero
+unknown owners. Roll back only to `strict_creation`; returning to `compatible`
+also permits ownerless creation. Neither compatibility phase permits classified
+owners to bypass scope selection.

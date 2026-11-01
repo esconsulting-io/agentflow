@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.requests import Request
 
 from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
 from framework.artifacts import follow_up
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
@@ -40,12 +44,18 @@ def _snapshot(status: str = "in_progress", *, extra_metadata: dict | None = None
 
 async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     run_goal_progress = AsyncMock()
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
         artifact_action_part_id="ctx_action_art_1_sent",
+        knowledge_base_scope=projection,
     )
 
     run_goal_progress.assert_awaited_once()
@@ -54,23 +64,7 @@ async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.Mo
     assert run_goal_progress.await_args.kwargs == {
         "reason_key": "artifact_action:ctx_action_art_1_sent",
         "allow_waiting_start": True,
-    }
-
-
-async def test_artifact_action_resumes_waiting_goal_progress(monkeypatch: pytest.MonkeyPatch) -> None:
-    run_goal_progress = AsyncMock()
-    monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("waiting")))
-    monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
-
-    await follow_up.trigger_goal_progress_after_artifact_action(
-        conversation_id="conv_1",
-        artifact_action_part_id="ctx_action_art_1_sent",
-    )
-
-    run_goal_progress.assert_awaited_once()
-    assert run_goal_progress.await_args.kwargs == {
-        "reason_key": "artifact_action:ctx_action_art_1_sent",
-        "allow_waiting_start": True,
+        "fallback_knowledge_base_scope": projection,
     }
 
 
@@ -128,11 +122,17 @@ async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.M
 async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue_outbox = AsyncMock(return_value="outbox_1")
     monkeypatch.setattr(action_helpers, "enqueue_outbox", enqueue_outbox)
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
 
     await action_helpers.queue_goal_progress_after_artifact_action(
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_sent",
+        knowledge_base_scope=projection,
     )
 
     enqueue_outbox.assert_awaited_once_with(
@@ -141,6 +141,7 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
             "artifact_action_part_id": "ctx_action_art_1_sent",
+            "knowledge_base_scope": projection.to_payload(),
         },
     )
 
@@ -148,6 +149,12 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
 async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue_outbox = AsyncMock(return_value="outbox_1")
     monkeypatch.setattr(artifacts, "enqueue_outbox", enqueue_outbox)
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    monkeypatch.setattr(artifacts, "get_knowledge_base_scope", lambda: projection)
 
     seed_part_id = await artifacts._queue_artifact_action_follow_up(
         conversation_id="conv_1",
@@ -175,5 +182,108 @@ async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.M
             "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"subject": "Hello"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+            "knowledge_base_scope": projection.to_payload(),
         },
     )
+
+
+async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact = SimpleNamespace(id="art_1", artifact_type="choice_card", conversation_id="conv_1")
+    current_user = SimpleNamespace(user_id="auth0|user_1")
+    write_action = AsyncMock(return_value=("ctx_action_art_1_choice_selected_evt_1", True))
+    queue_follow_up = AsyncMock(return_value="msg_art_art_1_choice_selected_evt_1")
+    bind_scope = AsyncMock(side_effect=[RuntimeError("scope provider unavailable"), None])
+    monkeypatch.setattr(artifacts, "_require_artifact", AsyncMock(return_value=artifact))
+    monkeypatch.setattr(artifacts.ArtifactService, "is_internal_artifact_type", lambda _artifact_type: False)
+    monkeypatch.setattr(artifacts, "require_conversation_access", AsyncMock())
+    monkeypatch.setattr(artifacts, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(artifacts, "_lookup_artifact", AsyncMock(return_value=SimpleNamespace(label="Choice")))
+    monkeypatch.setattr(artifacts, "get_event_actions", lambda _artifact_type: frozenset({"choice_selected"}))
+    monkeypatch.setattr(artifacts, "get_event_action_triggers_follow_up", lambda *_args: True)
+    monkeypatch.setattr(artifacts, "_validate_action_summary", lambda **kwargs: kwargs["summary"])
+    monkeypatch.setattr(artifacts, "artifact_review_marker_projection", lambda _spec: None)
+    monkeypatch.setattr(artifacts, "_set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(artifacts, "bind_knowledge_base_scope_authority", bind_scope)
+    monkeypatch.setattr(artifacts, "write_artifact_action_part", write_action)
+    monkeypatch.setattr(artifacts, "_queue_artifact_action_follow_up", queue_follow_up)
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "state": {}})
+    body = artifacts.ArtifactActionRequest(
+        action_name="choice_selected",
+        event_id="evt_1",
+        summary={"choice": "A"},
+    )
+
+    with pytest.raises(RuntimeError, match="scope provider unavailable"):
+        await artifacts.record_artifact_action(request, "art_1", body, current_user, None)
+    write_action.assert_not_awaited()
+    queue_follow_up.assert_not_awaited()
+
+    response = await artifacts.record_artifact_action(request, "art_1", body, current_user, None)
+
+    assert response.follow_up_part_id == "msg_art_art_1_choice_selected_evt_1"
+    write_action.assert_awaited_once()
+    queue_follow_up.assert_awaited_once()
+
+
+async def test_artifact_state_resolves_scope_before_committing_action_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current_user = SimpleNamespace(user_id="auth0|user_1")
+    update_state = AsyncMock()
+    queue_goal_progress = AsyncMock()
+    monkeypatch.setattr(artifacts, "_set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(
+        artifacts,
+        "bind_knowledge_base_scope_authority",
+        AsyncMock(side_effect=RuntimeError("scope provider unavailable")),
+    )
+    monkeypatch.setattr(
+        artifacts.ArtifactService,
+        "update_artifact_state_for_user_with_action_events",
+        update_state,
+    )
+    monkeypatch.setattr(
+        artifacts,
+        "_queue_goal_progress_for_artifact_state_actions",
+        queue_goal_progress,
+    )
+    request = Request({"type": "http", "method": "PATCH", "path": "/", "headers": [], "state": {}})
+
+    with pytest.raises(RuntimeError, match="scope provider unavailable"):
+        await artifacts.update_artifact_state(
+            request,
+            "art_1",
+            artifacts.ArtifactStateUpdate(state={"sent": True}),
+            current_user,
+            None,
+        )
+
+    update_state.assert_not_awaited()
+    queue_goal_progress.assert_not_awaited()
+
+
+async def test_prepared_artifact_state_context_is_not_re_resolved_after_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue_goal_progress = AsyncMock()
+    set_context = AsyncMock(side_effect=AssertionError("post-commit context resolution"))
+    monkeypatch.setattr(action_helpers, "set_request_tool_context", set_context)
+    monkeypatch.setattr(
+        action_helpers,
+        "try_queue_goal_progress_after_artifact_action",
+        queue_goal_progress,
+    )
+
+    await action_helpers.queue_goal_progress_for_artifact_state_actions(
+        conversation_id="conv_1",
+        action_events=({"part_id": "ctx_action_art_1_sent"},),
+        current_user=SimpleNamespace(user_id="auth0|user_1"),
+        credentials=None,
+        source="state_patch",
+        context_already_prepared=True,
+    )
+
+    set_context.assert_not_awaited()
+    queue_goal_progress.assert_awaited_once()

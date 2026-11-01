@@ -13,11 +13,14 @@ from framework.context.tool_context import (
     ensure_request_cache,
     get_agent_id,
     get_conversation_id,
+    get_knowledge_base_scope,
     is_interactive_client,
 )
 from framework.exceptions import MalformedSchemaError
 from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.executable import EventType
+from framework.plugins.contracts import ScopeRef
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context, tool_runtime_scope
 from framework.tools.tool import Tool
 
@@ -205,6 +208,25 @@ def test_tool_runtime_scope_restores_scoped_values_and_preserves_other_cache_mut
         assert request_cache["scoped_skills"] == ["outer"]
         assert request_cache["service_result"] == "preserved"
         assert get_current_budget_context() is None
+    finally:
+        clear_context()
+
+
+def test_tool_runtime_scope_binds_kb_authority_independently_of_selection() -> None:
+    clear_context()
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority((ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),))
+    )
+    runtime = build_tool_runtime_context(
+        call_id="scope_kb_authority",
+        request_context=RuntimeContext(knowledge_base_scope=projection),
+    )
+
+    try:
+        assert get_knowledge_base_scope() is None
+        with tool_runtime_scope(runtime):
+            assert get_knowledge_base_scope() == projection
+        assert get_knowledge_base_scope() is None
     finally:
         clear_context()
 

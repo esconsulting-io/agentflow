@@ -13,6 +13,7 @@ from framework.artifacts.action_metadata import (
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import get_artifact_tool_action_config
+from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
@@ -495,6 +496,7 @@ async def execute_artifact_tool(
             tenant_id=tenant_id,
             user_id=user_id,
             request_context=RuntimeContext(
+                knowledge_base_scope=get_knowledge_base_scope(),
                 interactive_client=False,
                 automated=False,
                 origin_type="artifact_action",

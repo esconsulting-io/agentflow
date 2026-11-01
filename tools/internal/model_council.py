@@ -39,6 +39,7 @@ from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
 from framework.artifacts.progress import ArtifactProgress
 from framework.cancellation import OperationCancelled
+from framework.context.tool_context import get_knowledge_base_scope, get_knowledge_bases
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.model_registry import background_reasoning_for_model, get_model_provider
@@ -718,7 +719,11 @@ async def _run_member_turn_with_model(
             conversation_history=[],  # stateless; transcript is embedded in the message
             verbose=False,
             cancellation_token=cancellation_token,
-            request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
+            request_context=RuntimeContext(
+                agent_invocation_mode=AgentInvocationMode.DELEGATED,
+                knowledge_bases=get_knowledge_bases(),
+                knowledge_base_scope=get_knowledge_base_scope(),
+            ),
         ):
             delta_text = visible_text_delta(event)
             if delta_text is not None:

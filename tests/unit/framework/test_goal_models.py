@@ -6,6 +6,7 @@ from pydantic import ValidationError
 import pytest
 
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.goals.models import (
     GoalCheckpoint,
@@ -103,6 +104,29 @@ def test_goal_details_update_requires_meaningful_definition_change() -> None:
 def test_goal_mutations_cannot_replace_server_issued_budget_context(payload) -> None:
     with pytest.raises(ValidationError, match="cannot replace the server-issued goal budget context"):
         payload()
+
+
+@pytest.mark.parametrize("replacement", [None, {"inventory": True}])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        lambda replacement: GoalDetailsUpdate(
+            expected_version=1,
+            actor_type="agent",
+            summary="Replace scope.",
+            metadata={GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY: replacement},
+        ),
+        lambda replacement: GoalCheckpoint(
+            expected_version=1,
+            outcome="continue",
+            actor_type="agent",
+            metadata={GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY: replacement},
+        ),
+    ],
+)
+def test_goal_mutations_cannot_replace_server_issued_kb_scope(payload, replacement) -> None:
+    with pytest.raises(ValidationError, match="cannot replace the server-issued goal knowledge-base scope"):
+        payload(replacement)
 
 
 def test_goal_details_update_rejects_ambiguous_deadline_update() -> None:
@@ -445,3 +469,6 @@ def test_paused_goal_can_only_be_cancelled() -> None:
 def test_generic_metadata_cannot_write_goal_summary_keys() -> None:
     with pytest.raises(ValueError, match="reserved goal metadata keys"):
         validate_goal_metadata_update({"active_goal_event_sequence": 4})
+
+    with pytest.raises(ValueError, match="reserved goal metadata keys"):
+        validate_goal_metadata_update({GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY: None})

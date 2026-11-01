@@ -9,6 +9,9 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from framework.tools.runtime_context import (
     ToolConversationContext,
@@ -922,6 +925,41 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_message_parent_persists_child_kb_scope_in_wake_outbox(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    runtime = build_tool_runtime_context(
+        call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+        parent_call_id=_CHILD_EXEC_CALL_ID,
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        request_context=RuntimeContext(knowledge_base_scope=projection),
+    )
+    monkeypatch.setattr(background_sub_agents, "get_status", AsyncMock(return_value=_sub_agent_job()))
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", AsyncMock(return_value=1))
+    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", AsyncMock())
+
+    try:
+        await background_sub_agents.message_parent(
+            "First source reviewed.",
+            mode="send_and_continue",
+            runtime=runtime,
+        )
+    finally:
+        clear_context()
+
+    assert store.outbox_payloads[0][1]["knowledge_base_scope"] == projection.to_payload()
+
+
+@pytest.mark.asyncio
 async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(monkeypatch):
     """REGRESSION (P0): the framework injects a sub-agent-invoked tool's hidden
     kwargs as ``call_id`` = the tool call's OWN id and ``parent_call_id`` = the
@@ -1772,10 +1810,14 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
     peak = 0
     release = asyncio.Event()
 
+    admitted = asyncio.Event()
+
     async def _trigger_agent_follow_up(**_kwargs):
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
+        if running == 2:
+            admitted.set()
         try:
             await release.wait()
         finally:
@@ -1784,6 +1826,12 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
     monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
+
+    # Capacity is independent of durable goal/scope loading. Keep this test's
+    # admission barrier free of ambient database startup and network latency.
+    monkeypatch.setattr(
+        "framework.services.goal_follow_up_context.load_goal_follow_up_context", AsyncMock(return_value=None)
+    )
 
     wakes = [
         asyncio.create_task(
@@ -1799,13 +1847,13 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
         )
         for i in range(6)
     ]
-    # Let the semaphore admit as many parent turns as the cap allows.
-    await asyncio.sleep(0.05)
-    assert peak == 2, f"expected at most 2 concurrent interim wakes, saw peak {peak}"
-    assert running == 2
-
-    release.set()
-    await asyncio.wait_for(asyncio.gather(*wakes), timeout=2.0)
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5.0)
+        assert peak == 2, f"expected at most 2 concurrent interim wakes, saw peak {peak}"
+        assert running == 2
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*wakes), timeout=2.0)
     assert peak == 2
 
 

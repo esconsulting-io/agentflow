@@ -41,6 +41,7 @@ from framework.cancellation import cancel_call
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
+from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.utils import sanitize_assistant_artifacts
@@ -944,6 +945,8 @@ async def message_parent(
             "wants_reply": mode == "send_and_wait",
             "seq": persisted.seq,
         }
+        if runtime.resources.knowledge_base_scope is not None:
+            wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = runtime.resources.knowledge_base_scope.to_payload()
         wake_outbox_id = await enqueue_outbox_in_session(
             session,
             HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,

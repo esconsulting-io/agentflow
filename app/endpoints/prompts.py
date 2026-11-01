@@ -15,7 +15,11 @@ from fastapi.security import HTTPAuthorizationCredentials
 import litellm
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
-from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from app.endpoints.knowledge_base_scope import (
+    bind_knowledge_base_scope_authority,
+    resolve_requested_agent_knowledge_base_scope,
+)
+from app.endpoints.knowledge_bases.helpers import visible_knowledge_base_ids
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.prompt_block_scope import bind_prompt_block_scope
 from app.endpoints.request_context import set_resolved_request_tool_context
@@ -747,6 +751,7 @@ async def get_prompt_preview(
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
     id: str = Path(..., description="The agent ID"),
+    http_request: Request = None,  # type: ignore[assignment]
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
@@ -757,18 +762,22 @@ async def preview_system_prompt(
         agent=agent,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
     )
 
 
 @router.post("/prompts/prospective-full-preview", response_model=SystemPromptPreviewResponse)
 async def preview_prospective_system_prompt(
     request: ProspectiveSystemPromptPreviewRequest,
+    http_request: Request = None,  # type: ignore[assignment]
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
     """Preview a create draft without persisting or borrowing another agent."""
     draft_id = f"prospective:{uuid.uuid4()}"
-    agent, context_blocks = await _build_draft_preview_agent(request, agent_id=draft_id, current_user=current_user)
+    agent, context_blocks = await _build_draft_preview_agent(
+        request, agent_id=draft_id, current_user=current_user, http_request=http_request
+    )
     preview_request = SystemPromptPreviewRequest(
         invocation_mode=request.invocation_mode,
         prompt_config=request.prompt_config,
@@ -781,6 +790,7 @@ async def preview_prospective_system_prompt(
         agent=agent,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
         prospective_agent=request,
         prospective_context_blocks=context_blocks,
     )
@@ -792,6 +802,7 @@ async def _build_draft_preview_agent(
     agent_id: str,
     current_user: AuthenticatedPrincipal,
     saved_agent: Agent | None = None,
+    http_request: Request | None = None,
 ) -> tuple[Agent, dict[str, str]]:
     """Render the editor definition without changing the saved or cached agent."""
     db = await get_database()
@@ -820,10 +831,12 @@ async def _build_draft_preview_agent(
         if definition.kb_ids
         else []
     )
+    visible_ids = set(await visible_knowledge_base_ids(http_request, current_user, [kb.id for kb in knowledge_bases]))
     knowledge_bases = [
         kb
         for kb in knowledge_bases
-        if runtime_principal_can_read_owner(current_user, kb.owner_scope)
+        if kb.id in visible_ids
+        and runtime_principal_can_read_owner(current_user, kb.owner_scope)
         and runtime_resource_is_enabled(
             current_user,
             resource_type="knowledge_base",
@@ -892,6 +905,7 @@ async def _preview_system_prompt_for_agent(
     agent: Agent,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
+    http_request: Request | None = None,
     prospective_agent: AgentPromptPreviewDefinition | None = None,
     prospective_context_blocks: dict[str, str] | None = None,
 ) -> SystemPromptPreviewResponse:
@@ -905,6 +919,7 @@ async def _preview_system_prompt_for_agent(
                 agent_id=_resolve_agent_db_id(agent, id),
                 current_user=current_user,
                 saved_agent=agent,
+                http_request=http_request,
             )
         preview_definition = prospective_agent or request.agent_draft
         set_resolved_request_tool_context(
@@ -912,6 +927,7 @@ async def _preview_system_prompt_for_agent(
             credentials=credentials,
             is_tenant_admin=True,
         )
+        await bind_knowledge_base_scope_authority(http_request, current_user)
         user_settings = await _load_user_settings(current_user.user_id)
         request.memory_policy = resolve_memory_policy(
             request.memory_policy,
@@ -954,6 +970,7 @@ async def _preview_system_prompt_for_agent(
                 agent_name=agent.name,
                 requested_kb_ids=request.knowledge_bases,
                 current_user=current_user,
+                http_request=http_request,
             )
 
             if request.skills is not None:
@@ -1500,6 +1517,7 @@ async def preview_subagent_system_prompt(
     request: SystemPromptPreviewRequest,
     id: str,
     subagent_id: str,
+    http_request: Request = None,  # type: ignore[assignment]
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
@@ -1510,4 +1528,5 @@ async def preview_subagent_system_prompt(
         agent=sub_agent,
         current_user=current_user,
         credentials=credentials,
+        http_request=http_request,
     )

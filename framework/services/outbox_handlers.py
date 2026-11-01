@@ -507,12 +507,23 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
 
 async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
-    from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, enqueue_artifact_action_follow_up_job
+    from framework.artifacts.follow_up import (
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
+        enqueue_artifact_action_follow_up_job,
+    )
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     summary = payload.get("summary")
     if not isinstance(summary, dict):
         raise ValueError("Outbox summary must be a JSON object")
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
+    )
 
     conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
     artifact_action_part_id = require_non_empty_str(
@@ -534,19 +545,28 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         artifact_action_part_id=artifact_action_part_id,
         summary=summary,
         seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 
 async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
     from framework.artifacts.follow_up import (
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
         enqueue_goal_progress_after_artifact_action_job,
     )
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
     artifact_action_part_id = require_non_empty_str(
         payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+    )
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
     )
     await _validate_artifact_action_user(
         conversation_id=conversation_id,
@@ -557,15 +577,23 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 
 async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
     from framework.batch.processor import _trigger_agent_background_follow_up
+    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 
     success = payload.get("success")
     if not isinstance(success, bool):
         raise ValueError("Background follow-up payload success must be a bool")
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
+    )
 
     await _trigger_agent_background_follow_up(
         job_id=require_non_empty_str(payload.get("job_id"), "job_id"),
@@ -577,10 +605,12 @@ async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
         result=payload.get("result"),
         trigger_type=require_non_empty_str(payload.get("trigger_type"), "trigger_type"),
         trigger_display=require_non_empty_str(payload.get("trigger_display"), "trigger_display"),
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
+    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
     from framework.services.child_message_wake_jobs import (
         child_message_wake_request_payload,
         enqueue_child_message_wake_job,
@@ -604,6 +634,12 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
     child_call_id = require_non_empty_str(payload.get("child_call_id"), "child_call_id")
     message = require_non_empty_str(payload.get("message"), "message")
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+    knowledge_base_scope = (
+        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
+        if raw_knowledge_base_scope is not None
+        else None
+    )
     wake_job_id = await enqueue_child_message_wake_job(
         session=session,
         tenant_id=tenant_id,
@@ -615,6 +651,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         message=message,
         wants_reply=wants_reply,
         seq=seq,
+        knowledge_base_scope=knowledge_base_scope,
     )
     request_payload = child_message_wake_request_payload(
         conversation_id=conversation_id,
@@ -624,6 +661,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         message=message,
         wants_reply=wants_reply,
         seq=seq,
+        knowledge_base_scope=knowledge_base_scope,
     )
 
     async def _dispatch() -> None:

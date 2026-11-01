@@ -13,8 +13,10 @@ from framework.batch import processor
 from framework.batch.job_store import RetryProcessingOutcome
 from framework.context.tool_context import clear_context
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
+from framework.plugins.contracts import ScopeRef
 from framework.services.approval_manager import get_approval_manager
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_service import GoalContinuationRequestRecord
@@ -68,6 +70,81 @@ def _artifact_progress_payload() -> dict[str, str]:
         "conversation_id": "conv_1",
         "artifact_action_part_id": "ctx_action_art_1_sent",
     }
+
+
+async def test_artifact_follow_up_job_restores_persisted_kb_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.artifacts import follow_up
+
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    trigger = AsyncMock()
+    mark_completed = AsyncMock(return_value=True)
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(processor, "mark_completed", mark_completed)
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(processor, "set_full_context", Mock())
+    monkeypatch.setattr(processor, "clear_context", Mock())
+    monkeypatch.setattr(follow_up, "trigger_artifact_action_follow_up", trigger)
+
+    await processor.process_artifact_goal_follow_up_job(
+        "job_artifact_1",
+        request_payload={
+            "operation": "artifact_action_follow_up",
+            "conversation_id": "conv_1",
+            "artifact_id": "artifact-1",
+            "artifact_type": "choice_card",
+            "label": "Choice",
+            "action_name": "selected",
+            "event_id": "event-1",
+            "artifact_action_part_id": "ctx_action_artifact-1_selected_event-1",
+            "summary": {"choice": "A"},
+            "seed_part_id": "seed-1",
+            "knowledge_base_scope": projection.to_payload(),
+        },
+        tenant_id="tenant_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    assert trigger.await_args.kwargs["knowledge_base_scope"] == projection
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership("job_artifact_1"))
+
+
+async def test_artifact_progress_job_restores_persisted_kb_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.artifacts import follow_up
+
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    trigger = AsyncMock()
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(processor, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(processor, "set_full_context", Mock())
+    monkeypatch.setattr(processor, "clear_context", Mock())
+    monkeypatch.setattr(follow_up, "trigger_goal_progress_after_artifact_action", trigger)
+
+    await processor.process_artifact_goal_follow_up_job(
+        "job_artifact_1",
+        request_payload={
+            **_artifact_progress_payload(),
+            "knowledge_base_scope": projection.to_payload(),
+        },
+        tenant_id="tenant_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    assert trigger.await_args.kwargs["knowledge_base_scope"] == projection
 
 
 async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight(
@@ -660,6 +737,41 @@ async def test_child_message_wake_falls_back_to_notification_when_parent_lacks_t
     assert "message_sub_agent" not in prompt
 
 
+async def test_child_message_wake_restores_child_kb_scope_without_an_active_goal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_follow_up_context
+
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
+    trigger = AsyncMock(return_value=SimpleNamespace(failed=False, skipped=False, root_call_id="root_1"))
+    load_goal_context = AsyncMock(return_value=None)
+    monkeypatch.setattr(processor, "trigger_agent_follow_up", trigger)
+    monkeypatch.setattr(processor, "_conversation_root_agent_has_tool", AsyncMock(return_value=True))
+    monkeypatch.setattr(goal_follow_up_context, "load_goal_follow_up_context", load_goal_context)
+
+    await processor.wake_parent_with_child_message(
+        job_id="child_job_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="child_call_1",
+        message="Need a decision.",
+        wants_reply=True,
+        seq=3,
+        knowledge_base_scope=projection,
+    )
+
+    load_goal_context.assert_awaited_once_with(
+        conversation_id="conv_1",
+        fallback_knowledge_base_scope=projection,
+    )
+    request_context = trigger.await_args.kwargs["run_kwargs"]["request_context"]
+    assert request_context.knowledge_base_scope == projection
+
+
 async def test_delayed_child_message_wake_does_not_claim_completed_child_is_blocked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -695,6 +807,7 @@ async def test_delayed_child_message_wake_does_not_claim_completed_child_is_bloc
         wants_reply=False,
         seq=12,
         child_is_terminal=True,
+        knowledge_base_scope=None,
     )
 
 

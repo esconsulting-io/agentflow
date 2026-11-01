@@ -11,6 +11,7 @@ import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
+from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
@@ -105,6 +106,20 @@ async def test_tool_contract_requires_framework_approval_and_has_no_confirmation
     assert schema["properties"]["changes"]["maxItems"] == 8
     assert set(schema["properties"]) == {"scope", "changes", "agent_id", "expected_revision"}
     assert "confirm" not in " ".join(schema["properties"]).lower()
+
+
+async def test_explicit_kb_selection_does_not_impersonate_scope_authority() -> None:
+    set_knowledge_bases([_KB_ID])
+    try:
+        authorizer = await edit_settings_module.runtime_knowledge_base_assignment_authorizer()
+        row = SimpleNamespace(id=_KB_ID, owner_provider="xplor", owner_scope_type="account", owner_scope_id="airport")
+        session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
+        authorization = await authorizer([_KB_ID], session)
+    finally:
+        clear_context()
+
+    assert authorization.readable_ids == frozenset()
+    assert authorization.manageable_ids == frozenset()
 
 
 async def test_editable_paths_are_visible_through_read_settings_but_read_only_paths_stay_excluded() -> None:
@@ -359,6 +374,9 @@ async def test_non_main_system_agent_restricts_edits_to_existing_reflection_cont
 
 
 async def test_resource_changes_have_bounded_validation_and_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        edit_settings_module, "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
+    )
     before_agent = _agent()
     database, commit = _database(before_agent)
     database.update_agent_configuration_in_session.return_value = before_agent
@@ -366,7 +384,8 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
         return_value={_AGENT_ID: SimpleNamespace(tool_ids=("existing-tool",))},
     )
     validate_tools = AsyncMock(return_value=[_TOOL_ID])
-    validate_kbs = AsyncMock(side_effect=[[_KB_ID], [_KB_ID]])
+    retained_foreign_kb_id = "66666666-6666-4666-8666-666666666666"
+    validate_kbs = AsyncMock(side_effect=[[_KB_ID, retained_foreign_kb_id], [_KB_ID]])
     validate_skills = AsyncMock(return_value=[_SKILL_ID])
     validate_artifacts = AsyncMock(return_value=[_ARTIFACT_ID])
     resolve_snapshot = AsyncMock(return_value=([_TOOL_ID, "required-tool"], True))
@@ -406,6 +425,7 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
     database.get_artifacts.assert_awaited_once_with(_AGENT_ID)
     validate_tools.assert_awaited_once()
     assert validate_kbs.await_count == 2
+    assert validate_kbs.await_args_list[1].args[1] == [_KB_ID]
     validate_skills.assert_awaited_once()
     validate_artifacts.assert_awaited_once()
     resolve_snapshot.assert_awaited_once()
@@ -420,6 +440,45 @@ async def test_resource_changes_have_bounded_validation_and_one_transaction(monk
     commit.assert_awaited_once()
     invalidate.assert_awaited_once_with(_AGENT_ID, tools=True)
     audit.assert_awaited_once()
+
+
+async def test_kb_edit_reports_retained_assignment_outside_run_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retained_kb_id = "66666666-6666-4666-8666-666666666666"
+    database, _commit = _database(_agent())
+    database.get_knowledge_bases.return_value = [_KB_ID, retained_kb_id]
+    database.update_agent_configuration_in_session.return_value = _agent()
+    validate_kbs = AsyncMock(side_effect=[[retained_kb_id], [retained_kb_id]])
+    audit = AsyncMock()
+    monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
+    monkeypatch.setattr(edit_settings_module, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(edit_settings_module, "validate_knowledge_base_ids", validate_kbs)
+    monkeypatch.setattr(edit_settings_module, "resolve_agent_tool_snapshot", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(
+        edit_settings_module,
+        "runtime_visible_knowledge_base_scope",
+        AsyncMock(side_effect=lambda kb_ids: kb_ids),
+    )
+    monkeypatch.setattr(edit_settings_module, "runtime_visible_knowledge_base_ids", lambda kb_ids: kb_ids)
+    monkeypatch.setattr(edit_settings_module, "_invalidate_agent_runtime", AsyncMock())
+    monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
+
+    set_knowledge_bases([_KB_ID])
+    try:
+        result = await edit_settings_module.edit_settings(
+            scope="agent",
+            changes=[_change("resources.knowledgeBaseIds", [])],
+            runtime=_authenticated_runtime(agent_id=_AGENT_ID),
+        )
+    finally:
+        clear_context()
+
+    assert result.model_dump(mode="python")["values"] == [
+        {"path": "resources.knowledgeBaseIds", "value": [retained_kb_id]},
+    ]
+    assert audit.await_args.kwargs["before"] == {"resources.knowledgeBaseIds": [_KB_ID, retained_kb_id]}
+    assert audit.await_args.kwargs["after"] == {"resources.knowledgeBaseIds": [retained_kb_id]}
 
 
 async def test_single_resource_change_does_not_load_or_validate_unselected_resources(

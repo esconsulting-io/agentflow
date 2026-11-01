@@ -11,6 +11,8 @@ from framework.artifacts import tool_action_execution as action_execution
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.tool_service import ToolData
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -69,7 +71,25 @@ async def _validation_error_tool(value: int) -> dict[str, int]:
 async def test_artifact_review_executes_approval_gated_tool_without_second_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    owner = ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(selected_path=(owner,)),
+        effective_kb_ids=frozenset({"kb-downtown"}),
+        bound_kb_ids=frozenset({"kb-downtown"}),
+        exact_projection=True,
+        runtime=True,
+    )
+    captured_request_context = None
+    build_tool_runtime_context = action_execution.build_tool_runtime_context
+
+    def _capture_runtime_context(**kwargs):
+        nonlocal captured_request_context
+        captured_request_context = kwargs["request_context"]
+        return build_tool_runtime_context(**kwargs)
+
     monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(action_execution, "get_knowledge_base_scope", lambda: projection)
+    monkeypatch.setattr(action_execution, "build_tool_runtime_context", _capture_runtime_context)
     monkeypatch.setattr(
         action_execution.ToolService,
         "get_tool_by_name",
@@ -100,6 +120,8 @@ async def test_artifact_review_executes_approval_gated_tool_without_second_promp
     )
 
     assert result == {"value": 4}
+    assert captured_request_context is not None
+    assert captured_request_context.knowledge_base_scope is projection
 
 
 @pytest.mark.asyncio

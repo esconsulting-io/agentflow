@@ -19,6 +19,7 @@ from framework.mentions.models import (
 )
 from framework.mentions.providers import MentionSearchProvider
 from framework.services.access_control_service import require_conversation_access
+from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
 
 def _exact_id(value: Any) -> str | None:
@@ -63,7 +64,19 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         ref_id: str,
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
-        _ = (definition, ref)
+        _ = ref
+        return (await self.hydrate_many(definition, ref_ids=[ref_id])).get(ref_id)
+
+    async def hydrate_many(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_ids: list[str],
+    ) -> dict[str, MentionHydrationResult | None]:
+        """Resolve KB identities with one catalog read and one scope projection."""
+        _ = definition
+        unique_ref_ids = list(dict.fromkeys(ref_ids))
+        requested_ids = set(unique_ref_ids)
         db = await get_database()
         knowledge_bases = await list_knowledge_bases(
             db=db,
@@ -72,23 +85,27 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
         )
+        matches = {kb.id: kb for kb in knowledge_bases if kb.id in requested_ids}
+        visible_ids = set(await runtime_visible_knowledge_base_scope(list(matches)))
         principal = get_auth_principal()
-        match = next(
-            (
-                kb
-                for kb in knowledge_bases
-                if kb.id == ref_id
-                and runtime_principal_can_read_owner(principal, kb.owner_scope)
-                and runtime_resource_is_enabled(
+        results: dict[str, MentionHydrationResult | None] = {}
+        for ref_id in unique_ref_ids:
+            match = matches.get(ref_id)
+            if (
+                match is None
+                or ref_id not in visible_ids
+                or not runtime_principal_can_read_owner(principal, match.owner_scope)
+                or not runtime_resource_is_enabled(
                     principal,
                     resource_type="knowledge_base",
-                    resource_name=kb.name,
-                    resource_id=kb.id,
+                    resource_name=match.name,
+                    resource_id=match.id,
                 )
-            ),
-            None,
-        )
-        return MentionHydrationResult(id=ref_id, name=match.name) if match else None
+            ):
+                results[ref_id] = None
+                continue
+            results[ref_id] = MentionHydrationResult(id=ref_id, name=match.name)
+        return results
 
     async def search(
         self,
@@ -111,10 +128,11 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
         )
+        visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in knowledge_bases]))
         normalized_query = query.casefold().strip()
         results: list[MentionOption] = []
         for kb in knowledge_bases:
-            if not runtime_principal_can_read_owner(current_user, kb.owner_scope):
+            if kb.id not in visible_ids or not runtime_principal_can_read_owner(current_user, kb.owner_scope):
                 continue
             if not runtime_resource_is_enabled(
                 current_user,

@@ -127,12 +127,20 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
 
     public = dict(metadata_dict)
     public.pop("webhook_secret", None)
+    public.pop("knowledge_base_scope", None)
     public.pop("budget_context", None)
     config = public.get("config")
     if isinstance(config, dict):
         public_config = dict(config)
         public_config.pop("webhook_secret", None)
         public_config.pop("managed_by", None)
+        public_config.pop("knowledge_base_scope", None)
+        for context_key in ("request_context", "tool_runtime"):
+            context = public_config.get(context_key)
+            if isinstance(context, dict):
+                public_context = dict(context)
+                public_context.pop("knowledge_base_scope", None)
+                public_config[context_key] = public_context
         public["config"] = public_config
     return public
 

@@ -16,6 +16,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
+from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
@@ -104,6 +105,7 @@ async def enqueue_artifact_action_follow_up_job(
     artifact_action_part_id: str,
     summary: dict[str, Any],
     seed_part_id: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> str:
     """Durably enqueue the long-running root-agent follow-up for an artifact action."""
     tenant_id = get_current_tenant()
@@ -114,23 +116,26 @@ async def enqueue_artifact_action_follow_up_job(
         action_name=action_name,
         event_id=event_id,
     )
+    config: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "artifact_id": artifact_id,
+        "artifact_type": artifact_type,
+        "label": label,
+        "action_name": action_name,
+        "event_id": event_id,
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
+        "summary": summary,
+        "seed_part_id": seed_part_id,
+    }
+    if knowledge_base_scope is not None:
+        config[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
     await _create_artifact_goal_job(
         job_id=job_id,
         user_id=user_id,
         metadata=JobMetadata(
             operation=ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
             tenant_id=tenant_id,
-            config={
-                "conversation_id": conversation_id,
-                "artifact_id": artifact_id,
-                "artifact_type": artifact_type,
-                "label": label,
-                "action_name": action_name,
-                "event_id": event_id,
-                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-                "summary": summary,
-                "seed_part_id": seed_part_id,
-            },
+            config=config,
         ),
     )
     return job_id
@@ -141,6 +146,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
     conversation_id: str,
     user_id: str,
     artifact_action_part_id: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> str:
     """Durably enqueue goal progress after a persisted artifact action."""
     tenant_id = get_current_tenant()
@@ -150,16 +156,19 @@ async def enqueue_goal_progress_after_artifact_action_job(
         conversation_id=conversation_id,
         artifact_action_part_id=artifact_action_part_id,
     )
+    config: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
+    }
+    if knowledge_base_scope is not None:
+        config[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
     await _create_artifact_goal_job(
         job_id=job_id,
         user_id=user_id,
         metadata=JobMetadata(
             operation=GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
             tenant_id=tenant_id,
-            config={
-                "conversation_id": conversation_id,
-                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-            },
+            config=config,
         ),
     )
     return job_id
@@ -207,6 +216,7 @@ async def trigger_artifact_action_follow_up(
     artifact_action_part_id: str,
     summary: dict[str, Any],
     seed_part_id: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> ArtifactActionFollowUp:
     """Queue a hidden root-agent follow-up for an artifact action.
 
@@ -224,11 +234,15 @@ async def trigger_artifact_action_follow_up(
         summary=summary,
     )
     goal_context = await _goal_follow_up_context(conversation_id)
-    request_context = (
-        goal_context.request_context
-        if goal_context is not None
-        else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
-    )
+    if goal_context is not None:
+        request_context = goal_context.request_context
+        if request_context.knowledge_base_scope is None:
+            request_context.knowledge_base_scope = knowledge_base_scope
+    else:
+        request_context = RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            knowledge_base_scope=knowledge_base_scope,
+        )
     try:
         result = await trigger_agent_follow_up(
             conversation_id=conversation_id,
@@ -301,7 +315,12 @@ async def trigger_artifact_action_follow_up(
     )
 
 
-async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, artifact_action_part_id: str) -> None:
+async def trigger_goal_progress_after_artifact_action(
+    *,
+    conversation_id: str,
+    artifact_action_part_id: str,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
+) -> None:
     """Resume active goal progress after a durable artifact action context row exists."""
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None or snapshot.goal.status not in {"in_progress", "waiting"}:
@@ -313,6 +332,7 @@ async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, a
             snapshot,
             reason_key=f"artifact_action:{artifact_action_part_id}",
             allow_waiting_start=True,
+            fallback_knowledge_base_scope=knowledge_base_scope,
         )
     except GoalBackgroundRunInFlightError:
         raise
@@ -430,6 +450,7 @@ __all__ = [
     "ArtifactActionFollowUp",
     "ARTIFACT_ACTION_FOLLOW_UP_OPERATION",
     "GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION",
+    "KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY",
     "artifact_action_follow_up_call_id",
     "artifact_action_follow_up_job_id",
     "artifact_action_follow_up_display",

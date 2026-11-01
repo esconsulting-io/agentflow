@@ -107,6 +107,7 @@ async def chat_with_agent_internal(
         id=id,
         current_user=current_principal,
         credentials=credentials,
+        http_request=http_request,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_fixture_set=fixture_set,
         eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, fixture_set=fixture_set),

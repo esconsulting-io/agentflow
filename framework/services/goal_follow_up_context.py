@@ -8,9 +8,11 @@ from framework.evals.context import active_fixture_set
 from framework.evals.reference import eval_fixture_operation_reminder
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.budget_context import goal_budget_context_from_metadata
+from framework.goals.knowledge_base_context import goal_knowledge_base_scope_from_metadata
 from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES, goal_autonomy
 from framework.goals.turn_context import add_goal_prompt_blocks
+from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.services.goal_service import GoalService
 
 
@@ -26,6 +28,7 @@ async def load_goal_follow_up_context(
     *,
     conversation_id: str,
     goal_id: str | None = None,
+    fallback_knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> GoalFollowUpContext | None:
     """Load a fresh goal snapshot and the runtime context for a hidden turn.
 
@@ -48,10 +51,12 @@ async def load_goal_follow_up_context(
     budget_context = goal_budget_context_from_metadata(snapshot.goal.extra_metadata)
     if budget_context is None:
         raise RuntimeError("Unattended goal follow-up is missing its immutable budget context.")
+    knowledge_base_scope = goal_knowledge_base_scope_from_metadata(snapshot.goal.extra_metadata)
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         eval_fixture_set=fixture_set,
         budget_context=budget_context,
+        knowledge_base_scope=knowledge_base_scope or fallback_knowledge_base_scope,
     )
     if fixture_set is not None:
         reminder = eval_fixture_operation_reminder(fixture_set)

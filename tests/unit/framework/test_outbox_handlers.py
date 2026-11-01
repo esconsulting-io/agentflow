@@ -23,6 +23,8 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
@@ -118,6 +120,11 @@ async def test_background_follow_up_handler_delegates_to_batch_processor(monkeyp
     monkeypatch.setattr("framework.services.outbox_service._handlers", {})
     register_default_outbox_handlers()
     handler = get_registered_handlers()["trigger_background_follow_up"]
+    projection = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     await handler(
         {
             "job_id": "job_1",
@@ -129,6 +136,7 @@ async def test_background_follow_up_handler_delegates_to_batch_processor(monkeyp
             "result": {"ok": True},
             "trigger_type": "background_tool",
             "trigger_display": "Background tool completed",
+            "knowledge_base_scope": projection.to_payload(),
         }
     )
 
@@ -142,6 +150,7 @@ async def test_background_follow_up_handler_delegates_to_batch_processor(monkeyp
         result={"ok": True},
         trigger_type="background_tool",
         trigger_display="Background tool completed",
+        knowledge_base_scope=projection,
     )
 
 
@@ -188,7 +197,13 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
         "message": "Need a decision.",
         "wants_reply": True,
         "seq": 42,
+        "knowledge_base_scope": KnowledgeBaseScopeProjection(
+            authority=KnowledgeBaseScopeAuthority(
+                selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            )
+        ).to_payload(),
     }
+    projection = KnowledgeBaseScopeProjection.from_payload(payload["knowledge_base_scope"])
 
     monkeypatch.setattr("framework.services.outbox_service._handlers", {})
     register_default_outbox_handlers()
@@ -206,6 +221,7 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
         message="Need a decision.",
         wants_reply=True,
         seq=42,
+        knowledge_base_scope=projection,
     )
     process_async_job.assert_not_awaited()
 
@@ -228,6 +244,7 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
             "message": "Need a decision.",
             "wants_reply": True,
             "seq": 42,
+            "knowledge_base_scope": projection.to_payload(),
         },
         tenant_id="tenant-1",
         user_id="user_1",
@@ -279,6 +296,11 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
     monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
     monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
 
+    knowledge_base_scope = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     await _artifact_action_follow_up(
         {
             "conversation_id": "conv_1",
@@ -291,6 +313,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"recipient": "sam@example.com"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+            "knowledge_base_scope": knowledge_base_scope.to_payload(),
         }
     )
 
@@ -310,6 +333,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 
@@ -322,11 +346,17 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
     monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
     monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
 
+    knowledge_base_scope = KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
     await _goal_progress_after_artifact_action(
         {
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
             "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "knowledge_base_scope": knowledge_base_scope.to_payload(),
         }
     )
 
@@ -339,6 +369,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+        knowledge_base_scope=knowledge_base_scope,
     )
 
 

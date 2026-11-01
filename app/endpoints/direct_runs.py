@@ -66,6 +66,7 @@ from app.middleware.auth0_middleware import (
     security,
 )
 from framework.context.tool_context import (
+    get_knowledge_base_scope,
     set_agent_id,
     set_agent_name,
     set_artifacts,
@@ -146,6 +147,7 @@ def _direct_tool_runtime_context(
     origin_type: str,
 ) -> RuntimeContext:
     return RuntimeContext(
+        knowledge_base_scope=get_knowledge_base_scope(),
         tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
         automated=_resolve_automated_turn(request, origin_type),
         origin_type=origin_type,
@@ -455,6 +457,15 @@ async def run_tool_directly(
         set_agent_id(tool_owner._db_agent_id)
         set_agent_name(tool_owner.name)
         tool_owner_db_id = _resolve_agent_db_id(tool_owner, id)
+        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+            agent_db_id=tool_owner_db_id,
+            agent_name=tool_owner.name,
+            requested_kb_ids=None,
+            current_user=current_user,
+            http_request=http_request,
+        )
+        if allowed_kb_ids is not None:
+            set_knowledge_bases(allowed_kb_ids)
 
         idempotency_key = _direct_tool_idempotency_key(request, idempotency_key_header)
         message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"
@@ -896,6 +907,7 @@ async def run_sub_agent_directly(
             agent_name=sub_agent.name,
             requested_kb_ids=requested_kb_ids,
             current_user=current_user,
+            http_request=http_request,
         )
         if allowed_kb_ids is not None:
             set_knowledge_bases(allowed_kb_ids)

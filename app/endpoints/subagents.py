@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Annotated, Any, Self, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
@@ -20,6 +20,10 @@ from app.endpoints.catalog_exposure import (
     exposed_artifact_assignment_ids,
     exposed_artifact_assignment_ids_by_agent,
     exposed_tool_assignment_ids,
+)
+from app.endpoints.knowledge_bases.helpers import (
+    knowledge_base_assignment_authorizer,
+    visible_knowledge_base_ids,
 )
 from app.endpoints.management import _materialize_tool_catalog, _read_tool_catalogs
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
@@ -683,6 +687,7 @@ async def list_sub_agents(
         Query(description="Include disabled sub-agent relationships for admin settings"),
     ] = False,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    http_request: Request = None,
 ):
     """
     List all sub-agents for a parent agent.
@@ -719,6 +724,8 @@ async def list_sub_agents(
             db, [agent.id for agent, _enabled in relationships], session=session
         )
         overrides = await get_agent_display_name_overrides(session=session)
+    all_kb_ids = list(dict.fromkeys(kb_id for assignments in resource_assignments.values() for kb_id in assignments[0]))
+    visible_kb_ids = set(await visible_knowledge_base_ids(http_request, current_user, all_kb_ids))
 
     result: list[SubAgentResponse] = []
     for agent, enabled in relationships:
@@ -727,6 +734,7 @@ async def list_sub_agents(
             logger.warning(f"Skipping sub-agent '{agent.id}' that became inactive while listing relationships")
             continue
         kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignments
+        kb_ids = [kb_id for kb_id in kb_ids if kb_id in visible_kb_ids]
         result.append(
             await _build_sub_agent_response(
                 agent,
@@ -747,6 +755,7 @@ async def create_sub_agent(
     request: SubAgentCreateRequest,
     id: str = Path(..., description="Parent agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    http_request: Request = None,
 ):
     """
     Create a new user sub-agent.
@@ -796,6 +805,7 @@ async def create_sub_agent(
                 if request.block_mutations is not None
                 else None
             ),
+            authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
@@ -811,6 +821,7 @@ async def create_sub_agent(
 
     db = await get_database()
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, created.id)
+    kb_ids = await visible_knowledge_base_ids(http_request, current_user, kb_ids)
     return await _build_sub_agent_response(
         created,
         kb_ids,
@@ -827,6 +838,7 @@ async def get_sub_agent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    http_request: Request = None,
 ):
     """
     Get sub-agent details.
@@ -836,6 +848,7 @@ async def get_sub_agent(
     agent = await _require_related_sub_agent(id, subagent_id, current_user)
 
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    kb_ids = await visible_knowledge_base_ids(http_request, current_user, kb_ids)
     return await _build_sub_agent_response(
         agent,
         kb_ids,
@@ -856,6 +869,7 @@ async def update_sub_agent_enabled(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    http_request: Request = None,
 ):
     """Enable or disable a sub-agent relationship for this parent agent."""
     await _require_sub_agent_control_plane_admin(current_user)
@@ -873,6 +887,7 @@ async def update_sub_agent_enabled(
     await _invalidate_subagent_runtime_caches(id, subagent_id)
 
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    kb_ids = await visible_knowledge_base_ids(http_request, current_user, kb_ids)
     return await _build_sub_agent_response(
         agent,
         kb_ids,
@@ -889,6 +904,7 @@ async def get_sub_agent_config(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    http_request: Request = None,
 ):
     """
     Get complete sub-agent configuration (tenant-aware).
@@ -904,6 +920,7 @@ async def get_sub_agent_config(
         visible_parent_agent_ids(subagent_id, current_user),
     )
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
+    kb_ids = await visible_knowledge_base_ids(http_request, current_user, kb_ids)
 
     sub_config = agent
     child_sub_agents = await SubAgentService.list_sub_agents(subagent_id)
@@ -944,6 +961,7 @@ async def update_sub_agent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    http_request: Request = None,
 ):
     """
     Update a sub-agent.
@@ -970,6 +988,7 @@ async def update_sub_agent(
             agent_id=subagent_id,
             updates=updates,
             parent_agent_id=id,
+            authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
             allow_unassigned=True,
         )
     except PermissionError as e:
@@ -994,6 +1013,7 @@ async def update_sub_agent(
     # The authorized update may target an agent with no parent assignment.
     # Match the admin list: no relationship means delegation is not enabled.
     kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
+    kb_ids = await visible_knowledge_base_ids(http_request, current_user, kb_ids)
     return await _build_sub_agent_response(
         updated,
         kb_ids,

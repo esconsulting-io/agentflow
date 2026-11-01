@@ -9,6 +9,7 @@ from framework.services.agent_resource_tool_requirements import (
     attach_agent_resource_with_required_tools,
     expand_required_tool_ids,
 )
+from framework.services.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorization
 
 pytestmark = pytest.mark.unit
 
@@ -235,7 +236,94 @@ async def test_kb_attachment_is_atomic_and_leaves_capability_rows_to_the_marker_
         agent_id="agent-research",
         session=db.session,
         lock_for_assignment=True,
+        authorize_assignment=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_kb_attachment_hides_retained_assignment_from_the_validation_proposal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _stub_transaction_reads(monkeypatch)
+    runtime_hidden_kb_id = "11111111-1111-4111-8111-111111111111"
+    owner_hidden_kb_id = "22222222-2222-4222-8222-222222222222"
+    visible_kb_id = "33333333-3333-4333-8333-333333333333"
+    new_kb_id = "44444444-4444-4444-8444-444444444444"
+
+    async def _current(_session, _agent_id: str):
+        return (
+            ["tool-current"],
+            [runtime_hidden_kb_id, owner_hidden_kb_id, visible_kb_id],
+            ["skill-current"],
+            ["artifact-current"],
+        )
+
+    authorizer = AsyncMock(
+        return_value=KnowledgeBaseAssignmentAuthorization(
+            readable_ids=frozenset({visible_kb_id, new_kb_id}),
+            manageable_ids=frozenset({visible_kb_id, new_kb_id}),
+        )
+    )
+    validate_kbs = AsyncMock(return_value=[visible_kb_id, new_kb_id, runtime_hidden_kb_id, owner_hidden_kb_id])
+    monkeypatch.setattr(requirements, "_current_resource_ids_in_session", _current)
+    monkeypatch.setattr(
+        requirements,
+        "runtime_visible_knowledge_base_ids",
+        lambda kb_ids: [kb_id for kb_id in kb_ids if kb_id != runtime_hidden_kb_id],
+    )
+    monkeypatch.setattr(requirements, "validate_knowledge_base_ids", validate_kbs)
+    db = _TransactionalDB()
+
+    await attach_agent_resource_with_required_tools(
+        db,
+        "agent-research",
+        resource_type="knowledge_base",
+        resource_id=new_kb_id,
+        authorize_kb_assignment=authorizer,
+    )
+
+    authorizer.assert_awaited_once_with([owner_hidden_kb_id, visible_kb_id], db.session)
+    validate_kbs.assert_awaited_once_with(
+        db,
+        [visible_kb_id, new_kb_id],
+        agent_id="agent-research",
+        session=db.session,
+        lock_for_assignment=True,
+        authorize_assignment=authorizer,
+    )
+    assert db.replace_kwargs is not None
+    assert db.replace_kwargs["kb_ids"] == [
+        visible_kb_id,
+        new_kb_id,
+        runtime_hidden_kb_id,
+        owner_hidden_kb_id,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_kb_attachment_redacts_validator_details_about_retained_assignments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _stub_transaction_reads(monkeypatch)
+    hidden_kb_id = "11111111-1111-4111-8111-111111111111"
+    monkeypatch.setattr(
+        requirements,
+        "validate_knowledge_base_ids",
+        AsyncMock(side_effect=ValueError(f"unavailable: {hidden_kb_id}")),
+    )
+    db = _TransactionalDB()
+
+    with pytest.raises(ValueError) as exc_info:
+        await attach_agent_resource_with_required_tools(
+            db,
+            "agent-research",
+            resource_type="knowledge_base",
+            resource_id="22222222-2222-4222-8222-222222222222",
+        )
+
+    assert str(exc_info.value) == "Knowledge base assignment could not be updated."
+    assert hidden_kb_id not in str(exc_info.value)
+    assert db.replace_kwargs is None
 
 
 @pytest.mark.asyncio

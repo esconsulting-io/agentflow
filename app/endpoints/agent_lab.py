@@ -13,7 +13,7 @@ import json
 from typing import Any, Literal
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.conversation_title_generation import (
@@ -21,6 +21,7 @@ from app.endpoints.conversation_title_generation import (
     log_title_generation_error,
     title_service,
 )
+from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -90,6 +91,7 @@ from framework.services.agent_tool_assignment_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.execution_service import ExecutionService
+from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
@@ -1972,11 +1974,13 @@ async def approve_agent_lab_recommendation(
 )
 async def promote_agent_lab_lane(
     request: AgentLabPromotionRequest,
+    http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     message_id: str = Path(..., description="Agent Lab message ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabPromotedAgent:
+    await bind_knowledge_base_scope_authority(http_request, current_user)
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
@@ -2105,27 +2109,39 @@ async def promote_agent_lab_lane(
     }
     enable_reflection = effective_runtime.get("enable_reflection", source_agent.enable_reflection)
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id=parent_agent_id,
-        user_id=current_user.user_id,
-        name=request.name,
-        description=request.description,
-        tool_ids=tool_ids,
-        kb_ids=list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id)),
-        skill_ids=skill_ids,
-        artifact_ids=artifact_ids,
-        guardrail_ids=await db.get_guardrails(candidate.agent_id),
-        llm_config=llm_config,
-        memory_policy=memory_policy,
-        retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
-        enable_reflection=enable_reflection,
-        max_reflection_attempts=source_agent.max_reflection_attempts,
-        reflection_model=source_agent.reflection_model,
-        reflection_criteria=source_agent.reflection_criteria,
-        parent_ids=[parent_agent_id],
-        block_ids=block_ids,
-        block_mutations=block_mutations or None,
-    )
+    kb_ids = list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id))
+    assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
+    if kb_ids:
+        assignment_authorization = await assignment_authorizer(kb_ids, None)
+        kb_ids = [kb_id for kb_id in kb_ids if kb_id in assignment_authorization.manageable_ids]
+    try:
+        created = await SubAgentService.create_sub_agent(
+            parent_agent_id=parent_agent_id,
+            user_id=current_user.user_id,
+            name=request.name,
+            description=request.description,
+            tool_ids=tool_ids,
+            kb_ids=kb_ids,
+            skill_ids=skill_ids,
+            artifact_ids=artifact_ids,
+            guardrail_ids=await db.get_guardrails(candidate.agent_id),
+            llm_config=llm_config,
+            memory_policy=memory_policy,
+            retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
+            enable_reflection=enable_reflection,
+            max_reflection_attempts=source_agent.max_reflection_attempts,
+            reflection_model=source_agent.reflection_model,
+            reflection_criteria=source_agent.reflection_criteria,
+            parent_ids=[parent_agent_id],
+            block_ids=block_ids,
+            block_mutations=block_mutations or None,
+            authorize_kb_assignment=assignment_authorizer,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="The promoted agent contains unavailable configuration",
+        ) from exc
     logger.info(
         f"Promoted Agent Lab lane: {session_id}/{candidate_id}",
         event="agent_lab_lane_promoted",

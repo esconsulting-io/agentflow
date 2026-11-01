@@ -20,10 +20,20 @@ from framework.artifacts.follow_up import (
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+def _kb_scope() -> KnowledgeBaseScopeProjection:
+    return KnowledgeBaseScopeProjection(
+        authority=KnowledgeBaseScopeAuthority(
+            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+        )
+    )
 
 
 def _snapshot(status: str = "in_progress", version: int = 2) -> GoalSnapshot:
@@ -126,6 +136,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
+            knowledge_base_scope=_kb_scope(),
         )
 
     create_job_mock.assert_awaited_once()
@@ -145,6 +156,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
         "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
         "summary": {"choice": "Plan A"},
         "seed_part_id": "msg_art_art_123_choice_selected_evt_abc",
+        "knowledge_base_scope": _kb_scope().to_payload(),
     }
 
 
@@ -158,6 +170,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
             conversation_id="conv_123",
             user_id="auth0|user_1",
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            knowledge_base_scope=_kb_scope(),
         )
 
     create_job_mock.assert_awaited_once()
@@ -170,6 +183,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     assert metadata.config == {
         "conversation_id": "conv_123",
         "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "knowledge_base_scope": _kb_scope().to_payload(),
     }
 
 
@@ -248,6 +262,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
+            knowledge_base_scope=_kb_scope(),
         )
 
     assert result.seed_part_id == seed_part_id
@@ -273,6 +288,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
     assert "request_context" in runner_kwargs["run_kwargs"]
+    assert runner_kwargs["run_kwargs"]["request_context"].knowledge_base_scope == _kb_scope()
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
     review_mock.assert_awaited_once_with(
         snapshot,
@@ -302,10 +318,12 @@ async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id="msg_seed",
+            knowledge_base_scope=_kb_scope(),
         )
 
     request_context = runner_mock.await_args.kwargs["run_kwargs"]["request_context"]
     assert request_context.agent_invocation_mode is AgentInvocationMode.DIRECT
+    assert request_context.knowledge_base_scope == _kb_scope()
 
 
 @pytest.mark.asyncio

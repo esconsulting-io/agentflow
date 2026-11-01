@@ -150,7 +150,6 @@ async def _get_available_kbs(
 
         db = await get_database()
         assigned_kb_ids = await db.get_knowledge_bases(agent_id)
-
         if not assigned_kb_ids:
             return []
         all_kbs = await list_registered_knowledge_bases(kb_ids=assigned_kb_ids, limit=len(assigned_kb_ids))
@@ -182,9 +181,13 @@ async def _get_available_kbs(
         is_tenant_admin=get_is_tenant_admin(),
     )
     principal = get_auth_principal()
-    from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+    from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
 
-    all_kbs = [kb for kb in all_kbs if runtime_principal_can_read_owner(principal, getattr(kb, "owner_scope", None))]
+    all_kbs = [
+        kb
+        for kb in all_kbs
+        if runtime_principal_can_read_knowledge_base(principal, str(kb.id), getattr(kb, "owner_scope", None))
+    ]
     all_kbs = [
         kb
         for kb in all_kbs

@@ -17,6 +17,7 @@ from framework.context.tool_context import (
     current_request_cache,
     get_agent_id,
     get_auth_principal,
+    get_knowledge_base_scope,
     get_tenant_id,
     get_user_id,
     resolve_interactive_client,
@@ -24,6 +25,7 @@ from framework.context.tool_context import (
 from framework.evals.context import fixture_scope
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.outbound_actions import GoalAutonomy
+from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,7 @@ class ToolResourceScopes:
     """Already-resolved resource allowlists for the current run."""
 
     knowledge_bases: tuple[str, ...] | None = None
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None
     skills: tuple[str, ...] | None = None
     artifacts: tuple[str, ...] | None = None
 
@@ -145,6 +148,7 @@ class ToolRuntimeSnapshot:
             knowledge_bases=(
                 list(self.resources.knowledge_bases) if self.resources.knowledge_bases is not None else None
             ),
+            knowledge_base_scope=self.resources.knowledge_base_scope,
             skills=list(self.resources.skills) if self.resources.skills is not None else None,
             artifacts=list(self.resources.artifacts) if self.resources.artifacts is not None else None,
             interactive_client=self.client.interactive,
@@ -167,6 +171,7 @@ class ToolRuntimeSnapshot:
 _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
     {
         "knowledge_bases",
+        "knowledge_base_scope",
         "skills",
         "artifacts",
         "interactive_client",
@@ -228,6 +233,9 @@ def _project_request_context(
     return (
         ToolResourceScopes(
             knowledge_bases=tuple(request.knowledge_bases) if request.knowledge_bases is not None else None,
+            knowledge_base_scope=(
+                request.knowledge_base_scope if request_context is not None else get_knowledge_base_scope()
+            ),
             skills=tuple(request.skills) if request.skills is not None else None,
             artifacts=tuple(request.artifacts) if request.artifacts is not None else None,
         ),
@@ -312,12 +320,22 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
 
     original_request_cache = current_request_cache.get()
     request_cache = original_request_cache if original_request_cache is not None else {}
-    scoped_keys = frozenset({"scoped_knowledge_bases", "scoped_skills", "scoped_artifacts", "tool_approval_policies"})
+    scoped_keys = frozenset(
+        {
+            "scoped_knowledge_bases",
+            "knowledge_base_scope_authority",
+            "scoped_skills",
+            "scoped_artifacts",
+            "tool_approval_policies",
+        }
+    )
     original_scoped_values = {key: (key in request_cache, request_cache.get(key)) for key in scoped_keys}
     for key in scoped_keys:
         request_cache.pop(key, None)
     if runtime.resources.knowledge_bases is not None:
         request_cache["scoped_knowledge_bases"] = list(runtime.resources.knowledge_bases)
+    if runtime.resources.knowledge_base_scope is not None:
+        request_cache["knowledge_base_scope_authority"] = runtime.resources.knowledge_base_scope
     if runtime.resources.skills is not None:
         request_cache["scoped_skills"] = list(runtime.resources.skills)
     if runtime.resources.artifacts is not None:

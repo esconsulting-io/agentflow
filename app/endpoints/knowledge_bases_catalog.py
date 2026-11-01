@@ -19,8 +19,12 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
+    knowledge_base_assignment_authorizer,
     resolve_history_for_rewrite,
-    selected_scope_allows_knowledge_base,
+)
+from app.endpoints.knowledge_bases.scope_context import (
+    resolve_knowledge_base_scope_context,
+    scope_context_allows_knowledge_base,
 )
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
@@ -99,6 +103,7 @@ async def get_agent_knowledge_bases(
             enforce_read_policy=True,
             session=session,
         )
+    scope_context = await resolve_knowledge_base_scope_context(request, current_user)
     visible: list[dict] = []
     for kb in kbs:
         if not runtime_resource_is_enabled(
@@ -108,13 +113,9 @@ async def get_agent_knowledge_bases(
             resource_id=kb.id,
         ):
             continue
-        if await selected_scope_allows_knowledge_base(
-            request,
-            current_user,
-            str(kb.id),
-            owner_scope=getattr(kb, "owner_scope", None),
-        ):
-            visible.append(_kb_to_dict(kb))
+        if not await scope_context_allows_knowledge_base(scope_context, kb, manage=False):
+            continue
+        visible.append(_kb_to_dict(kb))
     if not visible:
         return []
     denied_files = [
@@ -164,11 +165,13 @@ async def attach_knowledge_base_to_agent(
         require_available=True,
     )
     _require_runtime_kb_access(kb, current_user)
+    authorize_kb_assignment = await knowledge_base_assignment_authorizer(request, current_user)
     await attach_agent_resource_with_required_tools(
         db,
         agent_db_id,
         resource_type="knowledge_base",
         resource_id=knowledge_base_id,
+        authorize_kb_assignment=authorize_kb_assignment,
         operation="knowledge base attachment",
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)

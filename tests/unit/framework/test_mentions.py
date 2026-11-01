@@ -7,7 +7,7 @@ from typing import get_args
 from unittest.mock import AsyncMock
 from uuid import UUID
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
@@ -84,6 +84,10 @@ def _fake_get_database():
 
 async def _noop_request_tool_context(*, current_user, credentials) -> None:
     _ = (current_user, credentials)
+
+
+def _http_request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
 
 
 class _MentionDb:
@@ -1785,6 +1789,7 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
     )
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(
             refs=[
                 MentionResolveRef(type="system:knowledge_base", id=requested_id),
@@ -1855,6 +1860,7 @@ async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydra
     )
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id=requested_id)]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -1913,6 +1919,7 @@ async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definit
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="support_ticket", id="T-1")]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -1945,6 +1952,7 @@ async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monke
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
+        _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-gone")]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -2016,6 +2024,7 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
     refs = [MentionResolveRef(type="knowledge_base", id=f"kb-{index}") for index in range(20)]
     resolution = asyncio.create_task(
         resolve_mentions(
+            _http_request(),
             MentionResolveRequest(refs=refs),
             SimpleNamespace(user_id="u1", is_tenant_admin=True),
             None,
@@ -2028,6 +2037,43 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
 
     assert db.custom_list_calls == 1
     assert db.availability_list_calls == 1
+    assert [result.id for result in response.results] == [ref.id for ref in refs]
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
+    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    class _Provider(MentionSearchProvider):
+        key = "knowledge_base"
+        label = "Knowledge bases"
+        description = ""
+
+        def __init__(self):
+            self.bulk_calls = 0
+
+        async def hydrate(self, definition, *, ref_id, ref=None):
+            raise AssertionError(f"per-reference hydration called for {ref_id}")
+
+        async def hydrate_many(self, definition, *, ref_ids):
+            _ = definition
+            self.bulk_calls += 1
+            return {ref_id: MentionHydrationResult(id=ref_id, name=f"Knowledge base {ref_id}") for ref_id in ref_ids}
+
+    provider = _Provider()
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: provider)
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    refs = [MentionResolveRef(type="knowledge_base", id=f"kb-{index}") for index in range(4)]
+
+    response = await resolve_mentions(
+        _http_request(),
+        MentionResolveRequest(refs=refs),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    assert provider.bulk_calls == 1
     assert [result.id for result in response.results] == [ref.id for ref in refs]
 
 
@@ -2156,6 +2202,7 @@ async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypat
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await mention_hover(
+        _http_request(),
         MentionResolveRef(type="ticket", id="TICK-1"),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -2185,6 +2232,7 @@ async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await mention_hover(
+        _http_request(),
         MentionResolveRef(type="ticket", id="TICK-1"),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
@@ -2275,6 +2323,6 @@ async def test_in_memory_mention_resolution_keeps_the_single_row_lookup_preceden
     monkeypatch.setattr(mention_types_endpoint, "filter_available_mention_definitions", available)
     monkeypatch.setattr(mention_types_endpoint, "search_mentions", search)
     await mention_types_endpoint.search_agent_mention_type_options(
-        id="agent-db-id", id_or_key=builtin.key, q="", limit=10, current_user=None, credentials=None
+        _http_request(), id="agent-db-id", id_or_key=builtin.key, q="", limit=10, current_user=None, credentials=None
     )
     assert [item.id for item in searched] == [builtin.id]

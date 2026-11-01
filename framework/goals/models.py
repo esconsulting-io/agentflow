@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal, TypeAlias, get_args
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.utils.datetime_utils import utc_now_naive
 
 JsonObject: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
@@ -312,9 +313,11 @@ class GoalDetailsUpdate(_StrictGoalModel):
 
     @field_validator("metadata")
     @classmethod
-    def _protect_budget_context(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def _protect_server_context(cls, value: dict[str, Any]) -> dict[str, Any]:
         if GOAL_BUDGET_CONTEXT_METADATA_KEY in value:
             raise ValueError("metadata cannot replace the server-issued goal budget context")
+        if GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY in value:
+            raise ValueError("metadata cannot replace the server-issued goal knowledge-base scope")
         return value
 
     @field_validator("summary")
@@ -370,9 +373,11 @@ class GoalCheckpoint(_StrictGoalModel):
 
     @field_validator("metadata")
     @classmethod
-    def _protect_budget_context(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def _protect_server_context(cls, value: dict[str, Any]) -> dict[str, Any]:
         if GOAL_BUDGET_CONTEXT_METADATA_KEY in value:
             raise ValueError("metadata cannot replace the server-issued goal budget context")
+        if GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY in value:
+            raise ValueError("metadata cannot replace the server-issued goal knowledge-base scope")
         return value
 
     @field_validator("source_event_id")

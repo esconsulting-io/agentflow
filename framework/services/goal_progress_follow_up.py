@@ -7,6 +7,7 @@ from typing import Any
 
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
+from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
@@ -43,6 +44,7 @@ async def run_goal_progress_follow_up(
     expected_start_version: int | None = None,
     wake_reason: str | None = None,
     wake_payload: dict[str, Any] | None = None,
+    fallback_knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> GoalSnapshot | None:
     """Run one hidden follow-up turn for an active goal."""
     if (wake_reason is None) != (wake_payload is None):
@@ -54,6 +56,7 @@ async def run_goal_progress_follow_up(
     context = await load_goal_follow_up_context(
         conversation_id=current.goal.conversation_id,
         goal_id=current.goal.id,
+        fallback_knowledge_base_scope=fallback_knowledge_base_scope,
     )
     if context is None:
         return current

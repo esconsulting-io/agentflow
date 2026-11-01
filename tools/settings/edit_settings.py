@@ -46,8 +46,13 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.knowledge_base_assignments import (
+    KnowledgeBaseAssignmentAuthorizer,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
+)
+from framework.services.knowledge_base_scope_service import (
+    runtime_knowledge_base_assignment_authorizer,
+    runtime_visible_knowledge_base_scope,
 )
 from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
@@ -443,7 +448,9 @@ async def _load_agent_resource_values(db: Any, agent_id: str, paths: set[str]) -
         loaded["resources.toolIds"] = list(assignments.tool_ids)
     knowledge_base_ids = loaded.get("resources.knowledgeBaseIds")
     if knowledge_base_ids is not None:
-        loaded["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(knowledge_base_ids)
+        loaded["resources.knowledgeBaseIds"] = await runtime_visible_knowledge_base_scope(
+            runtime_visible_knowledge_base_ids(knowledge_base_ids)
+        )
     return loaded
 
 
@@ -451,12 +458,18 @@ async def _validate_resource_updates(
     db: Any,
     agent_id: str,
     raw_resources: dict[str, list[str]],
+    authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
 ) -> dict[str, list[str]]:
     loaders: dict[str, Awaitable[list[str]]] = {}
     if "tool_ids" in raw_resources:
         loaders["tool_ids"] = validate_tool_ids(db, raw_resources["tool_ids"], agent_id=agent_id)
     if "kb_ids" in raw_resources:
-        loaders["kb_ids"] = validate_knowledge_base_ids(db, raw_resources["kb_ids"], agent_id=agent_id)
+        loaders["kb_ids"] = validate_knowledge_base_ids(
+            db,
+            raw_resources["kb_ids"],
+            agent_id=agent_id,
+            authorize_assignment=authorize_kb_assignment,
+        )
     if "skill_ids" in raw_resources:
         loaders["skill_ids"] = validate_skill_ids(db, raw_resources["skill_ids"])
     if "artifact_ids" in raw_resources:
@@ -614,19 +627,26 @@ async def _update_agent_settings(
                 raise ToolError("Cannot edit this system agent setting.", tool_name=_TOOL_NAME)
 
         updates, raw_resources = _agent_updates(agent, changes)
+        authorize_kb_assignment = await runtime_knowledge_base_assignment_authorizer()
         resource_paths = set(paths) & set(_RESOURCE_FIELD_BY_PATH)
         before_values = _agent_base_values(agent)
         before_values.update(await _load_agent_resource_values(db, agent_id, resource_paths))
-        validated_resources = await _validate_resource_updates(db, agent_id, raw_resources)
+        validated_resources = await _validate_resource_updates(
+            db,
+            agent_id,
+            raw_resources,
+            authorize_kb_assignment=authorize_kb_assignment,
+        )
 
         async with db.async_session_factory() as session:
             if "kb_ids" in validated_resources:
                 validated_resources["kb_ids"] = await validate_knowledge_base_ids(
                     db,
-                    validated_resources["kb_ids"],
+                    raw_resources["kb_ids"],
                     agent_id=agent_id,
                     session=session,
                     lock_for_assignment=True,
+                    authorize_assignment=authorize_kb_assignment,
                 )
             resolved_tool_ids: list[str] | None = None
             preserve_existing_tool_sources = False
@@ -657,9 +677,8 @@ async def _update_agent_settings(
         if "tool_ids" in validated_resources:
             after_values["resources.toolIds"] = list(resolved_tool_ids or [])
         if "kb_ids" in validated_resources:
-            after_values["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(
-                validated_resources["kb_ids"]
-            )
+            visible_kb_ids = await runtime_visible_knowledge_base_scope(validated_resources["kb_ids"])
+            after_values["resources.knowledgeBaseIds"] = runtime_visible_knowledge_base_ids(visible_kb_ids)
         if "skill_ids" in validated_resources:
             after_values["resources.skillIds"] = validated_resources["skill_ids"]
         if "artifact_ids" in validated_resources:

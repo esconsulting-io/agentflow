@@ -57,7 +57,7 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
-from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
 from framework.knowledge.source_text import SourceTextReference
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
@@ -373,12 +373,11 @@ async def _read_kb_document(
     assigned_kb_ids = await db.get_knowledge_bases(agent_id)
     if kb_id not in assigned_kb_ids:
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-
     matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
     kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
     if kb is None:
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-    if not runtime_principal_can_read_owner(principal, getattr(kb, "owner_scope", None)):
+    if not runtime_principal_can_read_knowledge_base(principal, kb_id, getattr(kb, "owner_scope", None)):
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
     if not can_read_knowledge_base(
         kb,

@@ -26,6 +26,7 @@ from app.endpoints.conversation_title_generation import (
 )
 from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
+from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -70,6 +71,7 @@ from app.schemas.goals import (
 from framework.agents.agent import Agent
 from framework.budget.context import budget_context_scope
 from framework.cancellation import cancel_call, wait_for_call_inactive
+from framework.context.tool_context import get_knowledge_base_scope
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
@@ -101,6 +103,10 @@ from framework.execution.runtime_partition import current_runtime_scope_partitio
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
+from framework.goals.knowledge_base_context import (
+    GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
+    goal_knowledge_base_scope_payload,
+)
 from framework.goals.metadata import (
     GOAL_METADATA_ACTIVE_ID_KEY,
     GOAL_METADATA_ACTIVE_STATUS_KEY,
@@ -2640,6 +2646,7 @@ async def select_compare_variant(
 
 @router.post("/{conversation_id}/goal", response_model=GoalOverviewResponse, status_code=201)
 async def start_conversation_goal(
+    http_request: Request,
     payload: GoalStartRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
@@ -2667,15 +2674,21 @@ async def start_conversation_goal(
             detail="Fixture-backed goal seed requires a machine eval principal.",
         )
 
+    await bind_knowledge_base_scope_authority(http_request, current_user)
+
     try:
         budget_context = current_user.runtime_budget_context
         if budget_context is None:
             raise HTTPException(status_code=503, detail="Goal budget context is unavailable.")
+        metadata = {GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(budget_context)}
+        knowledge_base_scope = get_knowledge_base_scope()
+        if knowledge_base_scope is not None:
+            metadata[GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY] = goal_knowledge_base_scope_payload(knowledge_base_scope)
         snapshot = await GoalService.create_goal(
             payload.to_goal_create(
                 conversation_id=conversation_id,
                 created_by_user_id=current_user.user_id,
-                metadata={GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(budget_context)},
+                metadata=metadata,
             )
         )
     except ActiveGoalConflictError as exc:

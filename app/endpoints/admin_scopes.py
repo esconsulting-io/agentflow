@@ -903,6 +903,7 @@ async def require_resolved_scope_leaf(
     scope_type: str,
     scope_id: str,
     current_principal: AuthenticatedPrincipal,
+    asserted_path: list[ScopeRef] | None = None,
 ) -> tuple[ScopeRef, ...]:
     """Validate a selected admin scope against the provider directory."""
     return await _require_resolved_scope_leaf(
@@ -910,6 +911,7 @@ async def require_resolved_scope_leaf(
         scope_type=scope_type,
         scope_id=scope_id,
         principal=_plugin_principal(current_principal),
+        asserted_path=asserted_path,
     )
 
 

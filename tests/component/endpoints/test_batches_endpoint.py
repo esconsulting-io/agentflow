@@ -302,6 +302,40 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
 
 
 @pytest.mark.asyncio
+async def test_get_batch_status_redacts_internal_knowledge_base_scope_projection():
+    scope = {
+        "authority": {"selected_path": [{"provider": "xplor", "scope_type": "account", "scope_id": "a"}]},
+        "effective_kb_ids": ["visible-kb", "foreign-kb"],
+        "bound_kb_ids": ["hidden-kb"],
+    }
+    job = _job(canonical_test_user_id("auth0|owner"))
+    job["metadata"] = {
+        "tenant_id": "tenant-a",
+        "knowledge_base_scope": scope,
+        "config": {
+            "operation": "sub_agent_async",
+            "knowledge_base_scope": scope,
+            "request_context": {"knowledge_base_scope": scope, "locale": "en"},
+            "tool_runtime": {"knowledge_base_scope": scope, "tool_call_id": "call-1"},
+        },
+    }
+
+    with patch.object(batches, "get_status", new=AsyncMock(return_value=job)):
+        response = await batches.get_batch_status("batch-1", current_user=_user())
+
+    assert response.metadata == {
+        "tenant_id": "tenant-a",
+        "config": {
+            "operation": "sub_agent_async",
+            "request_context": {"locale": "en"},
+            "tool_runtime": {"tool_call_id": "call-1"},
+        },
+    }
+    assert "foreign-kb" not in str(response.metadata)
+    assert "hidden-kb" not in str(response.metadata)
+
+
+@pytest.mark.asyncio
 async def test_create_batch_forwards_idempotency_key():
     request = CompletionRequest(items=[{"content": "hello"}])
     submit_async_operation = AsyncMock(return_value=OperationJobResponse(id="batch-1", total_items=1))

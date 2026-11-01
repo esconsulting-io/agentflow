@@ -214,6 +214,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
+        knowledge_base_scope=None,
     )
     mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_123"))
     mark_failed_mock.assert_not_awaited()
@@ -251,6 +252,7 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
     trigger_mock.assert_awaited_once_with(
         conversation_id="conv_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+        knowledge_base_scope=None,
     )
     mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_456"))
     mark_failed_mock.assert_not_awaited()
