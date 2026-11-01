@@ -110,13 +110,21 @@ async def test_load_wiki_rejects_invalid_arguments(tenant: Tenant) -> None:
             "path for action='read' must end with .md; use action='list' to browse a directory.",
         ),
         ({"action": "read", "path": "../x.md"}, "path cannot contain empty, '.', or '..' segments"),
-        ({"action": "read", "limit": 5}, "limit is only valid when action='list' or action='search'."),
-        ({"action": "search"}, "query is required for action='search'."),
-        ({"action": "list", "query": "acme"}, "query is only valid when action='search'."),
     ]
     for arguments, message in cases:
         error = tool_error(await tenant.run(load_wiki, arguments))
         assert error_summary(error) == ("VALIDATION_ERROR", message, False), arguments
+    # Applicability rules are declared with AppliesWhen and enforced at the tool boundary.
+    boundary_cases: list[tuple[dict[str, Any], str]] = [
+        ({"action": "read", "limit": 5}, "limit is only valid when action is one of 'list', 'search'"),
+        ({"action": "search"}, "query is required when action is 'search'"),
+        ({"action": "list", "query": "acme"}, "query is only valid when action is 'search'"),
+    ]
+    for arguments, rule in boundary_cases:
+        error = tool_error(await tenant.run(load_wiki, arguments))
+        error_type, message, retryable = error_summary(error)
+        assert (error_type, retryable) == ("ToolValidationError", False), arguments
+        assert rule in message, arguments
 
 
 async def test_load_wiki_is_isolated_by_user_and_partition(tenant: Tenant) -> None:
