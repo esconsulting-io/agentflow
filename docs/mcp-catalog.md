@@ -24,6 +24,15 @@ MCP input fields keep their exact remote JSON names, including leading underscor
 the server's JSON Schema without conversion to Python model fields, type coercion, or injection of optional defaults.
 Discovery rejects an invalid catalog before importing or assigning tools and reports all invalid tools together.
 
+Input and output validation resolve references only within the supplied schema, including local `$defs` and embedded
+`$id` resources. External schema documents are never fetched. Discovery may retain an unresolved reference, but
+execution rejects arguments or output that require it with the corresponding schema validation error. Runtime owns
+output validation; the transport sends the SDK's typed `tools/call` request without its implicit schema discovery.
+
+Initialization and all `tools/list` pages share the client's configured `read_timeout_seconds` discovery budget
+(300 seconds by default). Expiry or a failed later page rejects the whole discovery; no partial catalog is published.
+Transport cleanup still runs after cancellation.
+
 Discovery refresh updates imported input/output schemas and their digests in place. It preserves tool IDs, user labels,
 approval settings, enablement, credential policy, and agent assignments. A server-wide discovery marks missing tools
 unavailable and excludes them from the runtime and Tools catalog; it retains their records so rediscovery can restore
@@ -99,6 +108,11 @@ the remote JSON Schema before execution; invalid strings and disallowed nulls ar
 
 Regression coverage protects catalog-only imports (no agent assignments), preservation of existing imports,
 and Responses conversion with omitted, false, and true strict settings while retaining optional parameters.
+
+Network discovery is fenced against a fingerprint of the server's connection configuration captured before the
+remote request. Endpoint, auth, disable, and OAuth client-secret changes cause persistence to reject the stale
+result, so the caller must retry against the current configuration. Concurrent catalog refreshes retain valid
+results when the connection configuration is unchanged.
 
 ## Resources
 

@@ -764,8 +764,11 @@ class ToolService:
         supports_async: bool = False,
         metadata: dict[str, Any] | None = None,
         session: AsyncSession | None = None,
+        is_active: bool = False,
     ) -> ToolData:
         """Create an imported MCP tool row without assigning it to an agent."""
+        if not isinstance(is_active, bool):
+            raise ValueError("is_active must be a boolean")
         tool_auth = validate_tool_execution_policy(
             tool_name=name,
             auth=auth,
@@ -803,7 +806,10 @@ class ToolService:
             "version": 1,
         }
         metadata_payload.update(metadata or {})
-        metadata_payload[TOOL_INACTIVE_REASON_KEY] = TOOL_INACTIVE_REASON_GLOBAL_DISABLED
+        if is_active:
+            metadata_payload.pop(TOOL_INACTIVE_REASON_KEY, None)
+        else:
+            metadata_payload[TOOL_INACTIVE_REASON_KEY] = TOOL_INACTIVE_REASON_GLOBAL_DISABLED
         metadata_payload["version"] = int(metadata_payload.get("version") or 1)
 
         tool_id = str(uuid.uuid4())
@@ -818,7 +824,7 @@ class ToolService:
             source=MCP_SERVER_TOOL_SOURCE,
             created_at=now,
             updated_at=now,
-            is_active=False,
+            is_active=is_active,
             metadata=metadata_payload,
         )
         await ToolService._save_tool(tool_data, session=session)
@@ -1090,11 +1096,14 @@ class ToolService:
             tool = await ToolService._get_tool_in_session(session, tool_id)
             if tool is None:
                 return None
+            await acquire_locks(session, [tool_lock_key(tool.name)])
+            tool = await ToolService._get_tool_in_session(session, tool_id)
+            if tool is None:
+                return None
             if (tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
                 return None
             if not isinstance(tool.configuration, dict):
                 raise ValueError("tools.configuration must be a JSON object")
-            await acquire_locks(session, [tool_lock_key(tool.name)])
 
             updated_configuration = {
                 **tool.configuration,

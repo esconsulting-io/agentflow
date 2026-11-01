@@ -649,6 +649,7 @@ async def _complete_user_oauth_projection(
             server.id,
             discovery=discovery,
             session=db_session,
+            expected_server=server,
         )
         await McpService.replace_user_tool_access(
             server_id=server.id,

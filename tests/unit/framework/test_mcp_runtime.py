@@ -48,6 +48,7 @@ from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import (
     McpService,
     McpServiceError,
+    _row_to_server,
     _server_update_invalidates_imported_tools,
 )
 from framework.models.approval_models import ApprovalStatus
@@ -986,8 +987,10 @@ async def test_create_mcp_tool_hydrates_default_approval_before_remote_execution
 
 
 @pytest.mark.asyncio
-async def test_tool_service_create_mcp_tool_preserves_import_disabled_state(
+@pytest.mark.parametrize("is_active", [False, True])
+async def test_tool_service_create_mcp_tool_persists_exact_initial_activation_state(
     monkeypatch: pytest.MonkeyPatch,
+    is_active: bool,
 ) -> None:
     saved_tools: list[ToolData] = []
 
@@ -1011,11 +1014,15 @@ async def test_tool_service_create_mcp_tool_preserves_import_disabled_state(
             "catalog_status": "active",
         },
         metadata={TOOL_INACTIVE_REASON_KEY: "deleted"},
+        is_active=is_active,
     )
 
     assert saved_tools == [created]
-    assert created.is_active is False
-    assert created.metadata[TOOL_INACTIVE_REASON_KEY] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
+    assert created.is_active is is_active
+    if is_active:
+        assert TOOL_INACTIVE_REASON_KEY not in created.metadata
+    else:
+        assert created.metadata[TOOL_INACTIVE_REASON_KEY] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
 
 
 def test_tool_service_mcp_hydration_rejects_non_boolean_require_approval() -> None:
@@ -2008,7 +2015,10 @@ async def test_mcp_discover_user_tools_adds_neutral_definitions_and_replaces_onl
     ):
         replaced.append((server_id, user_id, credential_grant_id, discovery))
 
-    async def _merge_neutral_catalog(_server_id: str, *, discovery: McpDiscoveryResult, session=None):  # noqa: ANN001
+    async def _merge_neutral_catalog(  # noqa: ANN001
+        _server_id: str, *, discovery: McpDiscoveryResult, session=None, expected_server=None
+    ):
+        assert expected_server is server
         merged.append(discovery)
 
     monkeypatch.setattr(McpService, "get_server", lambda *_args, **_kwargs: asyncio.sleep(0, result=server))
@@ -2073,7 +2083,6 @@ async def test_mcp_discover_server_for_user_merges_observations_and_replaces_onl
 
 
 async def test_mcp_user_catalog_merge_never_marks_an_unobserved_tool_unavailable() -> None:
-    server_id = str(uuid.uuid4())
     existing_catalog = {
         "catalog_digest": "a" * 64,
         "protocol_version": "2025-11-25",
@@ -2084,6 +2093,12 @@ async def test_mcp_user_catalog_merge_never_marks_an_unobserved_tool_unavailable
             DiscoveredMcpTool("other_user_only", "Other", None, {}, None, "b" * 64).catalog_entry(),
         ],
     }
+    server_row = SimpleNamespace(
+        **vars(_server(allowed_credential_scopes=("tenant",), last_catalog=existing_catalog)),
+        oauth_client_secret_encrypted=None,
+    )
+    server = _row_to_server(server_row)
+    server_id = server.id
     discovery = McpDiscoveryResult(
         server_name="retail_demo",
         server_version="1.1.0",
@@ -2125,8 +2140,8 @@ async def test_mcp_user_catalog_merge_never_marks_an_unobserved_tool_unavailable
         async def execute(self, statement, params):  # noqa: ANN001
             sql = str(statement)
             self.executions.append((sql, params))
-            if "SELECT last_catalog" in sql:
-                return _Result(row=SimpleNamespace(last_catalog=existing_catalog))
+            if "FROM mcp_servers" in sql and "FOR UPDATE" in sql:
+                return _Result(row=server_row)
             if "SELECT id, name, configuration" in sql:
                 return _Result(rows=imported_rows)
             return _Result()
@@ -2135,6 +2150,7 @@ async def test_mcp_user_catalog_merge_never_marks_an_unobserved_tool_unavailable
     await McpService.merge_user_discovery_into_catalog(
         server_id,
         discovery=discovery,
+        expected_server=server,
         session=cast(Any, session),
     )
 
@@ -2184,7 +2200,7 @@ async def test_mcp_projection_refresh_candidates_are_bounded_and_filtered_in_one
 
 
 @pytest.mark.parametrize("row_count", [1, 8])
-async def test_mcp_catalog_status_reconciliation_uses_one_read_lock_and_bulk_write(row_count: int) -> None:
+async def test_mcp_catalog_status_reconciliation_uses_two_reads_one_lock_and_bulk_write(row_count: int) -> None:
     server_id = str(uuid.uuid4())
     rows = [
         SimpleNamespace(
@@ -2212,7 +2228,7 @@ async def test_mcp_catalog_status_reconciliation_uses_one_read_lock_and_bulk_wri
         async def execute(self, statement, params):  # noqa: ANN001
             sql = str(statement)
             self.executions.append((sql, params))
-            return _Result(rows if "SELECT id, name, configuration" in sql else None)
+            return _Result(rows if "SELECT id, name" in sql else None)
 
     session = _Session()
 
@@ -2222,7 +2238,8 @@ async def test_mcp_catalog_status_reconciliation_uses_one_read_lock_and_bulk_wri
         session=cast(Any, session),
     )
 
-    assert len(session.executions) == 3
+    assert len(session.executions) == 4
+    assert sum("SELECT id, name" in sql for sql, _params in session.executions) == 2
     assert sum("SELECT id, name, configuration" in sql for sql, _params in session.executions) == 1
     assert sum("pg_advisory_xact_lock" in sql for sql, _params in session.executions) == 1
     bulk_writes = [(sql, params) for sql, params in session.executions if "UPDATE tools AS tool" in sql]
@@ -2237,7 +2254,11 @@ async def test_mcp_catalog_status_reconciliation_uses_one_read_lock_and_bulk_wri
 
 
 async def test_mcp_catalog_refresh_updates_contracts_and_marks_missing_tools_unavailable_in_one_bulk_write() -> None:
-    server_id = str(uuid.uuid4())
+    server_row = SimpleNamespace(
+        **vars(_server(allowed_credential_scopes=("tenant",))), oauth_client_secret_encrypted=None
+    )
+    server = _row_to_server(server_row)
+    server_id = server.id
     rows = [
         SimpleNamespace(
             id=str(uuid.uuid4()),
@@ -2270,6 +2291,9 @@ async def test_mcp_catalog_refresh_updates_contracts_and_marks_missing_tools_una
     )
 
     class _Result:
+        def fetchone(self) -> SimpleNamespace:
+            return server_row
+
         def fetchall(self) -> list[SimpleNamespace]:
             return rows
 
@@ -2284,9 +2308,11 @@ async def test_mcp_catalog_refresh_updates_contracts_and_marks_missing_tools_una
 
     session = _Session()
 
-    await McpService.update_server_catalog(server_id, discovery=discovery, session=cast(Any, session))
+    await McpService.update_server_catalog(
+        server_id, discovery=discovery, expected_server=server, session=cast(Any, session)
+    )
 
-    assert len(session.executions) == 5
+    assert len(session.executions) == 6
     bulk_params = next(params for sql, params in session.executions if "UPDATE tools AS tool" in sql)
     updates = json.loads(bulk_params["updates"])
     status_by_remote_name = {
@@ -2471,6 +2497,7 @@ async def test_mcp_service_import_rejects_non_string_policy() -> None:
             remote_tool_name="return_policy",
             created_by_user_id="auth0|admin",
             credential_scope_policy=["tenant_required"],  # type: ignore[arg-type]
+            session=AsyncMock(),
         )
 
 
@@ -2482,6 +2509,7 @@ async def test_mcp_service_import_rejects_invalid_remote_tool_name() -> None:
             remote_tool_name=" return_policy ",
             created_by_user_id="auth0|admin",
             credential_scope_policy="tenant_required",
+            session=AsyncMock(),
         )
 
 
@@ -2511,6 +2539,7 @@ async def test_mcp_service_rejects_policy_hidden_generated_name_before_tool_crea
                 remote_tool_name="return_policy",
                 created_by_user_id="auth0|admin",
                 credential_scope_policy="tenant_required",
+                session=AsyncMock(),
             )
     finally:
         extension_contribution_registry.restore(snapshot)
@@ -2723,6 +2752,7 @@ async def test_mcp_service_import_requires_discovered_catalog(monkeypatch: pytes
             remote_tool_name="return_policy",
             created_by_user_id="auth0|admin",
             credential_scope_policy="tenant_required",
+            session=AsyncMock(),
         )
 
 
@@ -2750,6 +2780,7 @@ async def test_mcp_service_import_rejects_malformed_stored_catalog(monkeypatch: 
             remote_tool_name="return_policy",
             created_by_user_id="auth0|admin",
             credential_scope_policy="tenant_required",
+            session=AsyncMock(),
         )
 
 
@@ -2783,6 +2814,7 @@ async def test_mcp_service_import_wraps_tool_creation_validation_errors(monkeypa
             remote_tool_name="return_policy",
             created_by_user_id="auth0|admin",
             credential_scope_policy="tenant_required",
+            session=AsyncMock(),
         )
 
 
@@ -2812,6 +2844,7 @@ async def test_mcp_service_import_rejects_policy_not_allowed_by_server(monkeypat
             remote_tool_name="return_policy",
             created_by_user_id="auth0|admin",
             credential_scope_policy="user_required",
+            session=AsyncMock(),
         )
 
 

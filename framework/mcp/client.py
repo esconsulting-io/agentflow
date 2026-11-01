@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -10,7 +11,15 @@ from typing import Any, Literal
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import InitializeResult, Tool as McpToolDefinition
+from mcp.types import (
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    ClientRequest,
+    InitializeResult,
+    PaginatedRequestParams,
+    Tool as McpToolDefinition,
+)
 from pydantic import AnyUrl, BaseModel, ValidationError
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
@@ -248,14 +257,26 @@ class StreamableHttpMcpClient:
     async def discover(self, endpoint_url: str, *, headers: dict[str, str] | None = None) -> McpDiscoveryResult:
         endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
         try:
-            async with self._initialized_session(endpoint, headers=headers) as (session, initialized):
+            async with (
+                asyncio.timeout(self.read_timeout_seconds),
+                self._initialized_session(endpoint, headers=headers) as (session, initialized),
+            ):
                 listed = await session.list_tools()
+                listed_tools = list(listed.tools)
+                seen_cursors: set[str] = set()
+                while listed.nextCursor is not None:
+                    cursor = listed.nextCursor
+                    if cursor in seen_cursors:
+                        raise McpClientError("MCP tools/list returned a repeated pagination cursor")
+                    seen_cursors.add(cursor)
+                    listed = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+                    listed_tools.extend(listed.tools)
         except Exception as exc:
             raise _client_error(f"MCP discovery failed for {endpoint}", exc) from exc
 
         tools: list[DiscoveredMcpTool] = []
         errors: list[str] = []
-        for tool in listed.tools:
+        for tool in listed_tools:
             try:
                 tools.append(_parse_discovered_tool(tool))
             except (TypeError, ValueError, McpClientError) as exc:
@@ -287,7 +308,14 @@ class StreamableHttpMcpClient:
             raise TypeError("MCP tools/call arguments must be an object")
         try:
             async with self._initialized_session(endpoint, headers=headers) as (session, _initialized):
-                result = await session.call_tool(remote_tool_name, arguments)
+                # Runtime validates the captured catalog schema. Low-level dispatch avoids
+                # SDK implicit schema discovery and duplicate output validation.
+                result = await session.send_request(
+                    ClientRequest(
+                        CallToolRequest(params=CallToolRequestParams(name=remote_tool_name, arguments=arguments))
+                    ),
+                    CallToolResult,
+                )
         except Exception as exc:
             safe_args = redact_value(arguments)
             raise _client_error(f"MCP tools/call failed for {remote_tool_name!r} with args {safe_args}", exc) from exc

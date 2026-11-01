@@ -45,7 +45,8 @@ async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioni
             SdkTool(name="valid", inputSchema={"type": "object"}),
             SdkTool(name="bad_input", inputSchema={"type": "array"}),
             SdkTool(name="bad_output", inputSchema={"type": "object"}, outputSchema={"type": "invalid"}),
-        ]
+        ],
+        nextCursor=None,
     )
 
     @asynccontextmanager
@@ -770,7 +771,7 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
         return discovery
 
     async def _catalog(_server_id: str, **kwargs: Any) -> None:
-        assert kwargs == {"discovery": discovery, "session": session}
+        assert kwargs == {"discovery": discovery, "session": session, "expected_server": server}
         calls.append("catalog")
 
     async def _projection(**kwargs: Any) -> None:
@@ -1186,7 +1187,7 @@ async def test_discover_mcp_server_returns_catalog_contract(
     sdk_session.initialize.return_value = SimpleNamespace(
         serverInfo=SimpleNamespace(name="mcp-retail-server", version="1.0.0"), protocolVersion="2025-11-25"
     )
-    sdk_session.list_tools.return_value = SimpleNamespace(tools=[remote_tool])
+    sdk_session.list_tools.return_value = SimpleNamespace(tools=[remote_tool], nextCursor=None)
 
     @asynccontextmanager
     async def _transport(*_args: Any, **_kwargs: Any):
@@ -1207,7 +1208,10 @@ async def test_discover_mcp_server_returns_catalog_contract(
     async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
         raise AssertionError("No-auth discovery must not look up a credential")
 
-    async def _update_catalog(_server_id: str, *, discovery: McpDiscoveryResult, session=None) -> None:
+    async def _update_catalog(
+        _server_id: str, *, discovery: McpDiscoveryResult, session=None, expected_server=None
+    ) -> None:
+        assert expected_server is server
         saved_catalogs.append(discovery.catalog_payload())
 
     async def _list_imported_tools(_server_id: str) -> list[Any]:
@@ -2803,7 +2807,8 @@ async def test_catalog_import_enables_tools_without_agent_assignment(
     async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
         return []
 
-    async def _import_tool(*, remote_tool_name, **_kwargs: Any) -> Any:
+    async def _import_tool(*, remote_tool_name, is_active, **_kwargs: Any) -> Any:
+        assert is_active is True
         return SimpleNamespace(id=f"tool-{remote_tool_name}", name=f"mcp__{remote_tool_name}")
 
     async def _set_tool_active(tool_id: str, enabled_flag: bool) -> Any:
@@ -2823,7 +2828,7 @@ async def test_catalog_import_enables_tools_without_agent_assignment(
     )
 
     assert provisioned == ["mcp__return_policy"]
-    assert enabled == ["tool-return_policy"]  # globally enabled
+    assert enabled == []  # Creation owns activation; no second transaction.
     assert assigned == []  # Discovery never grants agent access.
 
 
@@ -2933,47 +2938,3 @@ async def test_provision_catalog_tools_rejects_malformed_imported_configuration(
             created_by_user_id=canonical_test_user_id("auth0|admin"),
             credential_scope_policy="tenant_required",
         )
-
-
-async def test_catalog_import_continues_when_one_tool_fails_to_enable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = _oauth_server()
-    schema = {"type": "object", "properties": {}, "additionalProperties": False}
-    discovery = McpDiscoveryResult(
-        server_name="srv",
-        server_version="1.0.0",
-        protocol_version="2025-11-25",
-        tools=[
-            DiscoveredMcpTool("alpha", "Alpha", "a", schema, None, "a" * 64),
-            DiscoveredMcpTool("beta", "Beta", "b", schema, None, "b" * 64),
-        ],
-        catalog_digest="c" * 64,
-    )
-    enabled: list[str] = []
-
-    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
-        return []
-
-    async def _import_tool(*, remote_tool_name, **_kwargs: Any) -> Any:
-        return SimpleNamespace(id=f"tool-{remote_tool_name}", name=f"mcp__{remote_tool_name}")
-
-    async def _set_tool_active(tool_id: str, enabled_flag: bool) -> Any:
-        enabled.append(tool_id)
-        if tool_id == "tool-alpha":
-            raise RuntimeError("could not enable imported tool")
-        return SimpleNamespace(id=tool_id)
-
-    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
-    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
-    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_active", _set_tool_active)
-
-    provisioned = await McpService.import_catalog_tools(
-        server=server,
-        discovery=discovery,
-        created_by_user_id=canonical_test_user_id("auth0|admin"),
-        credential_scope_policy="tenant_required",
-    )
-
-    assert provisioned == ["mcp__beta"]
-    assert enabled == ["tool-alpha", "tool-beta"]
