@@ -316,6 +316,14 @@ class RuntimeContext:
         child.user_prompt_prefix_blocks = _exclude_prompt_blocks_by_opening_tag(
             child.user_prompt_prefix_blocks, {"<delegated_knowledge>"}
         )
+        # Targeted shared rows are rebuilt from the child's scoped DB rows.
+        child.set_prompt_block_overrides(
+            {
+                name: override
+                for name, override in child.prompt_block_overrides.items()
+                if override.get("owner_agent_id") is None and not override.get("agents")
+            }
+        )
         # User profile context belongs to the directly invoked agent. A parent
         # must explicitly include any relevant user facts in its delegation
         # payload; delegated children must not inherit ambient personalization.

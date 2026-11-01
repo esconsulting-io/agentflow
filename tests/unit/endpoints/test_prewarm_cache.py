@@ -155,6 +155,7 @@ class _FakeAgent:
         self.name = "PrewarmAgent"
         self.config = SimpleNamespace(llm_config={"model": model, "temperature": 0.5})
         self.llm_service = _CaptureLLMService(gate=gate)
+        self.last_request_context = None
 
     def _ensure_initialized(self) -> None:
         return None
@@ -163,6 +164,7 @@ class _FakeAgent:
         return frozenset()
 
     def _build_system_messages(self, *, request_context):
+        self.last_request_context = request_context
         return [{"role": "system", "content": "<AGENT_STATIC_BASE_PROMPT>"}]
 
     def _resolve_selected_tool_definitions(self, selected_tools, *, request_context):
@@ -352,6 +354,39 @@ async def test_openai_warm_uses_the_responses_api_the_real_chat_path_uses(monkey
     assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
     assert agent.llm_service.chat_kwargs == []
     assert len(agent.llm_service.response_kwargs) == 1
+
+
+@pytest.mark.asyncio
+async def test_prewarm_uses_prompt_overrides_owned_by_the_target_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_tenant_context("tenant-x")
+    agent = _FakeAgent("openai/gpt-5.4")
+    _patch_prewarm_dependencies(monkeypatch, agent)
+
+    async def _load_db_prompt_blocks(agent_name, **kwargs):
+        assert agent_name == agent.name
+        assert kwargs == {
+            "owner_agent_id": agent._db_agent_id,
+            "include_disabled": True,
+            "include_all_dynamic_overrides": False,
+        }
+        return [
+            {
+                "name": "communication",
+                "type": "static",
+                "body": "Target agent rules.",
+                "owner_agent_id": agent._db_agent_id,
+            },
+        ]
+
+    monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
+
+    result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
+    await _drain_background_warm()
+
+    assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
+    assert agent.last_request_context.prompt_block_overrides["communication"]["content"] == "Target agent rules."
 
 
 @pytest.mark.asyncio
