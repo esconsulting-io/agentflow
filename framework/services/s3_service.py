@@ -1118,20 +1118,24 @@ class S3Service:
         prefix and deletes them — used by full-KB cleanup. Pass an explicit
         ``s3_keys`` list to delete only specific orphan files (e.g. when
         ``replace_files`` / ``remove_files`` drops a subset of documents).
+        Selected PowerPoint originals also remove their checksum-bound slide
+        archives after the original DELETEs complete.
 
         Uses S3's batch ``delete_objects`` API (up to 1000 keys per request) so a
         knowledge base with many files clears in a small number of round-trips
         instead of one DELETE per object.
         """
+        slide_originals: set[str] = set()
         if s3_keys is None:
             files = await self.list_kb_files(kb_id)
             if not files:
                 return 0
             keys = [f["key"] for f in files]
         else:
-            keys = [k for k in s3_keys if k]
+            keys = list(dict.fromkeys(k for k in s3_keys if k))
             if not keys:
                 return 0
+            slide_originals = {key for key in keys if key.lower().endswith(".pptx")}
         batch_size = 1000  # S3 delete_objects hard limit per request
 
         def delete_sync(batch: list[str]) -> int:
@@ -1147,11 +1151,39 @@ class S3Service:
                 )
             return len(batch) - len(errors)
 
-        deleted = 0
-        for start in range(0, len(keys), batch_size):
-            batch = keys[start : start + batch_size]
-            deleted += await run_with_timeout(delete_sync, batch, timeout_type="general", wrap_errors=False)
-        logger.info(f"Deleted {deleted}/{len(keys)} S3 objects for KB '{kb_id}'")
+        async def delete_keys(selected: list[str]) -> int:
+            count = 0
+            for start in range(0, len(selected), batch_size):
+                batch = selected[start : start + batch_size]
+                count += await run_with_timeout(delete_sync, batch, timeout_type="general", wrap_errors=False)
+            return count
+
+        deleted = await delete_keys(keys)
+        total = len(keys)
+        if slide_originals:
+            from framework.knowledge.sources.slide_deck import ASSET_SUFFIX
+
+            # Remove originals before enumerating their archives: an in-flight
+            # renderer either appears in this LIST or its post-publish original
+            # check removes its own late archive. A replaced original may have
+            # several checksum-bound versions. LIST this KB once, not per deck.
+            assets = []
+            requested_keys = set(keys)
+            for item in await self.list_kb_files(kb_id):
+                asset = item["key"]
+                if not asset.endswith(ASSET_SUFFIX):
+                    continue
+                original, _, checksum = asset[: -len(ASSET_SUFFIX)].rpartition(".")
+                if (
+                    original in slide_originals
+                    and asset not in requested_keys
+                    and len(checksum) == 64
+                    and all(character in "0123456789abcdef" for character in checksum)
+                ):
+                    assets.append(asset)
+            deleted += await delete_keys(assets)
+            total += len(assets)
+        logger.info(f"Deleted {deleted}/{total} S3 objects for KB '{kb_id}'")
         return deleted
 
 

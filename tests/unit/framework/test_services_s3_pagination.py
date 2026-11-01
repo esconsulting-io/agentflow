@@ -190,3 +190,43 @@ async def test_delete_kb_files_no_op_when_empty(monkeypatch):
 
     assert deleted == 0
     assert fake.delete_objects_calls == []
+
+
+@pytest.mark.parametrize("source_count", [1, 1001])
+async def test_partial_kb_delete_removes_only_selected_decks_and_their_checksum_archives(monkeypatch, source_count):
+    """Retiring/replacing one deck must not leave its rendered PDF archive behind."""
+    from framework.knowledge.sources.slide_deck import asset_key
+
+    originals = [f"knowledge_bases/kb-slides/{index}.pptx" for index in range(source_count)]
+    archives = [asset_key(key, checksum * 64) for key in originals for checksum in ("a", "b")]
+    late_archive = asset_key(originals[0], "c" * 64)
+    keep = "knowledge_bases/kb-slides/keep.pptx"
+    untouched = [
+        keep,
+        asset_key(keep, "a" * 64),
+        originals[0] + ".bad.slides-v2.zip",
+        originals[0] + ".notes.txt",
+    ]
+    objects = [_fake_object(key) for key in [*originals, *archives, *untouched]]
+    fake = _FakeS3Client([objects[start : start + 1000] for start in range(0, len(objects), 1000)])
+    original_delete = fake.delete_objects
+
+    def finish_renderer_during_source_deletion(**kwargs):
+        # It finishes after cleanup starts but before the original DELETE
+        # completes; listing archives first would miss this published version.
+        if any(item["Key"] == originals[0] for item in kwargs["Delete"]["Objects"]):
+            fake._paginator._pages.append([_fake_object(late_archive)])
+        return original_delete(**kwargs)
+
+    monkeypatch.setattr(fake, "delete_objects", finish_renderer_during_source_deletion)
+    service = _build_service(monkeypatch, fake)
+
+    deleted = await service.delete_kb_files("kb-slides", s3_keys=originals)
+
+    dispatched = [item["Key"] for call in fake.delete_objects_calls for item in call["Delete"]["Objects"]]
+    assert set(dispatched) == set(originals + archives + [late_archive])
+    assert len(dispatched) == deleted == source_count * 3 + 1
+    assert set(dispatched).isdisjoint(untouched)
+    # Enumerate the KB once, not one LIST per requested deck; DELETE stays batched.
+    assert fake._paginator.calls == [{"Bucket": service.bucket_name, "Prefix": "knowledge_bases/kb-slides"}]
+    assert len(fake.delete_objects_calls) == (source_count + 999) // 1000 + (source_count * 2 + 1000) // 1000
