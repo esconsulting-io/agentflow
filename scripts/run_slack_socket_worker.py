@@ -180,18 +180,29 @@ async def _supervise_socket_workers(
     dispatcher: SlackHttpDispatcher,
 ) -> None:
     discovery_interval = max(1, settings.SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS)
+    consecutive_discovery_failures = 0
     tasks: dict[str, asyncio.Task[None]] = {}
     try:
         while True:
             try:
                 tenant_ids = await asyncio.to_thread(_discover_socket_mode_tenants)
             except Exception as exc:
+                consecutive_discovery_failures += 1
+                # ECS injects secrets at task startup. A process retry cannot
+                # refresh stale credentials; let the service replace this task.
+                if consecutive_discovery_failures >= 3:
+                    raise RuntimeError(
+                        "Slack Socket Mode tenant discovery failed repeatedly; "
+                        "task replacement is required to reload credentials."
+                    ) from None
                 logger.exception(
                     "Slack Socket Mode tenant discovery failed; retrying",
                     event="slack_socket_worker_discovery_failed",
                     data={"error": str(exc), "retry_delay_seconds": discovery_interval},
                 )
                 tenant_ids = []
+            else:
+                consecutive_discovery_failures = 0
 
             desired = set(tenant_ids)
             for tenant_id in sorted(desired - set(tasks)):

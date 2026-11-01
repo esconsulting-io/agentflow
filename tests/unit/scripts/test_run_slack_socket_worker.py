@@ -2,6 +2,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from psycopg import OperationalError
+from psycopg.errors import InvalidPassword
 import pytest
 
 from framework.services.slack_integration_service import SlackAppNotConfiguredError
@@ -252,6 +254,91 @@ async def test_supervisor_starts_discovered_tenant_workers(monkeypatch):
         )
 
     assert started == ["tenant_a", "tenant_b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [OperationalError, InvalidPassword])
+async def test_supervisor_exits_on_repeated_discovery_failure_and_drains_tenant_workers(monkeypatch, error_type):
+    discoveries = 0
+    stopped: list[str] = []
+    real_sleep = asyncio.sleep
+
+    def discover():
+        nonlocal discoveries
+        discoveries += 1
+        if discoveries == 1:
+            return ["tenant_a", "tenant_b"]
+        raise error_type("private database diagnostic")
+
+    async def tenant_worker(*, tenant_id, integration_service, dispatcher):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(tenant_id)
+
+    async def next_cycle(_delay):
+        # An unchanged supervisor retries forever; stop after three failures.
+        if discoveries >= 4:
+            raise AssertionError("repeated discovery failures must terminate the supervisor")
+        await real_sleep(0)
+
+    monkeypatch.setattr(run_slack_socket_worker, "_discover_socket_mode_tenants", discover)
+    monkeypatch.setattr(run_slack_socket_worker, "_run_tenant_socket_worker", tenant_worker)
+    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", next_cycle)
+
+    with pytest.raises(RuntimeError, match="task replacement is required to reload credentials") as error:
+        await run_slack_socket_worker._supervise_socket_workers(
+            integration_service=object(),
+            dispatcher=object(),
+        )
+
+    assert discoveries == 4
+    assert sorted(stopped) == ["tenant_a", "tenant_b"]
+    assert "private database diagnostic" not in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures_before_success", [1, 2])
+@pytest.mark.parametrize("discovered_tenants", [[], ["tenant_a"]])
+async def test_supervisor_retries_transient_discovery_failure_and_resets_budget(
+    monkeypatch, failures_before_success, discovered_tenants
+):
+    discoveries = 0
+    started: list[str] = []
+    delays: list[int] = []
+    real_sleep = asyncio.sleep
+
+    def discover():
+        nonlocal discoveries
+        discoveries += 1
+        if discoveries % (failures_before_success + 1):
+            raise ConnectionError("temporary network failure")
+        return discovered_tenants
+
+    async def tenant_worker(*, tenant_id, integration_service, dispatcher):
+        started.append(tenant_id)
+        await asyncio.Event().wait()
+
+    async def next_cycle(delay):
+        delays.append(delay)
+        await real_sleep(0)
+        if discoveries == 2 * (failures_before_success + 1):
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(run_slack_socket_worker, "_discover_socket_mode_tenants", discover)
+    monkeypatch.setattr(run_slack_socket_worker, "_run_tenant_socket_worker", tenant_worker)
+    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", next_cycle)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_slack_socket_worker._supervise_socket_workers(
+            integration_service=object(),
+            dispatcher=object(),
+        )
+
+    assert discoveries == 2 * (failures_before_success + 1)
+    assert started == discovered_tenants * 2
+    expected_delay = run_slack_socket_worker.settings.SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS
+    assert delays == [expected_delay] * discoveries
 
 
 @pytest.mark.asyncio

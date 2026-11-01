@@ -145,6 +145,8 @@ Do not scale Socket Mode horizontally with the same tenant app token unless a di
 
 The worker does not crash-loop when a tenant is missing Slack app settings or its app token. It logs the tenant configuration gap and retries so operators can save the token without redeploying.
 
+Tenant discovery retries twice at `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS` intervals, then exits with a nonzero status on the third consecutive failure. A successful discovery, including an empty tenant list, resets this failure count. Run the worker under a service supervisor that replaces failed tasks. ECS injects secret values when a task starts, so replacing the task reloads rotated database credentials; retrying inside the same process cannot refresh them. Task replacement does not repair an incorrect secret or database permission. Check credential references and rotation delivery before requesting another rotation.
+
 Reference command:
 
 ```bash
