@@ -463,6 +463,7 @@ async def create_artifact_type(
             label=request.label,
             description=request.description,
             example_data=dict(definition.example_data),
+            mdx_source=definition.mdx.source,
         )
     try:
         row = await db.create_db_artifact(
@@ -627,6 +628,7 @@ async def update_artifact_type(
             label=request.label if request.label is not None else spec.label,
             description=request.description if request.description is not None else spec.description,
             example_data=example_data_update,
+            mdx_source=definition.mdx.source,
         )
 
     artifact_updates = {

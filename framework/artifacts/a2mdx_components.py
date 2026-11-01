@@ -1,0 +1,576 @@
+"""Value contracts for data-bound A2MDX components."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import math
+import re
+from urllib.parse import urlsplit
+
+from pydantic import JsonValue
+
+_BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+_FORMATS = {"text", "number", "currency", "percent"}
+_ATTRIBUTES = {
+    "Button": {"id", "label", "variant", "action", "value"},
+    "Image": {"id", "src", "alt", "fit"},
+    "Grid": {"id", "columns", "gap"},
+    "Metric": {"id", "label", "value", "format", "currency", "tone", "rows", "aggregate", "field"},
+    "Filter": {"id", "label", "rows", "field", "kind", "min", "max", "step"},
+    "Form": {"id", "title", "submit_label"},
+    "Input": {"id", "type", "label", "initial", "required", "options", "min", "max", "step", "max_length"},
+    "Table": {"id", "columns", "rows", "row_key", "caption", "sortable", "searchable"},
+    "Link": {"id", "label", "href"},
+    "Accordion": {"id", "title", "open"},
+    "BarChart": {"id", "title", "rows", "series", "label_key", "stacked"},
+    "LineChart": {"id", "title", "rows", "series", "label_key"},
+    "ScatterChart": {"id", "title", "rows", "series", "label_key"},
+    "HeatmapChart": {"id", "title", "rows", "series", "label_key"},
+    "DonutChart": {"id", "title", "rows"},
+    "Threshold": {"id", "label", "rows", "min", "max", "step", "initial", "format", "currency"},
+    "Tabs": {"id", "label", "initial"},
+    "Tab": {"id", "title"},
+    "Steps": {"id", "label", "initial"},
+    "Step": {"id", "title"},
+    "Status": {"id", "label", "tone"},
+    "Progress": {"id", "label", "value", "tone"},
+    "Timeline": {"id", "label", "rows"},
+}
+
+
+def _resolve(value: str, data: dict[str, JsonValue]) -> JsonValue:
+    def lookup(match: re.Match[str]) -> JsonValue:
+        path = match[1].strip()
+        if not path.startswith("/") or path[1:] not in data:
+            raise ValueError(f"A2MDX interpolation path is missing data: {path}")
+        return data[path[1:]]
+
+    whole = _BINDING.fullmatch(value)
+    if whole:
+        return lookup(whole)
+    return _BINDING.sub(lambda match: str(lookup(match)), value)
+
+
+def _array(value: JsonValue, name: str, *, data_binding: bool = False) -> list[JsonValue]:
+    if data_binding and not isinstance(value, list):
+        raise ValueError(f"{name} binding must resolve to an array")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{name} must be a JSON array") from exc
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be an array")
+    return value
+
+
+def _number(value: JsonValue, name: str) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise ValueError(f"{name} must be a finite number")
+    return value
+
+
+def _string(value: JsonValue, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a nonempty string")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class FormInput:
+    """One declared input, shared by initial-value and submission validation."""
+
+    id: str
+    kind: str
+    label: str
+    initial: JsonValue
+    required: bool
+    options: dict[str, str] = field(default_factory=dict)
+    minimum: int | float | None = None
+    maximum: int | float | None = None
+    step: int | float | None = None
+    max_length: int = 1000
+
+    def validate_value(self, value: JsonValue, *, submitting: bool) -> None:
+        name = f"Input {self.id}"
+        if self.kind == "checkbox":
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be a boolean")
+            if submitting and self.required and not value:
+                raise ValueError(f"{name} must be checked")
+            return
+        if self.kind == "number":
+            if value is None and not (submitting and self.required):
+                return
+            number = _number(value, name)
+            if self.minimum is not None and number < self.minimum:
+                raise ValueError(f"{name} is below its minimum")
+            if self.maximum is not None and number > self.maximum:
+                raise ValueError(f"{name} is above its maximum")
+            if self.step is not None:
+                steps = (number - (self.minimum if self.minimum is not None else 0)) / self.step
+                if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
+                    raise ValueError(f"{name} must align to its step")
+            return
+        if not isinstance(value, str):
+            raise ValueError(f"{name} must be a string")
+        if submitting and self.required and not value.strip():
+            raise ValueError(f"{name} is required")
+        if self.kind in {"text", "textarea"} and len(value) > self.max_length:
+            raise ValueError(f"{name} exceeds {self.max_length} characters")
+        if self.kind == "select" and value and value not in self.options:
+            raise ValueError(f"{name} must match a declared option")
+
+
+def form_input_definition(attributes: dict[str, str], data: dict[str, JsonValue]) -> FormInput:
+    """Compile a bounded declarative input; presentation metadata stays literal."""
+    if any("{{" in value for key, value in attributes.items() if key != "initial"):
+        raise ValueError("Input metadata must be literal; only initial supports data bindings")
+    kind = attributes["type"]
+    if kind not in {"text", "textarea", "number", "select", "checkbox"}:
+        raise ValueError("Input.type must be text, textarea, number, select, or checkbox")
+    if attributes.get("required", "false") not in {"true", "false"}:
+        raise ValueError("Input.required must be true or false")
+    options: dict[str, str] = {}
+    if kind == "select":
+        records = _array(attributes.get("options"), "Input.options")
+        if not 1 <= len(records) <= 100:
+            raise ValueError("Input.options requires between 1 and 100 options")
+        for option in records:
+            if not isinstance(option, dict) or set(option) != {"value", "label"}:
+                raise ValueError("Input.options entries require exactly value and label")
+            value = _string(option["value"], "Input option value")
+            label = _string(option["label"], "Input option label")
+            if value in options:
+                raise ValueError("Input option values must be unique")
+            options[value] = label
+    elif "options" in attributes:
+        raise ValueError("Input.options is only supported for select inputs")
+    range_values = {
+        key: _numeric_attribute(attributes[key], {}, f"Input.{key}")
+        for key in ("min", "max", "step")
+        if key in attributes
+    }
+    if range_values and kind != "number":
+        raise ValueError("Input min/max/step require a number input")
+    if "min" in range_values and "max" in range_values and range_values["min"] > range_values["max"]:
+        raise ValueError("Input.min cannot exceed max")
+    if "step" in range_values and range_values["step"] <= 0:
+        raise ValueError("Input.step must be positive")
+    length = attributes.get("max_length", "1000")
+    if re.fullmatch(r"[1-9][0-9]*", length) is None or int(length) > 4000:
+        raise ValueError("Input.max_length must be an integer from 1 to 4000")
+    if "max_length" in attributes and kind not in {"text", "textarea"}:
+        raise ValueError("Input.max_length requires a text or textarea input")
+    initial: JsonValue = False if kind == "checkbox" else None if kind == "number" else ""
+    if "initial" in attributes:
+        initial = _resolve(attributes["initial"], data)
+        if kind in {"number", "checkbox"} and _BINDING.fullmatch(attributes["initial"]) is None:
+            try:
+                initial = json.loads(attributes["initial"])
+            except json.JSONDecodeError as exc:
+                raise ValueError("Input numeric/boolean initial must be a JSON literal or data binding") from exc
+    field = FormInput(
+        id=attributes["id"],
+        kind=kind,
+        label=_string(attributes["label"], "Input.label"),
+        initial=initial,
+        required=attributes.get("required", "false") == "true",
+        options=options,
+        minimum=range_values.get("min"),
+        maximum=range_values.get("max"),
+        step=range_values.get("step"),
+        max_length=int(length),
+    )
+    field.validate_value(initial, submitting=False)
+    return field
+
+
+def _format(format_name: JsonValue, currency: JsonValue, name: str) -> str:
+    if not isinstance(format_name, str) or format_name not in _FORMATS:
+        raise ValueError(f"{name} format must be text, number, currency, or percent")
+    if format_name == "currency" and (not isinstance(currency, str) or re.fullmatch(r"[A-Z]{3}", currency) is None):
+        raise ValueError(f"{name} currency format requires a three-letter uppercase currency code")
+    if format_name != "currency" and currency is not None:
+        raise ValueError(f"{name} currency is only supported with currency format")
+    return format_name
+
+
+def _scalar(value: JsonValue, format_name: str, name: str) -> None:
+    if value is None:
+        return
+    if isinstance(value, (list, dict)):
+        raise ValueError(f"{name} must be a scalar or null")
+    if format_name != "text" or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        _number(value, name)
+
+
+def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if "{{" in attributes["columns"] or "{{" in attributes.get("row_key", "id"):
+        raise ValueError("Table columns and row_key must be literal presentation metadata")
+    columns = _array(attributes["columns"], "Table.columns")
+    if not columns or len(columns) > 20:
+        raise ValueError("Table.columns must contain between 1 and 20 columns")
+    keys: set[str] = set()
+    contracts: list[tuple[str, str]] = []
+    for column in columns:
+        if not isinstance(column, dict) or not {"key", "label"} <= column.keys():
+            raise ValueError("Table columns require key and label")
+        if set(column) - {"key", "label", "format", "currency"}:
+            raise ValueError("Table column contains unsupported fields")
+        if "currency" in column and not isinstance(column["currency"], str):
+            raise ValueError("Table column currency must be a string")
+        key = _string(column["key"], "Table column key")
+        _string(column["label"], "Table column label")
+        if key in keys:
+            raise ValueError("Table column keys must be unique")
+        keys.add(key)
+        contracts.append((key, _format(column.get("format", "text"), column.get("currency"), "Table column")))
+    rows = _array(_resolve(attributes["rows"], data), "Table.rows")
+    if len(rows) > 2000:
+        raise ValueError("Table.rows cannot contain more than 2000 rows")
+    row_key = attributes.get("row_key", "id")
+    ids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Table rows must be objects")
+        for key, value in row.items():
+            _scalar(value, "text", f"Table row {key}")
+        identity = _string(row.get(row_key), f"Table row {row_key}")
+        if identity in ids:
+            raise ValueError("Table row identities must be unique")
+        ids.add(identity)
+        for key, format_name in contracts:
+            if key not in row:
+                raise ValueError(f"Table row is missing column {key}")
+            _scalar(row[key], format_name, f"Table row {key}")
+
+
+def _numeric_rows(value: JsonValue, name: str) -> list[tuple[str, int | float]]:
+    rows = _array(value, f"{name}.rows")
+    validated = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"label", "value"}:
+            raise ValueError(f"{name} rows require exactly label and value")
+        validated.append((_string(row["label"], f"{name} row label"), _number(row["value"], f"{name} row value")))
+    return validated
+
+
+def _numeric_attribute(raw: str, data: dict[str, JsonValue], name: str) -> float:
+    if _BINDING.fullmatch(raw):
+        value = _resolve(raw, data)
+    else:
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{name} must be a finite JSON number or numeric binding") from exc
+    return float(_number(value, name))
+
+
+def _tone(value: JsonValue, name: str) -> None:
+    if _string(value, f"{name}.tone") not in {"neutral", "positive", "warning", "critical", "info"}:
+        raise ValueError(f"{name}.tone must be neutral, positive, warning, critical, or info")
+
+
+def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _string(_resolve(attributes["label"], data), "Timeline.label")
+    rows = _array(
+        _resolve(attributes["rows"], data),
+        "Timeline.rows",
+        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+    )
+    if len(rows) > 100:
+        raise ValueError("Timeline.rows cannot contain more than 100 rows")
+    ids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not {"id", "title"} <= row.keys():
+            raise ValueError("Timeline rows require id and title")
+        if set(row) - {"id", "title", "date", "description", "status", "tone"}:
+            raise ValueError("Timeline row contains unsupported fields")
+        identity = _string(row["id"], "Timeline row id")
+        if identity in ids:
+            raise ValueError("Timeline row identities must be unique")
+        ids.add(identity)
+        for key in ("title", "date", "description", "status"):
+            if key in row:
+                _string(row[key], f"Timeline row {key}")
+        if "tone" in row:
+            if "status" not in row:
+                raise ValueError("Timeline row tone requires status")
+            _tone(row["tone"], "Timeline row")
+
+
+def _record_rows(value: JsonValue, name: str) -> list[dict[str, JsonValue]]:
+    rows = _array(value, f"{name}.rows")
+    if len(rows) > 2000:
+        raise ValueError(f"{name}.rows cannot contain more than 2000 rows")
+    records: list[dict[str, JsonValue]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"{name}.rows must contain objects")
+        records.append(row)
+    return records
+
+
+def _field(attributes: dict[str, str], name: str) -> str:
+    field = _string(attributes.get("field"), f"{name}.field")
+    if "{{" in field:
+        raise ValueError(f"{name}.field must be literal metadata")
+    return field
+
+
+def _validate_filter(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _string(_resolve(attributes["label"], data), "Filter.label")
+    if re.fullmatch(r"\{\{\s*/[^{}]+\s*\}\}", attributes["rows"]) is None:
+        raise ValueError("Filter.rows must be a whole data binding")
+    kind = attributes["kind"]
+    if kind not in {"select", "search", "checkbox", "minimum"}:
+        raise ValueError("Filter.kind must be select, search, checkbox, or minimum")
+    field = _field(attributes, "Filter")
+    for row in _record_rows(_resolve(attributes["rows"], data), "Filter"):
+        if field not in row:
+            raise ValueError(f"Filter row is missing field {field}")
+        value = row[field]
+        if kind in {"select", "search"}:
+            if not isinstance(value, str):
+                raise ValueError(f"Filter {kind} field must contain strings")
+        elif kind == "checkbox":
+            if not isinstance(value, bool):
+                raise ValueError("Filter checkbox field must contain booleans")
+        else:
+            _number(value, "Filter minimum field")
+    if kind == "minimum":
+        if not {"min", "max", "step"} <= attributes.keys():
+            raise ValueError("Filter minimum requires min, max, and step")
+        minimum, maximum, step = (
+            _numeric_attribute(attributes[key], data, f"Filter.{key}") for key in ("min", "max", "step")
+        )
+        span = maximum - minimum
+        if not math.isfinite(span) or span <= 0 or not 0 < step <= span:
+            raise ValueError("Filter range requires min < max and 0 < step <= max - min")
+        if minimum + step == minimum or maximum - step == maximum:
+            raise ValueError("Filter.step is too small for the range's numeric precision")
+        steps = span / step
+        if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
+            raise ValueError("Filter.max must align to step from min")
+    elif {"min", "max", "step"} & attributes.keys():
+        raise ValueError("Filter range attributes require kind=minimum")
+
+
+def _validate_metric_aggregate(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if "value" in attributes:
+        raise ValueError("Metric must use either value or rows/aggregate")
+    operation = attributes.get("aggregate")
+    if operation not in {"count", "sum", "average", "min", "max"}:
+        raise ValueError("Metric.aggregate must be count, sum, average, min, or max")
+    rows = _record_rows(_resolve(attributes["rows"], data), "Metric")
+    if operation == "count":
+        if "field" in attributes:
+            raise ValueError("Metric count does not accept field")
+        return
+    field = _field(attributes, "Metric")
+    total_magnitude = 0.0
+    for row in rows:
+        if field not in row:
+            raise ValueError(f"Metric row is missing field {field}")
+        total_magnitude += abs(_number(row[field], "Metric aggregate field"))
+    if not math.isfinite(total_magnitude):
+        raise ValueError("Metric aggregate magnitude must remain finite")
+
+
+def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if "{{" in attributes["series"] or "{{" in attributes.get("label_key", "label"):
+        raise ValueError(f"{name} series and label_key must be literal presentation metadata")
+    series = _array(attributes["series"], f"{name}.series")
+    if not 1 <= len(series) <= 8:
+        raise ValueError(f"{name}.series must contain between 1 and 8 series")
+    keys: set[str] = set()
+    labels: set[str] = set()
+    label_key = _string(attributes.get("label_key", "label"), f"{name}.label_key")
+    for item in series:
+        if not isinstance(item, dict) or set(item) != {"key", "label"}:
+            raise ValueError(f"{name} series require exactly key and label")
+        key = _string(item["key"], f"{name} series key")
+        label = _string(item["label"], f"{name} series label")
+        if key == label_key or key in keys or label in labels:
+            raise ValueError(f"{name} series keys and labels must be unique and separate from label_key")
+        keys.add(key)
+        labels.add(label)
+    for row in _record_rows(_resolve(attributes["rows"], data), name):
+        if label_key not in row:
+            raise ValueError(f"{name} row is missing label_key {label_key}")
+        if name == "ScatterChart":
+            _number(row[label_key], f"{name} x value")
+        else:
+            _string(row[label_key], f"{name} row label")
+        for key in keys:
+            if key not in row:
+                raise ValueError(f"{name} row is missing series {key}")
+            _number(row[key], f"{name} series {key}")
+
+
+def validate_component_values(name: str, attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    """Reject invalid bindings before a definition or runtime instance is persisted."""
+    allowed = _ATTRIBUTES.get(name)
+    if allowed is None:
+        return
+    rows = attributes.get("rows")
+    if rows is not None and _BINDING.fullmatch(rows) and not isinstance(_resolve(rows, data), list):
+        raise ValueError(f"{name}.rows binding must resolve to an array")
+    unknown = set(attributes) - allowed
+    if unknown:
+        raise ValueError(f"{name} has unsupported attributes: {', '.join(sorted(unknown))}")
+    required = {
+        "Image": {"src"},
+        "Metric": {"label"},
+        "Filter": {"label", "rows", "field", "kind"},
+        "Form": {"title"},
+        "Input": {"type", "label"},
+        "Table": {"columns", "rows"},
+        "Link": {"label", "href"},
+        "Accordion": {"title"},
+        "BarChart": {"rows"},
+        "LineChart": {"rows"},
+        "ScatterChart": {"rows", "series"},
+        "HeatmapChart": {"rows", "series"},
+        "DonutChart": {"rows"},
+        "Threshold": {"label", "rows", "min", "max", "step", "initial"},
+        "Tabs": {"label"},
+        "Tab": {"title"},
+        "Steps": {"label"},
+        "Step": {"title"},
+        "Status": {"label"},
+        "Progress": {"label", "value"},
+        "Timeline": {"label", "rows"},
+    }.get(name, set())
+    missing = required - attributes.keys()
+    if missing:
+        raise ValueError(f"{name} requires attributes: {', '.join(sorted(missing))}")
+    if name == "Button":
+        if "label" in attributes:
+            _string(_resolve(attributes["label"], data), "Button.label")
+        if attributes.get("variant", "secondary") not in {"primary", "secondary", "ghost"}:
+            raise ValueError("Button.variant must be primary, secondary, or ghost")
+        if "action" in attributes:
+            if attributes["action"] != "copy":
+                raise ValueError("Button.action must be the literal copy")
+            if "label" not in attributes:
+                raise ValueError("Button.label is required for copy")
+            if "value" not in attributes or not isinstance(_resolve(attributes["value"], data), str):
+                raise ValueError("Button.value must be a string")
+        elif "value" in attributes:
+            raise ValueError("Button.value requires action=copy")
+    elif name == "Image":
+        _string(_resolve(attributes["src"], data), "Image.src")
+        if "alt" in attributes and not isinstance(_resolve(attributes["alt"], data), str):
+            raise ValueError("Image.alt must be a string")
+        fit = _resolve(attributes.get("fit", "contain"), data)
+        if not isinstance(fit, str) or fit not in {"contain", "cover"}:
+            raise ValueError("Image.fit must be contain or cover")
+    elif name == "Grid":
+        if attributes.get("columns", "2") not in {"1", "2", "3", "4"}:
+            raise ValueError("Grid.columns must be 1, 2, 3, or 4")
+        if attributes.get("gap", "md") not in {"none", "xs", "sm", "md", "lg"}:
+            raise ValueError("Grid.gap must be none, xs, sm, md, or lg")
+    elif name == "Metric":
+        _string(_resolve(attributes["label"], data), "Metric.label")
+        format_name = attributes.get("format", "text")
+        _format(format_name, attributes.get("currency"), "Metric")
+        if "rows" in attributes:
+            _validate_metric_aggregate(attributes, data)
+        else:
+            if "value" not in attributes or {"aggregate", "field"} & attributes.keys():
+                raise ValueError("Metric requires value or rows with aggregate")
+            _scalar(_resolve(attributes["value"], data), format_name, "Metric.value")
+        if attributes.get("tone", "neutral") not in {"neutral", "positive", "warning", "critical"}:
+            raise ValueError("Metric.tone must be neutral, positive, warning, or critical")
+    elif name == "Filter":
+        _validate_filter(attributes, data)
+    elif name == "Form":
+        for key in ("title", "submit_label"):
+            if key in attributes:
+                _string(attributes[key], f"Form.{key}")
+                if "{{" in attributes[key]:
+                    raise ValueError(f"Form.{key} must be literal")
+    elif name == "Input":
+        form_input_definition(attributes, data)
+    elif name == "Table":
+        if attributes.get("sortable", "true") not in {"true", "false"}:
+            raise ValueError("Table.sortable must be true or false")
+        if attributes.get("searchable", "false") not in {"true", "false"}:
+            raise ValueError("Table.searchable must be true or false")
+        _validate_table(attributes, data)
+    elif name == "Link":
+        _string(_resolve(attributes["label"], data), "Link.label")
+        href = _string(_resolve(attributes["href"], data), "Link.href")
+        if "\\" in href or re.search(r"[\x00-\x20]", href):
+            raise ValueError("Link.href cannot contain whitespace, control characters, or backslashes")
+        parsed = urlsplit(href)
+        _port = parsed.port
+        if not (
+            (href.startswith("/") and not href.startswith("//"))
+            or (
+                re.match(r"https://", href, re.IGNORECASE)
+                and parsed.scheme == "https"
+                and parsed.hostname
+                and not parsed.username
+                and not parsed.password
+            )
+        ):
+            raise ValueError("Link.href must be HTTPS or a same-origin absolute path")
+    elif name == "Accordion":
+        _string(_resolve(attributes["title"], data), "Accordion.title")
+        if attributes.get("open", "false") not in {"true", "false"}:
+            raise ValueError("Accordion.open must be true or false")
+    elif name in {"Tabs", "Tab", "Steps", "Step"}:
+        key = "label" if name in {"Tabs", "Steps"} else "title"
+        _string(_resolve(attributes[key], data), f"{name}.{key}")
+    elif name in {"Status", "Progress"}:
+        _string(_resolve(attributes["label"], data), f"{name}.label")
+        _tone(_resolve(attributes.get("tone", "neutral"), data), name)
+        if name == "Progress":
+            value = _numeric_attribute(attributes["value"], data, "Progress.value")
+            if not 0 <= value <= 1:
+                raise ValueError("Progress.value must be a ratio between 0 and 1")
+    elif name == "Timeline":
+        _validate_timeline(attributes, data)
+    elif name in {"BarChart", "LineChart", "ScatterChart", "HeatmapChart"} and "series" in attributes:
+        if attributes.get("stacked", "false") not in {"true", "false"}:
+            raise ValueError("BarChart.stacked must be true or false")
+        _validate_chart_series(name, attributes, data)
+    elif name in {"BarChart", "LineChart", "DonutChart"}:
+        if {"label_key", "stacked"} & attributes.keys():
+            raise ValueError(f"{name} label_key and stacked require series metadata")
+        rows = _numeric_rows(_resolve(attributes["rows"], data), name)
+        if name == "DonutChart":
+            values = [value for _, value in rows]
+            if any(value < 0 for value in values) or not values or not 0 < sum(values) < math.inf:
+                raise ValueError("DonutChart requires nonnegative values and a positive finite total")
+    elif name == "Threshold":
+        _string(_resolve(attributes["label"], data), "Threshold.label")
+        if len(_numeric_rows(_resolve(attributes["rows"], data), name)) > 2000:
+            raise ValueError("Threshold.rows cannot contain more than 2000 rows")
+        format_name = _format(attributes.get("format", "number"), attributes.get("currency"), name)
+        if format_name == "text":
+            raise ValueError("Threshold.format must be number, currency, or percent")
+        minimum, maximum, step, initial = (
+            _numeric_attribute(attributes[key], data, f"Threshold.{key}") for key in ("min", "max", "step", "initial")
+        )
+        span = maximum - minimum
+        if not math.isfinite(span) or span <= 0 or step <= 0 or step > span:
+            raise ValueError("Threshold range requires min < max and 0 < step <= max - min")
+        if minimum + step == minimum or maximum - step == maximum:
+            raise ValueError("Threshold.step is too small for the range's numeric precision")
+        if not minimum <= initial <= maximum:
+            raise ValueError("Threshold.initial must be within the range")
+        for value in (maximum, initial):
+            steps = (value - minimum) / step
+            if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
+                raise ValueError("Threshold.max and initial must align to step from min")

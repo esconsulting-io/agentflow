@@ -14,6 +14,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftState,
+    component_data_contracts,
 )
 from framework.database.connection import get_async_session, get_current_tenant
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
@@ -41,11 +42,21 @@ def build_custom_artifact_mdx_teaching_prompt(
     label: str,
     description: str,
     example_data: dict,
+    mdx_source: str,
 ) -> str:
     """Teach the LLM to emit runtime data while the catalog owns presentation."""
     import json
 
     example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
+    contracts = component_data_contracts(mdx_source)
+    row_contract = ""
+    if timeline_keys := contracts.get("Timeline"):
+        row_contract += f"""
+Timeline row contract overrides the representative row shape for root data keys: {json.dumps(sorted(timeline_keys))}.
+Each row requires unique nonempty string id and nonempty string title. Optional nonempty strings: date, description,
+status. Optional tone requires status and must be neutral, positive, warning, critical, or info. Maximum 100 rows.
+Optional fields may differ across rows; no other fields. Preserve array order and date text exactly as supplied.
+"""
     return f"""# {label}
 
 {description}
@@ -53,20 +64,31 @@ def build_custom_artifact_mdx_teaching_prompt(
 Use this artifact when the user needs the finished result described above. The catalog owns the A2MDX renderer.
 Emit exactly one raw `<{name}>` tag whose body is a single valid JSON object containing runtime data only.
 Use exactly this envelope, replacing the example values with the requested data while keeping the same keys and JSON
-value types:
+value types, except any component-owned row contracts below:
 
 <{name}>
 {example_json}
 </{name}>
+
+Example arrays show sample rows, not a fixed row count. Runtime arrays may be empty or contain many rows.
+Outside explicit component-owned contracts, every row must retain the first example row's keys and JSON value types.
 
 Do not wrap the tag or its JSON body in a Markdown fence or blockquote. Do not emit nested XML field tags,
 A2MDX components, HTML, or Markdown in place of the JSON object. Use JSON escaping for quotes and line breaks
 inside string values. On a new artifact, omit the id attribute so the server assigns it; when revising, use only
 the exact server-issued artifact id from the conversation. Always close the outer tag with `</{name}>`.
 
-Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys. Use
-only information supported by the conversation and available context. If a required value is unavailable, do not
+Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys
+outside any explicit row contracts below. Use only information supported by the conversation and available context.
+If a required value is unavailable, do not
 emit the artifact; explain what is missing instead of inventing a value.
+{row_contract}
+
+Never emit or copy `<artifact-marker ...>` from conversation history: it is a server transport marker, not
+creation syntax. Do not use a self-closing tag. New creation must not include `ref`, `artifact_id`, `type`,
+or `stream_status` attributes.
+
+
 """
 
 
@@ -133,6 +155,7 @@ async def finalize_custom_artifact_draft(
             label=context.label,
             description=context.description,
             example_data=dict(definition.example_data),
+            mdx_source=definition.mdx.source,
         )
         render_spec = None
         example_content = None

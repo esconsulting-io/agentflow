@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from pydantic import ValidationError
+import json
+
+from pydantic import JsonValue, ValidationError
 import pytest
 
 from framework.artifacts import normalize_artifact_content
@@ -8,11 +10,347 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftContent,
+    validate_custom_artifact_component_data,
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+_CAPTION_EN = {
+    "file_id": "2b92f7cf-89c3-4884-a771-d5b35cb7fca7",
+    "language": "en-US",
+    "label": "English",
+    "default": True,
+}
+_CAPTION_JA = {"file_id": "eb12717c-d14e-4da3-91a6-805cd3b5c17a", "language": "ja", "label": "日本語"}
+
+
+@pytest.mark.parametrize("empty_example", [False, True])
+def test_timeline_definition_and_runtime_accept_explicit_ordered_events(empty_example: bool) -> None:
+    source = '@surface migration catalog=basic\n@root\n<Timeline id="events" label="{{/label}}" rows="{{/events}}" />'
+    event = {
+        "id": "review",
+        "title": "Regional review",
+        "date": "Before 18 Oct",
+        "status": "needs review",
+        "tone": "warning",
+    }
+    simple = {"id": "launch", "title": "Launch", "description": "Owner: operations"}
+    example = {"label": "Migration milestones", "events": [] if empty_example else [event, simple]}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    for events in ([simple, event], []):
+        validate_custom_artifact_runtime_data(
+            example, {"label": "Updated milestones", "events": events}, mdx_source=source
+        )
+    with pytest.raises(ValueError, match="binding must resolve to an array"):
+        validate_custom_artifact_runtime_data(example, {**example, "events": json.dumps([event])}, mdx_source=source)
+    with pytest.raises(ValidationError, match="binding must resolve to an array"):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": source, "catalog_id": "basic"},
+                "example_data": {**example, "events": json.dumps([event])},
+            }
+        )
+    for content, message in [
+        ({"label": 1, "events": []}, "must be a string"),
+        ({"label": "Review", "events": [{**event, "href": "https://example.com"}]}, "unsupported fields"),
+        ({"events": []}, "missing: label"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_runtime_data(example, content, mdx_source=source)
+
+
+@pytest.mark.parametrize(
+    ("events", "message"),
+    [
+        (None, "binding must resolve to an array"),
+        ([{"title": "Missing identity"}], "require id and title"),
+        ([{"id": 1, "title": "Numeric identity"}], "nonempty string"),
+        ([{"id": "review", "title": " "}], "nonempty string"),
+        ([{"id": "review", "title": "Review"}, {"id": "review", "title": "Duplicate"}], "identities must be unique"),
+        ([{"id": "review", "title": "Review", "date": None}], "nonempty string"),
+        ([{"id": "review", "title": "Review", "description": 42}], "nonempty string"),
+        ([{"id": "review", "title": "Review", "status": False}], "nonempty string"),
+        ([{"id": "review", "title": "Review", "tone": "critical"}], "tone requires status"),
+        ([{"id": "review", "title": "Review", "status": "Ready", "tone": "Positive"}], "tone must be neutral"),
+        ([{"id": "review", "title": "Review", "status": "Ready", "tone": None}], "nonempty string"),
+        ([{"id": "review", "title": "Review", "href": "https://example.com"}], "unsupported fields"),
+        ([{"id": str(index), "title": "Review"} for index in range(101)], "more than 100"),
+    ],
+)
+def test_timeline_rejects_invalid_event_contracts(events: JsonValue, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(
+            '@surface migration catalog=basic\n@root\n<Timeline id="events" label="Milestones" rows="{{/events}}" />',
+            {"events": events},
+        )
+
+
+def test_progress_and_status_validate_supplied_ratios_and_explicit_tones() -> None:
+    source = (
+        '@surface delivery catalog=basic\n@root\n<Column id="root">'
+        '<Status id="state" label="{{/state}}" tone="{{/tone}}"></Status>'
+        '<Progress id="completion" label="{{/label}}" value="{{/completion}}" tone="{{/tone}}" />'
+        '<Progress id="empty" label="Not started" value="0" />'
+        '<Progress id="full" label="Complete" value="1" /></Column>'
+    )
+    example = {"state": "needs review", "tone": "warning", "label": "Migration readiness", "completion": 0.68}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    validate_custom_artifact_component_data(
+        source, {"state": "ready", "tone": "positive", "label": "Migration readiness", "completion": 1}
+    )
+
+
+@pytest.mark.parametrize(
+    ("component", "data", "message"),
+    [
+        ('<Progress id="p" label="Ready" value="{{/value}}" />', {"value": -0.01}, "ratio between 0 and 1"),
+        ('<Progress id="p" label="Ready" value="{{/value}}" />', {"value": 1.01}, "ratio between 0 and 1"),
+        ('<Progress id="p" label="Ready" value="{{/value}}" />', {"value": "0.68"}, "finite number"),
+        ('<Progress id="p" label="Ready" value="{{/value}}" />', {"value": True}, "finite number"),
+        ('<Progress id="p" label="Ready" value="{{/value}}" />', {"value": None}, "finite number"),
+        ('<Progress id="p" label="Ready" value="true" />', {}, "finite number"),
+        ('<Progress id="p" label="Ready" value="0.68" max="100" />', {}, "unsupported attributes: max"),
+        ('<Progress id="p" label="Ready" value="0.68" tone="Positive" />', {}, "tone must be neutral"),
+        ('<Status id="s" label="{{/label}}" />', {"label": 42}, "nonempty string"),
+        ('<Status id="s" label=" " />', {}, "nonempty string"),
+        ('<Status id="s" label="Review" tone="{{/tone}}" />', {"tone": None}, "nonempty string"),
+        ('<Status id="s" label="Review" tone="unknown" />', {}, "tone must be neutral"),
+        ('<Status id="s" label="Review">Dropped text</Status>', {}, "cannot contain child components or text"),
+        (
+            '<Timeline id="t" label="Review" rows="[]">Dropped text</Timeline>',
+            {},
+            "cannot contain child components or text",
+        ),
+        (
+            '<Timeline id="t" label="Review" rows="[]"><Text id="hidden">Dropped</Text></Timeline>',
+            {},
+            "cannot contain child components or text",
+        ),
+        (
+            '<Progress id="p" label="Ready" value="0.68"><Text id="text">Dropped</Text></Progress>',
+            {},
+            "cannot contain child components or text",
+        ),
+    ],
+)
+def test_indicators_reject_invalid_values_and_content_they_cannot_render(
+    component: str, data: dict[str, JsonValue], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": f"@surface delivery catalog=basic\n@root\n{component}", "catalog_id": "basic"},
+                "example_data": data,
+            }
+        )
+
+
+@pytest.mark.parametrize(("container", "item"), [("Tabs", "Tab"), ("Steps", "Step")])
+def test_panel_navigation_validates_bound_labels(container: str, item: str) -> None:
+    source = (
+        '@surface views catalog=basic\n@root\n<Tabs id="views" label="{{/label}}" initial="accounts">'
+        '<Tab id="summary" title="Overview"><Text id="intro">Overview text</Text></Tab>'
+        '<Tab id="accounts" title="{{/account_title}}"><Text id="detail">Account detail</Text></Tab></Tabs>'
+    )
+    source = source.replace("Tabs", container).replace("Tab", item)
+    definition = CustomArtifactDefinition.model_validate(
+        {
+            "mdx": {"source": source, "catalog_id": "basic"},
+            "example_data": {"label": "Portfolio views", "account_title": "Accounts"},
+        }
+    )
+    assert definition.mdx.source == source
+    validate_custom_artifact_component_data(source, {"label": "Current views", "account_title": "Customers"})
+    with pytest.raises(ValueError, match=f"{item}.title must be a nonempty string"):
+        validate_custom_artifact_component_data(source, {"label": "Current views", "account_title": 42})
+
+
+@pytest.mark.parametrize(
+    ("tree", "message"),
+    [
+        ('<Tab id="one" title="One"><Text id="text">Body</Text></Tab>', "direct child of Tabs"),
+        ('<Tabs id="views" label="Views"><Text id="text">Body</Text></Tabs>', "only direct Tab children"),
+        ('<Tabs id="views" label="Views" />', "requires child components"),
+        ('<Tabs id="views" label="Views"><Tab id="one" title="One" /></Tabs>', "requires child components"),
+        (
+            '<Tabs id="views" label="Views" initial="text"><Tab id="one" title="One">'
+            '<Text id="text">Body</Text></Tab></Tabs>',
+            "initial must name one of its direct Tab children",
+        ),
+        (
+            '<Tabs id="views" label="Views"><Tab id="one" title="One">Dropped text'
+            '<Text id="text">Body</Text></Tab></Tabs>',
+            "text must be inside a content component",
+        ),
+        ('<Text id="text">Body</Text>Dropped trailing text', "text must be inside a content component"),
+        (
+            '<Tabs id="views" label="Views"><Tab id="one" title=" "><Text id="text">Body</Text></Tab></Tabs>',
+            "nonempty string",
+        ),
+    ],
+)
+def test_definition_rejects_tab_layouts_that_lose_content_or_break_navigation(tree: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": f"@surface views catalog=basic\n@root\n{tree}", "catalog_id": "basic"},
+                "example_data": {},
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("tree", "message"),
+    [
+        ('<Step id="one" title="One"><Text id="text">Body</Text></Step>', "direct child of Steps"),
+        ('<Steps id="guide" label="Guide"><Text id="text">Body</Text></Steps>', "only direct Step children"),
+        ('<Steps id="guide" label="Guide"><Step id="one" title="One" /></Steps>', "requires child components"),
+        (
+            '<Steps id="guide" label="Guide" initial="text"><Step id="one" title="One">'
+            '<Text id="text">Body</Text></Step></Steps>',
+            "initial must name one of its direct Step children",
+        ),
+        (
+            '<Form id="form" title="Questions"><Steps id="guide" label="Guide">'
+            '<Step id="one" title="One"><Text id="text">Body</Text></Step></Steps></Form>',
+            "Steps cannot be nested inside Tabs, Steps, or Form",
+        ),
+        (
+            '<Steps id="guide" label="Guide"><Step id="one" title="One">'
+            '<Tabs id="tabs" label="Views"><Tab id="tab" title="View"><Text id="text">Body</Text>'
+            "</Tab></Tabs></Step></Steps>",
+            "Tabs cannot be nested inside Steps",
+        ),
+    ],
+)
+def test_steps_reject_unreachable_content_and_conflicting_navigation(tree: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": f"@surface guide catalog=basic\n@root\n{tree}", "catalog_id": "basic"},
+                "example_data": {},
+            }
+        )
+
+
+@pytest.mark.parametrize("component", ["LineChart", "DonutChart"])
+def test_native_chart_definition_and_runtime_keep_structured_categories(component: str) -> None:
+    source = f'@surface charts catalog=basic\n@root\n<{component} id="chart" rows="{{{{/rows}}}}" />'
+    example = {"rows": [{"label": "September, 2026", "value": 68}]}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    runtime = {"rows": [{"label": "October, 2026", "value": 72}, {"label": "November, 2026", "value": 81}]}
+    validate_custom_artifact_runtime_data(definition.example_data, runtime)
+    validate_custom_artifact_component_data(source, runtime)
+    with pytest.raises(ValueError, match="finite number"):
+        validate_custom_artifact_component_data(source, {"rows": [{"label": "November, 2026", "value": "81"}]})
+
+
+@pytest.mark.parametrize("values", [[], [0, 0], [-1, 2], [1e308, 1e308]])
+def test_donut_rejects_values_that_cannot_represent_a_share(values: list[float]) -> None:
+    with pytest.raises(ValueError, match="nonnegative values and a positive finite total"):
+        validate_custom_artifact_component_data(
+            '@surface share catalog=basic\n@root\n<DonutChart id="chart" rows="{{/rows}}" />',
+            {"rows": [{"label": str(index), "value": value} for index, value in enumerate(values)]},
+        )
+
+
+def test_dashboard_definition_and_runtime_values_share_component_contracts() -> None:
+    source = """@surface dashboard catalog=basic
+@root
+<Column id="root">
+  <Grid id="metrics" columns="2">
+    <Metric id="adoption" label="Adoption" value="{{/adoption}}" format="percent" />
+    <Metric id="revenue" label="Revenue" value="{{/revenue}}" format="currency" currency="USD" />
+  </Grid>
+  <Table id="accounts"
+    columns='[{"key":"name","label":"Account"},{"key":"adoption","label":"Adoption","format":"percent"}]'
+    rows="{{/accounts}}" searchable="true" />
+  <Accordion id="method" title="Methodology"><Markdown id="notes">{{/notes}}</Markdown></Accordion>
+  <Link id="source" label="Source" href="{{/url}}" />
+</Column>"""
+    example = {
+        "adoption": 0.68,
+        "revenue": 120000,
+        "accounts": [{"id": "one", "name": "Northstar", "adoption": 0.68}],
+        "notes": "Synthetic data.",
+        "url": "https://example.com/report",
+    }
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    runtime = {**example, "accounts": example["accounts"] + [{"id": "two", "name": "Atlas", "adoption": 0.72}]}
+    validate_custom_artifact_runtime_data(definition.example_data, runtime)
+    validate_custom_artifact_component_data(source, runtime)
+    # Same-shaped values can still violate the component's identity or URL contract.
+    for data, message in (
+        ({**runtime, "accounts": example["accounts"] * 2}, "identities must be unique"),
+        ({**runtime, "url": "javascript:alert(1)"}, "HTTPS"),
+        ({**runtime, "adoption": "68%"}, "finite number"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_component_data(source, data)
+
+
+@pytest.mark.parametrize(
+    ("component", "message"),
+    [
+        ('<Grid id="root" columns="5" />', "Grid.columns"),
+        ('<Metric id="root" label="Revenue" value="42" format="currency" />', "currency code"),
+        ('<Accordion id="root" title="Notes" open="yes" />', "Accordion.open"),
+        (
+            '<Table id="root" columns=\'[{"key":"name","label":"Account"}]\' rows="[]" searchable="yes" />',
+            "Table.searchable",
+        ),
+        ('<Link id="root" label="Source" href="https:example.com" />', "HTTPS"),
+        ('<Button id="root" label="Run" action="run_tool" value="x" />', "Button.action"),
+        ('<Button id="root" action="copy" value="x" />', "Button.label"),
+        ('<Button id="root" label="Copy" action="copy" />', "Button.value"),
+        ('<Button id="root" label="Copy" value="x" />', "requires action"),
+        ('<Button id="root" label="Copy" action="copy" value="x" variant="danger" />', "Button.variant"),
+        ('<Button id="root" label="Copy" action="copy" value="x" onclick="run" />', "unsupported attributes"),
+        ('<Button id="root" label="Copy" action="copy" value="x">Hidden</Button>', "cannot contain"),
+        (
+            '<Button id="root" label="Copy" action="copy" value="x"><Text id="hidden">Hidden</Text></Button>',
+            "cannot contain",
+        ),
+        ('<BarChart id="root" rows=\'[{"label":"September, 2026","value":"68"}]\' />', "finite number"),
+    ],
+)
+def test_definition_rejects_invalid_component_values(component: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": f"@surface dashboard catalog=basic\n@root\n{component}", "catalog_id": "basic"},
+                "example_data": {},
+            }
+        )
+
+
+def test_copy_button_preserves_exact_text_and_rejects_non_string_runtime_values() -> None:
+    source = (
+        "@surface copy-review catalog=basic\n@root\n"
+        '<Button id="copy" label="{{/label}}" action="copy" value="{{/text}}" />'
+    )
+    example = {"label": "Copy summary", "text": "  Café, Québec — 東京\n\nReview only.\n"}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    validate_custom_artifact_component_data(source, {**example, "text": ""})
+    with pytest.raises(ValueError, match="Button.value must be a string"):
+        validate_custom_artifact_component_data(source, {**example, "text": 42})
 
 
 def _source(*, interpolation: str = "/health") -> str:
@@ -34,6 +372,36 @@ def test_definition_accepts_strict_basic_catalog_document() -> None:
     )
 
     assert definition.example_data == {"health": "healthy"}
+
+
+def test_threshold_definition_preserves_values_and_rejects_invalid_slider_contracts() -> None:
+    source = (
+        '@surface scenario catalog=basic\n@root\n<Threshold id="target" label="Adoption target" '
+        'rows="{{/rows}}" min="0" max="1" step="0.01" initial="0.6" format="percent" />'
+    )
+    example = {"rows": [{"label": "Northstar", "value": 0.68}]}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    runtime = {"rows": [{"label": "Northstar", "value": 0.68}, {"label": "Atlas", "value": 0.82}]}
+    validate_custom_artifact_component_data(source, runtime)
+    assert definition.example_data == example
+    for replacement, message in (
+        ('step="0"', "range requires"),
+        ('step="1e-20"', "numeric precision"),
+        ('initial="1.1"', "within the range"),
+        ('initial="0.605"', "align to step"),
+        ('max="0.995"', "align to step"),
+        ('min="true"', "finite number"),
+    ):
+        attribute = replacement.split("=", 1)[0]
+        malformed = source.replace(
+            next(part for part in source.split() if part.startswith(f"{attribute}=")), replacement
+        )
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_component_data(malformed, runtime)
+    with pytest.raises(ValueError, match="finite number"):
+        validate_custom_artifact_component_data(source, {"rows": [{"label": "Northstar", "value": "68%"}]})
 
 
 def test_authoring_context_defaults_to_available() -> None:
@@ -132,18 +500,65 @@ def test_definition_rejects_unknown_contract_fields() -> None:
 
 
 @pytest.mark.parametrize(
-    "example_data",
+    ("example_data", "message"),
     [
-        {"health": "ok", "items": []},
-        {"health": "ok", "items": ["one", "two"]},
-        {"health": "ok", "score": float("inf")},
+        ({"health": "ok", "items": []}, "at least one example item"),
+        ({"health": "ok", "items": ["one", 2]}, r"example_data.items\[1\] must be a string"),
+        ({"health": "ok", "items": [{"id": "one"}, {"id": "two", "extra": True}]}, "unknown: extra"),
+        ({"health": "ok", "items": [{"score": 1}, {"score": True}]}, "must be a finite number"),
+        ({"health": "ok", "items": [{"value": None}, {"value": "text"}]}, "must be null"),
+        ({"health": "ok", "items": [{"values": [1]}, {"values": [2, "wrong"]}]}, "must be a finite number"),
+        ({"health": "ok", "score": float("inf")}, "must be a finite number"),
+        ({"health": "ok", "items": ["é" * 17000, "é" * 17000]}, "cannot exceed 65536 bytes"),
     ],
 )
-def test_definition_rejects_ambiguous_or_non_finite_example_data(example_data: dict) -> None:
-    with pytest.raises(ValidationError):
+def test_definition_rejects_ambiguous_non_finite_or_oversized_examples(example_data: dict, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
         CustomArtifactDefinition.model_validate(
             {"mdx": {"source": _source(), "catalog_id": "basic"}, "example_data": example_data}
         )
+
+
+def test_definition_retains_multi_row_examples_and_allows_different_runtime_row_counts() -> None:
+    source = (
+        '@surface regional-readiness catalog=basic\n@root\n<Column id="root">'
+        '<BarChart id="chart" rows="{{/rows}}" label_key="region" '
+        'series=\'[{"key":"cases","label":"Reviewed cases"}]\' />'
+        '<Table id="table" columns=\'[{"key":"region","label":"Region"},'
+        '{"key":"cases","label":"Reviewed cases","format":"number"}]\' rows="{{/rows}}" />'
+        "</Column>"
+    )
+    examples = {
+        "rows": [
+            {"id": "quebec", "region": "Café, Québec", "cases": 37},
+            {"id": "tokyo", "region": "東京", "cases": 75},
+            {"id": "lagos", "region": "Lagos", "cases": 100},
+        ],
+    }
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": examples}
+    )
+    assert definition.example_data == examples
+    for runtime in (
+        {"rows": []},
+        {"rows": [{"id": "sydney", "region": "Sydney", "cases": 68}]},
+    ):
+        validate_custom_artifact_runtime_data(definition.example_data, runtime, mdx_source=source)
+    with pytest.raises(ValueError, match=r"data.rows\[0\].cases must be a finite number"):
+        validate_custom_artifact_runtime_data(
+            definition.example_data,
+            {"rows": [{"id": "wrong", "region": "Wrong", "cases": True}]},
+            mdx_source=source,
+        )
+
+
+def test_later_example_rows_can_have_empty_nested_arrays_with_a_declared_item_shape() -> None:
+    example = {"health": "healthy", "items": [{"tags": ["north"]}, {"tags": []}, {"tags": ["east", "west"]}]}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": _source(), "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    validate_custom_artifact_runtime_data(example, {"health": "ready", "items": [{"tags": []}]})
 
 
 def test_definition_accepts_multi_item_inline_data() -> None:
@@ -236,3 +651,214 @@ def test_draft_summarizer_preserves_legacy_field_count() -> None:
     )
 
     assert summary["subtitle"] == "2 fields"
+
+
+def test_connected_filters_and_metric_aggregates_validate_definition_and_runtime_without_mutating_data() -> None:
+    source = (
+        "@surface filters catalog=basic\n@root\n"
+        '<Filter id="region" label="Region" rows="{{/rows}}" field="region" kind="select">'
+        '<Filter id="search" label="Search" rows="{{/rows}}" field="name" kind="search">'
+        '<Filter id="active" label="Active only" rows="{{/rows}}" field="active" kind="checkbox">'
+        '<Filter id="minimum" label="Minimum" rows="{{/rows}}" field="amount" kind="minimum" '
+        'min="0" max="100" step="10">'
+        '<Metric id="count" label="Count" rows="{{/rows}}" aggregate="count" />'
+        '<Metric id="sum" label="Sum" rows="{{/rows}}" aggregate="sum" field="amount" />'
+        "</Filter></Filter></Filter></Filter>"
+    )
+    row = {"id": "one", "region": "North", "name": "Café, North", "active": True, "amount": 40}
+    example = {"rows": [row]}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    assert definition.example_data == example
+    for rows in ([], [row, {**row, "id": "two", "active": False, "amount": 80}]):
+        validate_custom_artifact_component_data(source, {"rows": rows})
+    assert example == {"rows": [row]}
+
+
+@pytest.mark.parametrize(
+    ("component", "rows", "message"),
+    [
+        ('<Filter id="f" label="Region" rows="{{/rows}}" field="region" kind="select" />', [], "requires child"),
+        (
+            '<Filter id="f" label="Region" rows="[]" field="region" kind="select"><Text id="t">Result</Text></Filter>',
+            [],
+            "whole data binding",
+        ),
+        (
+            '<Filter id="f" label="Region" rows="{{/rows}}" field="region" kind="select">'
+            '<Text id="t">Result</Text></Filter>',
+            [{"region": 42}],
+            "must contain strings",
+        ),
+        (
+            '<Filter id="f" label="Active" rows="{{/rows}}" field="active" kind="checkbox">'
+            '<Text id="t">Result</Text></Filter>',
+            [{"active": "true"}],
+            "must contain booleans",
+        ),
+        (
+            '<Filter id="f" label="Minimum" rows="{{/rows}}" field="value" kind="minimum" min="0" max="100" step="0">'
+            '<Text id="t">Result</Text></Filter>',
+            [{"value": 42}],
+            "range requires",
+        ),
+        (
+            '<Filter id="f" label="Minimum" rows="{{/rows}}" field="value" kind="minimum" min="0" max="100" step="30">'
+            '<Text id="t">Result</Text></Filter>',
+            [{"value": 42}],
+            "align to step",
+        ),
+        (
+            '<Metric id="m" label="Total" rows="{{/rows}}" aggregate="sum" field="value" />',
+            [{"value": "42"}],
+            "finite number",
+        ),
+        (
+            '<Metric id="m" label="Total" rows="{{/rows}}" aggregate="sum" field="value" />',
+            [{"value": True}],
+            "finite number",
+        ),
+        (
+            '<Metric id="m" label="Total" rows="{{/rows}}" aggregate="sum" field="value" />',
+            [{"other": 42}],
+            "missing field value",
+        ),
+        (
+            '<Metric id="m" label="Total" rows="{{/rows}}" aggregate="sum" field="value" />',
+            [{"value": 1e308}, {"value": 1e308}],
+            "magnitude must remain finite",
+        ),
+        ('<Metric id="m" label="Total" rows="{{/rows}}" aggregate="count" value="42" />', [], "either value or"),
+        (
+            '<Metric id="m" label="Total" rows="{{/rows}}" aggregate="count" field="value" />',
+            [],
+            "count does not accept field",
+        ),
+    ],
+)
+def test_connected_filters_reject_unusable_controls_and_misleading_aggregates(
+    component: str, rows: JsonValue, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(f"@surface filters catalog=basic\n@root\n{component}", {"rows": rows})
+
+
+@pytest.mark.parametrize("name", ["BarChart", "LineChart", "ScatterChart", "HeatmapChart"])
+def test_multi_series_charts_preserve_numeric_fields_and_validate_runtime_rows(name: str) -> None:
+    source = (
+        f'@surface series catalog=basic\n@root\n<{name} id="chart" rows="{{{{/rows}}}}" '
+        'series=\'[{"key":"actual","label":"Actual"},{"key":"target","label":"Target"}]\' />'
+    )
+    label: JsonValue = 0.25 if name == "ScatterChart" else "September, 2026"
+    row = {"label": label, "actual": 0.123456789, "target": -0.25}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": [row]}}
+    )
+    assert definition.example_data == {"rows": [row]}
+    validate_custom_artifact_component_data(source, {"rows": []})
+    validate_custom_artifact_component_data(source, {"rows": [row, {**row, "actual": 42}]})
+    with pytest.raises(ValueError, match="finite number"):
+        validate_custom_artifact_component_data(source, {"rows": [{**row, "target": "42"}]})
+    with pytest.raises(ValueError, match="missing series target"):
+        validate_custom_artifact_component_data(source, {"rows": [{"label": label, "actual": 42}]})
+
+
+@pytest.mark.parametrize(
+    ("metadata", "message"),
+    [
+        ('[{"key":"value","label":"Actual"},{"key":"value","label":"Target"}]', "must be unique"),
+        ('[{"key":"actual","label":"Data"},{"key":"target","label":"Data"}]', "must be unique"),
+        ('[{"key":"label","label":"Label"}]', "separate from label_key"),
+        ('[{"key":"value","label":"Actual","color":"red"}]', "exactly key and label"),
+        ("[]", "between 1 and 8"),
+        ('[{"key":"value","label":"Data"}]'.replace("value", ""), "nonempty string"),
+    ],
+)
+def test_chart_series_reject_ambiguous_or_unbounded_metadata(metadata: str, message: str) -> None:
+    source = f'@surface chart catalog=basic\n@root\n<BarChart id="chart" rows="{{{{/rows}}}}" series=\'{metadata}\' />'
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(source, {"rows": []})
+
+
+@pytest.mark.parametrize("fit", ["contain", "cover"])
+def test_image_fit_preserves_supplied_source_alt_and_explicit_mode(fit: str) -> None:
+    source = (
+        '@surface image-fit catalog=basic\n@root\n<Image id="figure" src="{{/src}}" alt="{{/alt}}" fit="{{/fit}}" />'
+    )
+    data = {"src": "/figure.png", "alt": "Release diagram, 東京" if fit == "contain" else "", "fit": fit}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": data}
+    )
+    assert definition.example_data == data
+    validate_custom_artifact_runtime_data(data, data, mdx_source=source)
+
+
+@pytest.mark.parametrize("fit", ["fill", "Contain", " contain", "", 1, True, None])
+def test_image_rejects_invalid_fit_at_definition_and_runtime_boundaries(fit: object) -> None:
+    source = '@surface image-fit catalog=basic\n@root\n<Image id="figure" src="/figure.png" fit="{{/fit}}" />'
+    with pytest.raises(ValueError, match="Image.fit"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"fit": fit}}
+        )
+    with pytest.raises(ValueError, match="Image.fit" if isinstance(fit, str) else "data.fit"):
+        validate_custom_artifact_runtime_data({"fit": "contain"}, {"fit": fit}, mdx_source=source)
+
+
+@pytest.mark.parametrize(("key", "value"), [("src", ""), ("src", None), ("alt", None), ("alt", True)])
+def test_image_does_not_coerce_missing_or_nonstring_content(key: str, value: JsonValue) -> None:
+    source = '@surface image-content catalog=basic\n@root\n<Image id="image" src="{{/src}}" alt="{{/alt}}" />'
+    data = {"src": "/figure.png", "alt": "Figure", key: value}
+    with pytest.raises(ValueError, match=f"Image.{key}"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": data}
+        )
+    with pytest.raises(ValueError, match=f"Image.{key}"):
+        validate_custom_artifact_component_data(source, data)
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        '<Image id="figure" fit="contain" />',
+        '<Image id="figure" src="/figure.png" width="400" />',
+        '<Image id="figure" src="/figure.png">Dropped caption</Image>',
+        '<Image id="figure" src="/figure.png"><Text id="caption">Dropped caption</Text></Image>',
+    ],
+)
+def test_image_rejects_missing_source_and_unsupported_or_discarded_content(node: str) -> None:
+    with pytest.raises(ValueError):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": f"@surface image-fit catalog=basic\n@root\n{node}", "catalog_id": "basic"},
+                "example_data": {},
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("component", "rows"),
+    [
+        ('<Table id="table" rows="{{/rows}}" columns=\'[{"key":"id","label":"ID"}]\' />', [{"id": "one"}]),
+        ('<Metric id="count" label="Count" rows="{{/rows}}" aggregate="count" />', [{"id": "one"}]),
+        (
+            '<Filter id="filter" label="Region" rows="{{/rows}}" field="region" kind="select">'
+            '<Text id="result">Result</Text></Filter>',
+            [{"region": "North"}],
+        ),
+        ('<LineChart id="line" rows="{{/rows}}" />', [{"label": "Mon", "value": 1}]),
+        (
+            '<ScatterChart id="scatter" rows="{{/rows}}" series=\'[{"key":"value","label":"Value"}]\' />',
+            [{"label": 1, "value": 2}],
+        ),
+    ],
+)
+def test_row_bindings_require_arrays_instead_of_json_encoded_strings(component, rows):
+    source = f"@surface rows catalog=basic\n@root\n{component}"
+    CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": rows}}
+    )
+    with pytest.raises(ValueError, match="rows binding must resolve to an array"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": json.dumps(rows)}}
+        )

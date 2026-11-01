@@ -20,6 +20,7 @@ from framework.context.tool_context import get_agent_id, get_artifacts, get_auth
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.services.custom_artifact_service import build_custom_artifact_mdx_teaching_prompt
 
 MAX_ARTIFACT_TYPE_CHARS = 64
 ARTIFACT_TYPE_PATTERN = r"^[a-z0-9_]+$"
@@ -92,6 +93,14 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             inputs=inputs,
         )
 
+    if spec.mdx_source is not None and spec.example_data is not None:
+        return build_custom_artifact_mdx_teaching_prompt(
+            name=spec.name,
+            label=spec.label,
+            description=spec.description,
+            example_data=spec.example_data,
+            mdx_source=spec.mdx_source,
+        )
     if not spec.body.strip():
         raise ToolError(
             message=f"Artifact type '{artifact_type}' has an empty teaching body.",
