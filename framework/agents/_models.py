@@ -199,6 +199,9 @@ class TurnState:
     # turn made no user-visible progress.
     turn_stream_retries: int = 0
     total_turn_stream_retries: int = 0
+    # A reply that presents an artifact the run cannot resolve gets one repair
+    # turn with the contract error as feedback; a second violation fails the run.
+    artifact_contract_repaired: bool = False
     continue_after_parent_message_reply: bool = False
     # Last non-empty assistant text the agent streamed to the user this run
     # (pre-tool preamble before a tool call). Used as the forced-final

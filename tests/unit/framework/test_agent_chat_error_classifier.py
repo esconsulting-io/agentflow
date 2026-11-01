@@ -7,6 +7,7 @@ from framework.services.agent_chat_error_classifier import (
     enrich_error_info,
     error_part_extra_metadata,
 )
+from framework.services.artifact_service import ArtifactPresentationContractError
 
 
 def _exception_named(name: str, message: str) -> BaseException:
@@ -361,6 +362,17 @@ def test_validation_errors_are_non_retryable_agentflow_validation_errors() -> No
         assert result["error_source"] == "agentflow"
         assert result["error_category"] == "validation_error"
         assert result["retryable"] is False
+
+
+def test_artifact_presentation_contract_violation_is_a_non_retryable_model_output_error() -> None:
+    """A model presenting an artifact it never created is a model fault, not an internal error."""
+    exc = ArtifactPresentationContractError("Presented artifact 'art_email_draft' does not exist.")
+
+    for result in (
+        classify_agent_chat_error(exc=exc),
+        classify_agent_chat_error(error_type="ArtifactPresentationContractError", error_message=str(exc)),
+    ):
+        assert result == {"error_source": "agentflow", "error_category": "model_output_contract", "retryable": False}
 
 
 def test_classifies_auth_access_and_unknown_errors() -> None:
