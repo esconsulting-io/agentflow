@@ -507,6 +507,32 @@ async def test_credentials_are_hidden_from_schema_and_injected_into_direct_tools
 
 
 @pytest.mark.asyncio
+async def test_injected_credentials_never_appear_in_error_inputs():
+    def failing_credential_probe(query: str, credentials: dict) -> dict:  # noqa: ARG001
+        raise RuntimeError("boom")
+
+    tool = Tool(
+        name=f"failing_credential_probe_{uuid.uuid4().hex}",
+        description="failing credential probe",
+        func=failing_credential_probe,
+        credentials={"token": "secret-token"},
+    )
+
+    events = []
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="failing_credential_probe_call"),
+        input={"query": "acme"},
+        stream=False,
+        verbose=False,
+    ):
+        events.append(event)
+
+    (error,) = [event for event in events if event.type == EventType.ERROR]
+    assert error.content["error_message"] == "boom"
+    assert error.content["error_info"]["inputs"] == {"query": "acme"}
+
+
+@pytest.mark.asyncio
 async def test_secure_function_code_receives_hidden_credentials(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "test")
     tool = Tool(
