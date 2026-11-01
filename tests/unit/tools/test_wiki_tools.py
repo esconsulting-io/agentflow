@@ -7,7 +7,7 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.database.base import WikiDirectoryTreeEntryData, WikiPageData, WikiPageTreeEntryData
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.wiki import (
     WikiPageConflict,
     WikiPageMoveCollision,
@@ -92,11 +92,6 @@ async def test_load_wiki_lists_nested_directory() -> None:
     assert "projects/acme.md (6 chars" in result
     assert "has_more: false" in result
     assert "next_cursor: null" in result
-
-
-async def test_load_wiki_rejects_cursor_for_non_list_actions() -> None:
-    with pytest.raises(ToolError, match="cursor is only valid"):
-        await wiki_tools.load_wiki(action="read", path="home.md", cursor="not-for-read")
 
 
 async def test_load_wiki_rejects_directory_path_on_read_before_lookup() -> None:
@@ -191,9 +186,33 @@ async def test_load_wiki_search_uses_cursor_and_returns_continuation() -> None:
     assert "action='search'" in result
 
 
-async def test_load_wiki_requires_query_for_search() -> None:
-    with pytest.raises(ToolError, match="query is required"):
-        await wiki_tools.load_wiki(action="search")
+@pytest.mark.parametrize(
+    ("arguments", "error_type"),
+    [
+        # Exact arguments GPT-5.4-mini sent on tenant syncly eval runs (2026-09-27) before giving up.
+        ({"action": "read", "path": "projects/launch.md", "limit": 20, "query": "/", "cursor": "/"}, "value_error"),
+        ({"action": "read", "cursor": "next-page"}, "value_error"),
+        ({"action": "search"}, "value_error"),
+        ({"action": "search", "query": "   "}, "string_pattern_mismatch"),
+    ],
+)
+async def test_load_wiki_rejects_inapplicable_arguments_at_the_tool_boundary(
+    arguments: dict[str, object], error_type: str
+) -> None:
+    """Fails when search/list-only or missing load_wiki arguments pass validation.
+
+    Mocked eval-environment tools never run the tool body, so this boundary is the only enforcement there.
+    """
+    with pytest.raises(ToolValidationError) as exc_info:
+        wiki_tools.load_wiki.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == [error_type]
+
+
+async def test_load_wiki_accepts_null_placeholders_for_inapplicable_arguments() -> None:
+    arguments = {"action": "read", "path": "projects/launch.md", "limit": 20, "query": None, "cursor": None}
+
+    assert wiki_tools.load_wiki.get().validate_parameters(arguments) == arguments
 
 
 async def test_load_wiki_rejects_limit_over_tool_cap() -> None:
@@ -202,13 +221,53 @@ async def test_load_wiki_rejects_limit_over_tool_cap() -> None:
 
 
 async def test_wiki_tool_schemas_are_bounded_and_explicit() -> None:
-    load_tool = wiki_tools.load_wiki.get()
-    load_schema = load_tool.input_schema_openai
-    assert load_schema["properties"]["action"]["enum"] == ["read", "list", "search"]
-    assert _schema_branch(load_schema, "path", "string")["maxLength"] == wiki_tools.MAX_WIKI_PATH_CHARS
-    assert _schema_branch(load_schema, "query", "string")["maxLength"] == wiki_tools.MAX_WIKI_SEARCH_QUERY_CHARS
-    assert _schema_branch(load_schema, "cursor", "string")["maxLength"] == wiki_tools.MAX_WIKI_SEARCH_CURSOR_CHARS
-    assert load_schema["properties"]["limit"]["maximum"] == wiki_tools.MAX_WIKI_SEARCH_MATCHES
+    """Fails when the provider-facing load_wiki schema drops parameter descriptions or applicability rules."""
+    assert wiki_tools.load_wiki.get().get_tool_definition()["function"]["parameters"] == {
+        "type": "object",
+        "properties": {
+            "action": {
+                "default": "read",
+                "description": 'One of "read", "list", or "search".',
+                "enum": ["read", "list", "search"],
+                "type": "string",
+            },
+            "path": {
+                "maxLength": wiki_tools.MAX_WIKI_PATH_CHARS,
+                "minLength": 1,
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "Page path for read, or directory path for list/search. "
+                    'If omitted with action="read", reads home.md.'
+                ),
+            },
+            "query": {
+                "maxLength": wiki_tools.MAX_WIKI_SEARCH_QUERY_CHARS,
+                "pattern": "\\S",
+                "type": ["string", "null"],
+                "default": None,
+                "description": "Search term. Required when action is 'search'; otherwise omit it or pass null.",
+            },
+            "cursor": {
+                "maxLength": wiki_tools.MAX_WIKI_SEARCH_CURSOR_CHARS,
+                "minLength": 1,
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "Opaque continuation cursor returned by a prior list/search call. "
+                    "Only valid when action is one of 'list', 'search'; otherwise omit it or pass null."
+                ),
+            },
+            "limit": {
+                "default": 20,
+                "description": "Maximum list/search rows to return. Must be between 1 and 50.",
+                "maximum": wiki_tools.MAX_WIKI_SEARCH_MATCHES,
+                "minimum": 1,
+                "type": "integer",
+            },
+        },
+        "required": [],
+    }
 
     write_schema = wiki_tools.write_wiki.get().input_schema_openai
     assert write_schema["properties"]["path"]["maxLength"] == wiki_tools.MAX_WIKI_PATH_CHARS

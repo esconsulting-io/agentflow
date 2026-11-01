@@ -11,6 +11,7 @@ from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_value
+from framework.tools.clean_validation import AppliesWhen
 from framework.wiki import (
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
@@ -35,7 +36,7 @@ from framework.wiki import (
 
 WikiLoadAction = Literal["read", "list", "search"]
 WikiPath = Annotated[str, Field(min_length=1, max_length=MAX_WIKI_PATH_CHARS)]
-WikiQuery = Annotated[str, Field(min_length=1, max_length=MAX_WIKI_SEARCH_QUERY_CHARS)]
+WikiQuery = Annotated[str, Field(max_length=MAX_WIKI_SEARCH_QUERY_CHARS, pattern=r"\S")]
 WikiContent = Annotated[str, Field(max_length=MAX_WIKI_PAGE_CHARS)]
 WikiLimit = Annotated[int, Field(ge=1, le=MAX_WIKI_SEARCH_MATCHES)]
 WikiCursor = Annotated[str, Field(min_length=1, max_length=MAX_WIKI_SEARCH_CURSOR_CHARS)]
@@ -119,27 +120,22 @@ def _format_page(path: str, content: str, updated_at: datetime) -> str:
 async def load_wiki(
     action: WikiLoadAction = "read",
     path: WikiPath | None = None,
-    query: WikiQuery | None = None,
-    cursor: WikiCursor | None = None,
+    query: Annotated[WikiQuery | None, AppliesWhen("action", ("search",), required=True)] = None,
+    cursor: Annotated[WikiCursor | None, AppliesWhen("action", ("list", "search"))] = None,
     limit: WikiLimit = 20,
 ) -> str:
-    """
+    """Read, list, or search the current user's wiki pages.
+
     Args:
         action: One of "read", "list", or "search".
         path: Page path for read, or directory path for list/search. If omitted with action="read", reads home.md.
-        query: Search term. Required for action="search".
+        query: Search term.
         cursor: Opaque continuation cursor returned by a prior list/search call.
         limit: Maximum list/search rows to return. Must be between 1 and 50.
     """
     inputs = {"action": action, "path": path, "query": query, "cursor": cursor, "limit": limit}
     if action not in WIKI_LOAD_ACTIONS:
         _raise_tool_error("load_wiki", f"action must be one of: {', '.join(WIKI_LOAD_ACTIONS)}.", inputs)
-    if action != "search" and query is not None:
-        _raise_tool_error("load_wiki", "query is only valid when action='search'.", inputs)
-    if action == "search" and (not isinstance(query, str) or not query.strip()):
-        _raise_tool_error("load_wiki", "query is required for action='search'.", inputs)
-    if action == "read" and cursor is not None:
-        _raise_tool_error("load_wiki", "cursor is only valid when action='list' or action='search'.", inputs)
     if action == "read" and path is not None and not path.endswith(".md"):
         _raise_tool_error(
             "load_wiki",
@@ -233,7 +229,8 @@ async def write_wiki(
     content: WikiContent,
     expected_updated_at: WikiExpectedUpdatedAt | None = None,
 ) -> str:
-    """
+    """Create or replace one wiki page.
+
     Args:
         path: Markdown page path relative to the wiki root, such as "projects/acme.md".
         content: Complete replacement content for the page.
@@ -273,7 +270,8 @@ async def edit_wiki(
     new_text: WikiContent,
     expected_updated_at: WikiExpectedUpdatedAt,
 ) -> str:
-    """
+    """Replace one exact text span in a wiki page.
+
     Args:
         path: Markdown page path relative to the wiki root.
         old_text: Exact text to replace. Must appear exactly once.
@@ -322,7 +320,8 @@ async def move_wiki(
     destination_path: WikiPath,
     expected_updated_at: WikiExpectedUpdatedAt,
 ) -> str:
-    """
+    """Move one wiki page to a new path.
+
     Args:
         source_path: Existing markdown page path relative to the wiki root.
         destination_path: New markdown page path relative to the wiki root.
@@ -375,7 +374,8 @@ async def delete_wiki(
     path: WikiPath,
     expected_updated_at: WikiExpectedUpdatedAt,
 ) -> str:
-    """
+    """Delete one wiki page.
+
     Args:
         path: Markdown page path relative to the wiki root.
         expected_updated_at: Timestamp returned by load_wiki(read).

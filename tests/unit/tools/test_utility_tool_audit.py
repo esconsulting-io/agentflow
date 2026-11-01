@@ -8,7 +8,7 @@ import pytest
 from requests import Session
 from youtube_transcript_api import TranscriptsDisabled
 
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.tools import result_summarizers
 from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
 from tools.youtube import client_singleton, youtube_tools
@@ -30,11 +30,33 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
 
 
 def test_calculator_schema_and_approval_are_side_effect_free() -> None:
+    """Fails when the provider-facing calculator schema stops stating when number2 is required."""
     tool = calculator.calculator.get()
 
     assert tool.requires_approval() is False
-    assert "number2" not in tool.input_schema_openai["required"]
-    assert "operator" in tool.input_schema_openai["required"]
+    assert tool.get_tool_definition()["function"]["parameters"] == {
+        "type": "object",
+        "properties": {
+            "number1": {"description": "First number in the calculation", "type": "number"},
+            "number2": {
+                "type": ["number", "null"],
+                "default": None,
+                "description": (
+                    "Second number in the calculation. "
+                    "Required when operator is one of '+', '-', '*', '/', '^'; otherwise omit it or pass null."
+                ),
+            },
+            "operator": {
+                "description": (
+                    "Operation symbol to perform (+, -, *, /, ^, sqrt)\nNote: Only these exact symbols are supported, "
+                    "not words"
+                ),
+                "enum": ["+", "-", "*", "/", "^", "sqrt"],
+                "type": "string",
+            },
+        },
+        "required": ["number1", "operator"],
+    }
 
 
 @pytest.mark.asyncio
@@ -42,14 +64,21 @@ async def test_calculator_sqrt_does_not_require_dummy_operand() -> None:
     assert await calculator.calculator(9, operator="sqrt") == "Result: 3"
 
 
-@pytest.mark.asyncio
-async def test_calculator_missing_second_operand_fails_before_division_by_zero() -> None:
-    with pytest.raises(ToolError) as exc_info:
-        await calculator.calculator(1, operator="/")
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        # Exact arguments GPT-5.4-mini sent on tenant syncly eval runs (2026-09-27).
+        {"number1": 0, "number2": None, "operator": "*"},
+        {"number1": 1, "operator": "/"},
+        {"number1": 9, "number2": 2, "operator": "sqrt"},
+    ],
+)
+def test_calculator_rejects_inapplicable_second_operand_at_the_tool_boundary(arguments: dict[str, object]) -> None:
+    """Fails when a binary operation without number2, or sqrt with one, gets past argument validation."""
+    with pytest.raises(ToolValidationError) as exc_info:
+        calculator.calculator.get().validate_parameters(arguments)
 
-    error = exc_info.value
-    assert error.error_type == "VALIDATION_ERROR"
-    assert error.message == "number2 is required for +, -, *, /, and ^ operations"
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
 
 
 def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:

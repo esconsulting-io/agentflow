@@ -3,10 +3,11 @@
 import logging
 import math
 import operator as operator_module
-from typing import Literal
+from typing import Annotated, Literal
 
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.tools.clean_validation import AppliesWhen
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ _BINARY_OPS = {
 )
 async def calculator(
     number1: float,
-    number2: float | None = None,
+    number2: Annotated[float | None, AppliesWhen("operator", ("+", "-", "*", "/", "^"), required=True)] = None,
     *,
     operator: Literal["+", "-", "*", "/", "^", "sqrt"],
 ) -> str:
@@ -38,7 +39,7 @@ async def calculator(
 
     Args:
         number1: First number in the calculation
-        number2: Second number in the calculation (ignored for sqrt operation)
+        number2: Second number in the calculation.
         operator: Operation symbol to perform (+, -, *, /, ^, sqrt)
                Note: Only these exact symbols are supported, not words
 
@@ -55,14 +56,8 @@ async def calculator(
             )
         result = math.sqrt(number1)
         logger.info(f"Calculator: Calculating square root of {number1} to get {result}")
-    elif number2 is None:
-        raise ToolError(
-            "number2 is required for +, -, *, /, and ^ operations",
-            tool_name="calculator",
-            error_type="VALIDATION_ERROR",
-            is_retryable=False,
-        )
     elif operator in _BINARY_OPS:
+        assert number2 is not None  # AppliesWhen rejects a missing number2 at the tool boundary
         if operator == "/" and number2 == 0:
             raise ToolError(
                 "Division by zero",
