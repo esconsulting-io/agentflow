@@ -174,6 +174,7 @@ def test_prospective_default_composition_renders_in_selected_order() -> None:
         role=ExecutionType.SUB_AGENT,
     ).prompt
 
+    assert "<ui_core>" in prompt
     _assert_tags_once_in_order(prompt, tuple(static_block_ids))
     assert prompt.index("<execution_protocol>") < prompt.index("<communication>")
     assert prompt.index("<data_provenance>") < prompt.index("<tool_guidance>")
