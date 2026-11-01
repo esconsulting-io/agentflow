@@ -57,6 +57,7 @@ def _patch_catalog(monkeypatch: pytest.MonkeyPatch, artifacts: list[Artifact]) -
 
     monkeypatch.setattr(load_artifact_spec_module, "list_artifacts", _list_artifacts)
     monkeypatch.setattr(load_artifact_spec_module, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(load_artifact_spec_module, "get_artifact_brand_guidance", AsyncMock(return_value=""))
 
 
 async def test_unbound_type_does_not_return_another_bound_spec(monkeypatch: pytest.MonkeyPatch):

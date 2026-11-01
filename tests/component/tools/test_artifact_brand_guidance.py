@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.artifacts import Artifact
+from framework.artifacts.html_safety import validate_html_canvas_document
 from framework.services import brand_profile_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import html_canvas, load_artifact_spec
@@ -52,7 +53,7 @@ async def test_generator_receives_brand_reference_and_saves_only_its_authored_co
         source_context="Synthetic revenue $120,000",
         style_hint=None,
         title=None,
-        html=None,
+        supplied=None,
         duration_seconds=5 if artifact_type == "motion_html_canvas" else None,
         aspect_ratio="16:9" if artifact_type == "motion_html_canvas" else None,
     )
@@ -63,7 +64,11 @@ async def test_generator_receives_brand_reference_and_saves_only_its_authored_co
     assert "Source Sans 3" in prompts[0]
     assert "https://example.com/available-logo.svg" in prompts[0]
     assert "unrelated company overview" not in prompts[0]
-    assert result["html"] == document
+    # The persisted document is the validator's canonical serialization of the generated HTML.
+    assert (
+        result["html"]
+        == validate_html_canvas_document(document, require_motion=artifact_type == "motion_html_canvas").html
+    )
     assert result["title"] == "Revenue"
 
 
@@ -79,11 +84,11 @@ async def test_supplied_html_neither_reads_brand_nor_regenerates(monkeypatch):
         source_context=None,
         style_hint=None,
         title="Existing",
-        html=document,
+        supplied=validate_html_canvas_document(document),
         duration_seconds=None,
         aspect_ratio=None,
     )
-    assert result["html"] == document
+    assert result["html"] == validate_html_canvas_document(document).html
 
 
 async def test_unconfigured_brand_does_not_inject_generic_brand_reference(brand_reads):
@@ -165,7 +170,8 @@ async def test_tenant_brand_prose_cannot_escape_the_quoted_authoring_reference(b
     guidance = await brand_profile_service.get_artifact_brand_guidance()
     lines = guidance.splitlines()
     # All tenant-derived values stay inside the quoted reference, including instruction-like prose.
-    for value in ["Injected heading", "Injected color", "Injected usage", "Injected instruction", "injected.svg"]:
+    # The company name reaches prompts through <company_context>, not through the visual reference.
+    for value in ["Injected color", "Injected usage", "Injected instruction", "injected.svg"]:
         matching = [line for line in lines if value in line]
         assert matching
         assert all(line.startswith("> ") for line in matching)

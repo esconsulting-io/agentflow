@@ -67,7 +67,7 @@ _REJECTED: dict[str, tuple[str, str]] = {
     "svg_script": (_probe("<svg><script>alert(1)</script></svg>"), "Unsupported HTML tag <script>."),
     "inline_onerror": (
         _probe('<img src="data:image/png;base64,AAAA" onerror="alert(1)">'),
-        "Inline event handlers are not supported: onerror.",
+        "Inline event handlers are not supported.",
     ),
     "javascript_href": (
         _probe('<a href="javascript:alert(1)">x</a>'),
@@ -143,7 +143,7 @@ _REJECTED: dict[str, tuple[str, str]] = {
             '<img src="data:image/svg+xml;base64,'
             'PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIG9ubG9hZD0nYWxlcnQoMSknLz4=">'
         ),
-        "Inline event handlers are not supported: onload.",
+        "Inline event handlers are not supported.",
     ),
     # Bypasses confirmed in headless Chromium against the SPA renderer.
     "displaced_escaped_url": (

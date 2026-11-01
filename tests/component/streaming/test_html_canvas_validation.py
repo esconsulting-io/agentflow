@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.component, pytest.mark.mock_only, pytest.mark.streamin
 
 _SVG = (
     "<!DOCTYPE html><html><head><title>Locations</title></head><body>"
-    '<svg viewBox="0 0 100 100"><rect width="30" height="95" fill="purple"/></svg>'
+    '<svg viewBox="0 0 100 100"><rect width="30" height="95" fill="purple" /></svg>'
     "</body></html>"
 )
 
