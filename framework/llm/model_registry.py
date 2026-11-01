@@ -749,11 +749,10 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Immutable initial tenant selection. New catalog entries must be explicitly
-# enabled by an admin, including entries later added to the code-owned registry.
+# Curated initial selection for new tenants. Existing tenants keep their saved
+# selection; adding a catalog entry does not grant access automatically.
 DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "openai/gpt-5.5",
-    "openai/gpt-5.5-pro",
     "openai/gpt-5.4",
     "openai/gpt-5.4-mini",
     "openai/gpt-5.4-nano",
@@ -790,6 +789,17 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "gemini/gemini-2.5-pro",
     "gemini/gemini-2.5-flash",
     "gemini/gemini-2.5-flash-lite",
+    # Current direct-provider releases; GPT-5.5 Pro remains opt-in.
+    "openai/gpt-6-astra",
+    "openai/gpt-6.1-sol",
+    "openai/gpt-6-luna",
+    "anthropic/claude-fable-5-1",
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-haiku-5-5",
+    "xai/grok-4.7",
+    "gemini/gemini-3.8-flash",
+    "gemini/gemini-3.5-flash-lite",
     "openrouter/cohere/north-mini-code:free",
     "openrouter/deepseek/deepseek-v4-flash",
     "openrouter/deepseek/deepseek-v4-pro",
@@ -1607,7 +1617,7 @@ def get_model_access_catalog_ids() -> list[str]:
 
 
 def get_default_enabled_model_ids() -> tuple[str, ...]:
-    """Return the immutable initial selection used for tenant provisioning."""
+    """Return the curated initial selection used for new-tenant provisioning."""
     return tuple(sort_model_ids_for_display(_apply_platform_model_replacements(DEFAULT_ENABLED_MODEL_IDS)))
 
 

@@ -46,6 +46,20 @@ Gemini 3.8 Flash uses its published introductory rates through December 31,
 2026. Its entry records the next Standard rates for the January 1 pricing
 refresh; runtime does not apply a date-based price change automatically.
 
+The October 27 review rechecks the ten current direct-provider releases against
+their first-party sources, including GPT-6 Astra and Claude Fable 5.1. Sonnet
+5.5 cache reads cost $0.10 per million tokens, and Gemini 3.5 Flash-Lite has
+explicit Batch, Flex, and Priority tables: its published discounted cache price
+is rounded to $0.02 per million tokens rather than half the Standard price.
+The model entries record the review date and supporting URLs. Regression
+coverage checks the resulting usage charges, not just the catalog fields.
+Gemini 3.5 Flash-Lite also disables sampling controls in AgentFlow because
+Google documents `temperature`, `top_p`, and `top_k` as ignored on that model.
+Migration `0284_gemini_flash_lite_sampling` removes previously saved Top P
+overrides only for that model so strict agent hydration remains valid.
+Grok 4.7 records its published 20% Batch discount in both context tiers; the
+higher tier begins at exactly 200,000 prompt tokens.
+
 ## Response-format capabilities
 
 `supports_json_object_response_format` and `supports_json_schema_response_format`

@@ -270,6 +270,7 @@ def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
         "anthropic/claude-sonnet-5-5",
         "anthropic/claude-haiku-5-5",
         "gemini/gemini-3.8-flash",
+        "gemini/gemini-3.5-flash-lite",
         "anthropic/claude-fable-5",
         "anthropic/claude-mythos-5",
         "anthropic/claude-opus-5",

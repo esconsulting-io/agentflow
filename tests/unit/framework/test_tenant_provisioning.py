@@ -57,6 +57,14 @@ def _clear_tenant_contextvar(monkeypatch: pytest.MonkeyPatch):
     set_current_tenant(None)
 
 
+@pytest.fixture(autouse=True)
+def model_defaults(monkeypatch: pytest.MonkeyPatch):
+    """Keep real model persistence at its PostgreSQL integration-test boundary."""
+    initialize = AsyncMock()
+    monkeypatch.setattr(TenantProvisioner, "initialize_model_defaults", initialize)
+    return initialize
+
+
 @pytest.mark.asyncio
 async def test_create_database_uses_composable_identifier(monkeypatch: pytest.MonkeyPatch) -> None:
     provisioner = TenantProvisioner()

@@ -118,6 +118,8 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         mode="platform",
         configured_providers=frozenset({"openai", "anthropic", "google", "xai"}),
         allowed_models=frozenset(expected_invocable_ids),
+        # Existing tenants use their saved selection, independent of new defaults.
+        enabled_models=frozenset({"openai/gpt-5.4"}),
     )
     tenant_service.get_model_configuration_snapshot = AsyncMock(
         return_value=([], tenant_policy, default_agentflow_helper_models())
