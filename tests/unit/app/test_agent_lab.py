@@ -60,6 +60,7 @@ from framework.database.base import (
 from framework.database.migration_models import Conversation
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabProposal
 from framework.models.agent_models import AgentConfig
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CHILD_RECORD_TYPE,
@@ -149,6 +150,7 @@ async def test_agent_lab_promotion_passes_request_scope_assignment_authorizer(mo
         llm_config={},
         enable_reflection=False,
         memory_policy=MemoryPolicy(),
+        kb_retrieval_options=KBRetrievalOptions(),
         retrieval_mode="automatic",
         knowledge_bases=["foreign-kb"],
         max_reflection_attempts=1,
@@ -230,6 +232,7 @@ async def test_agent_lab_promotion_maps_assignment_validation_to_non_disclosing_
         llm_config={},
         enable_reflection=False,
         memory_policy=MemoryPolicy(),
+        kb_retrieval_options=KBRetrievalOptions(),
         retrieval_mode="automatic",
         knowledge_bases=["manageable-kb"],
         max_reflection_attempts=1,

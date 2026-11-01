@@ -266,6 +266,7 @@ class Agent(Base):
     style = Column(String(50), default="default", nullable=False)
     verbosity = Column(String(50), default="medium", nullable=False)
     prompt_chips = Column(JSONB(none_as_null=True), nullable=True)
+    kb_retrieval_options = Column(JSONB(none_as_null=True), server_default=sa.text("'{}'::jsonb"), nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
     reflection_model = Column(String(255), nullable=True, default=None)

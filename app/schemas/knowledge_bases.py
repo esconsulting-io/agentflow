@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS, get_global_default, get_global_mmr_lambda
 from framework.knowledge.search_models import SearchParams
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 
 
 def _normalize_retrieval_weights(model: Any) -> None:
@@ -204,6 +205,7 @@ class RetrievalOptions(BaseModel):
 
     enable_query_rewrite: bool | None = Field(default=None)
     enable_query_expansion: bool | None = Field(default=None)
+    query_count: StrictInt | None = Field(default=None, ge=1, le=5)
     enable_hyde: bool | None = Field(default=None)
     enable_surrounding_chunks: bool | None = Field(default=None)
     neighboring_chunks_count: int | None = Field(default=None, ge=0, le=MAX_NEIGHBORING_CHUNKS)
@@ -229,6 +231,13 @@ class RetrievalOptions(BaseModel):
     @model_validator(mode="after")
     def _normalize_and_validate(self) -> RetrievalOptions:
         _normalize_retrieval_weights(self)
+
+        if (
+            self.query_count is not None
+            and self.enable_query_expansion is not None
+            and self.enable_query_expansion != (self.query_count > 1)
+        ):
+            raise ValueError("query_count must agree with enable_query_expansion")
 
         if self.metadata_filters is not None:
             validate_metadata_filters(self.metadata_filters)
@@ -256,7 +265,14 @@ class RetrievalOptions(BaseModel):
             enable_query_rewrite=(
                 self.enable_query_rewrite if self.enable_query_rewrite is not None else fallback_enable_query_rewrite
             ),
-            enable_query_expansion=bool(self.enable_query_expansion),
+            enable_query_expansion=(
+                self.query_count > 1 if self.query_count is not None else bool(self.enable_query_expansion)
+            ),
+            query_processor_config=(
+                {"multi_query": {"num_queries": self.query_count - 1, "include_original": True}}
+                if self.query_count is not None and self.query_count > 1
+                else None
+            ),
             enable_hyde=bool(self.enable_hyde),
             enable_surrounding_chunks=bool(self.enable_surrounding_chunks),
             neighboring_chunks_count=self.neighboring_chunks_count or 0,
@@ -272,6 +288,22 @@ class RetrievalOptions(BaseModel):
             rerank=self.rerank,
             conversation_history=conversation_history,
         )
+
+
+def resolve_agent_retrieval_options(
+    defaults: KBRetrievalOptions,
+    overrides: RetrievalOptions | None,
+    *,
+    explicit_query_rewrite: bool | None = None,
+) -> RetrievalOptions:
+    """Apply explicit run overrides to the executing agent's retrieval defaults."""
+    values = defaults.model_dump()
+    supplied = overrides.model_dump(exclude_none=True) if overrides is not None else {}
+    if explicit_query_rewrite is not None and "enable_query_rewrite" not in supplied:
+        supplied["enable_query_rewrite"] = explicit_query_rewrite
+    if "enable_query_expansion" in supplied and "query_count" not in supplied:
+        del values["query_count"]
+    return RetrievalOptions.model_validate(values | supplied)
 
 
 def _search_params_from_request(

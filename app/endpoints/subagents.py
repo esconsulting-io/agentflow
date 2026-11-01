@@ -69,6 +69,7 @@ from framework.models.agent_models import (
     ReflectionCriteria,
 )
 from framework.models.enums import ExecutionType
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,
@@ -229,6 +230,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
     animation_type: str | None = Field(default=None, description="Icon animation type")
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     enable_reflection: StrictBool = Field(default=False, description="Enable reflection capability")
     max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
     # Omitted/null stores null (inherit the tenant/global judge); a concrete id
@@ -351,6 +353,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     icon_type: str | SkipJsonSchema[None] = None
     icon_color: str | SkipJsonSchema[None] = None
     animation_type: str | SkipJsonSchema[None] = None
+    kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
     enable_reflection: StrictBool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
     # Null is a MEANINGFUL update here: it switches the agent to inherit the
@@ -448,6 +451,7 @@ class SubAgentResponse(BaseModel):
     )
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     enable_reflection: bool
     retrieval_mode: RetrievalMode = "both"
     # Stored value: null for an inheriting agent, a concrete id when pinned.
@@ -486,6 +490,7 @@ class SubAgentConfigResponse(BaseModel):
     prompt_chips: list[PromptChip]
     prompt_chips_source: PromptChipSource
     default_prompt_chips: list[PromptChip]
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     enable_reflection: bool
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
@@ -548,6 +553,7 @@ async def _build_sub_agent_response(
         inherits_parent_tools=AgentFactory.inherits_parent_tools(agent.name),
         tool_count=len(visible_tool_ids),
         enabled=enabled,
+        kb_retrieval_options=agent.kb_retrieval_options,
         enable_reflection=agent.enable_reflection,
         retrieval_mode=agent.retrieval_mode,
         reflection_model=agent.reflection_model,
@@ -793,6 +799,7 @@ async def create_sub_agent(
             icon_type=request.icon_type,
             icon_color=request.icon_color,
             animation_type=request.animation_type,
+            kb_retrieval_options=request.kb_retrieval_options,
             enable_reflection=request.enable_reflection,
             max_reflection_attempts=request.max_reflection_attempts,
             reflection_model=request.reflection_model,
@@ -949,6 +956,7 @@ async def get_sub_agent_config(
         prompt_chips=effective_prompt_chips(sub_config.prompt_chips),
         prompt_chips_source=prompt_chip_source(sub_config.prompt_chips),
         default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
+        kb_retrieval_options=sub_config.kb_retrieval_options,
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
         reflection_criteria=sub_config.reflection_criteria,

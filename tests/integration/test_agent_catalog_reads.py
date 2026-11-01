@@ -179,12 +179,14 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             await session.execute(
                 text(
                     "UPDATE agents SET llm_config = CAST(:llm AS json), prompt_chips = '[]'::jsonb, "
-                    "memory_policy = CAST(:memory AS jsonb) WHERE id = :id"
+                    "memory_policy = CAST(:memory AS jsonb), kb_retrieval_options = CAST(:kb_options AS jsonb) "
+                    "WHERE id = :id"
                 ),
                 {
                     "id": agent_ids[1],
                     "llm": json.dumps({"temperature": 0.1}),
                     "memory": json.dumps({"include_agent_core": False}),
+                    "kb_options": json.dumps({"limit": 7}),
                 },
             )
             await session.commit()
@@ -193,6 +195,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
         assert custom["llm_config"]["model"] == DEFAULT_AGENT_LLM_CONFIG["model"]
         assert custom["memory_policy"]["include_agent_core"] is False
         assert custom["memory_policy"]["include_user_core"] is True
+        assert custom["kb_retrieval_options"]["limit"] == 7
         assert custom["prompt_chips"] == []
         assert custom["prompt_chips_source"] == "agent_override"
 

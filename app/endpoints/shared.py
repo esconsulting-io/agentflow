@@ -87,6 +87,7 @@ from framework.models.agent_models import (
     ReflectionAttemptCount,
     ReflectionCriteria,
 )
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     PROMPT_CHIP_MAX_ITEMS,
@@ -1204,7 +1205,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     attachment_ids: list[str] | None = None  # List of file IDs from upload
 
     # Knowledge base integration
-    knowledge_bases: list[str] | None = None  # List of knowledge base IDs to search
+    knowledge_bases: list[str] | None = None  # KB scope for tools and opt-in automatic search
     retrieval_options: RetrievalOptions | None = None  # Optional per-run KB search tuning
 
     # Skills override (allowlist; narrows agent's effective skill catalog for this run)
@@ -1861,6 +1862,7 @@ class AgentConfigResponse(BaseModel):
     prompt_chips: list[PromptChip]
     prompt_chips_source: PromptChipSource
     default_prompt_chips: list[PromptChip]
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     enable_reflection: bool
     max_reflection_attempts: int
     # Stored value: null for an inheriting agent, a concrete id when pinned.
@@ -1894,6 +1896,7 @@ class AgentConfigUpdate(BaseModel):
     style: str | SkipJsonSchema[None] = None
     verbosity: str | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
+    kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
     enable_reflection: bool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
     # Null is a MEANINGFUL update: switch the agent to inherit the tenant/global
@@ -2161,6 +2164,9 @@ class AgentPromptPreviewDefinition(BaseModel):
     voice: str
     style: str
     verbosity: str
+    retrieval_mode: RetrievalMode = "both"
+    memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     tool_ids: list[str] = Field(default_factory=list)
     kb_ids: list[str] = Field(default_factory=list)
     skill_ids: list[str] = Field(default_factory=list)

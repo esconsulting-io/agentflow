@@ -30,6 +30,7 @@ from framework.extensions import RequestUserProfile
 from framework.knowledge_bases import KnowledgeBase
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.agent_models import AgentConfig
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
@@ -96,7 +97,12 @@ class FakeAgent:
     def __init__(self, name: str):
         self.name = name
         self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
-        self.config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
+        self.config = SimpleNamespace(
+            memory_policy=MemoryPolicy(),
+            retrieval_mode="both",
+            kb_retrieval_options=KBRetrievalOptions(),
+        )
+
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
@@ -769,6 +775,7 @@ def prompt_api_harness(monkeypatch):
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
         http_request=None,
+        resolve_default_catalog: bool = False,
     ) -> list[str] | None:
         return None if requested_kb_ids is None else list(requested_kb_ids)
 
@@ -787,6 +794,8 @@ def prompt_api_harness(monkeypatch):
                 "search_type": params.search_type.value if hasattr(params.search_type, "value") else params.search_type,
                 "similarity_threshold": params.similarity_threshold,
                 "enable_query_rewrite": params.enable_query_rewrite,
+                "neighbors": params.neighboring_chunks_count,
+                "query_processor_config": params.query_processor_config,
             }
         )
         return {
@@ -1484,7 +1493,9 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monk
 async def test_full_prompt_preview_is_deterministic(prompt_api_harness, mode, search_count):
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
+    agent.config.retrieval_mode = "both"
     agent.config.retrieval_mode = mode
+
     captures = prompt_api_harness["captures"]
     prompt_config_service = prompt_api_harness["prompt_config_service"]
 
@@ -1771,8 +1782,9 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
 
 @pytest.mark.parametrize("preview_kind", ["prospective", "agent", "sub_agent"])
 @pytest.mark.parametrize("invocation_mode", ["direct", "delegated"])
+@pytest.mark.parametrize("automatic", [False, True])
 async def test_full_preview_renders_staged_resource_assignments(
-    prompt_api_harness, monkeypatch, preview_kind, invocation_mode
+    prompt_api_harness, monkeypatch, preview_kind, invocation_mode, automatic
 ):
     from framework.context.tool_context import get_skills, get_tools
     from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -1859,6 +1871,14 @@ async def test_full_preview_renders_staged_resource_assignments(
         "skill_ids": skill_ids,
         "artifact_ids": [artifact_id],
         "kb_ids": [kb_id],
+        "retrieval_mode": "both" if automatic else "tool_calls",
+        "kb_retrieval_options": {
+            "limit": 3,
+            "neighboring_chunks_count": 2,
+            "query_count": 4,
+            "search_type": "keyword",
+            "enable_query_rewrite": True,
+        },
     }
 
     saved = None
@@ -1867,7 +1887,9 @@ async def test_full_preview_renders_staged_resource_assignments(
     else:
         saved_type = SubAgent if preview_kind == "sub_agent" else Agent
         agent_id = prompt_api_harness["subagent_id"] if preview_kind == "sub_agent" else prompt_api_harness["agent_id"]
-        saved = saved_type(name="SavedAgent", memory_policy=MemoryPolicy())
+        saved = saved_type(
+            name="SavedAgent", memory_policy=MemoryPolicy(), retrieval_mode="tool_calls" if automatic else "both"
+        )
         saved._db_agent_id = agent_id
         saved_config = saved.config.model_dump()
         monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
@@ -1884,6 +1906,7 @@ async def test_full_preview_renders_staged_resource_assignments(
             if preview_kind == "sub_agent"
             else f"/api/v1/agent/{agent_id}/prompts/full-preview"
         )
+    payload["message"] = "Product documentation question"
     response = await _request("POST", path, json=payload)
 
     assert response.status_code == 200, response.text
@@ -1891,7 +1914,17 @@ async def test_full_preview_renders_staged_resource_assignments(
     assert body["unavailable_sections"] == []
     assert body["invocation_mode"] == invocation_mode
     assert saved_resource_reads == []
-    assert prompt_api_harness["captures"]["kb_calls"] == []
+    kb_calls = prompt_api_harness["captures"]["kb_calls"]
+    if automatic:
+        assert len(kb_calls) == 1
+        assert kb_calls[0]["kb_ids"] == [kb_id]
+        assert kb_calls[0]["limit"] == 3
+        assert kb_calls[0]["neighbors"] == 2
+        assert kb_calls[0]["enable_query_rewrite"] is True
+        assert kb_calls[0]["search_type"] == "keyword"
+        assert kb_calls[0]["query_processor_config"]["multi_query"]["num_queries"] == 3
+    else:
+        assert kb_calls == []
     rendered = {block["block_id"]: block["body"] for block in body["rendered_blocks"]}
     assert (
         json.dumps({"skill_ids": skill_ids, "tool_names": ["load_skill", "retrieval"]}) in rendered["catalog_context"]
@@ -1953,7 +1986,10 @@ async def test_full_preview_renders_staged_resource_assignments(
         assert cleared_response.status_code == 200, cleared_response.text
         for name in ("available_skills", "available_artifacts", "available_knowledge_bases"):
             assert f"<{name}>" not in cleared_response.json()["system_prompt"]
-        assert prompt_api_harness["captures"]["kb_calls"] == []
+        assert saved_resource_reads == []
+        assert saved.config.model_dump() == saved_config
+        assert saved.resolve_selected_tool_names(None) == set()
+        assert len(prompt_api_harness["captures"]["kb_calls"]) == int(automatic)
         assert prompt_api_harness["prompt_config_service"].publish_calls == []
 
 
@@ -2216,6 +2252,7 @@ async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(p
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
         http_request=None,
+        resolve_default_catalog: bool = False,
     ) -> list[str] | None:
         return ["kb-allowed"]
 
@@ -2336,7 +2373,9 @@ async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(
     }
 
 
-async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, monkeypatch):
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, monkeypatch, automatic):
+    prompt_api_harness["primary_agent"].config.retrieval_mode = "both" if automatic else "tool_calls"
     agent_id = prompt_api_harness["agent_id"]
     captures = prompt_api_harness["captures"]
 
@@ -2347,6 +2386,7 @@ async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, mon
         requested_kb_ids: list[str] | None,
         current_user: AuthenticatedPrincipal,
         http_request=None,
+        resolve_default_catalog: bool = False,
     ) -> list[str] | None:
         assert agent_db_id == agent_id
         assert agent_name == "PromptAgent"
@@ -2369,7 +2409,10 @@ async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, mon
     )
 
     assert resp.status_code == 200
-    assert captures["kb_calls"][0]["kb_ids"] == ["kb-1", "kb-3"]
+    if automatic:
+        assert captures["kb_calls"][0]["kb_ids"] == ["kb-1", "kb-3"]
+    else:
+        assert captures["kb_calls"] == []
 
 
 async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(prompt_api_harness):
@@ -2735,3 +2778,9 @@ async def test_saved_full_preview_uses_draft_identity_preferences_and_blocks_wit
     invalid = await _request("POST", path, json=payload)
     assert invalid.status_code == 422
     assert invalid.json()["detail"][0]["loc"] == ["body", "agent_draft", "tool_ids"]
+    payload["agent_draft"]["tool_ids"] = []
+    payload["agent_draft"]["unknown_setting"] = True
+    unknown = await _request("POST", path, json=payload)
+    assert unknown.status_code == 422
+    assert unknown.json()["detail"][0]["loc"] == ["body", "agent_draft", "unknown_setting"]
+    assert unknown.json()["detail"][0]["type"] == "extra_forbidden"

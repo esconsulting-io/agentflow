@@ -907,6 +907,7 @@ async def run_sub_agent_directly(
             requested_kb_ids=requested_kb_ids,
             current_user=current_user,
             http_request=http_request,
+            resolve_default_catalog=request.retrieval_mode != "tool_calls",
         )
         if allowed_kb_ids is not None:
             set_knowledge_bases(allowed_kb_ids)

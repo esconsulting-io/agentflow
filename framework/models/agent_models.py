@@ -22,6 +22,7 @@ from config.settings import (
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import JsonSchemaModelId, build_llm_config, validate_top_p_capability
 from framework.models.core_models import BaseAgentInfo
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
 from framework.personalization import (
@@ -133,6 +134,7 @@ class AgentConfig(BaseAgentInfo):
     reflection_criteria: ReflectionCriteria | None = None
 
     # Knowledge base configuration
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     knowledge_bases: list[str] | None = None
 
     # Memory management configuration

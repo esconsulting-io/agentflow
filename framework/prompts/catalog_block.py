@@ -142,10 +142,13 @@ async def render_catalog_block(
     agent_id = get_agent_id()
     if not agent_id:
         raise PromptBlockEmpty()
+    scope = scope_getter()
+    if scope == []:
+        raise PromptBlockEmpty()
     try:
         db = await get_database()
         async with prompt_database_read(db):
-            catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
+            catalog = await list_func(db=db, agent_id=agent_id, scope=scope)
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
         safe_increment("prompt_block.catalog_fetch_failed", tags=[f"resource:{resource_label}"])
         logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")

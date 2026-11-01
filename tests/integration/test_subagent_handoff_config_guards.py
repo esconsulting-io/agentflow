@@ -16,23 +16,23 @@ management config route:
 
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
-from sqlalchemy import text
+from sqlalchemy import delete, select, text, update
 
 from app.endpoints import management
 from app.endpoints.shared import AgentConfigUpdate
 from framework.agents import identity as agent_identity
 from framework.agents.agent import Agent as RuntimeAgent
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
@@ -45,8 +45,7 @@ from framework.services.subagent_service import (
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
-    pytest.mark.skipif(not os.getenv("TENANT"), reason="TENANT required"),
+    pytest.mark.usefixtures("processing_tenant"),
 ]
 
 
@@ -63,13 +62,31 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
             await session.commit()
 
         for enabled in (True, False):
-            policy = MemoryPolicy(conversation_auto_recall=enabled)
-            await SubAgentService.update_sub_agent(agent_id, {"memory_policy": policy.model_dump()})
+            policy = MemoryPolicy(
+                conversation_auto_recall=enabled,
+                conversation_limit=2,
+                conversation_max_chars=5000,
+                archival_limit=4,
+                min_score=0.4,
+            )
+            kb_options = KBRetrievalOptions(
+                limit=3, neighboring_chunks_count=2, query_count=2, search_type="keyword", enable_query_rewrite=True
+            )
+            await SubAgentService.update_sub_agent(
+                agent_id,
+                {
+                    "memory_policy": policy.model_dump(),
+                    "retrieval_mode": "both" if enabled else "tool_calls",
+                    "kb_retrieval_options": kb_options.model_dump(),
+                },
+            )
             await db.upsert_agent({"name": agent_name, "description": description, "is_system_agent": True})
 
             saved = await db.get_agent(agent_id)
             assert saved is not None
             assert saved.memory_policy == policy
+            assert saved.kb_retrieval_options == kb_options
+            assert saved.retrieval_mode == ("both" if enabled else "tool_calls")
             assert saved.description == description
 
         with pytest.raises(PermissionError, match="Cannot edit system agent configuration"):
@@ -85,14 +102,33 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
         await _delete_agents(db, [agent_id])
 
 
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    previous = get_current_tenant()
-    set_current_tenant(os.environ["TENANT"])
+@pytest.fixture
+async def context_resource_tools(processing_tenant):
+    """Own the canonical tool prerequisites instead of relying on earlier tests."""
+    db = await get_database()
+    names = ("load_skill", "load_artifact_spec")
+    created_ids = []
+    async with db.async_session_factory() as session:
+        rows = (await session.execute(select(ToolModel).where(ToolModel.name.in_(names)))).scalars().all()
+        existing = {row.name: row for row in rows}
+        restored_states = [(row.id, row.is_active) for row in rows]
+        for name in names:
+            if name in existing:
+                existing[name].is_active = True
+            else:
+                tool_id = uuid4()
+                created_ids.append(tool_id)
+                session.add(ToolModel(id=tool_id, name=name, source="system", is_active=True))
+        await session.commit()
     try:
         yield
     finally:
-        set_current_tenant(previous)
+        async with db.async_session_factory() as session:
+            if created_ids:
+                await session.execute(delete(ToolModel).where(ToolModel.id.in_(created_ids)))
+            for tool_id, is_active in restored_states:
+                await session.execute(update(ToolModel).where(ToolModel.id == tool_id).values(is_active=is_active))
+            await session.commit()
 
 
 async def _catalog_skill_and_artifact(db, suffix: str) -> tuple[str, str]:
@@ -166,7 +202,7 @@ async def _active_tool_ids(db, agent_id: str) -> list[str]:
     return list(rows.scalars())
 
 
-async def test_disabled_skill_and_artifact_round_trip_through_subagent_update() -> None:
+async def test_disabled_skill_and_artifact_round_trip_through_subagent_update(context_resource_tools) -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
     parent_id = f"handoff-parent-{suffix}"
@@ -228,7 +264,9 @@ async def test_disabled_skill_and_artifact_round_trip_through_subagent_update() 
         await _delete_catalog(db, skill_id=skill_id, artifact_id=artifact_id)
 
 
-async def test_visible_only_resource_updates_preserve_hidden_assignments_and_reject_new_ones() -> None:
+async def test_visible_only_resource_updates_preserve_hidden_assignments_and_reject_new_ones(
+    context_resource_tools,
+) -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
     agent_id = f"catalog-policy-agent-{suffix}"
@@ -407,7 +445,9 @@ async def test_disabled_catalog_ids_validate_for_management_config_route() -> No
         await _delete_catalog(db, skill_id=skill_id, artifact_id=artifact_id)
 
 
-async def test_management_config_round_trip_persists_disabled_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_management_config_round_trip_persists_disabled_assignments(
+    monkeypatch: pytest.MonkeyPatch, context_resource_tools
+) -> None:
     """Full management route: guard + validators + persistence for a regular agent.
 
     The response-assembly tail (runtime agent registry + response model) is

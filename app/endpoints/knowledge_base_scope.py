@@ -10,10 +10,13 @@ from app.endpoints.knowledge_bases.helpers import (
     visible_knowledge_base_ids,
 )
 from app.endpoints.knowledge_bases.scope_context import resolve_knowledge_base_scope_context
+from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_knowledge_base_scope
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.knowledge_bases import list_knowledge_bases
 
 
 async def resolve_requested_agent_knowledge_base_scope(
@@ -24,19 +27,46 @@ async def resolve_requested_agent_knowledge_base_scope(
     requested_kb_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
     http_request: Request | None = None,
+    resolve_default_catalog: bool = False,
 ) -> list[str] | None:
     """Resolve a request KB scope while preserving allowlist semantics.
 
     ``None`` means "use each executing agent's assigned KBs". Selected/runtime
     owner authority is carried separately so delegated agents project their own
     assignments instead of inheriting the root agent's list. ``[]`` disables
-    KBs for the run.
+    KBs for the run. ``resolve_default_catalog`` turns an omitted selection into
+    the agent's assigned readable catalog for automatic recall enrichment only.
     """
     requested = requested_kb_ids
     if http_request is not None:
         await bind_knowledge_base_scope_authority(http_request, current_user)
     if requested is None:
-        return None
+        if not resolve_default_catalog:
+            return None
+        if not agent_db_id:
+            return []
+        scoped_db = db or await get_database()
+        assigned_kbs = await list_knowledge_bases(
+            db=scoped_db,
+            agent_id=agent_db_id,
+            user_id=current_user.user_id,
+            include_private=await is_tenant_admin_user_principal(
+                current_user,
+                detail="Tenant admin permission required for private knowledge bases.",
+            ),
+            enforce_read_policy=True,
+        )
+        enabled_kb_ids = [
+            kb.id
+            for kb in assigned_kbs
+            if runtime_resource_is_enabled(
+                current_user,
+                resource_type="knowledge_base",
+                resource_name=kb.name,
+                resource_id=kb.id,
+            )
+        ]
+        return await visible_knowledge_base_ids(http_request, current_user, enabled_kb_ids)
     if not requested:
         return []
     return await resolve_agent_knowledge_base_scope(

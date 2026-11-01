@@ -111,6 +111,12 @@ async def test_fixture_eval_catalog_renders_fixture_kbs_without_live_database(_c
 
     assert "<id>kb-product-001</id>" in rendered
     assert "<name>Product Documentation</name>" in rendered
+    entry = ElementTree.fromstring(
+        "<knowledge_base>"
+        + rendered.split("<knowledge_base>", 1)[1].split("</knowledge_base>", 1)[0]
+        + "</knowledge_base>"
+    )
+    assert {child.tag for child in entry} == {"id", "name", "description"}
     assert "Legal and Compliance" not in rendered
     root = ElementTree.fromstring(wrap_prompt_block("available_knowledge_bases", rendered))
     doc_access = root.findtext("knowledge_base_full_doc_access")

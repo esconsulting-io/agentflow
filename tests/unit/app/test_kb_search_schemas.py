@@ -1,6 +1,55 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
-from app.schemas.knowledge_bases import AgentKBSearchRequest, KBSearchRequest, RetrievalOptions
+from app.schemas.knowledge_bases import (
+    AgentKBSearchRequest,
+    KBSearchRequest,
+    RetrievalOptions,
+    resolve_agent_retrieval_options,
+)
+from framework.models.kb_retrieval_options import KBRetrievalOptions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query_count", [1, 5])
+@pytest.mark.parametrize("rewrite", [False, True])
+async def test_agent_query_budget_caps_overproduced_variants(monkeypatch, query_count, rewrite):
+    from framework.knowledge.search_orchestrator import QueryProcessor
+    from framework.services.service_registry import ServiceRegistry
+
+    llm = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps({"queries": [f"variant {i}" for i in range(10)]}))
+                    )
+                ]
+            )
+        )
+    )
+    monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm)
+    rewriter = SimpleNamespace(rewrite=AsyncMock(return_value="rewritten"))
+    params = resolve_agent_retrieval_options(
+        KBRetrievalOptions(query_count=query_count, enable_query_rewrite=rewrite), None
+    ).to_search_params(
+        query="original",
+        default_top_k=10,
+        default_search_type="hybrid",
+        default_similarity_threshold=0.1,
+        fallback_enable_query_rewrite=False,
+    )
+
+    _, queries = await QueryProcessor(SimpleNamespace(query_rewriter=rewriter)).process_query(params)
+
+    primary = "rewritten" if rewrite else "original"
+    expected = (["original"] if rewrite else []) + [primary] + [f"variant {i}" for i in range(query_count - 1)]
+    assert queries == expected
+    assert llm.create_chat_completion.await_count == int(query_count > 1)
+    assert rewriter.rewrite.await_count == int(rewrite)
 
 
 def test_kb_search_request_alpha_vector_weight_mismatch_raises():
@@ -105,3 +154,53 @@ def test_retrieval_options_convert_to_search_params_with_defaults():
     assert params.neighboring_chunks_count == 2
     assert params.alpha == 0.2
     assert params.conversation_history == [{"role": "user", "content": "before"}]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"limit": True},
+        {"limit": "3"},
+        {"limit": 21},
+        {"limit": 0},
+        {"neighboring_chunks_count": 11},
+        {"neighboring_chunks_count": -1},
+        {"query_count": 0},
+        {"query_count": 6},
+        {"query_count": 1.5},
+        {"enable_query_rewrite": "false"},
+        {"search_type": "bogus"},
+        {"extra": 1},
+    ],
+)
+def test_agent_retrieval_defaults_reject_invalid_options(values):
+    with pytest.raises(ValueError):
+        KBRetrievalOptions.model_validate(values)
+
+
+def test_explicit_run_overrides_preserve_false_and_zero_over_agent_retrieval_defaults():
+    defaults = KBRetrievalOptions(
+        limit=3, neighboring_chunks_count=2, query_count=4, enable_query_rewrite=True, search_type="keyword"
+    )
+    options = resolve_agent_retrieval_options(
+        defaults, RetrievalOptions(neighboring_chunks_count=0, query_count=1), explicit_query_rewrite=False
+    )
+    params = options.to_search_params(
+        query="question",
+        default_top_k=10,
+        default_search_type="hybrid",
+        default_similarity_threshold=0.1,
+        fallback_enable_query_rewrite=True,
+    )
+    assert params.top_k == 3
+    assert params.search_type.value == "keyword"
+    assert params.neighboring_chunks_count == 0
+    assert params.enable_surrounding_chunks is False
+    assert params.enable_query_rewrite is False
+    assert params.enable_query_expansion is False
+    assert params.query_processor_config is None
+    legacy = resolve_agent_retrieval_options(defaults, RetrievalOptions(enable_query_expansion=False))
+    assert legacy.query_count is None
+    assert legacy.enable_query_expansion is False
+    with pytest.raises(ValueError, match="must agree"):
+        RetrievalOptions(query_count=3, enable_query_expansion=False)

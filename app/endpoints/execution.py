@@ -2828,6 +2828,7 @@ async def _chat_with_agent_impl(
                 requested_kb_ids=requested_kb_ids,
                 current_user=current_user,
                 http_request=http_request,
+                resolve_default_catalog=request.retrieval_mode != "tool_calls",
             )
         )
         artifact_types_task = asyncio.create_task(prime_tenant_artifact_types_best_effort(current_user.tenant_name))

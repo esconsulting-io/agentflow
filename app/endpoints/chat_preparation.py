@@ -24,6 +24,7 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from app.schemas.knowledge_bases import resolve_agent_retrieval_options
 from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -917,6 +918,12 @@ def _prepare_enriched_llm_input(
         packed = build_llm_input_with_context_tags(
             message=llm_input,
             kb_results=kb_results,
+            max_kb_results_per_kb=(
+                min(request.retrieval_options.limit or DEFAULT_RETRIEVAL_TOP_K, 20)
+                * (1 + 2 * (request.retrieval_options.neighboring_chunks_count or 0))
+                if request.retrieval_options is not None
+                else 5
+            ),
             file_contents=file_contents,
             entities=all_entities,
             unavailable=unavailable,
@@ -1364,6 +1371,14 @@ async def _prepare_agent_chat_run(
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
+    request.retrieval_options = resolve_agent_retrieval_options(
+        agent.config.kb_retrieval_options,
+        request.retrieval_options,
+        explicit_query_rewrite=(
+            request.enable_query_rewrite if "enable_query_rewrite" in request.model_fields_set else None
+        ),
+    )
+
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
     model_message = request.message
@@ -1445,6 +1460,7 @@ async def _prepare_agent_chat_run(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+
     seq_reservation_task = create_preparation_task(
         "seq_reservation",
         ConversationService.reserve_conversation_part_seq_block(conversation_id),
@@ -1806,9 +1822,13 @@ async def _prepare_agent_chat_run(
         session_context=request.session_context,
     )
     record_preparation_timing("build_request_context", step_start)
-    request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
+    # Automatic recall resolves this agent's assignments for enrichment only.
+    # Keep the run's explicit/signed ceiling separate so children use their own
+    # assignments when the caller omitted a KB selection.
+    request_context.knowledge_bases = list(request.knowledge_bases) if request.knowledge_bases is not None else None
     request_context.knowledge_base_scope = get_knowledge_base_scope()
     request_context.retrieval_mode = retrieval_mode
+
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn

@@ -9,6 +9,7 @@ import pytest
 from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
+from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.registry import TenantToolState
@@ -544,6 +545,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             style="default",
             verbosity="medium",
             prompt_chips=None,
+            kb_retrieval_options=KBRetrievalOptions(),
             enable_reflection=False,
             max_reflection_attempts=3,
             reflection_model=DEFAULT_REFLECTION_LLM_MODEL,

@@ -27,6 +27,7 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         style=getattr(db_agent, "style", None) or DEFAULT_STYLE,
         verbosity=getattr(db_agent, "verbosity", None) or DEFAULT_VERBOSITY,
         prompt_chips=db_agent.prompt_chips,
+        kb_retrieval_options=db_agent.kb_retrieval_options,
         enable_reflection=db_agent.enable_reflection,
         max_reflection_attempts=db_agent.max_reflection_attempts,
         reflection_model=db_agent.reflection_model,

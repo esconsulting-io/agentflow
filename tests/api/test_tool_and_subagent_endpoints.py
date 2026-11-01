@@ -473,6 +473,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
 async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent memory policy")
     sub = InputCapturingSubAgent()
+    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-agent-memory"
     master.register_sub_agent(sub)
 
@@ -606,9 +607,18 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
 
 
 @pytest.mark.asyncio
-async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(test_registry, monkeypatch):
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
+    test_registry,
+    monkeypatch,
+    automatic,
+):
     master = Agent(name="MainAgent", description="direct sub-agent context parity")
     sub = InputCapturingSubAgent()
+    sub.config.retrieval_mode = "both" if automatic else "tool_calls"
+    from tools.internal.retrieval import retrieval
+
+    sub.register_tool(retrieval.get())
     sub._db_agent_id = "db-sub-agent-context"
     master.register_sub_agent(sub)
 
@@ -729,10 +739,10 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     assert InputCapturingSubAgent.captured_input is not None
     assert "Summarize this" in InputCapturingSubAgent.captured_input
     assert "<resolved_mention" in InputCapturingSubAgent.captured_input
-    assert "<retrieved_knowledge" in InputCapturingSubAgent.captured_input
+    assert ("<retrieved_knowledge" in InputCapturingSubAgent.captured_input) is automatic
     assert "<attached_document" in InputCapturingSubAgent.captured_input
     assert "CRM context body" in InputCapturingSubAgent.captured_input
-    assert "Knowledge base body" in InputCapturingSubAgent.captured_input
+    assert ("Knowledge base body" in InputCapturingSubAgent.captured_input) is automatic
     assert "Attachment body" in InputCapturingSubAgent.captured_input
 
     # Seq rides on the history dict under ``_seq``; there is no separate map.
@@ -747,11 +757,11 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
         "regenerated": False,
         "attachments": [{"file_id": TEST_ATTACHMENT_ID, "filename": "brief.txt", "file_type": "text/plain"}],
         "entities": [{"system": "crm", "type": "account", "id": "acct-1", "name": "Acme"}],
-        "kb_results": {"kb_ids": ["kb-1"], "total": 1, "included": 1},
+        **({"kb_results": {"kb_ids": ["kb-1"], "total": 1, "included": 1}} if automatic else {}),
     }
     persisted_turn_input = user_parts[0]["turn_input"]["content"]
     assert "<resolved_mention" in persisted_turn_input
-    assert "<retrieved_knowledge" in persisted_turn_input
+    assert ("<retrieved_knowledge" in persisted_turn_input) is automatic
     assert "<attached_document" in persisted_turn_input
 
 
@@ -759,6 +769,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
 async def test_subagent_run_direct_image_attachment_overrides_text_only_model(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent image model parity")
     sub = InputCapturingSubAgent()
+    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-agent-image"
     master.register_sub_agent(sub)
 
@@ -984,6 +995,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
     master = Agent(name="MainAgent", description="direct sub-agent ownership")
     master._db_agent_id = "db-parent-main"
     sub = SeqCapturingSubAgent()
+    sub.config.retrieval_mode = "tool_calls"
     sub._db_agent_id = "db-sub-seqmini"
     master.register_sub_agent(sub)
 
