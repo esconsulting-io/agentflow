@@ -10,11 +10,11 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from babel.numbers import list_currencies
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.attachments.policy import validate_attachment_file_id
+from framework.tools.datasets import ISO_4217_CODES
 
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
@@ -49,7 +49,7 @@ _ATTRIBUTES: dict[str, set[str]] = {
         "value_format",
         "currency",
     },
-    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key", "value_format", "currency"},
+    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key", "value_format", "currency", "bands"},
     "ScatterChart": {
         "id",
         "title",
@@ -675,10 +675,6 @@ def _validate_metric_aggregate(attributes: dict[str, str], data: dict[str, JsonV
         raise ValueError("Metric aggregate magnitude must remain finite")
 
 
-# ISO 4217 codes (current and historical) from the CLDR data Babel ships.
-_CURRENCY_CODES = frozenset(list_currencies())
-
-
 def _validate_value_format(name: str, attributes: dict[str, str]) -> None:
     """Charts share one value format: number, percent (ratios) or currency with an ISO 4217 code."""
     value_format = attributes.get("value_format", "number")
@@ -688,12 +684,92 @@ def _validate_value_format(name: str, attributes: dict[str, str]) -> None:
     if value_format == "currency":
         if currency is None:
             raise ValueError(f'{name} value_format="currency" requires currency, an ISO 4217 code such as USD')
-        if currency not in _CURRENCY_CODES:
+        if currency not in ISO_4217_CODES:
             raise ValueError(
                 f"{name}.currency {currency!r} is not an ISO 4217 currency code (for example USD, EUR, JPY)"
             )
     elif currency is not None:
         raise ValueError(f'{name}.currency is only allowed with value_format="currency"')
+
+
+_BAND_LEVEL = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*%")
+
+
+@dataclass(frozen=True, slots=True)
+class _Band:
+    series: str
+    lower: str
+    upper: str
+    level: float
+
+
+def _forecast_bands(
+    name: str, attributes: dict[str, str], roles: dict[str, str], keys: set[str], label_key: str
+) -> list[_Band]:
+    """Parse ``bands``: prediction intervals around a forecast series on a line chart."""
+    if "bands" not in attributes:
+        return []
+    if name != "LineChart":
+        raise ValueError(f"{name} does not support bands; bands are a line_chart option")
+    if "{{" in attributes["bands"]:
+        raise ValueError("LineChart.bands must be literal presentation metadata")
+    raw = _array(attributes["bands"], "LineChart.bands")
+    if not 1 <= len(raw) <= 3:
+        raise ValueError("LineChart.bands must contain between 1 and 3 bands")
+    bands: list[_Band] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != {"for", "lower", "upper", "label"}:
+            raise ValueError("LineChart bands require exactly for, lower, upper and label")
+        series = _string(item["for"], "LineChart band for")
+        if roles.get(series) != "forecast":
+            raise ValueError(f'LineChart band for {series!r} must name a series whose role is "forecast"')
+        lower = _string(item["lower"], "LineChart band lower")
+        upper = _string(item["upper"], "LineChart band upper")
+        if lower == upper or {lower, upper} & (keys | {label_key}):
+            raise ValueError("LineChart band lower and upper must be distinct columns, not series or label_key")
+        level = _BAND_LEVEL.search(_string(item["label"], "LineChart band label"))
+        if level is None:
+            raise ValueError('LineChart band label must state its interval level, for example "80% interval"')
+        bands.append(_Band(series, lower, upper, float(level.group(1))))
+    return bands
+
+
+def _validate_band_rows(name: str, bands: list[_Band], roles: dict[str, str], rows: list[dict[str, JsonValue]]) -> None:
+    by_series: dict[str, list[_Band]] = {}
+    for band in bands:
+        by_series.setdefault(band.series, []).append(band)
+    for series, series_bands in by_series.items():
+        ordered = sorted(series_bands, key=lambda band: band.level)
+        if len({band.level for band in ordered}) != len(ordered):
+            raise ValueError(f"{name} bands for {series!r} must have distinct interval levels")
+        for index, row in enumerate(rows):
+            forecast = row.get(series)
+            previous: tuple[float, float] | None = None
+            for band in ordered:
+                lower, upper = row.get(band.lower), row.get(band.upper)
+                if forecast is None:
+                    if lower is not None or upper is not None:
+                        raise ValueError(f"{name} band {band.lower}/{band.upper} must be null where {series} is null")
+                    continue
+                low = _number(lower, f"{name} band {band.lower}")
+                high = _number(upper, f"{name} band {band.upper}")
+                value = _number(forecast, f"{name} series {series}")
+                if not low <= value <= high:
+                    raise ValueError(f"{name} row {index}: needs {band.lower} <= {series} <= {band.upper}")
+                if previous is not None and not (low <= previous[0] and previous[1] <= high):
+                    raise ValueError(f"{name} row {index}: the {band.level:g}% band must contain the narrower band")
+                previous = (low, high)
+        actuals = [key for key, role in roles.items() if role == "actual"]
+        for actual in actuals:
+            last_actual = max((i for i, row in enumerate(rows) if row.get(actual) is not None), default=None)
+            first_forecast = min((i for i, row in enumerate(rows) if row.get(series) is not None), default=None)
+            if last_actual is None or first_forecast is None:
+                continue
+            if first_forecast != last_actual or rows[last_actual][actual] != rows[last_actual][series]:
+                raise ValueError(
+                    f"{name} forecast {series!r} must start at the last {actual!r} row with an equal value, so "
+                    "the line and bands connect"
+                )
 
 
 def _validate_chart_series(
@@ -712,10 +788,20 @@ def _validate_chart_series(
     keys: set[str] = set()
     labels: set[str] = set()
     label_key = _string(attributes.get("label_key", "label"), f"{name}.label_key")
+    roles: dict[str, str] = {}
     for item in series:
-        if not isinstance(item, dict) or set(item) != {"key", "label"}:
-            raise ValueError(f"{name} series require exactly key and label")
+        allowed_keys = {"key", "label", "role"} if name == "LineChart" else {"key", "label"}
+        if not isinstance(item, dict) or not {"key", "label"} <= set(item) <= allowed_keys:
+            raise ValueError(
+                f"{name} series require exactly key and label"
+                + (' (plus an optional role of "actual" or "forecast")' if name == "LineChart" else "")
+            )
         key = _string(item["key"], f"{name} series key")
+        if "role" in item:
+            role = item["role"]
+            if not isinstance(role, str) or role not in {"actual", "forecast"}:
+                raise ValueError(f'{name} series role must be "actual" or "forecast"')
+            roles[key] = role
         label = _string(item["label"], f"{name} series label")
         if key == label_key or key in keys or label in labels:
             raise ValueError(f"{name} series keys and labels must be unique and separate from label_key")
@@ -738,8 +824,12 @@ def _validate_chart_series(
                     f"{name} field keys must be literal and distinct: {field_name} {field_key!r} must differ "
                     "from label_key and every series key"
                 )
-    if group_key is not None and len(series) != 1:
-        raise ValueError(f"{name}.group_key requires exactly one value series")
+    grouped_forecast = name == "LineChart" and len(series) == 2 and sorted(roles.values()) == ["actual", "forecast"]
+    if group_key is not None and len(series) != 1 and not grouped_forecast:
+        raise ValueError(
+            f"{name}.group_key requires exactly one value series"
+            + (' (or, for a forecast, exactly two with roles "actual" and "forecast")' if name == "LineChart" else "")
+        )
     if group_key is not None and group_key == size_key:
         raise ValueError(f"{name} group_key and size_key must be distinct")
     groups: set[str] = set()
@@ -747,7 +837,22 @@ def _validate_chart_series(
     # label would silently zigzag one series; reject it and point at group_key.
     categorical = name in {"LineChart", "BarChart"}
     seen_labels: set[tuple[str | None, str]] = set()
-    for row in _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit):
+    bands = _forecast_bands(name, attributes, roles, keys, label_key)
+    if bands and row_limit is None:
+        # Bands are drawn point by point; the density (downsampled) view never applies to them.
+        row_limit = CHART_ROW_LIMIT
+    records = _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit)
+    if bands:
+        if group_key is None:
+            _validate_band_rows(name, bands, roles, records)
+        else:
+            # Band, nesting and connection rules hold within each group's own series.
+            per_group: dict[str, list[dict[str, JsonValue]]] = {}
+            for record in records:
+                per_group.setdefault(_string(record.get(group_key), f"{name} group value"), []).append(record)
+            for group_records in per_group.values():
+                _validate_band_rows(name, bands, roles, group_records)
+    for row in records:
         group: str | None = None
         if group_key is not None:
             group = _string(row.get(group_key), f"{name} group value")

@@ -34,6 +34,17 @@ source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and t
 - Null series values are gaps in line, bar, scatter and bubble charts and are rejected in donut, heatmap and metric.
   Labels, group values and bubble sizes are never null.
 
+## Forecast bands (line_chart)
+
+Chart a `forecast_timeseries` result: give series a `role` (`actual` or `forecast`) and add `bands`, 1–3 objects
+`{"for": <forecast series key>, "lower": <column>, "upper": <column>, "label": "<level>% interval"}`:
+
+`<line_chart ref="cr_…" label_key="date" series='[{"key":"actual","label":"Actual","role":"actual"},{"key":"forecast","label":"Forecast","role":"forecast"}]' bands='[{"for":"forecast","lower":"lo80","upper":"hi80","label":"80% interval"},{"for":"forecast","lower":"lo95","upper":"hi95","label":"95% interval"}]' />`
+
+- Every row needs lower ≤ forecast ≤ upper; bands are null exactly where the forecast is null; wider levels contain
+  narrower ones; the forecast starts at the last actual row with the same value. The tool's output already does this.
+- A chart with bands keeps the 2,000-row limit. Quote the tool's `note` (model and holdout error) when you describe it.
+
 ## Tables and metrics
 
 - `sortable` defaults to `true`, `searchable` to `false`; `caption` is a short note. `row_key` names a column of

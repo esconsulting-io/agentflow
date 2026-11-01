@@ -22,6 +22,7 @@ from framework.artifacts.a2mdx_components import (
     validate_component_values,
     validate_table_view,
 )
+from framework.artifacts.forecast_views import FORECAST_COLUMN, GROUP_COLUMN, forecast_view_issue
 from framework.tools.datasets import DatasetColumn, parse_dataset
 
 DataViewKind = Literal[
@@ -38,7 +39,7 @@ VIEW_COMPONENTS: dict[str, str] = {
     "metric": "Metric",
 }
 BOOLEAN_SPEC_KEYS = frozenset({"stacked", "horizontal", "show_values", "sortable", "searchable"})
-JSON_SPEC_KEYS = frozenset({"series", "columns"})
+JSON_SPEC_KEYS = frozenset({"series", "columns", "bands"})
 # Data-source and identity attributes never belong in the presentation spec.
 RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
 _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
@@ -153,6 +154,11 @@ def _field_references(spec: dict[str, JsonValue]) -> list[str]:
         items = spec.get(key)
         if isinstance(items, list):
             references.extend(item["key"] for item in items if isinstance(item, dict) and "key" in item)
+    bands = spec.get("bands")
+    if isinstance(bands, list):
+        for band in bands:
+            if isinstance(band, dict):
+                references.extend(band[key] for key in ("lower", "upper") if key in band)
     return [reference for reference in references if isinstance(reference, str)]
 
 
@@ -189,6 +195,7 @@ def validate_view_spec(
     columns: list[DatasetColumn],
     *,
     bound_by_ref: bool,
+    forecast_levels: list[int] | None = None,
 ) -> None:
     """Validate a view spec against its dataset with the A2MDX component contracts.
 
@@ -206,6 +213,17 @@ def validate_view_spec(
             'Charts take value_format="number", "percent" or "currency" (with currency="USD" or another ISO 4217 '
             "code), not format; format applies only to table columns and metric."
         )
+    if forecast_levels is not None and view == "line_chart":
+        by_name = {column.name: column for column in columns}
+        forecast_column = by_name.get(FORECAST_COLUMN)
+        issue = forecast_view_issue(
+            forecast_levels,
+            spec,
+            grouped=GROUP_COLUMN in by_name,
+            currency=forecast_column.currency if forecast_column is not None else None,
+        )
+        if issue is not None:
+            raise ValueError(issue)
     valid = view_attribute_names(view)
     unknown = sorted(spec.keys() - valid)
     if unknown:
@@ -255,7 +273,7 @@ def validate_view_spec(
         {**attributes, "rows": "{{/rows}}"},
         {"rows": rows},
         null_series_gaps=view in _NULL_GAP_CHARTS,
-        row_limit=None if bound_by_ref and view == "line_chart" else CHART_ROW_LIMIT,
+        row_limit=None if bound_by_ref and view == "line_chart" and "bands" not in spec else CHART_ROW_LIMIT,
     )
     # After the component contracts, so every compared series value is already a finite number.
     if view in _SHARED_AXIS_CHARTS:

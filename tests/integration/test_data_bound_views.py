@@ -305,7 +305,9 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         # T3: the requested range is honoured exactly; both clipped boundary weeks are flagged.
         assert profile["covered_range"] == {"start": "2025-01-01", "end": "2025-12-31"}
         assert profile["partial_periods"] == ["2024-12-30", "2025-12-29"]
-        peak = next(column for column in profile["columns"] if column["name"] == "revenue")["max_row"]
+        revenue_profile = next(column for column in profile["columns"] if column["name"] == "revenue")
+        assert revenue_profile["currency"] == "USD"
+        peak = revenue_profile["max_row"]
         tag = line_chart(latest_cache_id(messages))
         emitted.append(tag)
         return f"Weekly revenue peaked at {peak['revenue']} in the week of {peak['period']}.\n\n{tag}", None
@@ -326,9 +328,9 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
     assert dataset["total_rows"] == 53 and dataset["truncated"] is False
     assert dataset["tool_name"] == "get_sales_timeseries"
     assert dataset["columns"] == [
-        {"name": "period", "type_family": "temporal"},
-        {"name": "revenue", "type_family": "numeric"},
-        {"name": "orders", "type_family": "numeric"},
+        {"name": "period", "type_family": "temporal", "currency": None},
+        {"name": "revenue", "type_family": "numeric", "currency": "USD"},
+        {"name": "orders", "type_family": "numeric", "currency": None},
     ]
     # Interior weeks match the manifest exactly; the clipped weeks sum to the exact calendar-year total.
     assert dataset["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
@@ -629,16 +631,8 @@ async def _tool_response_part(conversation_id: str, call_status: str) -> Any:
     raise AssertionError(f"no {call_status} tool_response part was persisted")
 
 
-async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
-    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
-    conversation_id = await harness.new_conversation()
-    await harness.turn(
-        conversation_id,
-        "Plot monthly sales.",
-        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
-        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
-    )
-    cache_id = latest_cache_id(harness.llm.requests[-1])
+async def persist_as_pre_deploy_preview(conversation_id: str, cache_id: str) -> None:
+    """Make ``cache_id``'s durable source what pre-deploy code stored: a client-bounded preview, no live cache row."""
     await durable_tool_response(conversation_id, cache_id)
     preview = {"truncated": True, "original_type": "dict", "preview": '{"rows": [', "omitted_chars": 400_000}
     db = await get_database()
@@ -653,6 +647,19 @@ async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness
         )
         await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
         await session.commit()
+
+
+async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
+    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
 
     def re_run(messages):
         feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
@@ -1430,6 +1437,325 @@ async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harn
     assert view_tags(await agent_text(conversation_id)) == tags
 
 
+# ---------------------------------------------------------------------------
+# Phase B: forecast_timeseries and line_chart bands
+# ---------------------------------------------------------------------------
+
+
+def forecast_of(**arguments: Any) -> Script:
+    """Call forecast_timeseries on the dataset the previous tool returned."""
+    return lambda messages: (
+        None,
+        tool_call("forecast_timeseries", {"dataset": latest_cache_id(messages), **arguments}),
+    )
+
+
+async def test_weekly_forecast_end_to_end_with_bands_and_a_note(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+    notes: list[str] = []
+
+    def chart(messages):
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        notes.append(summary["note"])
+        # The summary hands the agent a ready-to-use view tag bound to its own cache id; shown as-is.
+        assert summary["view_tag"].startswith(f'<line_chart ref="{latest_cache_id(messages)}"')
+        assert summary["view_instructions"] == "Show this as-is, adjusting only title and formatting."
+        tags.append(summary["view_tag"])
+        return f"Forecast: {notes[-1]}\n{tags[-1]}", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue for the next quarter.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        chart,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["tool_name"] == "forecast_timeseries"
+    assert [column["name"] for column in dataset["columns"]] == [
+        "date",
+        "actual",
+        "forecast",
+        "lo80",
+        "hi80",
+        "lo95",
+        "hi95",
+    ]
+    # The partial last week is left out of the fit; 104 whole weeks of history plus 12 forecast weeks.
+    assert dataset["total_rows"] == 104 + 12
+    history, future = dataset["rows"][:104], dataset["rows"][104:]
+    assert all(row["forecast"] is None for row in history[:-1])
+    assert history[-1]["forecast"] == history[-1]["actual"] == history[-1]["lo95"]
+    assert all(
+        row["actual"] is None and row["lo95"] <= row["lo80"] <= row["forecast"] <= row["hi80"] <= row["hi95"]
+        for row in future
+    )
+    assert future[0]["date"] == "2025-12-29"
+    assert dataset["note"] == notes[0]
+    assert (
+        "Holt-Winters" in dataset["note"]
+        and "holdout MAPE" in dataset["note"]
+        and "80%/95% intervals" in dataset["note"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "bands", "expected"),
+    [
+        (
+            [{"d": "a", "a": 10, "f": 10, "lo": 10, "hi": 10}, {"d": "b", "a": None, "f": 12, "lo": 13, "hi": 15}],
+            [{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}],
+            "needs lo <= f <= hi",
+        ),
+        (
+            [
+                {"d": "a", "a": 10, "f": 10, "l8": 10, "h8": 10, "l9": 10, "h9": 10},
+                {"d": "b", "a": None, "f": 12, "l8": 9, "h8": 15, "l9": 11, "h9": 13},
+            ],
+            [
+                {"for": "f", "lower": "l8", "upper": "h8", "label": "80% interval"},
+                {"for": "f", "lower": "l9", "upper": "h9", "label": "95% interval"},
+            ],
+            "the 95% band must contain the narrower band",
+        ),
+        (
+            [{"d": "a", "a": 10, "f": 10, "lo": 10, "hi": 10}, {"d": "b", "a": None, "f": 12, "lo": 11, "hi": 13}],
+            [{"for": "f", "lower": "lo", "upper": "hi", "label": "likely range"}],
+            "must state its interval level",
+        ),
+        (
+            [{"d": "a", "a": 10, "f": None, "lo": 9, "hi": 11}, {"d": "b", "a": 11, "f": 11, "lo": 11, "hi": 11}],
+            [{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}],
+            "must be null where f is null",
+        ),
+    ],
+    ids=["order", "nesting", "missing_level", "misaligned_nulls"],
+)
+async def test_band_validation_failures_are_fed_back(harness, rows, bands, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    series = json.dumps(
+        [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    )
+    tag = (
+        f"<line_chart rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\" "
+        f"series='{series}' bands='{json.dumps(bands, separators=(',', ':'))}' />"
+    )
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "The forecast bands were inconsistent, so I left the chart out.", None
+
+    await harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag, None), explain)
+    assert expected in feedback[0]
+
+
+async def test_forecast_with_group_key_and_too_short_history(harness):
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def short(messages):
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages), "date_key": "period", "value_key": "revenue", "horizon": 3},
+        )
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "That history is too short to forecast.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue from the first half of 2025.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-06-30"),
+        short,
+        record,
+    )
+    assert "too short to forecast" in errors[0] and "at least 8" in errors[0]
+
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue per region.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28", group_by="region"),
+        forecast_of(date_key="period", value_key="revenue", horizon=4, levels=[80], group_key="region"),
+        lambda messages: (f'<table ref="{latest_cache_id(messages)}" />', None),
+    )
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert {row["group"] for row in dataset["rows"]} == set(REGIONS)
+    assert dataset["total_rows"] == len(REGIONS) * (51 + 4)
+    # One compact line for all groups, not one note per group.
+    assert "\n" not in dataset["note"]
+    assert dataset["note"].startswith(
+        f"Holt's damped trend per region ({len(REGIONS)} models), 51 weeks; holdout MAPE "
+    )
+    assert dataset["note"].endswith("; 80% intervals")
+
+
+async def test_forecast_columns_drawn_without_bands_are_fed_back_and_long_horizons_rejected(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    errors: list[str] = []
+    plain = (
+        'series=\'[{"key":"forecast","label":"Forecast"},{"key":"lo95","label":"Low"},{"key":"hi95","label":"High"}]\''
+    )
+
+    def too_long(messages):
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages), "date_key": "period", "value_key": "revenue", "horizon": 30},
+        )
+
+    def valid(messages):
+        errors.append(tool_messages(messages)[-1])
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages[:-2]), "date_key": "period", "value_key": "revenue", "horizon": 6},
+        )
+
+    def hint(messages):
+        feedback.extend(_feedbacks(messages))
+        return json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue for the next 30 months.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        too_long,
+        valid,
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {plain} />'),
+        hint,
+    )
+    assert "horizon 30 exceeds the limit of 24 months" in errors[0]
+    assert "at most as many periods as the history" in errors[0]
+    assert "This dataset is a forecast" in feedback[0]
+    assert 'a band for "forecast" with lower "lo80" and upper "hi80"' in feedback[0]
+    assert 'the "actual" series with role "actual"' in feedback[0]
+    assert "remove hi95, lo95 from series" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert "bands=" in tag and '"role":"forecast"' in tag
+
+
+async def test_grouped_forecast_draws_bands_per_group_with_its_declared_currency(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    tags: list[str] = []
+
+    def plain(messages):
+        cache_id = latest_cache_id(messages)
+        series = 'series=\'[{"key":"forecast","label":"Forecast"}]\''
+        return f'<line_chart ref="{cache_id}" label_key="date" group_key="group" {series} />', None
+
+    def hinted(messages):
+        feedback.extend(_feedbacks(messages))
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        assert next(c for c in summary["columns"] if c["name"] == "forecast")["currency"] == "USD"
+        tags.append(summary["view_tag"])
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue per region with intervals.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28", group_by="region"),
+        forecast_of(date_key="period", value_key="revenue", horizon=4, group_key="region"),
+        plain,
+        hinted,
+    )
+    assert "This dataset is a forecast" in feedback[0] and 'a band for "forecast" with lower "lo80"' in feedback[0]
+    assert 'group_key="group"' in tags[0] and 'value_format="currency" currency="USD"' in tags[0]
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    currencies = {column["name"]: column["currency"] for column in dataset["columns"]}
+    assert currencies["forecast"] == currencies["lo95"] == currencies["actual"] == "USD"
+    assert currencies["date"] is None and currencies["group"] is None
+
+
+async def test_ordinary_group_key_charts_keep_the_one_series_rule(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = json.dumps(
+        [
+            {"m": "Jan", "team": "A", "won": 3, "lost": 2},
+            {"m": "Jan", "team": "B", "won": 4, "lost": 1},
+            {"m": "Feb", "team": "A", "won": 5, "lost": 2},
+        ],
+        separators=(",", ":"),
+    )
+    both = json.dumps([{"key": "won", "label": "Won"}, {"key": "lost", "label": "Lost"}], separators=(",", ":"))
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "One series per grouped chart.", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot won and lost deals by team.",
+        lambda _m: (f"<line_chart rows='{rows}' label_key=\"m\" group_key=\"team\" series='{both}' />", None),
+        explain,
+    )
+    assert "group_key requires exactly one value series" in feedback[0]
+
+
+async def test_forecast_bounds_stay_non_negative_and_zero_series_are_clipped_with_a_note(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=26),
+        lambda messages: (json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None),
+    )
+    positive = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    lowers = [row[key] for row in positive["rows"] for key in ("lo80", "lo95") if row[key] is not None]
+    assert min(lowers) > 0
+    assert "multiplicative error" in positive["note"] and "clipped" not in positive["note"]
+
+    # Hourly order counts contain zeros: additive errors, with lower bounds clipped at 0 and said so.
+    await harness.turn(
+        conversation_id,
+        "Forecast hourly orders.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-12-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="orders", horizon=48),
+        lambda messages: (json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None),
+    )
+    zeros = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    lowers = [row[key] for row in zeros["rows"] for key in ("lo80", "lo95") if row[key] is not None]
+    assert min(lowers) == 0
+    assert "additive error" in zeros["note"] and zeros["note"].endswith("lower bounds clipped at 0")
+
+
+async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Fetch weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28"),
+        lambda _messages: ("Fetched.", None),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "I need to re-run the sales query before forecasting.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast that.",
+        lambda _messages: (
+            None,
+            tool_call(
+                "forecast_timeseries", {"dataset": cache_id, "date_key": "period", "value_key": "revenue", "horizon": 4}
+            ),
+        ),
+        record,
+    )
+    assert "ForecastDatasetUnavailable" in errors[0]
+    assert "Re-run get_sales_timeseries" in errors[0]
+
+
 async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harness, monkeypatch):
     """The boundary checks numeric columns only; a malformed label reaching a ref view is author feedback."""
     monthly = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)
@@ -1501,3 +1827,189 @@ async def test_integer_beyond_float_range_in_a_numeric_column_fails_the_tool_cal
     )
     part = await _tool_response_part(conversation_id, "failed")
     assert part.output_data["error_type"] == "DatasetContractError"
+
+
+def _relabel_month_past_december(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "period": f"2025-{index + 2:02d}"} for index, row in enumerate(result["rows"])]
+    return {**result, "rows": rows}
+
+
+def _mix_utc_offsets(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "period": f"{row['period']}T00:00"} for row in result["rows"]]
+    rows[-1]["period"] += "+00:00"
+    return {**result, "rows": rows}
+
+
+def _space_separated_times(result: dict[str, Any]) -> dict[str, Any]:
+    return {**result, "rows": [{**row, "period": f"{row['period']} 00:00"} for row in result["rows"]]}
+
+
+def _blank_first_region(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "region": "" if row["region"] == REGIONS[0] else row["region"]} for row in result["rows"]]
+    return {**result, "rows": rows}
+
+
+@pytest.mark.parametrize(
+    ("source", "relabel", "group_key", "expected"),
+    [
+        (("month", "2025-01-01", "2025-12-31", "none"), _relabel_month_past_december, None, "'2025-13' is not one of"),
+        (("day", "2025-03-01", "2025-03-31", "none"), _mix_utc_offsets, None, "mixes time labels"),
+        (("day", "2025-03-01", "2025-03-31", "none"), _space_separated_times, None, "'2025-03-01 00:00' is not one"),
+        (
+            ("week", "2025-01-06", "2025-12-28", "region"),
+            _blank_first_region,
+            "region",
+            "region values must be nonempty strings",
+        ),
+    ],
+    ids=["month_13", "mixed_utc_offsets", "space_separated_times", "blank_group"],
+)
+async def test_forecast_rejects_malformed_period_labels_and_blank_groups(
+    harness, monkeypatch, source, relabel, group_key, expected
+):
+    grain, start, end, group_by = source
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *args: relabel(sales_timeseries(*args)))
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "The source periods are malformed, so I can't forecast them.", None
+
+    grouping = {"group_key": group_key} if group_key is not None else {}
+    await harness.turn(
+        conversation_id,
+        "Forecast revenue.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end, group_by=group_by),
+        forecast_of(date_key="period", value_key="revenue", horizon=2, **grouping),
+        record,
+    )
+    assert expected in errors[0] and CACHE_ID.search(errors[0]) is None
+
+
+async def test_forecast_future_periods_keep_the_history_label_form(harness, monkeypatch):
+    def utc_seconds(*args: Any) -> dict[str, Any]:
+        result = sales_timeseries(*args)
+        return {**result, "rows": [{**row, "period": f"{row['period']}:00Z"} for row in result["rows"]]}
+
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", utc_seconds)
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Forecast hourly revenue.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-03-03", end="2025-03-09"),
+        forecast_of(date_key="period", value_key="revenue", horizon=3, levels=[80]),
+        lambda messages: (f'<table ref="{latest_cache_id(messages)}" />', None),
+    )
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert [row["date"] for row in dataset["rows"][-3:]] == [
+        "2025-03-10T00:00:00Z",
+        "2025-03-10T01:00:00Z",
+        "2025-03-10T02:00:00Z",
+    ]
+
+
+async def test_unhashable_series_roles_and_band_groups_are_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [
+        {"d": "a", "g": ["x"], "a": 10, "f": 10, "lo": 10, "hi": 10},
+        {"d": "b", "g": ["x"], "a": None, "f": 12, "lo": 11, "hi": 13},
+    ]
+    roles = [{"key": "a", "label": "Actual", "role": ["actual"]}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    series = [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    bands = json.dumps([{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}], separators=(",", ":"))
+
+    def tag(series_items: list[dict[str, Any]], extra: str = "") -> str:
+        return (
+            f"<line_chart rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\"{extra} "
+            f"series='{json.dumps(series_items, separators=(',', ':'))}' bands='{bands}' />"
+        )
+
+    def explain(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        return "The chart's roles and groups were malformed, so I left it out.", None
+
+    def grouped(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        return tag(series, ' group_key="g"'), None
+
+    await harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag(roles), None), grouped, explain)
+    assert 'LineChart series role must be "actual" or "forecast"' in feedback[0]
+    assert "LineChart group value must be a nonempty string" in feedback[1]
+
+
+async def test_forecast_view_with_a_non_string_series_key_is_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    malformed = 'series=\'[{"key":["actual"],"label":"Actual","role":"actual"}]\''
+
+    def hinted(messages):
+        feedback.extend(_feedbacks(messages))
+        return "The chart's series were malformed, so I left it out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=6),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {malformed} />'),
+        hinted,
+    )
+    assert "This dataset is a forecast" in feedback[0]
+    assert view_tags(await agent_text(conversation_id)) == []
+
+
+async def test_forecast_of_a_long_hourly_series_keeps_its_band_chart_within_the_row_limit(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def chart(messages):
+        tags.append(json.loads(tool_messages(messages)[-1])["summary"]["view_tag"])
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast tomorrow's hourly revenue.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-01-01", end="2025-04-30"),
+        forecast_of(date_key="period", value_key="revenue", horizon=24),
+        chart,
+    )
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["total_rows"] == 2000
+    assert dataset["rows"][1975]["date"] == "2025-04-30T23:00" and dataset["rows"][1976]["date"] == "2025-05-01T00:00"
+    assert "fitted on 2000 hours" in dataset["note"] and "chart shows the last 1976 hours of history" in dataset["note"]
+
+
+@pytest.mark.parametrize(
+    ("empty", "expected"),
+    [
+        (False, "The dataset has no history rows to forecast outside its partial periods"),
+        (True, "The dataset has no history rows to forecast; provide at least 8 periods"),
+    ],
+    ids=["only_a_partial_month", "no_rows"],
+)
+async def test_forecast_of_a_dataset_without_whole_periods_is_a_tool_error(harness, monkeypatch, empty, expected):
+    if empty:
+        monkeypatch.setattr(
+            sales_fixture,
+            "sales_timeseries",
+            lambda *args: {**sales_timeseries(*args), "rows": [], "partial_periods": []},
+        )
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "There is no whole period of history to forecast from.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue from mid-March.",
+        fetch("get_sales_timeseries", grain="month", start="2025-03-05", end="2025-03-20"),
+        forecast_of(date_key="period", value_key="revenue", horizon=1),
+        record,
+    )
+    assert expected in errors[0] and CACHE_ID.search(errors[0]) is None

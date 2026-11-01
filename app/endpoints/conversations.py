@@ -583,6 +583,7 @@ class ConversationDatasetResponse(BaseModel):
     partial_periods: ConversationDatasetPartialPeriods | None = Field(
         description="Label-column values the source tool reports as partial periods; null when it declares none."
     )
+    note: str | None = Field(description="Caption the source tool declares for views of this dataset, or null.")
 
 
 class ConversationTitleResponse(BaseModel):
@@ -3086,6 +3087,7 @@ async def get_conversation_dataset(
             if resolved.partial_periods is not None
             else None
         ),
+        note=resolved.note,
     )
 
 

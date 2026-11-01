@@ -88,6 +88,10 @@ class ResolvedDataset:
     truncated: bool
     # Period labels (in ``column``) the source tool reports as partial; None when it declares no periods.
     partial_periods: PartialPeriods | None
+    # Caption the source tool declares for views of this dataset; None when it declares none.
+    note: str | None
+    # Interval levels of a declared forecast dataset; None for any other dataset.
+    forecast_levels: list[int] | None
 
 
 async def _durable_source(conversation_id: str, cache_id: str) -> tuple[Any, str, str, datetime] | None:
@@ -147,6 +151,17 @@ def _dataset_from_source(
         if declaration.periods is not None
         else None
     )
+    note: str | None = None
+    if declaration.note_key is not None:
+        note = output.get(declaration.note_key) if isinstance(output, dict) else None
+        if not isinstance(note, str):
+            raise DatasetContractError(f"Dataset {declaration.note_key!r} must be a string")
+    forecast_levels: list[int] | None = None
+    if declaration.forecast_levels_key is not None:
+        levels = output.get(declaration.forecast_levels_key) if isinstance(output, dict) else None
+        if not isinstance(levels, list) or not all(type(level) is int for level in levels):
+            raise DatasetContractError(f"Dataset {declaration.forecast_levels_key!r} must be a list of integers")
+        forecast_levels = levels
     return ResolvedDataset(
         cache_id=cache_id,
         tool_name=tool_name,
@@ -155,6 +170,8 @@ def _dataset_from_source(
         dataset=parse_dataset(output, items_key=declaration.items_key, columns_key=declaration.columns_key),
         truncated=truncated,
         partial_periods=partial_periods,
+        note=note,
+        forecast_levels=forecast_levels,
     )
 
 

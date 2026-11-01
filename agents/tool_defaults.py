@@ -73,6 +73,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "create_podcast_episode",
         "edit_file",
         "edit_settings",
+        "forecast_timeseries",
         "get_current_weather",
         "get_url_context",
         "get_user_location",
