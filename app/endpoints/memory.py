@@ -177,7 +177,7 @@ async def create_memory_endpoint(
     context: PersonalResourceContext = Depends(get_personal_resource_context),
 ):
     try:
-        memory = await create_memory(
+        created = await create_memory(
             context.principal.user_id,
             request.content,
             request.kind,
@@ -188,7 +188,7 @@ async def create_memory_endpoint(
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    return _memory_response(memory)
+    return _memory_response(created.memory)
 
 
 @router.get("/{memory_id}", response_model=MemoryResponse)

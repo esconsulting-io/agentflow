@@ -6,7 +6,7 @@ agents receive seed-owned assignments during tenant convergence.
 Normal agent entries compose the shared tiers below with agent-specific
 additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
 ``_DEFAULT_SUB_AGENT_TOOLS`` layers the sub-agent-only tools on top, and
-``_DOMAIN_AGENT_TOOLS`` removes general web/wiki access from specialists.
+``_DOMAIN_AGENT_TOOLS`` removes web search and wiki page maintenance from specialists.
 ``GOAL_STATE_TOOL_NAMES`` carries the goal lifecycle/wait surface. Internal execution
 agents with narrower contracts declare their exact tools instead.
 """
@@ -44,18 +44,18 @@ _DEFAULT_AGENT_TOOLS = frozenset(
 
 _DEFAULT_SUB_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS | frozenset({"message_parent"})
 
-_WEB_WIKI_TOOL_NAMES = frozenset(
+# Specialists keep write_wiki, where save_memory sends rich multi-paragraph knowledge, and load_wiki, which lists
+# existing pages (and enables the available_wiki block) so a write does not collide with or duplicate one.
+_DOMAIN_AGENT_EXCLUDED_TOOL_NAMES = frozenset(
     {
         "delete_wiki",
         "edit_wiki",
-        "load_wiki",
         "move_wiki",
         "search_web",
-        "write_wiki",
     }
 )
 
-_DOMAIN_AGENT_TOOLS = _DEFAULT_SUB_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
+_DOMAIN_AGENT_TOOLS = _DEFAULT_SUB_AGENT_TOOLS - _DOMAIN_AGENT_EXCLUDED_TOOL_NAMES
 
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS

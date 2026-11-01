@@ -1244,7 +1244,9 @@ class Tool(Executable):
                     else:
                         execution_error = e
                 else:
-                    error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else None
+                    # The original exception type is the error_type the classifier maps (budget, model policy,
+                    # provider failures); a generic wrapper type would hide it.
+                    error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else type(e).__name__
                     execution_error = ToolExecutionError(
                         message=redact_text(str(e)),
                         tool_name=self.name,
@@ -1279,7 +1281,7 @@ class Tool(Executable):
             except ToolError:
                 raise
             except Exception as e:
-                error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else "EXECUTION_ERROR"
+                error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else type(e).__name__
                 execution_error = ToolExecutionError(
                     message=redact_text(str(e)),
                     tool_name=self.name,

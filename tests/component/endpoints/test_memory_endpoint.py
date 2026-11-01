@@ -14,7 +14,7 @@ import pytest
 from app.endpoints import memory
 from app.endpoints.personal_scope import PersonalResourceContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.database.base import MemoryData
+from framework.database.base import MemoryCreateResult, MemoryData
 from framework.memory.memory_service import MemoryScopePartition
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -180,7 +180,11 @@ def test_create_memory_delegates_to_service():
     client = TestClient(app)
     new_memory = _make_memory("core", "new fact")
 
-    with patch.object(memory, "create_memory", new=AsyncMock(return_value=new_memory)) as mock_create:
+    with patch.object(
+        memory,
+        "create_memory",
+        new=AsyncMock(return_value=MemoryCreateResult(memory=new_memory, outcome="created")),
+    ) as mock_create:
         response = client.post("/memories", json={"kind": "core", "content": "new fact"})
 
     assert response.status_code == 201
@@ -202,7 +206,11 @@ def test_create_agent_memory_delegates_scope_to_service():
     client = TestClient(app)
     new_memory = _make_memory("archival", "agent fact", scope="agent", agent_id="agent-x")
 
-    with patch.object(memory, "create_memory", new=AsyncMock(return_value=new_memory)) as mock_create:
+    with patch.object(
+        memory,
+        "create_memory",
+        new=AsyncMock(return_value=MemoryCreateResult(memory=new_memory, outcome="created")),
+    ) as mock_create:
         response = client.post(
             "/memories",
             json={"kind": "archival", "content": "agent fact", "scope": "agent", "agent_id": "agent-x"},
@@ -231,7 +239,11 @@ def test_create_archival_memory_preserves_instant_and_returns_utc_offset():
         valid_until=datetime(2026, 8, 1, 16),
     )
 
-    with patch.object(memory, "create_memory", new=AsyncMock(return_value=new_memory)) as mock_create:
+    with patch.object(
+        memory,
+        "create_memory",
+        new=AsyncMock(return_value=MemoryCreateResult(memory=new_memory, outcome="created")),
+    ) as mock_create:
         response = client.post(
             "/memories",
             json={

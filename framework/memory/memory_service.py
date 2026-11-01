@@ -7,6 +7,7 @@ from uuid import UUID
 
 from framework.database.base import (
     MemoryContentConflict,
+    MemoryCreateResult,
     MemoryData,
     MemoryMutationData,
     memory_prompt_line,
@@ -184,8 +185,8 @@ async def create_memory(
     source_conversation_id: str | None = None,
     valid_until: datetime | None = None,
     partition: MemoryScopePartition | None = None,
-) -> MemoryData:
-    """Create one memory row."""
+) -> MemoryCreateResult:
+    """Create one memory row, or resolve to the existing row it duplicates; the result says which."""
     checked_kind = _validate_kind(kind)
     checked_scope = _validate_scope(scope, agent_id)
     _validate_content(content, checked_kind)

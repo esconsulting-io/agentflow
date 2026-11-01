@@ -11,7 +11,7 @@ from datetime import datetime
 import os
 from typing import Annotated, Any, Literal, TypeAlias, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.models.enums import ExecutionType
 
@@ -829,6 +829,27 @@ class MemoryData(BaseModel):
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+
+
+MemoryCreateOutcome = Literal["created", "unchanged_duplicate", "merged"]
+
+
+class MemoryCreateResult(BaseModel):
+    """The row a memory create resolved to and what happened to it.
+
+    ``unchanged_duplicate``: an active row with identical content already existed. ``merged``: a near-identical
+    archival row was updated in place; ``previous_content`` is its text before the overwrite.
+    """
+
+    memory: MemoryData
+    outcome: MemoryCreateOutcome
+    previous_content: str | None = None
+
+    @model_validator(mode="after")
+    def validate_previous_content(self) -> "MemoryCreateResult":
+        if (self.outcome == "merged") != (self.previous_content is not None):
+            raise ValueError("previous_content is required for a merged memory and forbidden otherwise")
+        return self
 
 
 CORE_MEMORY_PROMPT_MAX_CHARS = 20_000

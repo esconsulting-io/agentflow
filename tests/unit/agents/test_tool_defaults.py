@@ -8,24 +8,27 @@ _DOMAIN_AGENT_NAMES = frozenset(
     }
 )
 
-_WEB_WIKI_TOOL_NAMES = frozenset(
+_WEB_WIKI_MAINTENANCE_TOOL_NAMES = frozenset(
     {
         "delete_wiki",
         "edit_wiki",
-        "load_wiki",
+        "move_wiki",
         "search_web",
-        "write_wiki",
     }
 )
+_WIKI_WRITE_TOOL_NAMES = frozenset({"load_wiki", "write_wiki"})
 
 
-def test_domain_agent_defaults_exclude_web_and_wiki_tools_without_changing_other_agent_roles() -> None:
+def test_domain_agent_defaults_exclude_web_and_wiki_maintenance_without_changing_other_agent_roles() -> None:
     for agent_name in _DOMAIN_AGENT_NAMES:
         allowed_web_tools = {"search_web"} if agent_name == "ResearchAgent" else set()
-        assert SYSTEM_AGENT_TOOL_DEFAULTS[agent_name] & _WEB_WIKI_TOOL_NAMES == allowed_web_tools
+        assert SYSTEM_AGENT_TOOL_DEFAULTS[agent_name] & _WEB_WIKI_MAINTENANCE_TOOL_NAMES == allowed_web_tools
+        # save_memory's description sends rich knowledge to write_wiki; load_wiki lists the existing pages.
+        assert SYSTEM_AGENT_TOOL_DEFAULTS[agent_name] >= _WIKI_WRITE_TOOL_NAMES | {"save_memory"}
 
-    assert SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] >= _WEB_WIKI_TOOL_NAMES
-    assert SYSTEM_AGENT_TOOL_DEFAULTS["DefaultSubAgent"] >= _WEB_WIKI_TOOL_NAMES
+    all_web_wiki_tools = _WEB_WIKI_MAINTENANCE_TOOL_NAMES | _WIKI_WRITE_TOOL_NAMES
+    assert SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] >= all_web_wiki_tools
+    assert SYSTEM_AGENT_TOOL_DEFAULTS["DefaultSubAgent"] >= all_web_wiki_tools
     assert "search_web" in SYSTEM_AGENT_TOOL_DEFAULTS["ModelCouncilAgent"]
 
 

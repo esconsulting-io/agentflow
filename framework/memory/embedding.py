@@ -20,6 +20,10 @@ from framework.services.tenant_llm_service import resolve_tenant_litellm_credent
 # constant identifies historical rows/fixtures; new operations resolve policy.
 MEMORY_EMBEDDING_DIM = DEFAULT_EMBEDDING_DIMENSION
 MEMORY_EMBEDDING_MODEL = DEFAULT_EMBEDDING_MODEL
+# Memory embeds one short text per request inside a user's turn, so a slow provider must fail fast rather than hold
+# the turn until the 300 s tool timeout. Setting this timeout makes the embedder send each request exactly once (no
+# LiteLLM or OpenAI SDK retry), so a failing provider costs one request and at most this many seconds.
+MEMORY_EMBEDDING_TIMEOUT_SECONDS = 10.0
 
 
 async def resolve_memory_embedding_model(tenant_id: str | None = None) -> str:
@@ -55,6 +59,7 @@ def get_memory_embedder(model: str) -> LiteLLMEmbedder:
         model=model,
         dimensions=MEMORY_EMBEDDING_DIM,
         resolve_tenant_model_policy=False,
+        request_timeout_seconds=MEMORY_EMBEDDING_TIMEOUT_SECONDS,
     )
     _native_dimension(embedder)
     return embedder

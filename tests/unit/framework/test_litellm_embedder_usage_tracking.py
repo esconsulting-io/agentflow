@@ -831,7 +831,8 @@ async def test_receipt_settled_document_embeddings_preserve_requested_batch_size
     assert result == [[0.0], [0.0], [0.0]]
 
 
-async def test_openrouter_embedding_captures_raw_decimal_before_litellm_float_narrowing():
+@pytest.mark.parametrize("request_timeout_seconds", [None, 10.0])
+async def test_openrouter_embedding_captures_raw_decimal_before_litellm_float_narrowing(request_timeout_seconds):
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
@@ -863,7 +864,9 @@ async def test_openrouter_embedding_captures_raw_decimal_before_litellm_float_na
         patch("litellm.aembedding", new=AsyncMock(side_effect=_provider)),
         patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock(return_value=True)) as usage,
     ):
-        result = await LiteLLMEmbedder(model="openrouter/openai/text-embedding-3-small").embed_query("hello")
+        result = await LiteLLMEmbedder(
+            model="openrouter/openai/text-embedding-3-small", request_timeout_seconds=request_timeout_seconds
+        ).embed_query("hello")
 
     assert result == [0.1]
     payload = usage.await_args.kwargs

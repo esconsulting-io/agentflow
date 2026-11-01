@@ -30,26 +30,32 @@ async def main() -> None:
     set_tenant_context(tenant)
     async with tenant_context(tenant):
         try:
-            first = await create_memory(
-                owner,
-                "Renewal sign-off authority sits with the VP of Finance.",
-                "archival",
-            )
+            first = (
+                await create_memory(
+                    owner,
+                    "Renewal sign-off authority sits with the VP of Finance.",
+                    "archival",
+                )
+            ).memory
             created.append((owner, first.id))
-            duplicate = await create_memory(
-                owner,
-                "The VP of Finance owns renewal sign-off authority.",
-                "archival",
-            )
+            duplicate = (
+                await create_memory(
+                    owner,
+                    "The VP of Finance owns renewal sign-off authority.",
+                    "archival",
+                )
+            ).memory
             if duplicate.id != first.id:
                 created.append((owner, duplicate.id))
-            agent_memory = await create_memory(
-                isolated_owner,
-                "This agent should use the weekly digest template.",
-                "archival",
-                scope="agent",
-                agent_id=agent_a,
-            )
+            agent_memory = (
+                await create_memory(
+                    isolated_owner,
+                    "This agent should use the weekly digest template.",
+                    "archival",
+                    scope="agent",
+                    agent_id=agent_a,
+                )
+            ).memory
             created.append((isolated_owner, agent_memory.id))
 
             assert duplicate.id == first.id, "Near-duplicate archival write inserted instead of updating"

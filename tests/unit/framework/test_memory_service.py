@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.database.base import MemoryData
+from framework.database.base import MemoryCreateResult, MemoryData
 from framework.memory import memory_service
 from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from framework.memory.memory_service import MemoryOperation
@@ -57,7 +57,9 @@ async def test_create_memory_rejects_oversized_content():
 
 async def test_create_memory_inserts_one_row_and_invalidates_cache():
     mock_db = AsyncMock()
-    mock_db.create_memory = AsyncMock(return_value=_make_memory(content="new"))
+    mock_db.create_memory = AsyncMock(
+        return_value=MemoryCreateResult(memory=_make_memory(content="new"), outcome="created")
+    )
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
@@ -77,13 +79,15 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
         valid_until=None,
         archival_dedup_threshold=None,
     )
-    assert result.content == "new"
+    assert result.memory.content == "new"
     mock_inv.assert_called_once_with(user_id="u1")
 
 
 async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_canonical_partition():
     mock_db = AsyncMock()
-    mock_db.create_memory = AsyncMock(return_value=_make_memory(content="scoped"))
+    mock_db.create_memory = AsyncMock(
+        return_value=MemoryCreateResult(memory=_make_memory(content="scoped"), outcome="created")
+    )
     mock_db.get_memory = AsyncMock(return_value=None)
     mock_db.delete_memory = AsyncMock(return_value=False)
 
@@ -163,7 +167,9 @@ async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition()
 
 async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_utc():
     mock_db = AsyncMock()
-    mock_db.create_memory = AsyncMock(return_value=_make_memory(content="launch", kind="archival"))
+    mock_db.create_memory = AsyncMock(
+        return_value=MemoryCreateResult(memory=_make_memory(content="launch", kind="archival"), outcome="created")
+    )
     valid_until = datetime(2026, 8, 1, 12, tzinfo=timezone(timedelta(hours=-4)))
 
     with (
