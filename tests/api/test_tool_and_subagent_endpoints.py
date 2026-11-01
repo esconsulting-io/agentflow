@@ -18,7 +18,7 @@ from app.endpoints import (
 )
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
-from framework.agents import _prompt_mixin as prompt_mixin_module
+from framework.agents import _prompt_mixin as prompt_mixin_module, agent as agent_module
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
@@ -201,6 +201,10 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(chat_preparation_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     monkeypatch.setattr(execution_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     monkeypatch.setattr(prompt_mixin_module, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
+    # Direct sub-agent runs bind the run's artifact types from the agent_artifacts
+    # catalog while preparing prompt blocks; the in-memory sub-agents here carry
+    # fake DB ids and no catalog, so they have no artifact assignments.
+    monkeypatch.setattr(agent_module, "resolve_runtime_artifact_types", AsyncMock(return_value=frozenset()))
     monkeypatch.setattr(
         Agent,
         "_rebuild_llm_history_from_parts",
