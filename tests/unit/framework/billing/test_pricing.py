@@ -717,12 +717,8 @@ def test_compute_cost_returns_factual_rate_card_lines() -> None:
     assert dict(charge.lines[-1].dimensions)["cache_write_ttl"] == "1h"
 
 
-@pytest.mark.parametrize(
-    "model_name",
-    ["openrouter/cohere/north-mini-code:free", "openrouter/nvidia/nemotron-3-nano-30b-a3b:free"],
-)
-def test_free_models_price_nonzero_usage_at_published_zero_rates(model_name: str):
-    result = compute_cost(model_name=model_name, input_tokens=1000, output_tokens=1000)
+def test_free_models_price_nonzero_usage_at_published_zero_rates():
+    result = compute_cost(model_name="openrouter/cohere/north-mini-code:free", input_tokens=1000, output_tokens=1000)
 
     assert result["input_cost_usd"] == Decimal(0)
     assert result["output_cost_usd"] == Decimal(0)

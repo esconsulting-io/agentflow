@@ -800,7 +800,6 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "openrouter/mistralai/codestral-2508",
     "openrouter/mistralai/mistral-large-2512",
     "openrouter/moonshotai/kimi-k3",
-    "openrouter/nvidia/nemotron-3-nano-30b-a3b:free",
     "openrouter/openai/gpt-oss-safeguard-20b",
     "openrouter/poolside/laguna-s-2.1",
     "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
