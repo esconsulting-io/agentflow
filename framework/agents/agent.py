@@ -4985,7 +4985,7 @@ class Agent(PromptMixin, Executable):
                     raise
                 ts.artifact_contract_repaired = True
                 await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
-                ts.refund_empty_response_turn()
+                ts.refund_unproductive_turn()
                 context.conversation_history.append(
                     _active_turn_system_message(
                         f"Your reply was not delivered: {exc} Create the artifact with its tool before "

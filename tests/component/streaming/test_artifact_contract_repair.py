@@ -111,7 +111,7 @@ async def test_discarded_reply_is_not_part_of_the_answer(store: _DurableRowStore
 
 
 @pytest.mark.asyncio
-async def test_repeated_contract_violation_fails_as_model_output_contract(store: _DurableRowStore):
+async def test_repeated_contract_violation_fails_as_generation_failure(store: _DurableRowStore):
     """One repair only: a second violating reply fails the run with an honest category."""
     llm = MockLLMService(responses=[_NONEXISTENT_REF_REPLY, _MALFORMED_REF_REPLY, _REPAIRED_REPLY])
 
@@ -122,7 +122,7 @@ async def test_repeated_contract_violation_fails_as_model_output_contract(store:
     content: dict[str, Any] = terminal.content
     assert (content["error_type"], content["error_category"], content["retryable"]) == (
         "ArtifactPresentationContractError",
-        "model_output_contract",
-        False,
+        "generation_failed",
+        True,
     )
     assert llm.call_count == 2

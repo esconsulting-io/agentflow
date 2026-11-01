@@ -364,7 +364,7 @@ def test_validation_errors_are_non_retryable_agentflow_validation_errors() -> No
         assert result["retryable"] is False
 
 
-def test_artifact_presentation_contract_violation_is_a_non_retryable_model_output_error() -> None:
+def test_artifact_presentation_contract_violation_is_a_generation_failure() -> None:
     """A model presenting an artifact it never created is a model fault, not an internal error."""
     exc = ArtifactPresentationContractError("Presented artifact 'art_email_draft' does not exist.")
 
@@ -372,7 +372,12 @@ def test_artifact_presentation_contract_violation_is_a_non_retryable_model_outpu
         classify_agent_chat_error(exc=exc),
         classify_agent_chat_error(error_type="ArtifactPresentationContractError", error_message=str(exc)),
     ):
-        assert result == {"error_source": "agentflow", "error_category": "model_output_contract", "retryable": False}
+        assert result == {
+            "error_source": "agentflow",
+            "error_category": "generation_failed",
+            "retryable": True,
+            "user_message": "I couldn't display a valid artifact. Please try again.",
+        }
 
 
 def test_classifies_auth_access_and_unknown_errors() -> None:
