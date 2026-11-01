@@ -31,7 +31,6 @@ from framework.services.outbox_handlers import (
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
     _absorb_integrity_error,
     _artifact_action_follow_up,
     _complete_execution_part,
@@ -41,7 +40,6 @@ from framework.services.outbox_handlers import (
     _record_agent_text_segment,
     _record_llm_usage,
     _release_llm_budget_reservations,
-    _trigger_background_follow_up,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
 )
@@ -109,49 +107,6 @@ def test_artifact_goal_handler_names_are_registered() -> None:
 
     assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP in registered
     assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
-
-
-@pytest.mark.asyncio
-async def test_background_follow_up_handler_delegates_to_batch_processor(monkeypatch) -> None:
-    trigger_follow_up = AsyncMock()
-    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_follow_up", trigger_follow_up)
-
-    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP == "trigger_background_follow_up"
-    monkeypatch.setattr("framework.services.outbox_service._handlers", {})
-    register_default_outbox_handlers()
-    handler = get_registered_handlers()["trigger_background_follow_up"]
-    projection = KnowledgeBaseScopeProjection(
-        authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
-        )
-    )
-    await handler(
-        {
-            "job_id": "job_1",
-            "conversation_id": "conv_1",
-            "role": "tool",
-            "tool_name": "search_web",
-            "tool_call_id": "call_1",
-            "success": True,
-            "result": {"ok": True},
-            "trigger_type": "background_tool",
-            "trigger_display": "Background tool completed",
-            "knowledge_base_scope": projection.to_payload(),
-        }
-    )
-
-    trigger_follow_up.assert_awaited_once_with(
-        job_id="job_1",
-        conversation_id="conv_1",
-        role="tool",
-        tool_name="search_web",
-        tool_call_id="call_1",
-        success=True,
-        result={"ok": True},
-        trigger_type="background_tool",
-        trigger_display="Background tool completed",
-        knowledge_base_scope=projection,
-    )
 
 
 @pytest.mark.asyncio
@@ -249,24 +204,6 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
         tenant_id="tenant-1",
         user_id="user_1",
     )
-
-
-@pytest.mark.asyncio
-async def test_background_follow_up_handler_rejects_non_bool_success() -> None:
-    with pytest.raises(ValueError, match="success"):
-        await _trigger_background_follow_up(
-            {
-                "job_id": "job_1",
-                "conversation_id": "conv_1",
-                "role": "tool",
-                "tool_name": "search_web",
-                "tool_call_id": "call_1",
-                "success": "true",
-                "result": {"ok": True},
-                "trigger_type": "background_tool",
-                "trigger_display": "Background tool completed",
-            }
-        )
 
 
 @pytest.mark.asyncio

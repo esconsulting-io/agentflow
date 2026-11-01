@@ -586,6 +586,11 @@ async def test_background_completion_enforces_the_turn_contract_for_an_active_go
     snapshot = _goal_snapshot()
     checkpoint = AsyncMock()
     enforce_contract = AsyncMock()
+
+    async def run_follow_up(**kwargs):
+        await kwargs["prepare_run_kwargs"]()
+        return SimpleNamespace(failed=False, skipped=False, root_call_id="root_1")
+
     monkeypatch.setattr(
         goal_follow_up_context,
         "load_goal_follow_up_context",
@@ -594,7 +599,7 @@ async def test_background_completion_enforces_the_turn_contract_for_an_active_go
     monkeypatch.setattr(
         processor,
         "trigger_agent_follow_up",
-        AsyncMock(return_value=SimpleNamespace(failed=False, skipped=False, root_call_id="root_1")),
+        AsyncMock(side_effect=run_follow_up),
     )
     monkeypatch.setattr(
         goal_turn_review,

@@ -17,6 +17,7 @@ read by the watchdog poll without any in-process watchdog object linking them.
 
 import asyncio
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -474,7 +475,7 @@ async def test_relay_stream_reports_subscriber_presence_to_watchdog():
 
 
 @pytest.mark.asyncio
-async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_redis):
+async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_redis, monkeypatch):
     """(finding 1) A one-off progress write failure must not idle-cancel.
 
     ``note_progress`` mirrors to Redis but always keeps the local stamp; the
@@ -483,18 +484,29 @@ async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_red
     local stamp — which must still keep a freshly-progressing run alive rather
     than letting the poll judge it on the older value resident in Redis.
     """
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(detached_run_state, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(exec_mod._DetachedRunIdleWatchdog, "_poll_interval", lambda _self: 0)
+    polled = asyncio.Event()
+    read_progress = detached_run_state.seconds_since_progress
+
+    async def observe_progress(root_call_id):
+        idle_for = await read_progress(root_call_id)
+        polled.set()
+        return idle_for
+
+    monkeypatch.setattr(detached_run_state, "seconds_since_progress", observe_progress)
     call_id = "idle-cancel-write-blip"
     token = await register_call(call_id)
     try:
         await _register_detached_run_watchdog(call_id)
-        # Every progress write to Redis fails, but the run is actively working.
+        # The shared mark is expired, but current progress survives locally.
+        clock.now += _IDLE_SECONDS * 6
         fake_redis.fail_set = True
-        deadline = asyncio.get_running_loop().time() + _IDLE_SECONDS * 6
-        while asyncio.get_running_loop().time() < deadline:
-            await detached_run_note_progress(call_id)
-            await asyncio.sleep(_IDLE_SECONDS / 4)
-            assert not token.is_set(), "write blip idle-cancelled a progressing run (split-brain)"
-        assert not token.is_set()
+        await detached_run_note_progress(call_id)
+        await asyncio.wait_for(polled.wait(), timeout=5)
+        await asyncio.sleep(0)
+        assert not token.is_set(), "write blip idle-cancelled a progressing run (split-brain)"
         assert await is_call_active(call_id) is True
     finally:
         await _finish_detached_run_watchdog(call_id)

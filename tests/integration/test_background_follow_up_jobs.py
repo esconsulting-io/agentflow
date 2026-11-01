@@ -1,0 +1,639 @@
+"""A committed child result must survive lost dispatch without repeating child work."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints.batches import router as batch_router
+from app.endpoints.cancellation import router as cancellation_router
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.agents.agent import Agent
+from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status, recover_stale_async_jobs
+from framework.database.connection import get_database
+from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
+from framework.services import outbox_service
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from framework.tools.tool import Tool
+from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.utils.mock_services import MockLLMService
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.fixture
+async def completion(processing_tenant, monkeypatch, request):
+    suffix = uuid4().hex
+    agent_id, conversation_id, child_id = f"agent_{suffix}", f"conv_{suffix}", f"child_{suffix}"
+    user_id = canonical_test_user_id(f"auth0|{suffix}")
+    agent_ids = [agent_id]
+    tool_ids = []
+    operation = getattr(request, "param", "tool_async")
+    runtime_field = "tool_runtime" if operation == "tool_async" else "request_context"
+    runtime_payload = {"skills": ["report"]}
+    if operation == "sub_agent_async":
+        runtime_payload.update(
+            agent_invocation_mode="delegated",
+            goal_mode_active=True,
+            goal_unattended=True,
+            goal_autonomy="autonomous",
+            tool_approval_policies={"never": ["send_email"]},
+            prepared_runtime_prompt_block_names=["stale"],
+            runtime_prompt_blocks={"stale": "stale background prompt"},
+        )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        session.add(AgentRow(id=agent_id, name=f"FollowUp{suffix}"))
+        await session.flush()
+        session.add(Conversation(id=conversation_id, agent_id=agent_id, owner_user_id=user_id, extra_metadata={}))
+        await session.commit()
+    await create_job(
+        child_id,
+        user_id,
+        [],
+        JobMetadata(
+            operation=operation,
+            tenant_id=processing_tenant,
+            config={
+                "agent_id": agent_id,
+                "conversation_id": conversation_id,
+                runtime_field: runtime_payload,
+            },
+        ),
+    )
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("UPDATE batch_jobs SET status='completed' WHERE id=:id"), {"id": child_id})
+        await session.commit()
+
+    # Exercise real root prompt preparation and persistence; replace only the model service.
+    runs = []
+    execution = SimpleNamespace(hook=None, preamble=None)
+
+    class ControlledModel(MockLLMService):
+        async def create_response(self, **kwargs):
+            if execution.hook is not None:
+                await execution.hook()
+            return await super().create_response(**kwargs)
+
+        async def create_stream(self, *args, **kwargs):
+            if execution.preamble is not None and self.call_count == 0:
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content=execution.preamble), finish_reason=None)]
+                )
+            async for chunk in super().create_stream(*args, **kwargs):
+                yield chunk
+
+    model = ControlledModel(responses=["The completed result is ready."], tool_calls_responses=[[]])
+
+    class RootAgent(Agent):
+        async def run(self, **kwargs):
+            runs.append(kwargs)
+            async for event in super().run(**kwargs):
+                yield event
+
+    agent = RootAgent(name=f"FollowUp{suffix}", llm_service=model, enable_reflection=False, max_turns=1)
+    agent._db_agent_id = agent_id
+    monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", AsyncMock(return_value=agent))
+
+    def drop_dispatch(coro, **_kwargs):
+        coro.close()
+
+    monkeypatch.setattr(outbox_service, "fire_and_forget", drop_dispatch)
+    payload = {
+        "job_id": child_id,
+        "conversation_id": conversation_id,
+        "role": "tool" if operation == "tool_async" else "sub-agent",
+        "tool_name": "search_web",
+        "tool_call_id": f"call_{suffix}",
+        "success": True,
+        "result": {"ok": True},
+        "trigger_type": "background_tool",
+        "trigger_display": "Background tool completed",
+    }
+    yield SimpleNamespace(
+        payload=payload,
+        child_id=child_id,
+        user_id=user_id,
+        tenant=processing_tenant,
+        agent_id=agent_id,
+        agent_ids=agent_ids,
+        tool_ids=tool_ids,
+        conversation_id=conversation_id,
+        runs=runs,
+        execution=execution,
+        model=model,
+        agent=agent,
+        db=db,
+    )
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("DELETE FROM persistence_outbox WHERE payload->>'job_id'=:id"), {"id": child_id})
+        await session.execute(
+            sa.text("DELETE FROM batch_jobs WHERE id=:id OR metadata->'config'->>'child_job_id'=:id"), {"id": child_id}
+        )
+        await session.execute(sa.text("DELETE FROM conversations WHERE id=:id"), {"id": conversation_id})
+        await session.execute(sa.text("DELETE FROM agents WHERE id=ANY(CAST(:ids AS VARCHAR[]))"), {"ids": agent_ids})
+        await session.execute(sa.text("DELETE FROM tools WHERE id=ANY(CAST(:ids AS UUID[]))"), {"ids": tool_ids})
+        await session.commit()
+
+
+async def follow_up_rows(completion):
+    async with completion.db.async_session_factory() as session:
+        return [
+            dict(row)
+            for row in (
+                await session.execute(
+                    sa.text("SELECT * FROM batch_jobs WHERE metadata->'config'->>'child_job_id'=:id"),
+                    {"id": completion.child_id},
+                )
+            ).mappings()
+        ]
+
+
+@pytest.mark.parametrize("completion", ["tool_async", "sub_agent_async"], indirect=True)
+async def test_lost_dispatch_is_polled_and_duplicate_completion_does_not_repeat_root_or_child(completion):
+    from framework.utils.conversation_serializer import serialize_conversation_follow_up
+
+    async with serialize_conversation_follow_up(
+        tenant_id=completion.tenant, conversation_id=completion.conversation_id
+    ):
+        for _ in range(2):
+            await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, completion.payload, apply_inline=False)
+            assert await asyncio.wait_for(drain_outbox(limit=1), timeout=5) == 1
+    assert completion.runs == []
+    rows = await follow_up_rows(completion)
+    assert len(rows) == 1
+    assert rows[0]["status"] == "queued"
+    assert rows[0]["created_by_user_id"] is None
+    assert rows[0]["metadata"]["config"]["user_id"] == completion.user_id
+    assert rows[0]["metadata"]["config"]["agent_id"] == completion.agent_id
+    async with completion.db.async_session_factory() as session:
+        assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
+    worker = BatchJobWorker(tenant=completion.tenant)
+    pending = await get_pending_jobs(tenant_id=completion.tenant, include_request_payload=False)
+    job = next(job for job in pending if job["id"] == rows[0]["id"])
+    await worker._process_job(job)
+    await asyncio.gather(*worker._async_job_tasks.values())
+    assert (await get_status(rows[0]["id"]))["status"] == "completed"
+    assert len(completion.runs) == 1
+    assert completion.runs[0]["request_context"].skills == ["report"]
+    assert completion.runs[0]["request_context"].goal_mode_active is False
+    assert completion.runs[0]["request_context"].tool_approval_policies is None
+    assert "stale background prompt" not in str(completion.model.calls_made[0]["messages"])
+    await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, completion.payload, apply_inline=False)
+    assert await drain_outbox(limit=1) == 1
+    assert (await follow_up_rows(completion))[0]["status"] == "completed"
+    assert (await get_status(completion.child_id))["status"] == "completed"
+    async with completion.db.async_session_factory() as session:
+        parts = (
+            await session.execute(
+                sa.text(
+                    "SELECT id, part_type, content FROM conversation_parts WHERE conversation_id=:id "
+                    "AND part_type IN ('user','agent_text') ORDER BY seq"
+                ),
+                {"id": completion.conversation_id},
+            )
+        ).all()
+    assert [part.part_type for part in parts] == ["user", "agent_text"]
+    assert parts[0].id == f"msg_bg_{completion.child_id}"
+    assert parts[-1].content == "The completed result is ready."
+    assert completion.runs[0]["user_id"] == completion.user_id
+
+
+async def test_failed_handoff_rolls_back_job_and_retains_outbox_intent(completion, monkeypatch):
+    handler = outbox_service._handlers[HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP]
+
+    async def fail_after_insert(payload, *, session):
+        await handler(payload, session=session)
+        raise RuntimeError("handoff interrupted")
+
+    monkeypatch.setitem(outbox_service._handlers, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, fail_after_insert)
+    outbox_id = await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, completion.payload, apply_inline=False)
+    assert await drain_outbox(limit=1) == 0
+    assert await follow_up_rows(completion) == []
+    async with completion.db.async_session_factory() as session:
+        row = (
+            await session.execute(
+                sa.text("SELECT attempts,last_error FROM persistence_outbox WHERE id=CAST(:id AS uuid)"),
+                {"id": outbox_id},
+            )
+        ).one()
+    assert row.attempts == 1
+    assert row.last_error == "handoff interrupted"
+    assert completion.runs == []
+
+
+async def deliver(completion, job):
+    from framework.batch.processor import process_async_job
+
+    await process_async_job(
+        job["id"],
+        request_payload=job["metadata"]["config"],
+        tenant_id=completion.tenant,
+        user_id=completion.user_id,
+    )
+
+
+async def make_delivery(completion):
+    await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, completion.payload, apply_inline=False)
+    assert await drain_outbox(limit=1) == 1
+    return (await follow_up_rows(completion))[0]
+
+
+async def make_retry_due(completion, job):
+    async with completion.db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE batch_jobs SET run_after=NOW()-INTERVAL '1 hour' WHERE id=:id"), {"id": job["id"]}
+        )
+        await session.commit()
+
+
+async def test_post_commit_dispatch_delivers_without_waiting_for_worker_poll(completion, monkeypatch):
+    from framework.utils.async_tasks import drain_background_tasks, fire_and_forget
+
+    monkeypatch.setattr(outbox_service, "fire_and_forget", fire_and_forget)
+    job = await make_delivery(completion)
+    await drain_background_tasks()
+    assert (await get_status(job["id"]))["status"] == "completed"
+    assert len(completion.runs) == 1
+    assert completion.runs[0]["user_id"] == completion.user_id
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
+async def test_internal_delivery_cannot_be_listed_cancelled_or_deleted_by_its_execution_user(completion):
+    job = await make_delivery(completion)
+    app = FastAPI()
+    app.include_router(batch_router, prefix="/api/v1")
+    app.include_router(cancellation_router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=completion.user_id, tenant_name=completion.tenant, token_scopes=[]
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/batches")
+        assert response.status_code == 200
+        assert [row["id"] for row in response.json()["jobs"]] == [completion.child_id]
+        assert response.json()["total"] == 1
+        for method, suffix in [("GET", ""), ("POST", "/cancel"), ("DELETE", "")]:
+            response = await client.request(method, f"/api/v1/batches/{job['id']}{suffix}")
+            assert response.status_code == 404
+            assert response.json() == {"detail": "Job not found"}
+        app.dependency_overrides[get_current_principal] = lambda: principal
+        for user_id in [completion.user_id, canonical_test_user_id("auth0|other_delivery_user")]:
+            principal = authenticated_principal_fixture(user_id=user_id, tenant_name=completion.tenant, token_scopes=[])
+            response = await client.post(f"/api/v1/cancel/background-task/{job['id']}")
+            assert response.status_code == 403
+            assert response.json() == {"detail": "Background task does not belong to the current user."}
+    assert (await get_status(job["id"]))["status"] == "queued"
+    await deliver(completion, job)
+    assert (await get_status(job["id"]))["status"] == "completed"
+    assert completion.runs[0]["user_id"] == completion.user_id
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
+async def test_root_changed_while_delivery_waits_is_rejected_before_agent_execution(completion, monkeypatch):
+    from framework.services import root_agent_follow_up_service as follow_ups
+
+    serializer = follow_ups.serialize_conversation_follow_up
+    waiting = asyncio.Event()
+
+    @asynccontextmanager
+    async def observed_serializer(**kwargs):
+        waiting.set()
+        async with serializer(**kwargs):
+            yield
+
+    monkeypatch.setattr(follow_ups, "serialize_conversation_follow_up", observed_serializer)
+    job = await make_delivery(completion)
+    replacement_id = f"agent_{uuid4().hex}"
+    completion.agent_ids.append(replacement_id)
+    async with serializer(tenant_id=completion.tenant, conversation_id=completion.conversation_id):
+        task = asyncio.create_task(deliver(completion, job))
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=5)
+            async with completion.db.async_session_factory() as session:
+                session.add(AgentRow(id=replacement_id, name=replacement_id))
+                await session.flush()
+                await session.execute(
+                    sa.text("UPDATE conversations SET agent_id=:agent WHERE id=:id"),
+                    {"agent": replacement_id, "id": completion.conversation_id},
+                )
+                await session.commit()
+        except BaseException:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+    await asyncio.wait_for(task, timeout=5)
+    assert completion.runs == []
+    assert (await get_status(job["id"]))["status"] == "queued"
+    assert (await get_status(job["id"]))["error"] == "Background follow-up root agent changed"
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
+async def test_retry_after_completed_root_output_reuses_seed_without_running_the_agent_again(completion, monkeypatch):
+    from framework.services import background_follow_up_jobs as jobs
+
+    job = await make_delivery(completion)
+    mark_completed = jobs.mark_completed
+    calls = 0
+
+    async def interrupt_once(ownership):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("worker interrupted after root output")
+        return await mark_completed(ownership)
+
+    monkeypatch.setattr(jobs, "mark_completed", interrupt_once)
+    await deliver(completion, job)
+    first = (await follow_up_rows(completion))[0]
+    assert first["status"] == "queued"
+    assert first["run_after"] is not None
+    assert job["id"] not in {pending["id"] for pending in await get_pending_jobs(completion.tenant)}
+    monkeypatch.setattr(
+        "framework.services.goal_follow_up_context.GoalService.get_active_goal",
+        AsyncMock(side_effect=RuntimeError("goal state unavailable after delivery")),
+    )
+    await make_retry_due(completion, job)
+    await deliver(completion, job)
+    assert (await get_status(job["id"]))["status"] == "completed"
+    assert len(completion.runs) == 1
+    async with completion.db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM conversation_parts WHERE conversation_id=:id AND part_type='agent_text'"),
+                {"id": completion.conversation_id},
+            )
+            == 1
+        )
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
+async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(completion):
+    completion.agent.config.max_turns = 3
+    tool_name, tool_id = f"read_delivery_{uuid4().hex}", uuid4()
+    completion.tool_ids.append(str(tool_id))
+    async with completion.db.async_session_factory() as session:
+        session.add(
+            ToolModel(
+                id=tool_id,
+                name=tool_name,
+                source="custom",
+                function_code=f"def {tool_name}():\n    return {{'state': 'complete'}}\n",
+                is_active=True,
+            )
+        )
+        await session.commit()
+    await completion.db.replace_agent_tool_assignments(completion.agent_id, [str(tool_id)])
+    tool_runs = []
+
+    def read_delivery_state():
+        tool_runs.append(True)
+        return {"state": "complete"}
+
+    completion.agent.register_tool(
+        Tool(
+            name=tool_name,
+            description="Read the completed delivery state",
+            func=read_delivery_state,
+        )
+    )
+    completion.model.responses = ["The child finished; checking details.", "The completed result is ready."]
+    completion.execution.preamble = completion.model.responses[0]
+    completion.model.tool_calls_responses = [
+        [
+            SimpleNamespace(
+                id="delivery_check",
+                type="function",
+                function=SimpleNamespace(name=tool_name, arguments="{}"),
+            )
+        ],
+        [],
+    ]
+
+    async def fail_after_tool():
+        if completion.model.call_count == 1:
+            raise RuntimeError("provider interrupted after tool")
+
+    completion.execution.hook = fail_after_tool
+    job = await make_delivery(completion)
+    await deliver(completion, job)
+    assert tool_name in [tool["function"]["name"] for tool in completion.model.calls_made[0]["tools"]]
+    failed_attempt = await get_status(job["id"])
+    assert failed_attempt["status"] == "queued"
+    assert failed_attempt["error"] == "provider interrupted after tool"
+    assert tool_runs == [True]
+    await drain_outbox(limit=200)
+    async with completion.db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM conversation_parts WHERE conversation_id=:id AND content=:text"),
+                {"id": completion.conversation_id, "text": "The child finished; checking details."},
+            )
+            == 1
+        )
+    completion.execution.hook = None
+    await make_retry_due(completion, job)
+    await deliver(completion, job)
+    assert (await get_status(job["id"]))["status"] == "completed"
+    assert len(completion.runs) == 2
+    assert (
+        sum(
+            completion.runs[1]["input"] in message["content"]
+            for message in completion.model.calls_made[-1]["messages"]
+            if message["role"] == "user"
+        )
+        == 1
+    )
+    async with completion.db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM conversation_parts WHERE conversation_id=:id AND content=:text"),
+                {"id": completion.conversation_id, "text": "The completed result is ready."},
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM conversation_parts WHERE conversation_id=:id AND part_type='user'"),
+                {"id": completion.conversation_id},
+            )
+            == 1
+        )
+    assert (await get_status(completion.child_id))["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "failure", ["model", "timeout", "goal_unavailable", "invalid_payload", "parent_lease", "root_identity"]
+)
+async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion, failure, monkeypatch):
+    job = await make_delivery(completion)
+    cancelled_models = []
+
+    async def fail_model():
+        raise RuntimeError("provider unavailable")
+
+    completion.execution.hook = fail_model
+    if failure == "timeout":
+        from framework.batch import processor
+
+        monkeypatch.setattr(processor, "BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS", 1)
+
+        async def blocked_model():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled_models.append(True)
+
+        completion.execution.hook = blocked_model
+    elif failure == "goal_unavailable":
+        monkeypatch.setattr(
+            "framework.services.goal_follow_up_context.GoalService.get_active_goal",
+            AsyncMock(side_effect=RuntimeError("goal state unavailable")),
+        )
+    elif failure == "invalid_payload":
+        job["metadata"]["config"]["completion"]["success"] = "true"
+    elif failure == "parent_lease":
+        job["metadata"]["config"]["request_context"]["root_turn_lease"] = {"generation": 1}
+    elif failure == "root_identity":
+        replacement_id = f"agent_{uuid4().hex}"
+        completion.agent_ids.append(replacement_id)
+        async with completion.db.async_session_factory() as session:
+            session.add(AgentRow(id=replacement_id, name=replacement_id))
+            await session.flush()
+            await session.execute(
+                sa.text("UPDATE conversations SET agent_id=:agent WHERE id=:id"),
+                {"agent": replacement_id, "id": completion.conversation_id},
+            )
+            await session.commit()
+    for attempt in range(3):
+        await make_retry_due(completion, job)
+        await deliver(completion, job)
+        status = await get_status(job["id"])
+        assert status["status"] == ("failed" if attempt == 2 else "queued")
+    assert (await get_status(completion.child_id))["status"] == "completed"
+    if failure == "model":
+        assert len(completion.runs) == 3
+    elif failure != "timeout":
+        assert completion.runs == []
+    if failure == "model":
+        assert status["error"] == "provider unavailable"
+    elif failure == "timeout":
+        assert status["error"] == "Background follow-up timed out"
+        assert cancelled_models == [True, True, True]
+    elif failure == "goal_unavailable":
+        assert status["error"] == "goal state unavailable"
+    elif failure == "invalid_payload":
+        assert "success" in status["error"]
+    elif failure == "parent_lease":
+        assert status["error"] == "Unexpected runtime context fields: root_turn_lease"
+    else:
+        assert status["error"] == "Background follow-up root agent changed"
+    async with completion.db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text(
+                    "SELECT count(*) FROM conversation_parts WHERE conversation_id=:id "
+                    "AND part_type='agent_text' AND status='completed'"
+                ),
+                {"id": completion.conversation_id},
+            )
+            == 0
+        )
+
+
+async def test_claim_loss_cancels_delivery_and_recovery_keeps_child_complete(completion, monkeypatch):
+    from framework.batch import job_store, processor
+
+    job = await make_delivery(completion)
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    heartbeat_waiting, allow_heartbeat = asyncio.Event(), asyncio.Event()
+    refresh = job_store.refresh_processing_lease
+
+    async def gated_refresh(ownership):
+        heartbeat_waiting.set()
+        await allow_heartbeat.wait()
+        return await refresh(ownership)
+
+    async def block_model():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    completion.execution.hook = block_model
+    monkeypatch.setattr(processor, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(job_store, "refresh_processing_lease", gated_refresh)
+    task = asyncio.create_task(deliver(completion, job))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await asyncio.wait_for(heartbeat_waiting.wait(), timeout=5)
+        async with completion.db.async_session_factory() as session:
+            await session.execute(
+                sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 hour' WHERE id=:id"),
+                {"id": job["id"]},
+            )
+            await session.commit()
+        assert await recover_stale_async_jobs(tenant_id=completion.tenant) == 1
+        allow_heartbeat.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert cancelled.is_set()
+        assert (await get_status(job["id"]))["status"] == "queued"
+        completion.execution.hook = None
+        await deliver(completion, job)
+        assert (await get_status(job["id"]))["status"] == "completed"
+        assert (await get_status(completion.child_id))["status"] == "completed"
+        async with completion.db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    sa.text(
+                        "SELECT count(*) FROM conversation_parts WHERE conversation_id=:id AND part_type='agent_text'"
+                    ),
+                    {"id": completion.conversation_id},
+                )
+                == 1
+            )
+    finally:
+        allow_heartbeat.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("gone", ["conversation", "child", "malformed"])
+async def test_undeliverable_completion_is_parked_for_operators_instead_of_retrying_forever(completion, gone):
+    from framework.services.outbox_service import get_outbox_queue_depth
+
+    if gone == "malformed":
+        completion.payload["success"] = "true"
+    outbox_id = await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, completion.payload, apply_inline=False)
+    async with completion.db.async_session_factory() as session:
+        if gone == "conversation":
+            await session.execute(sa.text("DELETE FROM conversations WHERE id=:id"), {"id": completion.conversation_id})
+        elif gone == "child":
+            await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": completion.child_id})
+        await session.commit()
+    assert await drain_outbox(limit=1) == 0
+    assert (await get_outbox_queue_depth())["terminal"] == 1
+    assert await drain_outbox(limit=1) == 0
+    assert await follow_up_rows(completion) == []
+    assert completion.runs == []
+    async with completion.db.async_session_factory() as session:
+        row = (
+            await session.execute(
+                sa.text("SELECT attempts,last_error,next_retry_at FROM persistence_outbox WHERE id=CAST(:id AS uuid)"),
+                {"id": outbox_id},
+            )
+        ).one()
+    assert row.attempts == 1
+    assert row.last_error.startswith("terminal: Invalid background completion:")
+    assert row.next_retry_at.year == 9999
