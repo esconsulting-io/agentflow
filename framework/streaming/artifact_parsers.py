@@ -11,6 +11,7 @@ lazily so import ordering does not matter.
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Iterator
 import json
 import re
 import time
@@ -270,6 +271,106 @@ def get_all_unbuffered_tags() -> set[str]:
     return unbuffered
 
 
+_XML_TAG_START_RE = re.compile(r"<!\[CDATA\[|<!--|<\?|<!|</?([A-Za-z_][A-Za-z0-9_.:-]*)")
+_XML_FIELD_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_XML_ATTRIBUTE_NAME_RE = re.compile(r"[A-Za-z_][\w.:-]*")
+_XML_LITERAL_TERMINATORS = {"<![CDATA[": "]]>", "<!--": "-->", "<?": "?>"}
+
+
+def _iter_xml_tags(content: str, *, start: int = 0) -> Iterator[tuple[str, bool, int, int]]:
+    """Frame tags once, keeping quoted values and literal blocks opaque."""
+    position = start
+    while match := _XML_TAG_START_RE.search(content, position):
+        marker = match.group(0)
+        terminator = _XML_LITERAL_TERMINATORS.get(marker)
+        if terminator is not None:
+            end = content.find(terminator, match.end())
+            if end < 0:
+                return
+            position = end + len(terminator)
+            continue
+
+        name = match.group(1)
+        declaration = name is None
+        quote = None
+        subset_depth = 0
+        index = match.end()
+        while index < len(content):
+            char = content[index]
+            if quote is not None:
+                if char == quote:
+                    quote = None
+            elif char in ("'", '"'):
+                quote = char
+            elif declaration and char == "[":
+                subset_depth += 1
+            elif declaration and char == "]":
+                subset_depth = max(0, subset_depth - 1)
+            elif (char == ">" and not subset_depth) or (char == "<" and not declaration):
+                break
+            index += 1
+        if index == len(content):
+            return
+        if content[index] == "<":
+            # Resume at the next opener, never rescan this malformed suffix.
+            position = index
+            continue
+        position = index + 1
+        if name is None:
+            continue
+        closing = content[match.start() + 1] == "/"
+        suffix = content[match.end() : index]
+        if closing:
+            if suffix:
+                continue
+        elif (suffix and not suffix[0].isspace()) or suffix.rstrip().endswith("/"):
+            continue
+        yield name, closing, match.start(), position
+
+
+def _find_xml_opening_tag(artifact_type: str, xml_content: str) -> tuple[int, int] | None:
+    expected_name = artifact_type.lower()
+    for name, closing, start, end in _iter_xml_tags(xml_content):
+        if not closing and name.lower() == expected_name:
+            return start, end
+    return None
+
+
+def _xml_opening_attributes(artifact_type: str, xml_content: str) -> dict[str, str]:
+    opening = _find_xml_opening_tag(artifact_type, xml_content)
+    if opening is None:
+        return {}
+    start, end = opening
+    attributes = xml_content[start + 1 + len(artifact_type) : end - 1]
+    result: dict[str, str] = {}
+    position = 0
+    while position < len(attributes):
+        if not attributes[position].isspace():
+            return {}
+        position += 1
+        if position == len(attributes) or attributes[position].isspace():
+            continue
+        name = _XML_ATTRIBUTE_NAME_RE.match(attributes, position)
+        if name is None:
+            return {}
+        position = name.end()
+        while position < len(attributes) and attributes[position].isspace():
+            position += 1
+        if position == len(attributes) or attributes[position] != "=":
+            return {}
+        position += 1
+        while position < len(attributes) and attributes[position].isspace():
+            position += 1
+        if position == len(attributes) or attributes[position] not in ("'", '"'):
+            return {}
+        end = attributes.find(attributes[position], position + 1)
+        if end < 0:
+            return {}
+        result[name.group(0)] = _decode_xml_text_field(attributes[position + 1 : end])
+        position = end + 1
+    return result
+
+
 def _extract_inner_content_from_artifact_xml(
     artifact_type: str,
     xml_content: str,
@@ -285,20 +386,26 @@ def _extract_inner_content_from_artifact_xml(
     if not isinstance(xml_content, str) or not artifact_type:
         return None
 
-    opening_tag_pattern = re.compile(
-        rf"<{re.escape(artifact_type)}(?:\s+[^>]*)?>",
-        re.IGNORECASE,
-    )
-    opening_tag_match = opening_tag_pattern.search(xml_content)
-    if not opening_tag_match:
+    opening = _find_xml_opening_tag(artifact_type, xml_content)
+    if opening is None:
         return None
 
-    closing_tag_pattern = re.compile(rf"</{re.escape(artifact_type)}>", re.IGNORECASE)
-    closing_tag_match = closing_tag_pattern.search(xml_content, opening_tag_match.end())
-    if closing_tag_match is None:
-        return xml_content[opening_tag_match.end() :] if partial else None
+    body_start = opening[1]
+    while body_start < len(xml_content) and xml_content[body_start].isspace():
+        body_start += 1
+    if xml_content.startswith(("{", "[", "```", ">"), body_start):
+        # JSON values can contain unfinished XML-looking strings. Keep the
+        # existing opaque JSON/fence extraction instead of lexing those values.
+        closing = re.search(rf"</{re.escape(artifact_type)}>", xml_content[opening[1] :], re.IGNORECASE)
+        if closing is not None:
+            return xml_content[opening[1] : opening[1] + closing.start()]
+        return xml_content[opening[1] :] if partial else None
 
-    return xml_content[opening_tag_match.end() : closing_tag_match.start()]
+    expected_name = artifact_type.lower()
+    for name, closing, start, _end in _iter_xml_tags(xml_content, start=opening[1]):
+        if closing and name.lower() == expected_name:
+            return xml_content[opening[1] : start]
+    return xml_content[opening[1] :] if partial else None
 
 
 _FENCED_JSON_RE = re.compile(
@@ -335,14 +442,7 @@ def _merge_declared_content_attrs(
     if artifact_default is None or not artifact_default.content_attributes:
         return parsed_payload
 
-    opening_tag_match = re.search(rf"<{re.escape(artifact_type)}(?:\s+([^>]*))?>", xml_content, re.IGNORECASE)
-    if not opening_tag_match:
-        return parsed_payload
-
-    attrs = {
-        match.group(1): match.group(3)
-        for match in re.finditer(r"([A-Za-z_][\w.-]*)\s*=\s*(['\"])(.*?)\2", opening_tag_match.group(1) or "")
-    }
+    attrs = _xml_opening_attributes(artifact_type, xml_content)
     for key in artifact_default.content_attributes:
         if key in attrs and key not in parsed_payload:
             parsed_payload[key] = attrs[key]
@@ -464,8 +564,45 @@ def _parse_json_payload(raw_payload: str, *, partial: bool = False) -> dict[str,
     return {"value": parsed_payload}
 
 
-_XML_FIELD_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)(?:\s[^>]*)?>([\s\S]*?)</\1>")
+_XML_CHARACTER_REFERENCE_RE = re.compile(r"&(?:(amp|lt|gt|apos|quot)|#(x[0-9A-Fa-f]+|[0-9]+));")
+_XML_NAMED_CHARACTERS = {"amp": "&", "lt": "<", "gt": ">", "apos": "'", "quot": '"'}
 _INLINE_MARKUP_TAGS = frozenset({"cite", "mention", "badge"})
+
+
+def _decode_xml_text_field(raw: str) -> str:
+    """Decode one XML text layer; keep raw HTML and CDATA contents literal."""
+    parts: list[str] = []
+    position = 0
+    while (start := raw.find("<![CDATA[", position)) >= 0:
+        end = raw.find("]]>", start + 9)
+        if end < 0:
+            break
+        parts.extend((raw[position:start], raw[start + 9 : end]))
+        position = end + 3
+    parts.append(raw[position:])
+    if any("<" in part for part in parts[::2]):
+        # Embedded markup owns its own entity encoding and attribute quoting.
+        return raw
+
+    def decode_reference(match: re.Match[str]) -> str:
+        name, number = match.groups()
+        if name is not None:
+            return _XML_NAMED_CHARACTERS[name]
+        digits = number[1:] if number.startswith("x") else number
+        digits = digits.lstrip("0") or "0"
+        if len(digits) > 7:
+            return match.group(0)
+        codepoint = int(digits, 16 if number.startswith("x") else 10)
+        if codepoint in (9, 10, 13) or 0x20 <= codepoint <= 0xD7FF or 0xE000 <= codepoint <= 0xFFFD:
+            return chr(codepoint)
+        if 0x10000 <= codepoint <= 0x10FFFF:
+            return chr(codepoint)
+        return match.group(0)
+
+    return "".join(
+        part if index % 2 else _XML_CHARACTER_REFERENCE_RE.sub(decode_reference, part)
+        for index, part in enumerate(parts)
+    )
 
 
 def _looks_like_email_body(text: str) -> bool:
@@ -480,7 +617,7 @@ def _looks_like_email_body(text: str) -> bool:
 
 
 def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
-    """Extract <key>value</key> pairs preserving raw text values.
+    """Extract <key>value</key> pairs as strings, decoding one XML text layer.
 
     Unlike xmltodict, this does not recursively parse inner XML — values
     are kept as plain strings so numeric-looking fields (e.g. thread_ts)
@@ -490,25 +627,39 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
     Duplicate keys are last-wins, except ``body`` keeps a sendable email
     over a later notes stub.
     """
-    matches = list(_XML_FIELD_RE.finditer(inner_content))
-    if not matches:
-        return None
+    closing_tags: dict[str, list[tuple[int, int]]] = {}
+    for key, closing, start, end in _iter_xml_tags(inner_content):
+        if closing and _XML_FIELD_NAME_RE.fullmatch(key):
+            closing_tags.setdefault(key, []).append((start, end))
+
     fields: dict[str, Any] = {}
-    for m in matches:
-        key = m.group(1)
+    offsets: dict[str, int] = {}
+    position = 0
+    body_is_sendable = False
+    for key, closing, start, end in _iter_xml_tags(inner_content):
+        if closing or start < position or not _XML_FIELD_NAME_RE.fullmatch(key):
+            continue
+        boundaries = closing_tags.get(key)
+        if not boundaries:
+            continue
+        offset = offsets.get(key, 0)
+        while offset < len(boundaries) and boundaries[offset][0] < end:
+            offset += 1
+        if offset == len(boundaries):
+            offsets[key] = offset
+            continue
+        offsets[key] = offset + 1
+        boundary_start, position = boundaries[offset]
         if key in _INLINE_MARKUP_TAGS:
             continue
-        raw = m.group(2).strip()
+        raw = _decode_xml_text_field(inner_content[end:boundary_start].strip())
         if not raw:
             continue
-        existing = fields.get(key)
-        if (
-            key == "body"
-            and isinstance(existing, str)
-            and _looks_like_email_body(existing)
-            and not _looks_like_email_body(raw)
-        ):
-            continue
+        if key == "body":
+            new_body_is_sendable = _looks_like_email_body(raw)
+            if body_is_sendable and not new_body_is_sendable:
+                continue
+            body_is_sendable = new_body_is_sendable
         fields[key] = raw
     return fields or None
 
@@ -535,11 +686,8 @@ def _parse_magazine_content(xml_content: str) -> dict[str, Any]:
 
 
 def _extract_opening_tag_attrs(artifact_type: str, xml_content: str) -> dict[str, str]:
-    """Return double-quoted attributes from an artifact opening tag."""
-    opening_tag_match = re.search(rf"<{re.escape(artifact_type)}\s+([^>]*)>", xml_content, re.IGNORECASE)
-    if not opening_tag_match:
-        return {}
-    return dict(re.findall(r'([A-Za-z_][\w.-]*)\s*=\s*"([^"]*)"', opening_tag_match.group(1)))
+    """Return decoded XML attributes without rescanning malformed suffixes."""
+    return _xml_opening_attributes(artifact_type, xml_content)
 
 
 _DRAFT_EMAIL_FIELD_KEYS = (
@@ -665,7 +813,9 @@ def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = 
             if artifact_type == "draft_email":
                 stripped_inner = inner_content.strip()
                 if stripped_inner:
-                    return _normalize_draft_email_content({"#text": stripped_inner}, xml_content)
+                    return _normalize_draft_email_content(
+                        {"#text": _decode_xml_text_field(stripped_inner)}, xml_content
+                    )
 
         if partial:
             if artifact_type == "draft_email":
