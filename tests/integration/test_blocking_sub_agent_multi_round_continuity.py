@@ -24,6 +24,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.agent_dispatch import execute_agent_sub_agent
@@ -105,7 +106,7 @@ async def _persist_round(
         seq=request_seq + 2,
     )
     await ExecutionService.complete_execution_part(
-        call_id,
+        build_execution_part_id(conversation_id, call_id),
         output_data={"result": agent_text},
         seq=request_seq + 3,
     )

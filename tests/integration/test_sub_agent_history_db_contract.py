@@ -14,6 +14,7 @@ from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
@@ -262,9 +263,9 @@ async def _start_invocation(
     )
 
 
-async def _finish_invocation(*, call_id: str, status: str, response_seq: int) -> None:
+async def _finish_invocation(*, conversation_id: str, call_id: str, status: str, response_seq: int) -> None:
     await ExecutionService.complete_execution_part(
-        call_id,
+        build_execution_part_id(conversation_id, call_id),
         output_data={"result": f"{status}: {call_id}"},
         status=status,
         seq=response_seq,
@@ -320,7 +321,9 @@ async def test_completed_failed_and_cancelled_invocations_are_prior_memory():
                 request_seq=request_seq,
                 task=f"{status} task",
             )
-            await _finish_invocation(call_id=f"call_{status}", status=status, response_seq=request_seq + 50)
+            await _finish_invocation(
+                conversation_id=conversation_id, call_id=f"call_{status}", status=status, response_seq=request_seq + 50
+            )
         await _start_invocation(
             conversation_id=conversation_id,
             tool_name="ResearchAgent",
@@ -373,14 +376,18 @@ async def test_sibling_finishing_after_cache_fill_appears_on_next_read():
             request_seq=200,
             task="fast task",
         )
-        await _finish_invocation(call_id="call_fast", status="completed", response_seq=250)
+        await _finish_invocation(
+            conversation_id=conversation_id, call_id="call_fast", status="completed", response_seq=250
+        )
 
         first_read = await get_sub_agent_scoped_history_cached(conversation_id, "ResearchAgent", before_seq=300)
         first_text = " ".join(str(message.get("content") or "") for message in first_read)
         assert "fast task" in first_text
         assert "slow sibling task" not in first_text
 
-        await _finish_invocation(call_id="call_slow_sibling", status="completed", response_seq=260)
+        await _finish_invocation(
+            conversation_id=conversation_id, call_id="call_slow_sibling", status="completed", response_seq=260
+        )
 
         second_read = await get_sub_agent_scoped_history_cached(conversation_id, "ResearchAgent", before_seq=400)
         second_text = " ".join(str(message.get("content") or "") for message in second_read)

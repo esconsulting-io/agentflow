@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import os
 import re
 from typing import Any
 import uuid
@@ -32,6 +33,8 @@ import sqlalchemy as sa
 
 from framework.batch.job_store import JobMetadata, create_job, get_status, sub_agent_async_job_id
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.budget import funder_runtime
+from framework.budget.funder_authority import FunderRedisAuthority
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -502,6 +505,24 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
     runners: list[web.AppRunner] = []
     worker_tasks: list[asyncio.Task[None]] = []
+    # Every provider attempt is admitted through the process-owned Redis pool; the
+    # root conftest keeps ordinary tests off REDIS_URL, so bind the real admission
+    # authority the way ``funded_processing_tenant`` does.
+    admission_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    async with FunderRedisAuthority.connect(admission_url) as admission_authority:
+        monkeypatch.setattr(funder_runtime, "_authority", admission_authority)
+        async with _background_children_tenant(monkeypatch, tenant, provisioner, runners, worker_tasks) as start:
+            yield start
+
+
+@asynccontextmanager
+async def _background_children_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+    tenant: str,
+    provisioner: TenantProvisioner,
+    runners: list[web.AppRunner],
+    worker_tasks: list[asyncio.Task[None]],
+) -> AsyncIterator[Callable[..., Any]]:
     try:
         await provisioner.run_migrations(tenant)
         monkeypatch.setenv("TENANT", tenant)

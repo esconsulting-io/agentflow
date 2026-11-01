@@ -82,7 +82,7 @@ async def user_message(identity: str, seq: int, content: str = "Plan the hiring 
 async def initialized(chat):
     identity, service, llm, client = chat
     await user_message(identity, 0, "Review quarterly sales")
-    await jobs.generate_title_background(identity, "Review quarterly sales", user_seq=0)
+    await jobs.generate_title_background(identity, "Review quarterly sales", user_seq=0, budget_context=None)
     assert (await store.read_state(identity)) == ("Quarterly sales review", store.TitleState(last_user_seq=0))
     llm.create_chat_completion.return_value.choices[0].message.content = "Engineering hiring pipeline"
     return identity, service, llm, client
@@ -102,7 +102,7 @@ async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat
         id=identity,
     )
     await user_message(identity, 30)
-    await jobs.refresh_title_background(identity, user_seq=30, interval=3)
+    await jobs.refresh_title_background(identity, user_seq=30, interval=3, budget_context=None)
     assert (await store.read_state(identity))[0] == "Quarterly sales review"
     assert llm.create_chat_completion.await_count == 1
     await user_message(identity, 40)
@@ -136,7 +136,7 @@ async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat
     assert (await store.read_state(identity))[1].last_user_seq == 50
     assert llm.create_chat_completion.await_count == 2
     assert "Plan the hiring pipeline" in llm.create_chat_completion.await_args.kwargs["messages"][1]["content"]
-    await jobs.refresh_title_background(identity, user_seq=50, interval=3)
+    await jobs.refresh_title_background(identity, user_seq=50, interval=3, budget_context=None)
     assert llm.create_chat_completion.await_count == 2
 
 
@@ -264,7 +264,9 @@ async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_re
         "framework.services.tenant_llm_service.get_tenant_llm_service",
         lambda: SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None)),
     )
-    await jobs.generate_title_background(identity, "Summarize the renewal blockers and next steps", user_seq=0)
+    await jobs.generate_title_background(
+        identity, "Summarize the renewal blockers and next steps", user_seq=0, budget_context=None
+    )
     response = await client.get(f"/agent/conversations/{identity}/title")
     assert response.status_code == 200
     assert response.json() == {
@@ -272,7 +274,7 @@ async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_re
         "title": "Summarize the renewal blockers and next steps",
     }
     await user_message(identity, 10, "A completely different topic")
-    await jobs.refresh_title_background(identity, user_seq=10, interval=1)
+    await jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None)
     assert await store.read_state(identity) == (
         "Summarize the renewal blockers and next steps",
         store.TitleState(last_user_seq=0),
@@ -326,7 +328,7 @@ async def test_legacy_and_manually_renamed_titles_are_preserved(chat, saved_titl
         response = await client.put(f"/agent/conversations/{identity}/title", json={"title": saved_title})
         assert response.status_code == 200
     await user_message(identity, 10)
-    await jobs.refresh_title_background(identity, user_seq=10, interval=1)
+    await jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None)
     assert (await store.read_state(identity))[0] == ("Quarterly sales review" if saved_title is None else saved_title)
     assert llm.create_chat_completion.await_count == 1
     response = await client.post(
@@ -349,7 +351,7 @@ async def test_manual_rename_wins_over_inflight_refresh(chat):
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Late automatic title"))])
 
     llm.create_chat_completion.side_effect = complete
-    refresh = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1))
+    refresh = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None))
     await asyncio.wait_for(started.wait(), timeout=5)
     response = await client.put(f"/agent/conversations/{identity}/title", json={"title": "My saved name"})
     release.set()
@@ -372,12 +374,12 @@ async def test_failed_refresh_keeps_checkpoint_and_next_send_retries(chat, failu
         llm.create_chat_completion.return_value = SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=" "))]
         )
-    await jobs.refresh_title_background(identity, user_seq=10, interval=1)
+    await jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None)
     assert await store.read_state(identity) == ("Quarterly sales review", store.TitleState(last_user_seq=0))
     llm.create_chat_completion.side_effect = None
     llm.create_chat_completion.return_value = completion
     await user_message(identity, 20)
-    await jobs.refresh_title_background(identity, user_seq=20, interval=1)
+    await jobs.refresh_title_background(identity, user_seq=20, interval=1, budget_context=None)
     assert await service.get_title(identity) == "Engineering hiring pipeline"
     assert (await store.read_state(identity))[1].last_user_seq == 20
 
@@ -400,7 +402,7 @@ async def test_pending_refresh_keeps_idle_http_stream_open_until_title_published
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="New topic after reply"))])
 
     llm.create_chat_completion.side_effect = complete
-    refresh = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1))
+    refresh = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None))
     await asyncio.wait_for(started.wait(), timeout=5)
     snapshot_ready = asyncio.Event()
     build_snapshot = conversations._build_conversation_stream_snapshot
@@ -450,7 +452,7 @@ async def test_automatic_custom_placeholder_can_generate_its_first_title(chat):
     await sql("UPDATE conversations SET title='Agent Lab' WHERE id=:id", id=identity)
     assert await service.get_title(identity) == "Agent Lab"
     assert await store.reset_auto_title(identity)
-    await jobs.generate_title_background(identity, "Review quarterly sales", user_seq=0)
+    await jobs.generate_title_background(identity, "Review quarterly sales", user_seq=0, budget_context=None)
     assert await service.get_title(identity) == "Quarterly sales review"
 
 

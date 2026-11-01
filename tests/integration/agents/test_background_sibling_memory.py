@@ -141,17 +141,17 @@ async def _dispatch_background(
     assert not any(event.type == EventType.ERROR for event in events), events
 
 
-async def _job_payload(call_id: str) -> dict[str, Any]:
-    job = await get_job(sub_agent_async_job_id(call_id))
+async def _job_payload(conversation_id: str, call_id: str) -> dict[str, Any]:
+    job = await get_job(sub_agent_async_job_id(conversation_id, call_id))
     assert job is not None, f"background job for {call_id} was not created"
     return parse_job_metadata(job)["config"]
 
 
-async def _run_background_job(sub_agent: SubAgent, call_id: str) -> None:
+async def _run_background_job(sub_agent: SubAgent, conversation_id: str, call_id: str) -> None:
     """Run a queued background job exactly as the batch worker hands it to the runner."""
-    payload = await _job_payload(call_id)
+    payload = await _job_payload(conversation_id, call_id)
     await process_sub_agent_job(
-        sub_agent_async_job_id(call_id),
+        sub_agent_async_job_id(conversation_id, call_id),
         sub_agent=sub_agent,
         raw_args=payload["raw_args"],
         tool_call_id=payload["tool_call_id"],
@@ -225,7 +225,7 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
         turn_one.seq_counter = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
         await _dispatch_background(master, context=turn_one, tool_name=research.name, call_id=call_a, message=_TASK_A)
         research.gate(_TASK_A)
-        task_a_job = asyncio.create_task(_run_background_job(research, call_a))
+        task_a_job = asyncio.create_task(_run_background_job(research, conversation_id, call_a))
         await asyncio.wait_for(research.started_event(_TASK_A).wait(), timeout=10)
         await _wait_for_status(call_a, "running")
 
@@ -242,10 +242,10 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
         )
         turn_two.seq_counter = turn_one.seq_counter
         await _dispatch_background(master, context=turn_two, tool_name=research.name, call_id=call_b, message=_TASK_B)
-        payload_b = await _job_payload(call_b)
+        payload_b = await _job_payload(conversation_id, call_b)
         assert "BLUEFIN" not in _history_text(payload_b["scoped_history"]), payload_b["scoped_history"]
 
-        await _run_background_job(research, call_b)
+        await _run_background_job(research, conversation_id, call_b)
         assert _TASK_B in research.received
         assert "BLUEFIN" not in _history_text(research.received[_TASK_B]), research.received[_TASK_B]
         assert await _request_status(call_b) == "completed"
