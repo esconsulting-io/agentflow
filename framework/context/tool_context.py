@@ -21,6 +21,7 @@ from framework.identity.principal import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
+from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 
 logger = get_logger()
 
@@ -153,7 +154,7 @@ def resolve_interactive_client(
     """
     if principal_type in {"machine", "internal_proxy"} or automated:
         return False
-    if origin_type in _NON_INTERACTIVE_ORIGIN_TYPES:
+    if origin_type in NON_INTERACTIVE_ORIGIN_TYPES:
         return False
     if requested_interactive is not None:
         return requested_interactive
@@ -316,7 +317,6 @@ REQUEST_CONTEXT_KNOWLEDGE_BASE_SCOPE_KEY = "knowledge_base_scope"
 REQUEST_CONTEXT_SKILLS_KEY = "skills"
 REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
 REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY = "interactive_client"
-_NON_INTERACTIVE_ORIGIN_TYPES = frozenset({"system_chat"})
 _TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
 
 

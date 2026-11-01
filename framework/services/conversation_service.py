@@ -64,8 +64,6 @@ from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
-SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
-
 # How long an in-flight run may go without a liveness stamp before recovery
 # treats it as abandoned. This is *not* a run duration budget: a live run
 # refreshes ``updated_at`` every ``CONVERSATION_RUN_FRESHNESS_INTERVAL`` (60s)

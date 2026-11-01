@@ -370,6 +370,7 @@ class Conversation(Base):
             "'embedded_chat', "
             "'workflow_chat', "
             "'system_chat', "
+            "'agent_chat', "
             "'direct_tool_chat', "
             "'direct_sub_agent_chat', "
             "'slack_thread', "

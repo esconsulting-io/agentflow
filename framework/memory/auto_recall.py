@@ -8,6 +8,7 @@ from framework.cancellation import OperationCancelled
 from framework.database.base import ConversationRecallMatch
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import ArchivalRecallMatch
+from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy
 from framework.security.redaction import redact_text
 
@@ -107,7 +108,7 @@ async def auto_recall_conversations(
     if not query.strip():
         return None
 
-    from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
+    from framework.services.conversation_service import ConversationService
 
     return await _run_optional_recall(
         # Keyword ranks use the search service's default cutoff, not archival similarity.
@@ -116,7 +117,7 @@ async def auto_recall_conversations(
             user_id=user_id,
             agent_id=agent_id,
             limit=memory_policy.conversation_limit + CONVERSATION_RECALL_OVERFETCH_BUFFER,
-            exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
+            exclude_origin_type=NON_INTERACTIVE_ORIGIN_TYPE_FILTER,
             exclude_conversation_id=exclude_conversation_id,
         ),
         timeout_sec=timeout_sec,

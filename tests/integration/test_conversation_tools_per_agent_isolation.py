@@ -29,8 +29,9 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
+from framework.models.enums import SYSTEM_CHAT_ORIGIN_TYPE
 from framework.models.executable import EventType
-from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
+from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

@@ -13,7 +13,8 @@ from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
+from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
+from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsService
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.validation import require_iso_datetime_tz
@@ -135,7 +136,7 @@ async def search_past_conversations(
         user_id=user_id,
         agent_id=agent_id,
         limit=_SEARCH_LIMIT,
-        exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
+        exclude_origin_type=NON_INTERACTIVE_ORIGIN_TYPE_FILTER,
         exclude_conversation_id=runtime.conversation.conversation_id,
         started_after=started_after,
         started_before=started_before,

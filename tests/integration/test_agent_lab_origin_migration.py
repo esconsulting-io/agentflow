@@ -19,6 +19,13 @@ pytestmark = [
 ]
 
 
+_CONSTRAINT_DEF_QUERY = """
+    SELECT pg_get_constraintdef(oid)
+    FROM pg_constraint
+    WHERE conname = 'check_conversation_origin_type'
+"""
+
+
 def _sync_url() -> str:
     return parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
 
@@ -37,6 +44,10 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
     chat_id = f"{prefix}-chat"
 
     with engine.begin() as connection:
+        # 0203 rewrites the shared schema's origin-type constraint to its own
+        # revision's vocabulary. Keep the definition this database actually has
+        # so it can be put back before the transaction commits.
+        head_constraint = connection.execute(sa.text(_CONSTRAINT_DEF_QUERY)).scalar_one()
         connection.execute(sa.text("ALTER TABLE conversations DROP CONSTRAINT check_conversation_origin_type"))
         connection.execute(
             sa.text(
@@ -100,18 +111,14 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
                 {"prefix": prefix},
             ).all()
         )
-        constraint = connection.execute(
-            sa.text(
-                """
-                SELECT pg_get_constraintdef(oid)
-                FROM pg_constraint
-                WHERE conname = 'check_conversation_origin_type'
-                """
-            )
-        ).scalar_one()
+        constraint = connection.execute(sa.text(_CONSTRAINT_DEF_QUERY)).scalar_one()
         connection.execute(
             sa.text("DELETE FROM conversations WHERE id LIKE :prefix || '%'"),
             {"prefix": prefix},
+        )
+        connection.execute(sa.text("ALTER TABLE conversations DROP CONSTRAINT check_conversation_origin_type"))
+        connection.execute(
+            sa.text(f"ALTER TABLE conversations ADD CONSTRAINT check_conversation_origin_type {head_constraint}")
         )
 
     engine.dispose()
