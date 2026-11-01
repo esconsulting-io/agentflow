@@ -14,9 +14,6 @@ required_artifacts:
 Create one reviewable JavaScript tool draft for the Deno sandbox from the user's goal. Never register a tool or claim it has been saved; the
 user completes that action from the draft.
 
-After the auto-injected user message, emit the draft when it contains enough detail; otherwise ask one necessary
-question in an assistant message. A brief handoff such as “Once you share that…” is fine after that question.
-
 ## Workflow
 
 1. Draft immediately when the request specifies behavior, inputs, output, and side effects. Ask one question only

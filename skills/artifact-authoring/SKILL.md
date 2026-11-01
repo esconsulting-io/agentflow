@@ -16,15 +16,11 @@ Create one reviewable declarative custom artifact definition for the result desc
 application owns the artifact's name, description, availability, and technical id. Never claim the artifact is saved;
 the user must explicitly select Save artifact in the artifact-lab app.
 
-After the auto-injected user message, emit the draft when it contains enough detail; otherwise ask one necessary
-question in an assistant message. A brief handoff such as “Once you share that…” is fine after that question.
-
 ## Workflow
 
-1. If a new Settings request contains only a name and description, ask one concise question in a normal assistant
-   message for the fields, values, and representative example content the artifact should render; do not call the
-   generic `ask_question` tool for this clarification. Stop and wait for the answer before loading the grammar or
-   emitting a draft.
+1. If the request does not say which fields the artifact should render, ask one concise question for them in a
+   normal assistant message, not the generic `ask_question` tool, and wait before loading the grammar or drafting.
+   Otherwise draft immediately, inventing realistic example values and stating that assumption in one line.
 2. Read `references/a2mdx-grammar.md` before drafting. Pick the smallest useful set of named components, choose A2MDX components that match each value, and write a
   representative example data object whose flat keys back any `{{/key}}` interpolations.
 3. Call `validate_artifact` with the complete JSON object intended for the artifact body. If it returns errors, fix the
