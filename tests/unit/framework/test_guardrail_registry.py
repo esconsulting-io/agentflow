@@ -8,6 +8,7 @@ import pytest
 
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    CITATION_MARKUP_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -50,6 +51,7 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
         PROMPT_INJECTION_GUARDRAIL_ID,
         EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
+        CITATION_MARKUP_GUARDRAIL_ID,
     }
 
     # Cadence must reproduce the position-based enforcement selection:

@@ -17,8 +17,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
+from framework.guardrails.citation_markup import evaluate_citation_markup
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    CITATION_MARKUP_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -164,6 +166,20 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "additionalProperties": False,
         },
         deterministic_evaluator=_maximum_response_length_feedback,
+    ),
+    GuardrailDefinition(
+        slug=CITATION_MARKUP_GUARDRAIL_ID,
+        label="Citation markup",
+        description=(
+            "Requires web, file and conversation citation locator fields in final replies; does not verify evidence."
+        ),
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        default_replacement_message="The response could not satisfy the citation markup contract.",
+        cadence="every_turn",
+        assigned_by_default=False,
+        deterministic_evaluator=evaluate_citation_markup,
     ),
     GuardrailDefinition(
         slug=EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
