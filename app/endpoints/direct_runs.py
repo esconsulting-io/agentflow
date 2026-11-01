@@ -88,7 +88,6 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
-from framework.security.redaction import redact_text
 from framework.services import agent_chat_runtime
 from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
 from framework.services.agent_relationship_authority_service import (
@@ -312,10 +311,7 @@ async def _direct_tool_persisting_stream(
             try:
                 await record_completion(
                     result=None,
-                    error_info={
-                        "error_type": redact_text(type(exc).__name__, max_chars=256),
-                        "error_message": redact_text(str(exc)),
-                    },
+                    error_info=_error_info(exc, call_id),
                     status="failed",
                 )
             except Exception as record_exc:  # noqa: BLE001
@@ -671,12 +667,10 @@ async def run_tool_directly(
         await lifecycle.fail(status="failed", error_info=http_error_info)
         raise
     except Exception as e:
+        internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         await lifecycle.fail(
             status="failed",
-            error_info={
-                "error_type": redact_text(type(e).__name__, max_chars=256),
-                "error_message": redact_text(str(e)),
-            },
+            error_info=internal_error_info,
         )
         logger.exception("Error running tool")
         raise HTTPException(status_code=500, detail="Internal error") from e

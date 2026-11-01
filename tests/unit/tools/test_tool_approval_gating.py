@@ -81,7 +81,9 @@ async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monk
     assert not [event for event in events if event.type == EventType.DELTA and event.content == 5]
     error_events = [event for event in events if event.type == EventType.ERROR]
     assert len(error_events) == 1
-    assert "does not match approval event type" in error_events[0].content["error_message"]
+    assert error_events[0].content["error_type"] == "ValueError"
+    assert error_events[0].content["error_category"] == "internal_error"
+    assert error_events[0].content["error_message"] == "We couldn't complete your request. Please try again."
 
 
 def _approval_calc_tool() -> Tool:

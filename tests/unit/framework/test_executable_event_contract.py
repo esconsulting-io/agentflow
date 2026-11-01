@@ -35,6 +35,75 @@ from framework.utils.sse import event_to_base_dict, event_to_public_dict
 pytestmark = pytest.mark.unit
 
 
+@pytest.mark.parametrize("category", [None, "internal_error", "unexpected_category", "provider_unknown", []])
+def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback(category):
+    event = Event.error(
+        call_id="tool_failure",
+        root_call_id="root_failure",
+        error_type="RuntimeError",
+        error_message="upstream database secret.internal failed",
+        details={"traceback": "private diagnostic"},
+    )
+
+    if category is not None:
+        event.content["error_category"] = category
+    public = event_to_public_dict(event)
+
+    assert public["content"] == {
+        "error_type": "RuntimeError",
+        "error_message": "We couldn't complete your request. Please try again.",
+        "error_category": "internal_error",
+        "error_source": "agentflow",
+        "retryable": True,
+        "request_id": "root_failure",
+    }
+    assert event.content["error_message"] == "upstream database secret.internal failed"
+    assert event.content["details"] == {"traceback": "private diagnostic"}
+
+
+@pytest.mark.parametrize(
+    ("error_type", "category"),
+    [
+        ("APIError", "provider_rate_limit"),
+        ("ToolError", "tool_failure"),
+        ("APIConnectionError", "network"),
+        ("LLMProtocolError", "stream_parse"),
+    ],
+)
+def test_public_projection_preserves_classification_without_private_diagnostics(error_type, category):
+    message = "private tool database diagnostic" if category == "tool_failure" else "Please try again."
+    event = Event.error(call_id="provider_failure", error_type=error_type, error_message=message)
+    event.content.update(
+        error_category=category,
+        error_source="provider" if category == "provider_rate_limit" else "tool",
+        retryable=True,
+        provider="example-provider",
+        model="example-model",
+        retry_after_seconds=30,
+        tool_name="lookup",
+        details={"traceback": "private diagnostic"},
+        inputs={"query": "private tool input"},
+        internal_debug={"host": "private.internal"},
+    )
+
+    assert event_to_public_dict(event)["content"] == {
+        "error_type": error_type,
+        "error_message": (
+            "The tool couldn't complete the request. Please try again." if category == "tool_failure" else message
+        ),
+        "error_category": category,
+        "error_source": "provider" if category == "provider_rate_limit" else "tool",
+        "retryable": True,
+        "provider": "example-provider",
+        "model": "example-model",
+        "retry_after_seconds": 30,
+        "tool_name": "lookup",
+    }
+    assert event.content["details"] == {"traceback": "private diagnostic"}
+    assert event.content["inputs"] == {"query": "private tool input"}
+    assert event.content["error_message"] == message
+
+
 def test_event_rejects_non_event_type() -> None:
     with pytest.raises(TypeError, match="Event.type must be an EventType"):
         Event(
@@ -1105,6 +1174,8 @@ async def test_nested_sub_agent_closes_prepare_execution_when_do_fails(monkeypat
     assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
     assert prepare_events[-1].content["success"] is False
     assert events[-1].type == EventType.ERROR
+    assert events[-1].content["error_message"] == "We couldn't complete your request. Please try again."
+    assert events[-1].content["error_type"] == "RuntimeError"
 
 
 @pytest.mark.asyncio
