@@ -11,6 +11,8 @@ AgentFlow's standalone Slack Agent lets each tenant bring its own Slack app and 
 - Production HTTP inbound delivery should use the tenant-specific callbacks mounted at `/api/v1/slack/tenants/{tenant_id}/events` and `/api/v1/slack/tenants/{tenant_id}/interactivity`.
 - Production Socket Mode inbound delivery should run the dedicated worker with dynamic tenant discovery and one saved app token per Slack-enabled tenant.
 - Shared callbacks at `/api/v1/slack/events` and `/api/v1/slack/interactivity` remain as a legacy fallback and require explicit tenant scanning.
+- Human user linking is a separate Sign in with Slack/OpenID Connect flow under `/api/v1/slack/user-link/*`.
+  It never adds `openid`, `profile`, or `email` to the admin bot-install OAuth request.
 - Supported inbound surfaces are DMs, app mentions, assistant thread lifecycle events, and files attached to supported message events.
 - Conversation origin IDs are deterministic: `slack:{team_id}:{channel_id}:{thread_ts}`.
 - Slack assistant active context is stored separately from the assistant side-panel DM thread. AgentFlow only adds
@@ -21,6 +23,40 @@ AgentFlow's standalone Slack Agent lets each tenant bring its own Slack app and 
 ## Slack App Setup
 
 Create a Slack app for each tenant environment. In the AgentFlow Slack settings panel, save the app's Client ID, Client Secret, Signing Secret, and optional Socket Mode App Token. The panel returns the exact HTTP Events API and Interactivity request URLs for that tenant.
+
+## Human User Self-Linking
+
+Configure every permitted application callback as an exact comma-separated value in
+`SLACK_USER_LINK_REDIRECT_URIS`, and add the same URLs to the Slack app. The self-linking API is authenticated and
+derives the target tenant and canonical human principal only from the verified request principal:
+
+1. `GET /api/v1/slack/user-link` returns only the current principal's active workspace links.
+2. `POST /api/v1/slack/user-link/oauth/start` accepts `slack_team_id` and `redirect_uri`. The workspace must be an
+   enabled tenant installation and the callback must exactly match the deployment allowlist.
+3. Redirect the browser to the returned `authorization_url`. This URL uses Slack's OpenID endpoint with the exact
+   `openid profile email` scopes, `team`, nonce, state, and PKCE S256 challenge.
+4. `POST /api/v1/slack/user-link/oauth/complete` accepts only the callback `code`, `state`, and the same
+   `redirect_uri`. AgentFlow atomically consumes the hashed state, exchanges the code server-side, verifies Slack's
+   signed ID token and nonce, confirms the same team/user through `openid.connect.userInfo`, and establishes the
+   current principal's link.
+5. `DELETE /api/v1/slack/user-link/{slack_team_id}` removes only the authenticated principal's link.
+
+State expires after ten minutes and is single-use. It is bound to tenant, canonical principal, expected Slack
+workspace, and exact redirect URI. The PKCE verifier is encrypted at rest. Slack OIDC access and ID tokens are used
+only during completion and are never persisted, so unlink has no user credential to revoke. Link and unlink audit
+records include only the link identifier and raw Slack team/user IDs; tokens, authorization codes, and profile fields
+are excluded.
+
+Conflicts return `409`: within one Slack workspace, one active Slack user maps to exactly one canonical AgentFlow
+principal, and one canonical principal maps to exactly one active Slack user. Operators must resolve pre-existing
+conflicts explicitly; migrations do not pick a winner or silently rewrite identity ownership.
+
+Migration `0271_slack_user_self_linking` replaces the misleading `auth0_user_id` storage contract with
+`principal_id`. Existing canonical human IDs migrate directly. Any legacy raw ID requires an exact
+`AGENTFLOW_SLACK_USER_LINK_PRINCIPAL_MAP_JSON` entry whose value contains `provider`, `issuer`, `subject`, and
+`kind="human"`; the migration fails closed if a row is unmapped or would violate active-link uniqueness. Downgrade
+requires `AGENTFLOW_SLACK_USER_LINK_ROLLBACK_AUTH0_ISSUER` and succeeds only when every remaining link is a human
+Auth0 principal from that exact issuer, because the previous runtime cannot represent other identity providers.
 
 Configure these app-level surfaces:
 
@@ -71,6 +107,9 @@ SLACK_FILE_MAX_BYTES=5242880
 SLACK_BROAD_MENTION_POLICY=block
 ```
 
+`SLACK_USER_SCOPES` is reserved for non-OIDC user-token scopes on the admin install rail. AgentFlow rejects
+`openid`, `profile`, and `email` there; those scopes belong only to the self-linking flow.
+
 Slack runtime turns are owned by `MainAgent` so Slack-started threads appear and continue as normal AgentFlow conversations. Do not configure Slack to dispatch directly to a sub-agent; the root agent can route to Slack-specific specialists when needed.
 
 `SLACK_REDIRECT_URI` is optional. Prefer passing the redirect URI from the host UI when generating the OAuth install URL.
@@ -103,7 +142,8 @@ The worker discovers tenant databases using the same precedence as migrations: `
 5. Generate an install URL with `GET /api/v1/admin/slack/oauth/install-url`.
 6. Complete Slack OAuth and exchange the callback code with `POST /api/v1/admin/slack/oauth/exchange`.
 7. Confirm `GET /api/v1/admin/slack/installations` shows an enabled installation with token fingerprints and no plaintext token values.
-8. Confirm at least one Slack user is linked to an AgentFlow user.
+8. Have each human complete the separate self-linking flow and confirm `GET /api/v1/slack/user-link` returns their
+   expected workspace identity.
 9. Confirm `/api/v1/admin/slack/health` reports `status="ok"`.
 
 Manual token save is available with `PUT /api/v1/admin/slack/installations/{slack_team_id}` for sandbox installs. Prefer OAuth for production.

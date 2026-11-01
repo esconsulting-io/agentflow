@@ -19,6 +19,7 @@ from framework.services.slack_integration_service import (
     SlackInstallationNotFoundError,
     SlackIntegrationError,
     SlackOAuthRedirectUriError,
+    SlackUserLinkAssignmentConflictError,
     get_slack_integration_service,
 )
 
@@ -178,7 +179,7 @@ class SlackUserLinkRequest(BaseModel):
 
     slack_team_id: str = Field(..., min_length=1, max_length=64)
     slack_user_id: str = Field(..., min_length=1, max_length=64)
-    auth0_user_id: str = Field(..., min_length=1, max_length=255)
+    principal_id: str = Field(..., min_length=1, max_length=255)
     email: str | None = Field(default=None, max_length=320)
     display_name: str | None = Field(default=None, max_length=255)
 
@@ -187,7 +188,7 @@ class SlackUserLinkResponse(BaseModel):
     id: str
     slack_team_id: str
     slack_user_id: str
-    auth0_user_id: str
+    principal_id: str
     email: str | None = None
     display_name: str | None = None
     is_active: bool
@@ -227,7 +228,7 @@ def _user_link_response(user_link: SlackUserLink) -> SlackUserLinkResponse:
         id=str(row.id),
         slack_team_id=row.slack_team_id,
         slack_user_id=row.slack_user_id,
-        auth0_user_id=row.auth0_user_id,
+        principal_id=row.principal_id,
         email=row.email,
         display_name=row.display_name,
         is_active=bool(row.is_active),
@@ -394,16 +395,6 @@ async def exchange_slack_oauth_code(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    installation_row = cast(Any, installation)
-    if installation_row.installed_by_slack_user_id:
-        await service.link_installing_admin(
-            tenant_id=current_user.tenant_name,
-            slack_team_id=installation_row.slack_team_id,
-            slack_user_id=installation_row.installed_by_slack_user_id,
-            user_id=current_user.user_id,
-            auth0_email=current_user.email,
-            display_name=current_user.name,
-        )
     await invalidate_agent_runtime_cache("Slack OAuth installation", raise_on_failure=False)
     return _installation_response(installation)
 
@@ -546,13 +537,18 @@ async def upsert_slack_user_link(
     request: SlackUserLinkRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
 ) -> SlackUserLinkResponse:
-    link = await get_slack_integration_service().upsert_user_link(
-        tenant_id=current_user.tenant_name,
-        slack_team_id=request.slack_team_id,
-        slack_user_id=request.slack_user_id,
-        auth0_user_id=request.auth0_user_id,
-        email=request.email,
-        display_name=request.display_name,
-        linked_by_user_id=current_user.user_id,
-    )
+    try:
+        link = await get_slack_integration_service().upsert_user_link(
+            tenant_id=current_user.tenant_name,
+            slack_team_id=request.slack_team_id,
+            slack_user_id=request.slack_user_id,
+            principal_id=request.principal_id,
+            email=request.email,
+            display_name=request.display_name,
+            linked_by_user_id=current_user.user_id,
+        )
+    except SlackUserLinkAssignmentConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _user_link_response(link)

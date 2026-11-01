@@ -9,9 +9,8 @@ from typing import Any, Literal, cast, get_args, overload
 import httpx
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
-from config.settings import MAIN_AGENT_NAME, settings
+from config.settings import MAIN_AGENT_NAME
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.services.conversation_service import ConversationService
@@ -169,9 +168,7 @@ class SlackAgentTurnHandler:
         return _ResolvedTurnContext(
             slack_client=slack_client,
             bot_token=tokens.bot_token,
-            principal_user_id=(
-                _canonical_auth0_user_id(str(user_link.auth0_user_id)) if user_link is not None else None
-            ),
+            principal_user_id=str(user_link.principal_id) if user_link is not None else None,
             email=user_link.email if user_link is not None and isinstance(user_link.email, str) else None,
             display_name=(
                 user_link.display_name if user_link is not None and isinstance(user_link.display_name, str) else None
@@ -193,16 +190,16 @@ class SlackAgentTurnHandler:
 
         raise RuntimeError(f"Slack runtime agent ref '{self._agent_ref}' could not be resolved for tenant")
 
-    async def _grant_thread_editor(self, *, conversation_id: str, auth0_user_id: str) -> None:
+    async def _grant_thread_editor(self, *, conversation_id: str, principal_id: str) -> None:
         """Grant the resolved user thread-editor access (shared turn/regenerate parity)."""
         try:
             await ConversationService.upsert_grant(
                 conversation_id=conversation_id,
                 grantee_type="user",
-                grantee_id=auth0_user_id,
+                grantee_id=principal_id,
                 access_level="editor",
                 grant_source=SLACK_THREAD_GRANT_SOURCE,
-                granted_by_user_id=auth0_user_id,
+                granted_by_user_id=principal_id,
             )
         except ValueError as exc:
             if str(exc) == _OWNER_GRANT_UPSERT_ERROR:
@@ -220,7 +217,7 @@ class SlackAgentTurnHandler:
                 text=UNMAPPED_SLACK_USER_MESSAGE,
             )
             return
-        auth0_user_id = _require_mapped(context.principal_user_id)
+        principal_id = _require_mapped(context.principal_user_id)
 
         binding = await self._integration_service.get_thread_binding(
             tenant_id=self._tenant_id,
@@ -243,7 +240,7 @@ class SlackAgentTurnHandler:
         if binding is None:
             conversation_id = await self._claim_thread_conversation(
                 turn,
-                auth0_user_id=auth0_user_id,
+                principal_id=principal_id,
                 agent_id=agent_id or await self._resolve_runtime_agent_id(),
             )
         elif conversation_id is not None and assistant_resolution.had_candidate:
@@ -254,7 +251,7 @@ class SlackAgentTurnHandler:
                 context_refs=[dict(ref) for ref in turn.context_refs] or None,
             )
         if conversation_id is not None:
-            await self._grant_thread_editor(conversation_id=conversation_id, auth0_user_id=auth0_user_id)
+            await self._grant_thread_editor(conversation_id=conversation_id, principal_id=principal_id)
 
         if not turn.text and not turn.file_ids:
             return
@@ -265,7 +262,7 @@ class SlackAgentTurnHandler:
         try:
             attachment_ids = await self._ingest_files(
                 turn,
-                auth0_user_id=auth0_user_id,
+                principal_id=principal_id,
                 bot_token=context.bot_token,
                 slack_client=context.slack_client,
                 conversation_id=conversation_id,
@@ -320,7 +317,7 @@ class SlackAgentTurnHandler:
         if not context.is_mapped:
             await self._notice_failure(context.slack_client, action, UNMAPPED_SLACK_USER_MESSAGE)
             return
-        auth0_user_id = _require_mapped(context.principal_user_id)
+        principal_id = _require_mapped(context.principal_user_id)
         slack_client = context.slack_client
 
         binding = await self._integration_service.get_thread_binding(
@@ -375,7 +372,7 @@ class SlackAgentTurnHandler:
                 binding=binding,
                 context=context,
                 conversation_id=conversation_id,
-                auth0_user_id=auth0_user_id,
+                principal_id=principal_id,
                 text=target_part.content,
             )
         except Exception:
@@ -398,10 +395,10 @@ class SlackAgentTurnHandler:
         binding: Any,
         context: _ResolvedTurnContext,
         conversation_id: str,
-        auth0_user_id: str,
+        principal_id: str,
         text: str,
     ) -> None:
-        await self._grant_thread_editor(conversation_id=conversation_id, auth0_user_id=auth0_user_id)
+        await self._grant_thread_editor(conversation_id=conversation_id, principal_id=principal_id)
         runtime = self._build_runtime(context)
         # The override is the single source of truth for the re-run's persisted user-part
         # id: it is set on the turn and passed as the message_id_override so the failure
@@ -554,7 +551,7 @@ class SlackAgentTurnHandler:
         self,
         turn: SlackTurn,
         *,
-        auth0_user_id: str,
+        principal_id: str,
         bot_token: str,
         slack_client: Any,
         conversation_id: str | None,
@@ -574,7 +571,7 @@ class SlackAgentTurnHandler:
                         agent_id=resolved_agent_id,
                         conversation_id=conversation_id,
                         tenant=self._tenant_id,
-                        uploaded_by_user_id=auth0_user_id,
+                        uploaded_by_user_id=principal_id,
                         client=slack_client,
                         session=session,
                         bearer_token=bot_token,
@@ -633,10 +630,10 @@ class SlackAgentTurnHandler:
             last_slack_message_ts=turn.message_ts,
         )
 
-    async def _claim_thread_conversation(self, turn: SlackTurn, *, auth0_user_id: str, agent_id: str) -> str:
+    async def _claim_thread_conversation(self, turn: SlackTurn, *, principal_id: str, agent_id: str) -> str:
         origin = _validated_slack_origin(turn)
         conversation, _ = await ConversationService.get_or_create_conversation_by_origin(
-            owner_user_id=auth0_user_id,
+            owner_user_id=principal_id,
             origin_type=SLACK_CONVERSATION_ORIGIN_TYPE,
             origin_id=origin.origin_id,
             title=f"Slack {origin.channel_id}",
@@ -651,7 +648,7 @@ class SlackAgentTurnHandler:
             slack_thread_ts=origin.thread_ts,
             conversation_id=conversation.id,
             created_by_slack_user_id=origin.user_id,
-            created_by_user_id=auth0_user_id,
+            created_by_user_id=principal_id,
             extra_metadata=_thread_binding_metadata(turn, origin),
         )
         if not created_binding and turn.assistant_context is not None:
@@ -668,19 +665,10 @@ class SlackAgentTurnHandler:
         return str(binding.conversation_id)
 
 
-def _require_mapped(auth0_user_id: str | None) -> str:
-    if auth0_user_id is None:
+def _require_mapped(principal_id: str | None) -> str:
+    if principal_id is None:
         raise ValueError("Slack turn context is not mapped to an AgentFlow user")
-    return auth0_user_id
-
-
-def _canonical_auth0_user_id(subject: str) -> str:
-    issuer = settings.AUTH0_ISSUER or (
-        f"https://{settings.AUTH0_DOMAIN.strip().rstrip('/')}" if settings.AUTH0_DOMAIN else None
-    )
-    if issuer is None:
-        raise RuntimeError("Slack linked-user attribution requires AUTH0_ISSUER or AUTH0_DOMAIN")
-    return PrincipalRef(provider="auth0", issuer=issuer, subject=subject, kind="human").user_id
+    return principal_id
 
 
 async def _assistant_context_ref(

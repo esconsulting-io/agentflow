@@ -678,7 +678,7 @@ async def test_slack_user_email_matching_is_case_and_whitespace_insensitive() ->
             slack_team_id="T123",
             slack_user_id="U123",
             slack_email="alice@example.com",
-            auth0_user_id="auth0|bob",
+            principal_id="not-a-canonical-principal",
             auth0_email="bob@example.com",
         )
 
