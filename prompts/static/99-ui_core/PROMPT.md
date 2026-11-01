@@ -38,12 +38,19 @@ with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` fo
 **Rules**
 - Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. A `line_chart` bound by `ref` is the
   exception: it may bind a long series directly, so aggregate it only when the question needs a coarser grain.
-  Series must be numeric columns.
+  Series must be numeric columns. Each numeric column in a dataset profile carries a `series_entry`, already escaped
+  for the single-quoted attribute: paste it into `series='[…]'` exactly as given.
 - A total for a named period (a year, quarter or month) must bind a dataset whose `covered_range` is exactly that
   period; query the tool for that range rather than reusing a wider or shifted one.
 - One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;
   draw separate charts.
 - Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
+- Describe peaks and dips from each column's `top`/`bottom` rows: when, how much, how unusual. Call a pattern
+  recurring only if the data shows it in at least two separate periods (two Decembers); otherwise say it appears once
+  in the data shown. Never explain why (no drivers, mechanisms or "likely because") unless the user or a tool gave
+  the cause. Supporting facts are fine ("orders were flat while revenue rose"); offer to check specific causes.
+- Mark events, periods or goals on a line or bar chart with `annotations='[{"type":"event","at":"2025-06-03","label":"Outage"},{"type":"target","value":50000,"label":"Goal"}]'`
+  (`range` takes `from`/`to`). Annotate only with events, causes and targets the user or a tool gave you.
 - To forecast, query all available history up to the end of `available_range` (at least 2 full seasons when the
   source has them, e.g. 2 years of weekly data) unless the user names a window, call forecast_timeseries on it, and
   show the `view_tag` from its summary as-is; never invent forecasts or intervals.

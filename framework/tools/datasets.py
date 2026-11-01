@@ -11,7 +11,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+import html
+import json
 import math
+import re
 from typing import Any, Literal, NamedTuple, get_args
 
 from babel.numbers import list_currencies
@@ -27,6 +30,7 @@ ISO_4217_CODES: frozenset[str] = frozenset(list_currencies())
 PROFILE_SAMPLE_ROWS = 5
 PROFILE_DISTINCT_VALUES = 20
 PROFILE_VALUE_CHARS = 80
+PROFILE_EXTREME_ROWS = 3
 
 
 class DatasetColumn(BaseModel):
@@ -191,7 +195,30 @@ def _is_number(value: Any) -> bool:
         return False
 
 
-def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[str, Any]:
+_SIMPLE_COLUMN_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def series_entry(name: str) -> str:
+    """One ``series`` entry for a column, escaped to paste unchanged inside a single-quoted attribute.
+
+    Simple snake_case names get a readable label ("total_revenue" → "Total revenue"); any other name is
+    already human-authored (a region, a mixed-case header) and is kept as the label.
+    """
+    label = name.replace("_", " ").capitalize() if _SIMPLE_COLUMN_NAME.fullmatch(name) else name
+    entry = json.dumps({"key": name, "label": label}, ensure_ascii=False)
+    return html.escape(entry, quote=False).replace("'", "&apos;")
+
+
+def _extreme_rows(
+    column: DatasetColumn, eligible: list[dict[str, Any]], label_columns: list[str], *, highest: bool
+) -> list[dict[str, Any]]:
+    ranked = sorted(eligible, key=lambda row: row[column.name], reverse=highest)[:PROFILE_EXTREME_ROWS]
+    return [{**{key: _bounded(row.get(key)) for key in label_columns}, column.name: row[column.name]} for row in ranked]
+
+
+def _column_profile(
+    column: DatasetColumn, rows: list[dict[str, Any]], label_columns: list[str], extreme_rows: list[dict[str, Any]]
+) -> dict[str, Any]:
     values = [row.get(column.name) for row in rows]
     present = [value for value in values if value is not None]
     profile: dict[str, Any] = {
@@ -202,6 +229,7 @@ def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[s
     if column.currency is not None:
         profile["currency"] = column.currency
     if column.type_family == "numeric":
+        profile["series_entry"] = series_entry(column.name)
         numbers = [value for value in present if _is_number(value)]
         if numbers:
             minimum = min(numbers)
@@ -213,11 +241,10 @@ def _column_profile(column: DatasetColumn, rows: list[dict[str, Any]]) -> dict[s
                     "sum": sum(numbers) if all(isinstance(n, int) for n in numbers) else math.fsum(numbers),
                 }
             )
-            # Peaks are the most narrated statistic; give the model the row that holds them.
-            max_row = next(row for row in rows if _is_number(row.get(column.name)) and row[column.name] == maximum)
-            min_row = next(row for row in rows if _is_number(row.get(column.name)) and row[column.name] == minimum)
-            profile["max_row"] = {key: _bounded(value) for key, value in max_row.items()}
-            profile["min_row"] = {key: _bounded(value) for key, value in min_row.items()}
+            # Peaks and dips are the most narrated statistics; give the model the rows that hold them.
+            eligible = [row for row in extreme_rows if _is_number(row.get(column.name))]
+            profile["top"] = _extreme_rows(column, eligible, label_columns, highest=True)
+            profile["bottom"] = _extreme_rows(column, eligible, label_columns, highest=False)
         return profile
     if column.type_family == "boolean":
         profile["true_count"] = sum(1 for value in present if value is True)
@@ -263,9 +290,20 @@ def period_coverage(result: Any, periods: DatasetPeriods) -> dict[str, Any]:
     return coverage
 
 
-def profile_dataset(dataset: Dataset) -> dict[str, Any]:
-    """Bounded model-facing profile: counts, per-column statistics, time range and samples."""
-    columns = [_column_profile(column, dataset.rows) for column in dataset.columns]
+def profile_dataset(dataset: Dataset, *, partial: tuple[str, list[str]] | None = None) -> dict[str, Any]:
+    """Bounded model-facing profile: counts, per-column statistics, extremes, time range and samples.
+
+    ``partial`` names the period column and the labels the tool reports as partial; those rows still count
+    toward min/max/sum but are left out of each numeric column's ``top``/``bottom`` rows.
+    """
+    label_columns = [column.name for column in dataset.columns if column.type_family != "numeric"]
+    excluded = set(partial[1]) if partial is not None else set()
+    extreme_rows = [
+        row
+        for row in dataset.rows
+        if partial is None or not (isinstance(row.get(partial[0]), str) and row[partial[0]] in excluded)
+    ]
+    columns = [_column_profile(column, dataset.rows, label_columns, extreme_rows) for column in dataset.columns]
     profile: dict[str, Any] = {
         "row_count": len(dataset.rows),
         "columns": columns,
@@ -273,6 +311,8 @@ def profile_dataset(dataset: Dataset) -> dict[str, Any]:
             {key: _bounded(value) for key, value in row.items()} for row in dataset.rows[:PROFILE_SAMPLE_ROWS]
         ],
     }
+    if len(extreme_rows) < len(dataset.rows):
+        profile["extremes_note"] = "top/bottom rows exclude the partial_periods"
     temporal = next((column for column in columns if column["type_family"] == "temporal" and "min" in column), None)
     if temporal is not None:
         profile["time_range"] = {"column": temporal["name"], "start": temporal["min"], "end": temporal["max"]}
@@ -292,4 +332,5 @@ __all__ = [
     "period_coverage",
     "parse_dataset",
     "profile_dataset",
+    "series_entry",
 ]

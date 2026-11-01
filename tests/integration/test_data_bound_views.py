@@ -49,6 +49,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import resolve_dataset
 from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -258,10 +259,11 @@ def assert_no_rows_leak(text: str, rows: list[dict[str, Any]], *, numeric_key: s
     """No row values beyond the profile's bounded statistics/samples appear in ``text``.
 
     The profile legitimately shows the first sample rows and the rows holding each column's
-    minimum and maximum, so the probe uses only rows outside those.
+    three highest and lowest values (past any partial boundary periods), so the probe skips the five
+    highest and lowest.
     """
-    values = [row[numeric_key] for row in rows]
-    extremes = {min(values), max(values)}
+    values = sorted(row[numeric_key] for row in rows)
+    extremes = {*values[:5], *values[-5:]}
     hidden = [row for row in rows[5:] if row[numeric_key] not in extremes]
     assert len(hidden) > 10, "the leak probe needs rows outside the profile samples"
     for row in hidden[:: max(1, len(hidden) // 25)]:
@@ -307,7 +309,7 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         assert profile["partial_periods"] == ["2024-12-30", "2025-12-29"]
         revenue_profile = next(column for column in profile["columns"] if column["name"] == "revenue")
         assert revenue_profile["currency"] == "USD"
-        peak = revenue_profile["max_row"]
+        peak = revenue_profile["top"][0]
         tag = line_chart(latest_cache_id(messages))
         emitted.append(tag)
         return f"Weekly revenue peaked at {peak['revenue']} in the week of {peak['period']}.\n\n{tag}", None
@@ -427,11 +429,9 @@ async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persi
         assert "2000 rows" in feedback
         return None, tool_call(
             "get_sales_timeseries",
-            {"grain": "week", "start": "2024-01-01", "end": "2025-12-31", "group_by": "region_columns"},
+            {"grain": "week", "start": "2024-01-01", "end": "2025-12-31", "group_by": "region"},
         )
 
-    # Attribute values are XML-escaped, exactly as the prompt teaches.
-    series = html.escape(json.dumps([{"key": name, "label": name} for name in REGIONS], ensure_ascii=False))
     response = await harness.turn(
         conversation_id,
         "Plot daily sales by region.",
@@ -445,7 +445,8 @@ async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persi
         repair,
         emit(
             lambda cache_id: (
-                f'Weekly by region:\n<line_chart ref="{cache_id}" label_key="period" series=\'{series}\' />'
+                f'Weekly by region:\n<line_chart ref="{cache_id}" label_key="period" group_key="region" '
+                f"{SERIES_REVENUE} />"
             )
         ),
     )
@@ -455,8 +456,8 @@ async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persi
     weekly_id = latest_cache_id(harness.llm.requests[-1])
     assert weekly_id in tag
     dataset = await harness.dataset(conversation_id, weekly_id)
-    assert dataset["total_rows"] == 105
-    assert [column["name"] for column in dataset["columns"]][1:] == list(REGIONS)
+    assert dataset["total_rows"] == 105 * len(REGIONS)
+    assert [column["name"] for column in dataset["columns"]] == ["period", "region", "revenue", "orders"]
 
 
 async def test_unknown_field_and_chart_format_are_fed_back_before_any_view_is_shown(harness):
@@ -978,6 +979,27 @@ async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness)
     assert rich_ui["default_for_new_agent"] is True
 
 
+async def test_main_agent_prompt_carries_the_no_invented_causes_rule(harness):
+    conversation_id = await harness.new_conversation()
+    systems: list[str] = []
+
+    def answer(messages):
+        systems.append(" ".join(str(messages[0]["content"]).split()))
+        return "Noted.", None
+
+    await harness.turn(conversation_id, "Why did revenue spike in December?", answer)
+    (system,) = systems
+    for phrase in (
+        "when, how much, how unusual",
+        "Call a pattern recurring only if the data shows it in at least two separate periods",
+        "otherwise say it appears once in the data shown",
+        'Never explain why (no drivers, mechanisms or "likely because") unless the user or a tool gave the cause',
+        "Supporting facts are fine",
+        "offer to check specific causes",
+    ):
+        assert phrase in system, phrase
+
+
 # ---------------------------------------------------------------------------
 # B2 + B3: cache ids in artifact tags become repair feedback, never a failed turn or an empty artifact
 # ---------------------------------------------------------------------------
@@ -1272,16 +1294,19 @@ async def test_view_repairs_running_out_stream_and_persist_an_explanation_not_an
     assert "This is your last attempt" in json.dumps(harness.llm.requests[-1])
     assert not [event for event in events if event.get("type") == "error"]
     streamed = "".join(str(event["content"]) for event in events if event.get("type") == "delta")
-    assert "I couldn't draw the requested bubble chart" in streamed
+    explanation = (
+        "I couldn't draw the bubble chart because the same column was used for more than one part of the chart."
+    )
+    assert explanation in streamed
+    assert "size_key" not in streamed and "revenue" not in streamed
 
     # After a reload the explanation is the persisted answer; no view tag or generic error remains.
     persisted = await agent_text(conversation_id)
-    assert "I couldn't draw the requested bubble chart" in persisted
-    assert "size_key 'revenue' must differ from label_key and every series key" in persisted
+    assert explanation in persisted and "size_key" not in persisted
     assert view_tags(persisted) == []
     messages = (await harness.client.get(f"/api/v1/conversations/{conversation_id}/messages")).json()["messages"]
     assistant = [m for m in messages if m["role"] == "assistant"]
-    assert assistant and "I couldn't draw the requested bubble chart" in assistant[-1]["content"]
+    assert assistant and explanation in assistant[-1]["content"]
 
 
 async def test_series_of_very_different_magnitude_are_fed_back_as_separate_charts(harness):
@@ -1725,6 +1750,332 @@ async def test_forecast_bounds_stay_non_negative_and_zero_series_are_clipped_wit
     assert "additive error" in zeros["note"] and zeros["note"].endswith("lower bounds clipped at 0")
 
 
+# ---------------------------------------------------------------------------
+# Phase C: annotations on line and bar charts
+# ---------------------------------------------------------------------------
+
+
+def _annotations(entries: list[dict[str, Any]]) -> str:
+    return "annotations='" + json.dumps(entries, separators=(",", ":")).replace("'", "&apos;") + "'"
+
+
+async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+    timeline = _annotations(
+        [
+            {"type": "event", "at": "2025-06-02", "label": "Checkout outage", "detail": "Reported by the ops tool"},
+            {"type": "range", "from": "2025-11-24", "to": "2025-12-22", "label": "Holiday promo"},
+            {"type": "target", "value": 60000, "label": "Weekly goal"},
+        ]
+    )
+    rows = json.dumps(
+        [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}],
+        separators=(",", ":"),
+    )
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+    categories = _annotations(
+        [
+            {"type": "event", "at": "South", "label": "New rep"},
+            {"type": "range", "from": "North", "to": "West", "label": "Pilot regions"},
+            {"type": "target", "value": 14, "label": "Quota"},
+        ]
+    )
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f"<bar_chart rows='{rows}' {deals} {categories} />",
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly 2025 revenue with the outage, promo and goal marked.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == tags[:2] and tags[2] in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        ([{"type": "event", "at": "2026-03-02", "label": "Launch"}], "is outside the data's range"),
+        ([{"type": "range", "from": "2025-06-02", "to": "2025-03-03", "label": "Promo"}], "needs from before to"),
+        ([{"type": "target", "value": 10_000_000, "label": "Goal"}], "is far outside the data"),
+        ([{"type": "event", "at": "2025-06-02", "label": "x" * 41}], "label must be plain text of 1-40 characters"),
+        ([{"type": "note", "at": "2025-06-02", "label": "Hmm"}], 'Chart annotations must be one of: {"type":"event"'),
+        (
+            [{"type": "event", "at": "2025-06-02", "label": "Launch", "color": "red"}],
+            "Chart annotations must be one of",
+        ),
+        (
+            [{"type": "event", "at": "2025-06-02T00:00:00+00:00", "label": "Launch"}],
+            "must not carry a UTC offset; the period labels have none",
+        ),
+    ],
+    ids=[
+        "at_out_of_range",
+        "from_not_before_to",
+        "far_target",
+        "label_too_long",
+        "unknown_type",
+        "extra_key",
+        "offset_on_a_local_axis",
+    ],
+)
+async def test_invalid_annotations_are_fed_back(harness, entries, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the annotations out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly 2025 revenue with markers.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {_annotations(entries)} />'
+            )
+        ),
+        explain,
+    )
+    assert expected in feedback[0]
+
+
+async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps(
+        [{"at": f"2025-06-0{day}T00:00:00+00:00", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":")
+    )
+    marker = _annotations([{"type": "event", "at": "2025-06-03T00:00:00", "label": "Deploy"}])
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the deploy marker out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart daily revenue with the deploy marked.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"at\" {SERIES_REVENUE} {marker} />", None),
+        explain,
+    )
+    assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
+
+
+_CATEGORY_ROWS = [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}]
+
+
+@pytest.mark.parametrize(
+    ("rows", "entries", "expected"),
+    [
+        (
+            _CATEGORY_ROWS,
+            [{"type": "event", "at": ["South"], "label": "New rep"}],
+            "at ['South'] must equal an existing",
+        ),
+        (_CATEGORY_ROWS, [{"type": "event", "at": {"South": 1}, "label": "New rep"}], "must equal an existing label"),
+        (
+            _CATEGORY_ROWS,
+            [{"type": "range", "from": ["North"], "to": "West", "label": "Pilot"}],
+            "from ['North'] must equal an existing label value",
+        ),
+        (
+            [*_CATEGORY_ROWS[:2], {"label": "West", "deals": 10**400}],
+            [{"type": "target", "value": 14, "label": "Quota"}],
+            "BarChart series deals must be a finite number",
+        ),
+    ],
+    ids=["list_at", "object_at", "list_from", "row_beyond_float_range"],
+)
+async def test_malformed_categorical_annotations_and_rows_are_fed_back(harness, rows, entries, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the markers out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart deals by region with markers.",
+        lambda _m: (
+            f"<bar_chart rows='{json.dumps(rows, separators=(',', ':'))}' {deals} {_annotations(entries)} />",
+            None,
+        ),
+        explain,
+    )
+    assert expected in feedback[0]
+
+
+async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"day": f"0001-01-0{day}", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":"))
+    marker = _annotations([{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}])
+    tag = f"<line_chart rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
+    await harness.turn(conversation_id, "Chart revenue with launch week marked.", lambda _m: (tag, None))
+    assert tag in await agent_text(conversation_id)
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+# ---------------------------------------------------------------------------
+# Phase C live-run fixes: long-format groups, pasteable series entries, plain fallbacks
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("grain", "start", "end", "periods"),
+    [
+        ("hour", "2025-01-01", "2025-01-02", 48),
+        ("day", "2025-01-01", "2025-01-31", 31),
+        ("week", "2025-01-06", "2025-12-28", 51),
+        ("month", "2025-01-01", "2025-12-31", 12),
+        ("total", "2025-01-01", "2025-12-31", 1),
+    ],
+)
+async def test_group_by_region_is_long_format_at_every_grain_and_charts_with_group_key(
+    harness, grain, start, end, periods
+):
+    conversation_id = await harness.new_conversation()
+    chart = "bar_chart" if grain == "total" else "line_chart"
+    await harness.turn(
+        conversation_id,
+        f"Revenue by region per {grain}.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end, group_by="region"),
+        emit(lambda cache_id: f'<{chart} ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />'),
+    )
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert [column["name"] for column in dataset["columns"]] == ["period", "region", "revenue", "orders"]
+    assert dataset["total_rows"] == periods * len(REGIONS)
+    assert {row["region"] for row in dataset["rows"]} == set(REGIONS)
+    assert len(view_tags(await agent_text(conversation_id))) == 1
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+async def test_profile_series_entries_paste_unchanged_into_series_for_hostile_column_names(harness):
+    conversation_id = await harness.new_conversation()
+    names = ['O\'Brien, "East"', "R&D <beta>", "it's & <it's>"]
+    rows = [
+        {"label": label, **{name: 10 * (index + 1) + offset for index, name in enumerate(names)}}
+        for offset, label in enumerate(["Q1", "Q2", "Q3"])
+    ]
+    rows_attr = html.escape(json.dumps(rows, ensure_ascii=False), quote=False).replace("'", "&apos;")
+
+    def chart(messages):
+        (profile_text,) = tool_messages(messages)
+        entries = {
+            column["name"]: column["series_entry"]
+            for column in json.loads(profile_text)["summary"]["columns"]
+            if "series_entry" in column
+        }
+        assert set(entries) == {"revenue", "orders"}
+        assert entries == {
+            "revenue": '{"key": "revenue", "label": "Revenue"}',
+            "orders": '{"key": "orders", "label": "Orders"}',
+        }
+        series = "[" + ",".join(series_entry(name) for name in names) + "]"
+        return f"<bar_chart rows='{rows_attr}' series='{series}' stacked=\"true\" />", None
+
+    await harness.turn(
+        conversation_id,
+        "Compare the three teams by quarter.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        chart,
+    )
+    persisted = await agent_text(conversation_id)
+    assert "<bar_chart rows=" in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+    tag = persisted[persisted.index("<bar_chart") :]
+    series_value = html.unescape(re.search(r"series='([^']*)'", tag).group(1))
+    # Names that are not simple column names keep their own text as the label.
+    assert [(entry["key"], entry["label"]) for entry in json.loads(series_value)] == [(name, name) for name in names]
+
+
+async def test_exhausted_view_repairs_explain_in_plain_words_without_field_names(harness):
+    conversation_id = await harness.new_conversation()
+    bad = 'series=\'[{"key":"OBrien, East","label":"OBrien, East"}]\''
+
+    def chart(cache_id: str) -> str:
+        return f'<line_chart ref="{cache_id}" label_key="period" {bad} />'
+
+    events = await harness.streamed_turn(
+        conversation_id,
+        "Plot monthly revenue for each region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(chart),
+        emit(chart),
+        emit(chart),
+    )
+    assert "Unknown field 'OBrien, East'" in _feedbacks(harness.llm.requests[-1])[0]
+    streamed = "".join(
+        event["content"] for event in events if event.get("type") == "delta" and isinstance(event["content"], str)
+    )
+    persisted = await agent_text(conversation_id)
+    expected = "I couldn't draw the line chart because one of the column names couldn't be referenced."
+    for text in (streamed, persisted):
+        assert expected in text
+        assert not any(token in text for token in ("OBrien", "revenue", "period", "[", "]", "{", "'O", "dataset"))
+
+
+async def test_profile_extremes_skip_partial_periods_so_peaks_and_dips_need_no_row_fetch(harness):
+    conversation_id = await harness.new_conversation()
+    weekly = sales_timeseries("week", "2025-01-01", "2025-12-31", "none", False)
+    by_region = sales_timeseries("month", "2025-01-01", "2025-12-31", "region", False)["rows"]
+    profiles: list[dict[str, Any]] = []
+
+    def capture(messages: list[dict[str, Any]]) -> None:
+        profiles.append(json.loads(tool_messages(messages)[-1])["summary"])
+
+    def by_region_next(messages):
+        capture(messages)
+        return None, tool_call(
+            "get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31", "group_by": "region"}
+        )
+
+    def describe(messages):
+        capture(messages)
+        return "Done.", None
+
+    await harness.turn(
+        conversation_id,
+        "When did weekly revenue peak and dip in 2025?",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        by_region_next,
+        describe,
+    )
+    weekly_profile, region_profile = profiles
+    partial = weekly["partial_periods"]
+    assert partial == ["2024-12-30", "2025-12-29"]
+    assert weekly_profile["extremes_note"] == "top/bottom rows exclude the partial_periods"
+    full_weeks = [row for row in weekly["rows"] if row["period"] not in partial]
+    revenue = next(column for column in weekly_profile["columns"] if column["name"] == "revenue")
+    ranked = sorted(full_weeks, key=lambda row: row["revenue"])
+    highest = sorted(full_weeks, key=lambda row: row["revenue"], reverse=True)
+    assert revenue["top"] == [{"period": r["period"], "revenue": r["revenue"]} for r in highest[:3]]
+    assert revenue["bottom"] == [{"period": r["period"], "revenue": r["revenue"]} for r in ranked[:3]]
+    # A partial boundary week is the overall minimum, but never reported as a dip.
+    assert revenue["min"] < ranked[0]["revenue"]
+
+    # Long format: each extreme names its period and region, and no period is partial here.
+    assert "extremes_note" not in region_profile
+    orders = next(column for column in region_profile["columns"] if column["name"] == "orders")
+    top = max(by_region, key=lambda row: row["orders"])
+    assert orders["top"][0] == {"period": top["period"], "region": top["region"], "orders": top["orders"]}
+    assert len(orders["top"]) == len(orders["bottom"]) == 3
+
+
 async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness):
     conversation_id = await harness.new_conversation()
     await harness.turn(
@@ -2013,3 +2364,22 @@ async def test_forecast_of_a_dataset_without_whole_periods_is_a_tool_error(harne
         record,
     )
     assert expected in errors[0] and CACHE_ID.search(errors[0]) is None
+
+
+async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"label": month, "revenue": 100} for month in ("Jan", "Feb", "Mar")], separators=(",", ":"))
+    feedback: list[str] = []
+
+    def tag(target: int) -> str:
+        marker = _annotations([{"type": "target", "value": target, "label": "Goal"}])
+        return f"<line_chart rows='{rows}' {SERIES_REVENUE} {marker} />"
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return tag(140), None
+
+    await harness.turn(conversation_id, "Chart flat revenue against the goal.", lambda _m: (tag(160), None), repair)
+    assert "Chart annotation target 160 is far outside the data (100 to 100)" in feedback[0]
+    assert "by half the value, at least 0.5, when every value is equal" in feedback[0]
+    assert tag(140) in await agent_text(conversation_id)

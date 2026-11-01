@@ -39,7 +39,7 @@ VIEW_COMPONENTS: dict[str, str] = {
     "metric": "Metric",
 }
 BOOLEAN_SPEC_KEYS = frozenset({"stacked", "horizontal", "show_values", "sortable", "searchable"})
-JSON_SPEC_KEYS = frozenset({"series", "columns", "bands"})
+JSON_SPEC_KEYS = frozenset({"series", "columns", "bands", "annotations"})
 # Data-source and identity attributes never belong in the presentation spec.
 RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
 _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
