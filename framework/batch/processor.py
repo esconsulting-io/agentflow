@@ -3569,8 +3569,17 @@ async def _heartbeat_processing_lease(
                     f"Background {role} job processing lease was not refreshed",
                     extra={"job_id": job_id},
                 )
+                # A completed or failed row is this run's own finished work. A
+                # cancelled row is a stop request (a stop that could not reach
+                # the run's cancellation token cancels the row instead), so the
+                # run halts here unless it is already finishing on its own.
                 current = await get_status(job_id)
-                if not current or not is_terminal_async_job_status(str(current.get("status") or "")):
+                current_status = str(current["status"]) if current else None
+                if not stop_event.is_set() and (
+                    current_status is None
+                    or current_status == "cancelled"
+                    or not is_terminal_async_job_status(current_status)
+                ):
                     protected_task.cancel()
                 return
             ownership = refreshed

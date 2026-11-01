@@ -1776,6 +1776,7 @@ class ConversationService:
         omit_summarized_tool_output: bool = False,
         *,
         hydrate_trace_payloads: bool = True,
+        newest_first: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
@@ -1807,7 +1808,14 @@ class ConversationService:
             include_replaced=include_replaced,
             omit_summarized_tool_output=omit_summarized_tool_output,
             hydrate_trace_payloads=hydrate_trace_payloads,
+            newest_first=newest_first,
         )
+
+    @staticmethod
+    async def count_scope_execution_requests_by_status(conversation_id: str, parent_call_id: str) -> dict[str, int]:
+        """Tool and sub-agent calls made directly in one execution scope, counted by status."""
+        db = await get_database()
+        return await db.count_scope_execution_requests_by_status(conversation_id, parent_call_id)
 
     @staticmethod
     async def get_first_conversation_part_contents(

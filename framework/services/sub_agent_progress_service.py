@@ -1,0 +1,195 @@
+"""Structured progress digest for a background sub-agent (``get_sub_agent_progress``).
+
+The digest is read straight from the child's persisted execution scope: no
+model call, no message into the child. A running task costs three constant
+round trips however long the child has run: the job row (read by the caller),
+then the newest activity parts and one status count, gathered.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from typing import Any
+
+from framework.batch.job_store import is_terminal_async_job_status, public_async_job_status
+from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.security.redaction import redact_text
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
+
+SUB_AGENT_OUTPUT_TRUST = "sub_agent_output"
+PROGRESS_RECENT_PARTS = 20
+RECENT_ACTIVITY_LIMIT = 5
+LATEST_MESSAGE_MAX_CHARS = 300
+PENDING_PARENT_QUESTION_MAX_CHARS = 500
+# A running child with no new activity for this long is reported stale.
+STALE_AFTER_SECONDS = 900
+_ACTIVITY_PART_TYPES = frozenset({"user", AGENT_TEXT_PART_TYPE, "tool_request", "sub_agent_request"})
+_EXECUTION_REQUEST_PART_TYPES = frozenset({"tool_request", "sub_agent_request"})
+_PARENT_MESSAGE_KIND = "parent_agent_message"
+_TERMINAL_NOTES = {
+    "completed": "Its result arrives in a follow-up turn; do not poll for it.",
+    "failed": "Its failure is reported in a follow-up turn.",
+    "cancelled": "It was stopped; no result will arrive.",
+}
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _seconds_since(value: datetime, now: datetime) -> int:
+    return int(max((now - _utc(value)).total_seconds(), 0))
+
+
+def _required_job_datetime(job: dict[str, Any], field_name: str) -> datetime:
+    value = job.get(field_name)
+    if not isinstance(value, datetime):
+        raise ValueError(f"Background job {job.get('id')!r} has no {field_name}")
+    return value
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _last_activity_at(part: ConversationPartData) -> datetime | None:
+    instants = [_utc(value) for value in (part.started_at, part.completed_at) if value is not None]
+    return max(instants) if instants else None
+
+
+def _is_parent_message(part: ConversationPartData) -> bool:
+    return part.part_type == "user" and part.extra_metadata.get("message_kind") == _PARENT_MESSAGE_KIND
+
+
+def _activity_entry(part: ConversationPartData, now: datetime) -> dict[str, Any] | None:
+    if part.part_type in _EXECUTION_REQUEST_PART_TYPES:
+        kind, tool_name = "tool", part.tool_name
+    elif part.part_type == AGENT_TEXT_PART_TYPE:
+        kind, tool_name = "text", None
+    elif _is_parent_message(part):
+        kind, tool_name = "parent_message", None
+    else:
+        return None
+    started = part.started_at or part.completed_at
+    return {
+        "kind": kind,
+        "tool_name": tool_name,
+        "status": part.status,
+        "seconds": _seconds_since(started, now) if started is not None else None,
+    }
+
+
+def _pending_parent_question(
+    parts_newest_first: list[ConversationPartData],
+    running_request: ConversationPartData | None,
+) -> str | None:
+    """The child's question when it is blocked in ``message_parent(send_and_wait)`` with no reply yet."""
+    if running_request is None or running_request.tool_name != "message_parent":
+        return None
+    arguments = running_request.input_data
+    if arguments is None:
+        raise ValueError(f"message_parent request {running_request.id!r} has no input_data")
+    if arguments.get("mode") != "send_and_wait":
+        return None
+    if any(_is_parent_message(part) and part.seq > running_request.seq for part in parts_newest_first):
+        return None
+    return _clip(str(arguments["message"]), PENDING_PARENT_QUESTION_MAX_CHARS)
+
+
+async def build_progress_snapshot(
+    *,
+    task_id: str,
+    job: dict[str, Any],
+    conversation_id: str,
+    scope_call_id: str,
+    tool_name: str,
+) -> dict[str, Any]:
+    """Return the progress digest for one background sub-agent job the caller already authorized."""
+    raw_status = str(job["status"])
+    snapshot: dict[str, Any] = {
+        "task_id": task_id,
+        "status": public_async_job_status(raw_status),
+        "tool_name": tool_name,
+    }
+    now = datetime.now(timezone.utc)
+    if raw_status == "queued":
+        snapshot["queued_for_seconds"] = _seconds_since(_required_job_datetime(job, "created_at"), now)
+        return snapshot
+    if is_terminal_async_job_status(raw_status):
+        snapshot["note"] = _TERMINAL_NOTES.get(raw_status, "It has finished.")
+        if raw_status == "failed":
+            error = job.get("error")
+            snapshot["error"] = redact_text(error.strip()) if isinstance(error, str) and error.strip() else None
+        return snapshot
+
+    parts_newest_first, counts = await asyncio.gather(
+        ConversationService.get_conversation_parts(
+            conversation_id,
+            parent_call_id=scope_call_id,
+            part_types=_ACTIVITY_PART_TYPES,
+            limit=PROGRESS_RECENT_PARTS,
+            newest_first=True,
+        ),
+        ConversationService.count_scope_execution_requests_by_status(conversation_id, scope_call_id),
+    )
+
+    activity_instants = [instant for part in parts_newest_first if (instant := _last_activity_at(part)) is not None]
+    started_at = _required_job_datetime(job, "started_at")
+    last_activity = max(activity_instants) if activity_instants else _utc(started_at)
+    idle_seconds = _seconds_since(last_activity, now)
+    running_request = next(
+        (
+            part
+            for part in parts_newest_first
+            if part.part_type in _EXECUTION_REQUEST_PART_TYPES and part.status in PENDING_EXECUTION_STATUSES
+        ),
+        None,
+    )
+    pending_question = _pending_parent_question(parts_newest_first, running_request)
+    current_step: dict[str, Any] | None
+    if not parts_newest_first:
+        waiting_on = None
+        current_step = None
+    elif running_request is not None:
+        waiting_on = "parent_reply" if pending_question is not None else "tool"
+        request_started = running_request.started_at or last_activity
+        current_step = {
+            "kind": "tool",
+            "tool_name": running_request.tool_name,
+            "running_for_seconds": _seconds_since(request_started, now),
+        }
+    else:
+        waiting_on = "model"
+        current_step = {"kind": "model", "tool_name": None, "running_for_seconds": idle_seconds}
+
+    latest_text = next(
+        (part.content for part in parts_newest_first if part.part_type == AGENT_TEXT_PART_TYPE and part.content),
+        None,
+    )
+    latest_message = (
+        _clip(sanitize_assistant_artifacts(latest_text).strip(), LATEST_MESSAGE_MAX_CHARS) if latest_text else None
+    )
+    recent_activity = [
+        entry for part in reversed(parts_newest_first) if (entry := _activity_entry(part, now)) is not None
+    ][-RECENT_ACTIVITY_LIMIT:]
+
+    snapshot.update(
+        {
+            "running_for_seconds": _seconds_since(started_at, now),
+            "idle_seconds": idle_seconds,
+            "stale": idle_seconds > STALE_AFTER_SECONDS,
+            "waiting_on": waiting_on,
+            "pending_parent_question": pending_question,
+            "current_step": current_step,
+            "tool_calls_completed": counts.get("completed", 0),
+            "tool_calls_failed": counts.get("failed", 0),
+            "recent_activity": recent_activity,
+            "latest_message": latest_message or None,
+        }
+    )
+    if latest_message or pending_question is not None:
+        snapshot["content_trust"] = SUB_AGENT_OUTPUT_TRUST
+    return snapshot

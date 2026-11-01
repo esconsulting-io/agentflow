@@ -225,7 +225,7 @@ def test_universal_static_protocol_blocks_are_global() -> None:
 
 def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() -> None:
     from framework.decorators import sub_agent
-    from tools.internal import background_sub_agents  # noqa: F401
+    from tools.internal import background_sub_agents, message_parent  # noqa: F401
 
     @sub_agent(name="RoleTargetProbeAgent", parents=[MAIN_AGENT_NAME])
     class RoleTargetProbeAgent(SubAgent):

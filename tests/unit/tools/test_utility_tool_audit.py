@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 
 from framework.exceptions import ToolError, ToolValidationError
+from framework.services import sub_agent_messaging_service
 from tools.basic import calculator, location, weather
+from tools.internal import background_sub_agents, load_skill, message_parent
 from tools.wiki import wiki_tools
 
 pytestmark = [pytest.mark.unit]
@@ -176,3 +178,81 @@ def test_load_wiki_accepts_null_placeholders_for_inapplicable_arguments() -> Non
     arguments = {"action": "read", "path": "projects/launch.md", "limit": None, "query": None, "cursor": None}
 
     assert wiki_tools.load_wiki.get().validate_parameters(arguments) == arguments
+
+
+@pytest.mark.parametrize(
+    ("tool", "modes"),
+    [
+        (message_parent.message_parent, ["send", "send_and_wait"]),
+        (background_sub_agents.message_sub_agent, ["send", "send_and_wait"]),
+    ],
+)
+def test_message_tool_schema_states_timeout_applies_only_to_send_and_wait(tool, modes: list[str]) -> None:
+    """Fails when the provider-facing message-tool schema stops stating which mode timeout_seconds belongs to."""
+    properties = tool.get().get_tool_definition()["function"]["parameters"]["properties"]
+
+    assert properties["mode"]["enum"] == modes
+    assert properties["timeout_seconds"] == {
+        "exclusiveMinimum": 0,
+        "maximum": sub_agent_messaging_service.MESSAGE_WAIT_MAX_SECONDS,
+        "type": ["number", "null"],
+        "default": None,
+        "description": (
+            'Seconds mode="send_and_wait" waits for the reply (default 60, max 240). '
+            "Only valid when mode is 'send_and_wait'; otherwise omit it or pass null."
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (message_parent.message_parent, {"message": "Status?", "timeout_seconds": 30}),
+        (background_sub_agents.message_sub_agent, {"task_id": "task_1", "message": "Status?", "timeout_seconds": 30}),
+    ],
+)
+def test_message_tool_rejects_timeout_without_send_and_wait_at_the_tool_boundary(
+    tool, arguments: dict[str, object]
+) -> None:
+    """Fails when timeout_seconds on a non-waiting send gets past argument validation (it was silently ignored)."""
+    with pytest.raises(ToolValidationError) as exc_info:
+        tool.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
+
+
+def test_load_skill_schema_states_when_query_is_required() -> None:
+    """Fails when the provider-facing load_skill schema stops stating that query belongs to action='search'."""
+    parameters = load_skill.load_skill.get().get_tool_definition()["function"]["parameters"]
+
+    assert parameters["required"] == ["skill_name"]
+    assert parameters["properties"]["query"] == {
+        "maxLength": load_skill.MAX_SKILL_SEARCH_QUERY_CHARS,
+        "minLength": 1,
+        "type": ["string", "null"],
+        "default": None,
+        "description": (
+            "Text to find (case-insensitive) in support files. "
+            "Required when action is 'search'; otherwise omit it or pass null."
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"skill_name": "account-magazine", "action": "search"},
+        {"skill_name": "account-magazine", "action": "search", "query": None},
+        {"skill_name": "account-magazine", "query": "guide"},
+        {"skill_name": "account-magazine", "action": "list", "query": "guide"},
+    ],
+)
+def test_load_skill_query_outside_search_is_rejected_at_the_tool_boundary(arguments: dict[str, object]) -> None:
+    """Fails when a search without query, or a query without search, gets past argument validation.
+
+    Mocked eval-environment tools never run the tool body, so this boundary is the only enforcement there.
+    """
+    with pytest.raises(ToolValidationError) as exc_info:
+        load_skill.load_skill.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]

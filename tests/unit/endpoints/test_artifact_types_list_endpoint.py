@@ -1276,6 +1276,7 @@ async def test_create_artifact_type_returns_conflict_for_concurrent_active_name_
                 name="custom_artifact",
                 description="Custom artifact",
                 label="Custom artifact",
+                body="Emit <custom_artifact>...</custom_artifact>.",
             ),
             current_user=SimpleNamespace(user_id="auth0|user"),
         )
@@ -1310,6 +1311,7 @@ async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypa
                 name="custom_artifact",
                 description="Custom artifact",
                 label="Custom artifact",
+                body="Emit <custom_artifact>...</custom_artifact>.",
             ),
             current_user=SimpleNamespace(user_id="auth0|user"),
         )
@@ -1359,6 +1361,7 @@ async def test_create_artifact_type_defaults_available_and_starts_unassigned(
             name="custom_artifact",
             description="Custom artifact",
             label="Custom artifact",
+            body="Emit <custom_artifact>...</custom_artifact>.",
         ),
         current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )

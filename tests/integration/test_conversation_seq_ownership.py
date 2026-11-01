@@ -24,204 +24,31 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 import json
 import logging
-import re
 from typing import Any
 import uuid
 
-from aiohttp import web
 import pytest
 import pytest_asyncio
 from sqlalchemy.exc import IntegrityError
 
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
+from framework.database.connection import tenant_context
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.batch_worker import BatchJobWorker
-from tests.fixtures.principals import set_full_context_fixture
+from tests.integration.tools.background_children import (
+    TASK_ID_RE,
+    ProviderCall,
+    ScriptedAnthropic,
+    ToolUse,
+    background_children,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
 
-_MODEL = "anthropic/claude-haiku-4-5-20251001"
-_SCRIPTED_AGENTS = ("MainAgent", "ResearchAgent")
 _BLOCK_SIZE = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
 _SETTLE_TIMEOUT_SECONDS = 120.0
-_TASK_ID_RE = re.compile(r'task_id="([^"]+)"')
-
-
-@dataclass(frozen=True)
-class ToolUse:
-    name: str
-    input: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class ProviderCall:
-    """One Messages API request, reduced to what a script decides on."""
-
-    tool_names: frozenset[str]
-    messages: list[dict[str, Any]]
-
-    @property
-    def is_child(self) -> bool:
-        return "message_parent" in self.tool_names
-
-    def _tool_names_by_id(self) -> dict[str, str]:
-        names: dict[str, str] = {}
-        for message in self.messages:
-            content = message.get("content")
-            if message.get("role") != "assistant" or not isinstance(content, list):
-                continue
-            for block in content:
-                if block.get("type") == "tool_use":
-                    names[block["id"]] = block["name"]
-        return names
-
-    @property
-    def follows_own_reply(self) -> bool:
-        """The agent continued after its own text reply (no new user input)."""
-        return self.messages[-1]["role"] == "assistant"
-
-    def last_user_text(self) -> str:
-        last = self.messages[-1]
-        return _block_text(last["content"]) if last["role"] == "user" else ""
-
-    def last_tool_results(self) -> dict[str, str]:
-        """Tool name -> result text for the tool results in the final user message."""
-        last = self.messages[-1]
-        content = last.get("content")
-        if last["role"] != "user" or not isinstance(content, list):
-            return {}
-        names = self._tool_names_by_id()
-        return {
-            names[block["tool_use_id"]]: _block_text(block.get("content"))
-            for block in content
-            if block.get("type") == "tool_result"
-        }
-
-
-def _block_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    parts: list[str] = []
-    for block in content:
-        if block.get("type") == "text":
-            parts.append(block["text"])
-        elif block.get("type") == "tool_result":
-            parts.append(_block_text(block.get("content")))
-    return "\n".join(parts)
-
-
-@dataclass
-class ScriptedAnthropic:
-    """A local Anthropic Messages endpoint whose replies come from a test script."""
-
-    script: Callable[[ProviderCall], Any]
-    tenant: str
-    concurrent_writes: list[str] = field(default_factory=list)
-    script_errors: list[str] = field(default_factory=list)
-    conversation_id: str | None = None
-
-    async def handle(self, request: web.Request) -> web.StreamResponse:
-        body = await request.json()
-        call = ProviderCall(
-            tool_names=frozenset(tool["name"] for tool in body.get("tools", [])),
-            messages=body["messages"],
-        )
-        if self.conversation_id is not None:
-            # Another writer reserves and persists a row while the calling
-            # agent is mid-run, as a child message, a wake or an artifact
-            # event would. The agent's next rows must still come from a block
-            # it owns, so they can never land on this one.
-            part_id = f"concurrent_{uuid.uuid4().hex[:12]}"
-            async with tenant_context(self.tenant):
-                await ConversationService.add_system_event_part(
-                    conversation_id=self.conversation_id,
-                    content="concurrent writer",
-                    part_id=part_id,
-                    parent_call_id="concurrent_writer_scope",
-                )
-            self.concurrent_writes.append(part_id)
-        try:
-            reply = self.script(call)
-            blocks = await reply if asyncio.iscoroutine(reply) else reply
-        except Exception as exc:  # noqa: BLE001 - surfaced by SeqHarness.assert_clean, not as an opaque 500
-            self.script_errors.append(f"{type(exc).__name__}: {exc}")
-            raise
-        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-        await response.prepare(request)
-
-        async def send(event: str, data: dict[str, Any]) -> None:
-            await response.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
-
-        await send(
-            "message_start",
-            {
-                "type": "message_start",
-                "message": {
-                    "id": f"msg_{uuid.uuid4().hex[:12]}",
-                    "type": "message",
-                    "role": "assistant",
-                    "model": body["model"],
-                    "content": [],
-                    "stop_reason": None,
-                    "stop_sequence": None,
-                    "usage": {"input_tokens": 20, "output_tokens": 1},
-                },
-            },
-        )
-        for index, block in enumerate(blocks):
-            if isinstance(block, str):
-                await send(
-                    "content_block_start",
-                    {"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}},
-                )
-                await send(
-                    "content_block_delta",
-                    {"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": block}},
-                )
-            else:
-                await send(
-                    "content_block_start",
-                    {
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": {
-                            "type": "tool_use",
-                            "id": f"toolu_{uuid.uuid4().hex[:16]}",
-                            "name": block.name,
-                            "input": {},
-                        },
-                    },
-                )
-                await send(
-                    "content_block_delta",
-                    {
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {"type": "input_json_delta", "partial_json": json.dumps(block.input)},
-                    },
-                )
-            await send("content_block_stop", {"type": "content_block_stop", "index": index})
-        stop_reason = "tool_use" if any(isinstance(block, ToolUse) for block in blocks) else "end_turn"
-        await send(
-            "message_delta",
-            {
-                "type": "message_delta",
-                "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-                "usage": {"output_tokens": 8},
-            },
-        )
-        await send("message_stop", {"type": "message_stop"})
-        await response.write_eof()
-        return response
 
 
 @dataclass
@@ -229,6 +56,24 @@ class SeqHarness:
     tenant: str
     provider: ScriptedAnthropic
     conversation_id: str
+    concurrent_writes: list[str] = field(default_factory=list)
+
+    async def write_concurrently(self, _call: ProviderCall) -> None:
+        """Another writer reserves and persists a row while the calling agent is mid-run.
+
+        A child message, a wake or an artifact event would. The agent's next
+        rows must still come from a block it owns, so they can never land on
+        this one.
+        """
+        part_id = f"concurrent_{uuid.uuid4().hex[:12]}"
+        async with tenant_context(self.tenant):
+            await ConversationService.add_system_event_part(
+                conversation_id=self.conversation_id,
+                content="concurrent writer",
+                part_id=part_id,
+                parent_call_id="concurrent_writer_scope",
+            )
+        self.concurrent_writes.append(part_id)
 
     async def root_turn(self, prompt: str) -> None:
         result = await trigger_agent_follow_up(
@@ -255,7 +100,7 @@ class SeqHarness:
     def assert_clean(self, logs: pytest.LogCaptureFixture) -> None:
         """No scripted provider call failed and no writer hit or masked a seq collision."""
         assert self.provider.script_errors == []
-        assert self.provider.concurrent_writes
+        assert self.concurrent_writes
         collisions = [
             record.getMessage()
             for record in logs.records
@@ -336,72 +181,17 @@ def framework_logs(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptu
 @pytest_asyncio.fixture
 async def seq_harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[[Any], Any]]:
     """Yield a factory that starts the scripted provider, the worker and a conversation."""
-    tenant = f"processing-test-seqown-{uuid.uuid4().hex[:12]}"
-    provisioner = TenantProvisioner()
-    if not await provisioner.create_database(tenant):
-        raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
-    runners: list[web.AppRunner] = []
-    worker_tasks: list[asyncio.Task[None]] = []
-    try:
-        await provisioner.run_migrations(tenant)
-        monkeypatch.setenv("TENANT", tenant)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-seq-owner")
-        monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.2")
-        monkeypatch.setenv("INTERNAL_API_TOKEN", "seq-owner-internal")
-        async with tenant_context(tenant):
-            db = await get_database()
-            bootstrap = await bootstrap_tenant(db)
-            assert bootstrap.errors == []
-            agents = {agent.name: agent for agent in await db.list_agents(limit=None)}
-            for name in _SCRIPTED_AGENTS:
-                await db.update_agent(agents[name].id, {"llm_config": {"model": _MODEL, "temperature": 0.0}})
-            llm_service = get_tenant_llm_service()
-            policy = await llm_service.get_model_policy(tenant)
-            await llm_service.set_model_availability(
-                tenant,
-                disabled_providers=[],
-                enabled_models=sorted(policy.enabled_models | {_MODEL}),
-                updated_by="seq-ownership-test",
-            )
-            principal = set_full_context_fixture(
-                None, tenant, "seq-owner", agent_id=agents["MainAgent"].id, is_tenant_admin=True
-            )
+    async with background_children(monkeypatch) as start_children:
 
-            async def start(script: Callable[[ProviderCall], Any]) -> SeqHarness:
-                provider = ScriptedAnthropic(script, tenant)
-                app = web.Application()
-                app.router.add_post("/v1/messages", provider.handle)
-                runner = web.AppRunner(app)
-                await runner.setup()
-                runners.append(runner)
-                site = web.TCPSite(runner, "127.0.0.1", 0)
-                await site.start()
-                port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
-                monkeypatch.setenv("ANTHROPIC_API_BASE", f"http://127.0.0.1:{port}")
-                worker = BatchJobWorker(tenant=tenant)
-                worker_tasks.append(asyncio.create_task(worker.run()))
-                conversation = await ConversationService.create_conversation(
-                    owner_user_id=principal.user_id,
-                    title="Seq ownership",
-                    agent_id=agents["MainAgent"].id,
-                )
-                provider.conversation_id = conversation.id
-                return SeqHarness(tenant=tenant, provider=provider, conversation_id=conversation.id)
+        async def start(script: Callable[[ProviderCall], Any]) -> SeqHarness:
+            children = await start_children(script)
+            harness = SeqHarness(
+                tenant=children.tenant, provider=children.provider, conversation_id=children.conversation_id
+            )
+            children.provider.before_reply = harness.write_concurrently
+            return harness
 
-            yield start
-            for task in worker_tasks:
-                task.cancel()
-            await asyncio.gather(*worker_tasks, return_exceptions=True)
-            await drain_background_tasks()
-    finally:
-        for runner in runners:
-            await runner.cleanup()
-        entry = _tenant_database_registry.detach_for_testing(tenant)
-        if entry is not None:
-            await entry.close()
-        result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
-        if not result.database_dropped:
-            raise RuntimeError(f"Disposable tenant database was not dropped: {tenant}")
+        yield start
 
 
 _COLORS = {"CHILD_1": "blue", "CHILD_2": "green", "CHILD_3": "red"}
@@ -422,7 +212,7 @@ def _inline_reply_script(
 
     def script(call: ProviderCall) -> list[str | ToolUse]:
         results = call.last_tool_results()
-        if call.is_child:
+        if call.agent == "ResearchAgent":
             if call.follows_own_reply:
                 return ["finished"]
             # A child's scoped history may carry earlier same-named
@@ -447,7 +237,7 @@ def _inline_reply_script(
         prompt = call.last_user_text()
         if "<sub_agent_message" in prompt:
             child = next(marker for marker in _COLORS if f"Which color for {marker}?" in prompt)
-            task_id = _TASK_ID_RE.search(prompt)
+            task_id = TASK_ID_RE.search(prompt)
             assert task_id is not None, prompt
             return [
                 ToolUse(
@@ -573,7 +363,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
 
     async def script(call: ProviderCall) -> list[str | ToolUse]:
         results = call.last_tool_results()
-        if call.is_child:
+        if call.agent == "ResearchAgent":
             if call.follows_own_reply:
                 return ["finished"]
             if "use red" in call.last_user_text():
@@ -585,7 +375,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
                 return [ToolUse("get_current_conversation_link", {"label": "seq test"})]
             if "get_current_conversation_link" in results:
                 return ["no guidance arrived"]
-            return [ToolUse("message_parent", {"message": "Starting the task.", "mode": "send_and_continue"})]
+            return [ToolUse("message_parent", {"message": "Starting the task.", "mode": "send"})]
         if "message_sub_agent" in results:
             parent_message_sent.set()
             return ["sent"]
@@ -593,7 +383,7 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
             return ["noted"]
         prompt = call.last_user_text()
         if "<sub_agent_message" in prompt:
-            task_id = _TASK_ID_RE.search(prompt)
+            task_id = TASK_ID_RE.search(prompt)
             assert task_id is not None, prompt
             return [ToolUse("message_sub_agent", {"task_id": task_id.group(1), "message": "use red", "mode": "send"})]
         if "START" in prompt:

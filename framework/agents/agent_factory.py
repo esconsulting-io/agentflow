@@ -598,12 +598,34 @@ class AgentFactory:
         scoped._registered_knowledge_bases = list(sub_agent._registered_knowledge_bases)
         scoped._ensure_initialized()
         cls._copy_parent_plain_tools(parent_agent, scoped)
+        cls._register_own_background_only_tools(sub_agent, scoped)
         return scoped
+
+    @staticmethod
+    def _register_own_background_only_tools(sub_agent: Agent, scoped: Agent) -> None:
+        """Add the worker's own assignments of background-only tools on top of the parent's scope.
+
+        ``message_parent`` only works in a background run of the worker itself,
+        so it never belongs to the parent's scope. The worker's own active rows
+        (``sub_agent`` was built from them) grant it, and the executor rechecks
+        those names against the worker's own agent id.
+        """
+        own_names: set[str] = set()
+        for tool in sub_agent.tool_manager.get_filtered_tools(format="objects"):
+            if tool.role != ExecutionType.TOOL or not getattr(tool, "requires_background_run", False):
+                continue
+            scoped.register_tool(tool)
+            own_names.add(tool.name)
+        scoped._own_assignment_tool_names = frozenset(own_names)
 
     @staticmethod
     def _copy_parent_plain_tools(parent_agent: Agent, sub_agent: Agent) -> None:
         for tool in parent_agent.tool_manager.get_filtered_tools(format="objects"):
             if tool.role != ExecutionType.TOOL:
+                continue
+            # A background-only tool acts on its holder's own background run;
+            # the parent's assignment never grants it to the worker.
+            if getattr(tool, "requires_background_run", False):
                 continue
             if sub_agent.tool_manager.has_tool_id(tool.id):
                 continue
@@ -650,9 +672,10 @@ class AgentFactory:
     def inherits_parent_tools(cls, agent_name: str) -> bool:
         """Return whether the agent's implementation class inherits its parent's tools.
 
-        Agents flagged this way (e.g. ``DefaultSubAgent``) carry no tools of
-        their own — they expose the dispatching parent's plain-tool scope — so
-        they are unusable as a conversation root. Only code-based system agents
+        Agents flagged this way (e.g. ``DefaultSubAgent``) expose the
+        dispatching parent's plain-tool scope; of their own assignments they
+        keep only the background-only tools — so they are unusable as a
+        conversation root. Only code-based system agents
         can set the flag; user-created sub-agents have no implementation class
         and always return ``False``.
         """

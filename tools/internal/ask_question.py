@@ -13,17 +13,25 @@ from typing_extensions import NotRequired, TypedDict
 
 from framework import ToolRuntimeContext, tool
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import is_interactive_client
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.models.question_models import QuestionItem, QuestionRequest, QuestionResponse
+from framework.security.redaction import redact_text
 from framework.services.execution_contract import TERMINAL_OUTCOME_QUESTION_ANSWERED, TERMINAL_OUTCOME_QUESTION_TIMEOUT
 from framework.services.question_manager import get_question_manager
 
 logger = get_logger()
 
 _MAX_QUESTIONS = 3
+_MAX_QUESTION_ID_CHARS = 64
+_QUESTION_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
+_HEADLESS_MESSAGE = (
+    "No live client can answer. End your turn and ask these questions in your reply; the user's next message is "
+    "the answer."
+)
+_TIMEOUT_MESSAGE = "No answer within the timeout. Proceed on a stated assumption, or stop and say what you need."
+_SKIPPED_MESSAGE = "The user skipped these questions. Proceed on a stated assumption."
 _MAX_PROMPT_CHARS = 500
 _MAX_OPTIONS_PER_QUESTION = 8
 _MAX_OPTION_ID_CHARS = 80
@@ -72,65 +80,46 @@ class QuestionOptionPayload(TypedDict):
 
 
 class QuestionPayload(TypedDict):
-    id: str
+    id: Annotated[str, Field(min_length=1, max_length=_MAX_QUESTION_ID_CHARS, pattern=_QUESTION_ID_PATTERN)]
     prompt: Annotated[str, Field(min_length=1, max_length=_MAX_PROMPT_CHARS)]
     options: NotRequired[Annotated[list[QuestionOptionPayload], Field(max_length=_MAX_OPTIONS_PER_QUESTION)]]
     allow_multiple: NotRequired[bool]
     allow_freeform: NotRequired[bool]
 
 
+def _validation_error(message: str, inputs: dict[str, Any]) -> ToolError:
+    logger.info(
+        "ask_question rejected",
+        event="ask_question.rejected",
+        data={"error_type": "VALIDATION_ERROR", **inputs},
+    )
+    return ToolError(
+        tool_name="ask_question",
+        message=redact_text(message),
+        error_type="VALIDATION_ERROR",
+        is_retryable=False,
+        inputs=inputs,
+    )
+
+
 def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionItem]:
-    if not isinstance(raw_questions, list):
-        raise ToolError(
-            tool_name="ask_question",
-            message="questions must be a non-empty list",
-            error_type="VALIDATION_ERROR",
-            inputs={"questions": raw_questions},
-        )
-    if len(raw_questions) > _MAX_QUESTIONS:
-        raise ToolError(
-            tool_name="ask_question",
-            message=f"questions cannot contain more than {_MAX_QUESTIONS} items",
-            error_type="VALIDATION_ERROR",
-            inputs={"question_count": len(raw_questions)},
-        )
+    """Apply the question shape rules the schema cannot express (choices, unique ids)."""
     parsed: list[QuestionItem] = []
-    for i, raw in enumerate(raw_questions):
+    for index, raw in enumerate(raw_questions):
         try:
-            question = QuestionItem.model_validate(raw)
+            parsed.append(QuestionItem.model_validate(raw))
         except ValidationError as e:
-            raise ToolError(
-                tool_name="ask_question",
-                message=f"Invalid question at index {i}: {e}",
-                error_type="VALIDATION_ERROR",
-                inputs={"question": raw},
-            ) from e
-        if len(question.prompt) > _MAX_PROMPT_CHARS:
-            raise ToolError(
-                tool_name="ask_question",
-                message=f"Question prompt at index {i} cannot exceed {_MAX_PROMPT_CHARS} characters",
-                error_type="VALIDATION_ERROR",
-                inputs={"question_id": question.id},
+            problems = "; ".join(
+                f"{'.'.join(str(loc) for loc in error['loc'])}: {error['msg']}" if error["loc"] else error["msg"]
+                for error in e.errors(include_url=False, include_input=False)
             )
-        if len(question.options) > _MAX_OPTIONS_PER_QUESTION:
-            raise ToolError(
-                tool_name="ask_question",
-                message=f"Question at index {i} cannot contain more than {_MAX_OPTIONS_PER_QUESTION} options",
-                error_type="VALIDATION_ERROR",
-                inputs={"question_id": question.id, "option_count": len(question.options)},
-            )
-        for option in question.options:
-            if len(option.id) > _MAX_OPTION_ID_CHARS or len(option.label) > _MAX_OPTION_LABEL_CHARS:
-                raise ToolError(
-                    tool_name="ask_question",
-                    message=(
-                        f"Question option at index {i} exceeds the maximum id or label length "
-                        f"({_MAX_OPTION_ID_CHARS}/{_MAX_OPTION_LABEL_CHARS})"
-                    ),
-                    error_type="VALIDATION_ERROR",
-                    inputs={"question_id": question.id, "option_id": option.id[:_MAX_OPTION_ID_CHARS]},
-                )
-        parsed.append(question)
+            raise _validation_error(f"Invalid question at index {index}: {problems}", {"question_index": index}) from e
+    ids = [question.id for question in parsed]
+    duplicates = sorted({question_id for question_id in ids if ids.count(question_id) > 1})
+    if duplicates:
+        raise _validation_error(
+            f"Question ids must be unique; repeated: {', '.join(duplicates)}.", {"duplicate_ids": duplicates}
+        )
     return parsed
 
 
@@ -140,15 +129,17 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     group="Agent Capabilities",
     icon="document_text",
     description=(
-        "Ask the user up to 3 structured questions and wait for a response with no timeout by default. "
-        "Each questions[] item must be an object {id, prompt, options?, allow_multiple?, allow_freeform?} "
-        "— never bare strings. "
-        "Use only when an action is hard to reverse and materially ambiguous, required access is missing, "
-        "or the request is genuinely underdetermined; otherwise state the assumption and proceed. "
-        "Interactive clients return {request_id, answers, responder, status, timed_out, skipped, terminal_outcome}, "
-        "with status answered, timeout, or skipped. "
-        "Non-interactive clients return {request_id, questions, status, timed_out, message}, "
-        "with status needs_user_response."
+        "Ask the user up to 3 structured questions in the chat and wait for the answers with no timeout by default; "
+        "this blocks your turn. Use only when an action is hard to reverse and materially ambiguous, required "
+        "access is missing, or the request is genuinely underdetermined; otherwise state your assumption and "
+        "proceed. Each questions[] item is an object {id, prompt, options?, allow_multiple?, "
+        "allow_freeform?}, never a bare string; ids are unique. Returns {status, answers, terminal_outcome}: "
+        "status answered (answers maps each question id to the chosen option id(s) or the typed text), "
+        "skipped or timeout (answers empty, with a message: proceed on a stated assumption). With no live "
+        "client it returns at once {status: needs_user_response, questions, message}: end your turn and "
+        "restate the questions in your reply. In an active goal, ask through checkpoint_goal(ask_user) when "
+        "you have it; to have the user review a draft, use create_artifact_for_review; tool approvals are "
+        "requested automatically, so never ask for them here."
     ),
     show_prompt_to_user=True,
 )
@@ -161,17 +152,10 @@ async def ask_question(
     Ask structured questions and pause until user feedback is submitted.
 
     Args:
-        questions: List of question payloads.
-            Each item should include:
-            - id: unique string id
-            - prompt: the question text
-            - options: optional list of real selectable {id, label} choices
-            - allow_multiple: optional bool
-            - allow_freeform: optional bool
-            Use allow_freeform=true with no options for text input questions.
-            Choice-only questions require at least two options.
-            Never call this tool without the `questions` array.
-
+        questions: 1-3 question objects. Each has id (unique; letters, digits, _ or -, e.g. "region"), prompt (the
+            question, up to 500 chars), and optionally options (2-8 real {id, label} choices), allow_multiple
+            (pick several options) and allow_freeform (accept typed text; use it with no options for a text
+            question). A choice-only question needs at least two options.
     """
     parsed_questions = _validate_questions(questions)
 
@@ -201,15 +185,14 @@ async def ask_question(
         metadata=_BASE_METADATA.with_description("Waiting for user response..."),
     )
 
-    if not is_interactive_client():
+    if not runtime.client.interactive:
         # Headless callers continue by sending the answer as the next user turn.
         yield question_required_event
+        _log_resolution("needs_user_response", parsed_questions, interactive=False)
         yield {
-            "request_id": request.id,
-            "questions": required_content["questions"],
             "status": "needs_user_response",
-            "timed_out": False,
-            "message": "Answer the question in the next user turn to continue.",
+            "questions": required_content["questions"],
+            "message": _HEADLESS_MESSAGE,
         }
         return
 
@@ -285,12 +268,23 @@ async def ask_question(
         ),
     )
 
-    yield {
-        "request_id": request.id,
-        "answers": response.answers,
-        "responder": response.responder,
+    _log_resolution(resolution_status, parsed_questions, interactive=True)
+    result: dict[str, Any] = {
         "status": resolution_status,
-        "timed_out": response.timed_out,
-        "skipped": resolution_status == "skipped",
+        "answers": response.answers,
+        # The SPA reads the tool result's terminal_outcome to settle the question card.
         "terminal_outcome": terminal_outcome,
     }
+    if resolution_status == "timeout":
+        result["message"] = _TIMEOUT_MESSAGE
+    elif resolution_status == "skipped":
+        result["message"] = _SKIPPED_MESSAGE
+    yield result
+
+
+def _log_resolution(status: str, questions: list[QuestionItem], *, interactive: bool) -> None:
+    logger.info(
+        f"ask_question resolved: {status}",
+        event="ask_question.resolved",
+        data={"status": status, "question_count": len(questions), "interactive": interactive},
+    )

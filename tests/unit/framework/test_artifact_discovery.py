@@ -139,17 +139,24 @@ class TestArtifactDecorator:
         assert default.body.startswith("**Test:**")
         assert "Required: x." in default.body
 
-    def test_empty_docstring_becomes_empty_body(self, isolated_registries):
+    def test_authored_type_needs_a_teaching_body(self, isolated_registries):
         from framework.artifacts import artifact
         from framework.artifacts.defaults import _DEFAULTS
 
-        @artifact(description="Test fixture artifact.", type="test_empty_doc", label="Test")
-        def summarize(content):
+        with pytest.raises(ValueError, match="teaching body is empty"):
+
+            @artifact(description="Test fixture artifact.", type="test_empty_doc", label="Test")
+            def summarize(content):
+                return {}
+
+        @artifact(description="Test fixture artifact.", type="test_tool_doc", label="Test", llm_authored=False)
+        def summarize_tool_produced(content):
             return {}
 
-        default = _DEFAULTS["test_empty_doc"]
+        default = _DEFAULTS["test_tool_doc"]
         assert default.body == ""
         assert default.default_agents == ["MainAgent"]
+        assert "test_empty_doc" not in _DEFAULTS
 
     def test_metadata_kwargs_propagate(self, isolated_registries):
         from framework.artifacts import StateAction, artifact
@@ -168,6 +175,7 @@ class TestArtifactDecorator:
             agent=["MainAgent", "Research"],
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {}
 
         d = _DEFAULTS["test_metadata"]
@@ -192,6 +200,7 @@ class TestArtifactDecorator:
 
             @artifact(type="test_desc_required", label="The Label")
             def summarize(content):
+                """Fixture tag contract."""
                 return {}
 
     def test_blank_description_is_rejected(self, isolated_registries):
@@ -201,6 +210,7 @@ class TestArtifactDecorator:
 
             @artifact(description="   ", type="test_desc_blank", label="The Label")
             def summarize(content):
+                """Fixture tag contract."""
                 return {}
 
     def test_artifact_type_alias_accepts_single_agent_name(self, isolated_registries):
@@ -214,6 +224,7 @@ class TestArtifactDecorator:
             agent="MainAgent",
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {}
 
         assert _DEFAULTS["test_agent_single_name"].default_agents == ["MainAgent"]
@@ -224,6 +235,7 @@ class TestArtifactDecorator:
 
         @artifact(description="Test fixture artifact.", artifact_type="test_agent_opt_out", label="Test", agent=[])
         def summarize(content):
+            """Fixture tag contract."""
             return {}
 
         assert _DEFAULTS["test_agent_opt_out"].default_agents == []
@@ -239,6 +251,7 @@ class TestArtifactDecorator:
             agent=["RecordsAgent"],
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {}
 
         assert _DEFAULTS["test_agent_specific"].default_agents == ["RecordsAgent"]
@@ -255,6 +268,7 @@ class TestArtifactDecorator:
                 agent=[" MainAgent "],
             )
             def summarize_whitespace(content):
+                """Fixture tag contract."""
                 return {}
 
         with pytest.raises(ValueError, match="duplicate 'MainAgent'"):
@@ -266,6 +280,7 @@ class TestArtifactDecorator:
                 agent=["MainAgent", "MainAgent"],
             )
             def summarize_duplicate(content):
+                """Fixture tag contract."""
                 return {}
 
     def test_duplicate_type_raises(self, isolated_registries):
@@ -273,12 +288,14 @@ class TestArtifactDecorator:
 
         @artifact(description="Test fixture artifact.", type="test_dup", label="Test")
         def first(content):
+            """Fixture tag contract."""
             return {}
 
         with pytest.raises(ValueError, match="Duplicate @artifact registration"):
 
             @artifact(description="Test fixture artifact.", type="test_dup", label="Test")
             def second(content):
+                """Fixture tag contract."""
                 return {}
 
     def test_reregistering_same_function_is_noop(self, isolated_registries):
@@ -286,6 +303,7 @@ class TestArtifactDecorator:
         from framework.artifacts.summarizers import _SUMMARIZERS
 
         def summarize(content):
+            """Fixture tag contract."""
             return {}
 
         decorated = artifact(description="Test fixture artifact.", type="test_reregister", label="Test")(summarize)
@@ -381,7 +399,7 @@ def summarize(content, _type):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="empty_type", label="Empty")
+@artifact(description="Fixture artifact.", type="empty_type", label="Empty", llm_authored=False)
 def summarize(content, _type):
     return {}
 """,
@@ -615,6 +633,7 @@ from framework.artifacts import artifact
 
 @artifact(description="Fixture artifact.", type="wrong_name", label="Mismatched")
 def summarize(content):
+    '''Fixture tag contract.'''
     return {}
 """,
         )
@@ -634,6 +653,7 @@ from framework.artifacts import artifact
 
 @artifact(description="Fixture artifact.", type="wrong_name", label="Mismatched")
 def summarize(content):
+    '''Fixture tag contract.'''
     return {}
 """,
         )

@@ -16,6 +16,7 @@ from weakref import WeakKeyDictionary
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionPermissionError, QuestionRequest, QuestionResponse
+from framework.security.redaction import redact_text
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
@@ -212,7 +213,11 @@ class QuestionManager:
                             f"by {redis_response.responder}",
                         )
                     else:
-                        logger.warning(f"Question {request_id} timed out after {timeout_seconds}s")
+                        logger.warning(
+                            f"Question {request_id} timed out after {timeout_seconds}s",
+                            event="question.timeout",
+                            data={"request_id": request_id, "timeout_seconds": timeout_seconds},
+                        )
                 else:
                     logger.info(f"Question {request_id} future already resolved (concurrent response race)")
             elif state is not None:
@@ -230,14 +235,16 @@ class QuestionManager:
         try:
             raw_response = await redis.get(response_key)
         except Exception as e:  # noqa: BLE001 - Redis is optional; fall back to timeout
-            logger.warning(f"Failed to peek Redis response for question {request_id} at timeout: {e}")
+            logger.warning(f"Failed to peek Redis response for question {request_id} at timeout: {redact_text(str(e))}")
             return None
         if not raw_response:
             return None
         try:
             return QuestionResponse.model_validate(json.loads(raw_response))
         except Exception as e:  # noqa: BLE001 - malformed payload should not block the timeout path
-            logger.warning(f"Failed to decode mirrored response for question {request_id} at timeout: {e}")
+            logger.warning(
+                f"Failed to decode mirrored response for question {request_id} at timeout: {redact_text(str(e))}"
+            )
             return None
 
     def _get_pending_state(
@@ -265,7 +272,7 @@ class QuestionManager:
             self._detach_pending_state(state, executing_task=task)
             return
         if error := task.exception():
-            logger.error(f"Question {state.request.id} background task failed: {error}")
+            logger.error(f"Question {state.request.id} background task failed: {redact_text(str(error))}")
             self._detach_pending_state(state, executing_task=task)
 
     def _detach_pending_state(
@@ -376,7 +383,7 @@ class QuestionManager:
         try:
             await redis.setex(request_key, request_ttl, request.model_dump_json())
         except Exception as e:  # noqa: BLE001 - Redis is optional; local futures remain authoritative
-            logger.warning(f"Failed to mirror question request {request.id} to Redis: {e}")
+            logger.warning(f"Failed to mirror question request {request.id} to Redis: {redact_text(str(e))}")
             return
 
         next_refresh = monotonic() + _REDIS_REQUEST_REFRESH_SECONDS
@@ -391,7 +398,9 @@ class QuestionManager:
                     try:
                         response = QuestionResponse.model_validate(json.loads(raw_response))
                     except Exception as e:  # noqa: BLE001 - bad mirrored payload should not kill local waiters
-                        logger.warning(f"Discarding malformed Redis response for question {request.id}: {e}")
+                        logger.warning(
+                            f"Discarding malformed Redis response for question {request.id}: {redact_text(str(e))}"
+                        )
                         with contextlib.suppress(Exception):
                             await redis.delete(response_key)
                         await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
@@ -400,7 +409,7 @@ class QuestionManager:
                         logger.info(f"Question {request.id} answered via Redis by {response.responder}")
                     return
             except Exception as e:  # noqa: BLE001 - Redis outage should not break same-worker questions
-                logger.warning(f"Failed polling Redis response for question {request.id}: {e}")
+                logger.warning(f"Failed polling Redis response for question {request.id}: {redact_text(str(e))}")
             await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
 
     async def _respond_via_redis(
@@ -426,7 +435,7 @@ class QuestionManager:
         try:
             raw_request = await redis.get(request_key)
         except Exception as e:  # noqa: BLE001 - response endpoint should degrade to normal 404
-            logger.warning(f"Failed to load Redis question request {request_id}: {e}")
+            logger.warning(f"Failed to load Redis question request {request_id}: {redact_text(str(e))}")
             return False
         if not raw_request:
             if _configured_worker_count() > 1:
@@ -439,7 +448,8 @@ class QuestionManager:
             request = QuestionRequest.model_validate(json.loads(raw_request))
         except Exception as e:  # noqa: BLE001 - stale/malformed payloads degrade to "not found"
             logger.warning(
-                f"Discarding malformed Redis question request {request_id}; treating as unavailable: {e}",
+                f"Discarding malformed Redis question request {request_id}; treating as unavailable: "
+                f"{redact_text(str(e))}",
             )
             return False
         if request.user_id and responder != request.user_id:
@@ -463,7 +473,7 @@ class QuestionManager:
                 return False
             await redis.setex(response_key, max(ttl, 1), response.model_dump_json())
         except Exception as e:  # noqa: BLE001 - caller should see failure rather than false success
-            logger.warning(f"Failed to persist Redis question response {request_id}: {e}")
+            logger.warning(f"Failed to persist Redis question response {request_id}: {redact_text(str(e))}")
             return False
         if skipped:
             logger.info(f"Question {request_id} skipped by {responder} via Redis")
@@ -478,7 +488,7 @@ class QuestionManager:
         try:
             await redis.delete(f"{_REDIS_REQUEST_PREFIX}{request_id}", f"{_REDIS_RESPONSE_PREFIX}{request_id}")
         except Exception as e:  # noqa: BLE001 - cleanup is best effort
-            logger.debug(f"Failed to delete Redis question state {request_id}: {e}")
+            logger.debug(f"Failed to delete Redis question state {request_id}: {redact_text(str(e))}")
 
     @staticmethod
     def _validate_answers(

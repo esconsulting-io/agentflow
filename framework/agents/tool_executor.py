@@ -66,7 +66,6 @@ from framework.memory.recall import (
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
-    CONSUMED_REPLY_SEQ_KEY,
     USER_INTERACTION_EVENT_TYPES,
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
@@ -539,6 +538,9 @@ class _ToolCallBatch:
     persistence_error: ToolExecutionPersistenceError | None = None
     # Children whose relationship to this agent was revoked or changed since the runtime was built.
     unavailable_sub_agent_ids: frozenset[str] = frozenset()
+    # Seqs of rows the batch's tools consumed but did not write (an inline
+    # parent reply), reported through each tool runtime's ``consumed_seqs``.
+    consumed_seqs: list[int] = dataclasses.field(default_factory=list)
 
 
 async def _cache_tool_result(
@@ -1292,15 +1294,18 @@ def _with_replay_stable_arguments(
     return {**tool_call, "function": {**function, "arguments": serialize_tool_call_arguments(parsed_arguments)}}
 
 
-def _background_child_context(child_context: RuntimeContext) -> RuntimeContext:
+def _background_child_context(child_context: RuntimeContext, *, task_id: str) -> RuntimeContext:
     """The run context a background (non-blocking) delegated child runs with.
 
     A background child runs in a worker after its parent's turn has moved on;
     no client is waiting on it to answer a question or an approval, so it runs
-    as a non-interactive child and is not offered user-prompting tools.
+    as a non-interactive child and is not offered user-prompting tools. It
+    carries its own job id, which offers it the background-only tools
+    (``requires_background_run``) such as ``message_parent``.
     """
     background_context = child_context.copy()
     background_context.interactive_client = False
+    background_context.background_task_id = task_id
     return background_context
 
 
@@ -1513,6 +1518,9 @@ class ToolExecutor:
         expected_sub_agent_fingerprints: dict[str, str] | None = None,
         agent_state_scope_key: str | None = None,
         allowed_tool_names: set[str] | None = None,
+        own_assignment_agent_id: str | None = None,
+        own_assignment_tool_names: frozenset[str] = frozenset(),
+        own_tool_fingerprints: dict[str, str] | None = None,
     ):
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
@@ -1529,6 +1537,13 @@ class ToolExecutor:
         self.expected_sub_agent_fingerprints = expected_sub_agent_fingerprints
         self.agent_state_scope_key = agent_state_scope_key
         self.allowed_tool_names = allowed_tool_names
+        # A tool-inheriting worker also holds its own assignments of the
+        # background-only tools; those names are checked against its own id.
+        if own_assignment_tool_names and own_assignment_agent_id is None:
+            raise ValueError("own_assignment_tool_names requires own_assignment_agent_id")
+        self.own_assignment_agent_id = own_assignment_agent_id
+        self.own_assignment_tool_names = own_assignment_tool_names
+        self.own_tool_fingerprints = own_tool_fingerprints
         # Agent._prepare_run creates one ToolExecutor for one _do() run. Keep
         # failed-call memory across execute() calls in that run so the model's
         # next loop iteration cannot pay for the same failed call again.
@@ -1571,13 +1586,18 @@ class ToolExecutor:
             tool_name=tool_name,
         )
 
+    def _tool_assignment_owner(self, tool_name: str) -> tuple[str | None, dict[str, str] | None]:
+        """The agent whose active assignment authorizes ``tool_name``, and its expected fingerprints."""
+        if tool_name in self.own_assignment_tool_names:
+            return self.own_assignment_agent_id, self.own_tool_fingerprints
+        return self.agent_id, self.expected_tool_fingerprints
+
     def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
         """Callback that revalidates one plain tool after an approval wait."""
-        if self.agent_id is None:
-            return None
-        agent_id = self.agent_id
-        expected = self.expected_tool_fingerprints
         authorization_name = self._tool_authorization_name(tool_name)
+        agent_id, expected = self._tool_assignment_owner(authorization_name)
+        if agent_id is None:
+            return None
 
         async def _recheck() -> None:
             db = await get_database()
@@ -1600,12 +1620,14 @@ class ToolExecutor:
 
     def _build_tool_execution_guard(self, tool_name: str) -> Any | None:
         """Build the guard Tool enters after its approval workflow returns."""
-        if self.agent_id is None:
+        authorization_name = self._tool_authorization_name(tool_name)
+        agent_id, expected = self._tool_assignment_owner(authorization_name)
+        if agent_id is None:
             return None
         return execution_guard(
-            agent_id=self.agent_id,
-            tool_names={self._tool_authorization_name(tool_name)},
-            expected_tool_fingerprints=self.expected_tool_fingerprints,
+            agent_id=agent_id,
+            tool_names={authorization_name},
+            expected_tool_fingerprints=expected,
         )
 
     def _build_sub_agent_execution_guard(self, child_id: str) -> Any | None:
@@ -1743,7 +1765,14 @@ class ToolExecutor:
             else:
                 requested_tool_names.add(self._tool_authorization_name(tool_obj.name))
 
-        recheck_tools = self.agent_id is not None and bool(requested_tool_names)
+        # At most two owners (the inherited scope and this worker's own
+        # background-only assignments), checked in one session.
+        tool_names_by_owner: dict[str, tuple[set[str], dict[str, str] | None]] = {}
+        for requested_name in sorted(requested_tool_names):
+            owner_id, owner_fingerprints = self._tool_assignment_owner(requested_name)
+            if owner_id is not None:
+                tool_names_by_owner.setdefault(owner_id, (set(), owner_fingerprints))[0].add(requested_name)
+        recheck_tools = bool(tool_names_by_owner)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
         unavailable_sub_agent_ids: frozenset[str] = frozenset()
         if recheck_tools or recheck_relationships:
@@ -1764,12 +1793,12 @@ class ToolExecutor:
             ):
                 db = await get_database()
                 async with session_scope(db, None) as recheck_session:
-                    if recheck_tools:
+                    for owner_id, (owner_tool_names, owner_fingerprints) in tool_names_by_owner.items():
                         await require_active_agent_tools(
                             db,
-                            self.agent_id,
-                            requested_tool_names,
-                            self.expected_tool_fingerprints,
+                            owner_id,
+                            owner_tool_names,
+                            owner_fingerprints,
                             session=recheck_session,
                         )
                     if recheck_relationships:
@@ -2221,12 +2250,7 @@ class ToolExecutor:
         # A tool that consumed a row it did not write (an inline parent reply)
         # reports that row's seq. It lies past this context's block, so every
         # later write must come from a fresh owned block to order after it.
-        consumed_reply_seqs = [
-            result["result"][CONSUMED_REPLY_SEQ_KEY]
-            for result in batch.tool_results.values()
-            if isinstance(result.get("result"), dict) and CONSUMED_REPLY_SEQ_KEY in result["result"]
-        ]
-        if context.conversation_id and consumed_reply_seqs and max(consumed_reply_seqs) >= context.seq_counter:
+        if context.conversation_id and batch.consumed_seqs and max(batch.consumed_seqs) >= context.seq_counter:
             await adopt_owned_seq_block(context)
 
         # Rebuild the tool-result history before the memory manager compacts it.
@@ -3034,7 +3058,9 @@ class ToolExecutor:
             "depth": context.depth + 1,
         }
         dispatch_extra_config = {
-            "request_context": _background_child_context(child_context).to_payload(),
+            "request_context": _background_child_context(
+                child_context, task_id=async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, tool_call_id)
+            ).to_payload(),
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "seq_block_end": child_seq_block_end,
@@ -3095,6 +3121,7 @@ class ToolExecutor:
             request_context=batch.request_context,
             mcp_use_user_credential=batch.mcp_use_user_credential,
             result_budget_chars=_result_budget_chars(context.active_model or batch.params.model),
+            consumed_seqs=batch.consumed_seqs,
         )
         run_kwargs: dict[str, Any] = {
             "input": raw_args,

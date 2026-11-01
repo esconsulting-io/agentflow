@@ -1,7 +1,7 @@
 """Throttling for interim child->parent wakes.
 
 A running non-blocking sub-agent wakes its parent with an interim message
-(``tools/internal/background_sub_agents.py::message_parent`` ->
+(``tools/internal/message_parent.py`` ->
 ``framework/batch/processor.py::wake_parent_with_child_message``), each running a
 full parent root turn in a detached task. Two limits keep that fan-out bounded:
 

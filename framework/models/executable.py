@@ -367,13 +367,6 @@ class ExecutionContext:
         return self.custom_metrics
 
 
-# A tool result key naming the seq of a row the tool consumed but did not write
-# (``message_parent`` consuming the parent's injected reply inline). That row
-# was reserved past the calling context's block, so the executor adopts a fresh
-# owned block before the context writes anything that answers it.
-CONSUMED_REPLY_SEQ_KEY = "consumed_reply_seq"
-
-
 async def reserve_owned_seq_block(conversation_id: str) -> tuple[int, int]:
     """Reserve a fresh seq block for a run that will build its own context.
 

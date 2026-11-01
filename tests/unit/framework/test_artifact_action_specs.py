@@ -79,6 +79,7 @@ def test_state_action_registers_into_defaults_actions_dict():
             actions={"sent": StateAction(timestamp_key="sent_at")},
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         default = _DEFAULTS[type_name]
@@ -99,6 +100,7 @@ def test_state_action_without_timestamp_is_none_in_defaults():
             actions={"deleted": StateAction()},
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         assert _DEFAULTS[type_name].actions == {"deleted": None}
@@ -119,6 +121,7 @@ def test_event_action_skips_defaults_actions_dict():
             actions={"row_updated": EventAction()},
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         # DB-facing dict stays empty for event-only artifacts.
@@ -145,6 +148,7 @@ def test_mixed_state_and_event_actions_split_correctly():
             },
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         assert _DEFAULTS[type_name].actions == {"finalized": "finalized_at"}
@@ -166,6 +170,7 @@ def test_requires_review_registers_explicit_resolvers():
             review_resolves_on=["sent"],
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         default = _DEFAULTS[type_name]
@@ -188,6 +193,7 @@ def test_requires_review_accepts_event_action_resolvers():
             review_resolves_on=["row_created"],
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         default = _DEFAULTS[type_name]
@@ -214,6 +220,7 @@ def test_event_action_summary_schema_registers():
             actions={"row_updated": EventAction(summary_schema=RowUpdated)},
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         assert get_event_schema(type_name, "row_updated") is RowUpdated
@@ -235,6 +242,7 @@ def test_event_action_follow_up_metadata_registers():
             },
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         assert get_event_action_triggers_follow_up(type_name, "choice_selected") is True
@@ -254,6 +262,7 @@ def test_content_schema_registers():
 
         @artifact(description="Test fixture artifact.", type=type_name, label="Test", content_schema=MyContent)
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         assert get_content_schema(type_name) is MyContent
@@ -278,6 +287,7 @@ def test_state_schema_and_backend_actions_register():
             backend_action_routes=_backend_routes("create", "delete"),
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         assert get_state_schema(type_name) is MyState
@@ -314,6 +324,7 @@ def test_tool_action_registers_generic_execution_contract():
             },
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         config = get_artifact_tool_action_config(type_name, "execute")
@@ -351,6 +362,7 @@ def test_tool_action_must_reference_backend_and_state_actions():
             },
         )
         def summarize_missing_backend(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
     with pytest.raises(ValueError, match="completed_state must also be declared as a StateAction"):
@@ -372,6 +384,7 @@ def test_tool_action_must_reference_backend_and_state_actions():
             },
         )
         def summarize_missing_state(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
 
@@ -394,6 +407,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
             },
         )
         def summarize_missing_content_schema(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
     class MyContent(BaseModel):
@@ -426,6 +440,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
             },
         )
         def summarize_state_collision(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
     with pytest.raises(ValueError, match="derives state key"):
@@ -450,6 +465,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
             },
         )
         def summarize_internal_state_collision(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
 
@@ -480,6 +496,7 @@ def test_tool_action_can_omit_discard_and_declares_lease_budget() -> None:
             },
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
         config = get_artifact_tool_action_config(type_name, "execute")
@@ -497,6 +514,7 @@ def test_artifact_type_must_be_a_valid_xml_tag(artifact_type: str):
 
         @artifact(description="Test fixture artifact.", type=artifact_type, label="Test")
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
 
@@ -511,6 +529,7 @@ def test_backend_actions_are_validated_without_coercion(backend_action):
             backend_actions=(backend_action,),
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
 
@@ -524,6 +543,7 @@ def test_backend_actions_reject_duplicates() -> None:
             backend_actions=("create", "create"),
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {"x": 1}
 
 
@@ -545,6 +565,7 @@ def test_get_all_schemas_aggregates_types_with_schemas():
 
         @artifact(description="Test fixture artifact.", type=type_name_a, label="A", content_schema=ContentA)
         def summarize_a(content):
+            """Fixture tag contract."""
             return {}
 
         @artifact(
@@ -554,10 +575,12 @@ def test_get_all_schemas_aggregates_types_with_schemas():
             actions={"ev": EventAction(summary_schema=EventB)},
         )
         def summarize_b(content):
+            """Fixture tag contract."""
             return {}
 
         @artifact(description="Test fixture artifact.", artifact_type=type_name_c, label="C", state_schema=StateC)
         def summarize_c(content):
+            """Fixture tag contract."""
             return {}
 
         schemas = get_all_schemas()
@@ -589,6 +612,7 @@ def test_requires_review_requires_resolving_action():
                 requires_review=True,
             )
             def summarize(content):
+                """Fixture tag contract."""
                 return {}
     finally:
         _teardown(type_name)
@@ -608,6 +632,7 @@ def test_review_resolver_must_be_declared_action():
                 review_resolves_on=["scheduled"],
             )
             def summarize(content):
+                """Fixture tag contract."""
                 return {}
     finally:
         _teardown(type_name)
@@ -628,6 +653,7 @@ def test_rejects_non_spec_action_value():
                 actions={"sent": "sent_at"},
             )
             def summarize(content):
+                """Fixture tag contract."""
                 return {}
     finally:
         _teardown(type_name)
@@ -645,6 +671,7 @@ def test_rejects_malformed_action_name():
                 actions={"Bad Name": StateAction()},
             )
             def summarize(content):
+                """Fixture tag contract."""
                 return {}
     finally:
         _teardown(type_name)
@@ -662,6 +689,7 @@ def test_rejects_unknown_display_mode():
                 display_mode="drawer",
             )
             def summarize(content):
+                """Fixture tag contract."""
                 return {}
     finally:
         _teardown(type_name)

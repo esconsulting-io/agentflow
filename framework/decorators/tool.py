@@ -217,6 +217,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     required_artifacts: tuple[str, ...] = (),
+    requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -251,6 +252,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     required_artifacts: tuple[str, ...] = (),
+    requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
@@ -293,6 +295,9 @@ def tool(
         required_artifacts: Artifact types the tool produces. The tool is offered and callable only in runs
             where every one is assigned to the agent and runtime-enabled, and tenant convergence grants them
             alongside the tool's system-default assignment.
+        requires_background_run: Whether the tool only works inside a background (non-blocking) delegated run,
+            so it is offered only there. An agent that inherits its parent's tools still holds its own
+            assignment of such a tool, checked against its own agent id.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
@@ -438,6 +443,7 @@ def tool(
             tool_instance.required_artifacts = frozenset(
                 validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {func_name!r}")
             )
+            tool_instance.requires_background_run = requires_background_run
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -480,6 +486,7 @@ def tool(
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
                 required_artifacts=required_artifacts,
+                requires_background_run=requires_background_run,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

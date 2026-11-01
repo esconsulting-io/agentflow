@@ -39,6 +39,9 @@ class ToolExecutionContext:
     root_call_id: str | None = None
     # Characters one tool result may occupy for the calling model; None outside an agent run.
     result_budget_chars: int | None = None
+    # The background job id when the calling agent is a background (non-blocking)
+    # delegated child; ``None`` in root and blocking runs.
+    background_task_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +104,10 @@ class ToolRuntimeContext:
     # The agent's resolved memory policy; the agent default when the request carries none.
     memory_policy: MemoryPolicy = field(default_factory=MemoryPolicy)
     cancellation_token: asyncio.Event | None = field(default=None, repr=False)
+    # Seqs of conversation rows this call consumed but did not write (``message_parent``
+    # consuming the parent's injected reply inline). Executor-owned and never part of the
+    # result: the dispatching executor orders the context's later writes after them.
+    consumed_seqs: list[int] = field(default_factory=list, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,6 +312,7 @@ def build_tool_runtime_context(
     request_context: RuntimeContext | None = None,
     mcp_use_user_credential: bool = False,
     result_budget_chars: int | None = None,
+    consumed_seqs: list[int] | None = None,
 ) -> ToolRuntimeContext:
     """Project agent/request state into the strict tool-facing contract."""
 
@@ -320,12 +328,17 @@ def build_tool_runtime_context(
         request_context,
         mcp_use_user_credential=mcp_use_user_credential,
     )
+    background_task_id = _optional_exact_id(
+        request_context.background_task_id if request_context is not None else None,
+        "background_task_id",
+    )
     return ToolRuntimeContext(
         execution=ToolExecutionContext(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             result_budget_chars=result_budget_chars,
+            background_task_id=background_task_id,
         ),
         conversation=ToolConversationContext(
             conversation_id=conversation_id,
@@ -342,6 +355,7 @@ def build_tool_runtime_context(
         budget_context=budget_context,
         memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
         cancellation_token=cancellation_token,
+        consumed_seqs=consumed_seqs if consumed_seqs is not None else [],
     )
 
 

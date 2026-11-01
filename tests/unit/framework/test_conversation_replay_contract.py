@@ -65,6 +65,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             include_replaced: bool = False,
             omit_summarized_tool_output: bool = False,  # noqa: ARG002
             hydrate_trace_payloads: bool = True,
+            newest_first: bool = False,
         ):
             captured["conversation_id"] = conversation_id
             captured["parent_call_id"] = parent_call_id
@@ -76,6 +77,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             captured["extra_metadata_contains"] = extra_metadata_contains
             captured["include_replaced"] = include_replaced
             captured["hydrate_trace_payloads"] = hydrate_trace_payloads
+            captured["newest_first"] = newest_first
             return []
 
     async def _fake_get_database():
@@ -97,6 +99,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
         "extra_metadata_contains": None,
         "include_replaced": False,
         "hydrate_trace_payloads": True,
+        "newest_first": False,
     }
 
 

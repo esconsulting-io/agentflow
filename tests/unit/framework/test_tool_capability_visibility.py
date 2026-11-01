@@ -81,7 +81,7 @@ def test_a_background_child_runs_without_user_prompting_tools() -> None:
     parent = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=True)
     child = parent.for_child_agent()
 
-    background = RuntimeContext.from_payload(_background_child_context(child).to_payload())
+    background = RuntimeContext.from_payload(_background_child_context(child, task_id="sub_agent_call_1").to_payload())
 
     assert child.interactive_client is True
     assert background.agent_invocation_mode is AgentInvocationMode.DELEGATED

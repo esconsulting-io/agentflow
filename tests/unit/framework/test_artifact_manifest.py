@@ -52,6 +52,7 @@ def test_manifest_exposes_event_action_follow_up_metadata():
             },
         )
         def summarize(content):
+            """Fixture tag contract."""
             return {}
 
         manifest = artifact_manifest(type_name)

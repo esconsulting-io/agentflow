@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NoReturn
 
 from pydantic import Field
 
@@ -17,16 +17,21 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_value
 from framework.services.brand_profile_service import render_runtime_brand_skill
 from framework.skills import Skill, filter_skills_for_runtime, get_skill, list_skills
 from framework.tools.clean_validation import AppliesWhen
 
+logger = get_logger()
+
+TOOL_NAME = "load_skill"
 SkillLoadAction = Literal["read", "list", "search"]
-SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
 MAX_SKILL_NAME_CHARS = 128
 MAX_SKILL_FILE_PATH_CHARS = 512
 MAX_SKILL_SEARCH_QUERY_CHARS = 200
-MAX_AVAILABLE_SKILLS_IN_ERROR = 40
+MAX_NAMES_IN_ERROR = 40
+BRAND_SKILL_NAME = "brand"
 
 # No schema pattern on skill_name: invalid guesses must reach the tool body so
 # the not-found error can list the bound catalog. Exact match only — no aliasing.
@@ -35,16 +40,62 @@ SkillFilePath = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_FILE_PAT
 SkillSearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_SEARCH_QUERY_CHARS)]
 
 
-def _format_available_skills(skills: list[Skill]) -> str:
-    names = sorted({skill.name for skill in skills})
-    if not names:
-        return " This agent has no skills in its catalog."
-    shown = names[:MAX_AVAILABLE_SKILLS_IN_ERROR]
-    suffix = f" Available skills: {', '.join(shown)}"
-    remaining = len(names) - len(shown)
-    if remaining > 0:
-        suffix += f" (+{remaining} more)"
-    return suffix + "."
+def _raise_loader_error(error_type: str, message: str, inputs: dict[str, object]) -> NoReturn:
+    logger.info(
+        "load_skill rejected",
+        event=f"{TOOL_NAME}.rejected",
+        data={"error_type": error_type, "skill_name": inputs["skill_name"], "action": inputs["action"]},
+    )
+    raise ToolError(
+        message=message,
+        tool_name=TOOL_NAME,
+        error_type=error_type,
+        is_retryable=False,
+        inputs=redact_value(inputs, max_depth=2, max_items=10, max_string=256),
+    )
+
+
+def _capped(items: list[str]) -> str:
+    shown = ", ".join(items[:MAX_NAMES_IN_ERROR])
+    remaining = len(items) - MAX_NAMES_IN_ERROR
+    return f"{shown} (+{remaining} more)" if remaining > 0 else shown
+
+
+def _skill_not_found_message(skill_name: str, available_skills: list[Skill]) -> str:
+    names = sorted({skill.name for skill in available_skills})
+    catalog = f" Available: {_capped(names)}." if names else " This agent has no skills in its catalog."
+    return (
+        f"Skill '{skill_name}' not found in this agent's catalog.{catalog} Use an exact <name> from <available_skills>."
+    )
+
+
+def _raise_requirements_unavailable(
+    skill: Skill,
+    available_tool_names: frozenset[str],
+    available_artifact_types: frozenset[str],
+    inputs: dict[str, object],
+) -> NoReturn:
+    missing_tools = sorted((skill.required_tools | {TOOL_NAME}) - available_tool_names)
+    missing_artifacts = sorted(skill.required_artifacts - available_artifact_types)
+    needs = []
+    if missing_tools:
+        needs.append(f"tools {', '.join(missing_tools)}")
+    if missing_artifacts:
+        needs.append(f"artifact types {', '.join(missing_artifacts)}")
+    _raise_loader_error(
+        "SKILL_REQUIREMENTS_UNAVAILABLE",
+        f"Skill '{skill.name}' needs {' and '.join(needs)}, which are not enabled for this run; continue "
+        "without the skill.",
+        inputs,
+    )
+
+
+def _file_not_found_message(skill_name: str, file_path: str, paths: list[str]) -> str:
+    files = _capped(paths) if paths else "(none)"
+    return (
+        f"File '{file_path}' not found in skill '{skill_name}'. Files: {files}. "
+        "Use one of these paths or action='list'; omit file_path to read the skill body."
+    )
 
 
 async def _load_runtime_brand_content(
@@ -52,6 +103,7 @@ async def _load_runtime_brand_content(
     action: SkillLoadAction,
     file_path: str | None,
     query: str | None,
+    inputs: dict[str, object],
 ) -> str:
     body, files = await render_runtime_brand_skill()
     paths = sorted(path for path in files if path != "SKILL.md")
@@ -61,7 +113,8 @@ async def _load_runtime_brand_content(
             paths = [path for path in paths if path.startswith(prefix)]
         return "\n".join(paths) if paths else "(no files)"
     if action == "search":
-        assert query is not None
+        if query is None:
+            raise ValueError("action='search' reached the brand skill without a query")
         query_lower = query.lower()
         results: list[str] = []
         for path in paths:
@@ -71,7 +124,9 @@ async def _load_runtime_brand_content(
         return "\n".join(results[:20]) if results else f"No matches for '{query}'"
     if file_path is not None:
         if file_path not in files:
-            raise ValueError(f"File '{file_path}' not found for skill 'brand'")
+            _raise_loader_error(
+                "SKILL_FILE_NOT_FOUND", _file_not_found_message(BRAND_SKILL_NAME, file_path, paths), inputs
+            )
         return files[file_path]
     if paths:
         listing = "\n".join(f"  {path}" for path in paths)
@@ -85,8 +140,15 @@ async def _load_runtime_brand_content(
     group="Agent Capabilities",
     icon="book",
     description=(
-        "Load content or support files for a skill in the current catalog. "
-        "Pass skill_name as the exact <name> from <available_skills>."
+        "Load a skill listed in <available_skills>: its playbook instructions or its support files. Pass "
+        "skill_name exactly as the <name> shown there; any other name fails with SKILL_NOT_FOUND listing "
+        "valid names. action='read' (default) returns the skill body as markdown, followed by an 'Available "
+        "files' list of support-file paths; pass file_path to read one file (SKILL_FILE_NOT_FOUND lists the "
+        "valid paths). action='list' returns support-file paths (file_path narrows to a directory). "
+        "action='search' (requires query) returns up to 20 case-insensitive 'path:line: text' matches from "
+        "support files (not the body). SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools this run "
+        "lacks: continue without it. Use load_artifact_spec for an artifact type's tag contract and load_wiki "
+        "(when you have it) for the user's wiki notes. Read-only."
     ),
     timeline_source="skill",
     show_in_timeline=False,
@@ -102,79 +164,40 @@ async def load_skill(
     Load skill content by catalog name with filesystem-like access.
 
     Args:
-        skill_name: Exact <name> from the current <available_skills> catalog.
-        file_path: File path relative to the skill root. If omitted with
-            action="read", loads the main body.
-        action: One of "read" (default), "list", or "search".
-            - read: Load a file's content (body if file_path omitted).
-            - list: List all files in the skill (or a subdirectory if file_path given).
-            - search: Search file contents for a query string.
-        query: Search term, without leading or trailing whitespace.
+        skill_name: Exact <name> from <available_skills>, e.g. "brand"; no aliases or titles.
+        file_path: Support-file path relative to the skill root, as listed under 'Available files', e.g.
+            "references/checklist.md". For action="read" omit it to load the skill body; for action="list" it
+            narrows to a directory.
+        action: "read" (default) a body or file, "list" support-file paths, or "search" support files for query.
+        query: Text to find (case-insensitive) in support files.
     """
-    inputs = {"skill_name": skill_name, "file_path": file_path, "action": action, "query": query}
+    inputs: dict[str, object] = {"skill_name": skill_name, "file_path": file_path, "action": action, "query": query}
 
-    if (
-        not isinstance(skill_name, str)
-        or not skill_name
-        or skill_name != skill_name.strip()
-        or len(skill_name) > MAX_SKILL_NAME_CHARS
-    ):
-        raise ToolError(
-            message=(
-                "skill_name must be a non-empty name without leading/trailing whitespace "
-                f"and no longer than {MAX_SKILL_NAME_CHARS} characters."
-            ),
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
-    if file_path is not None and (
-        not isinstance(file_path, str)
-        or not file_path
-        or file_path != file_path.strip()
-        or len(file_path) > MAX_SKILL_FILE_PATH_CHARS
-    ):
-        raise ToolError(
-            message=(
-                "file_path must be a non-empty relative path without surrounding whitespace "
-                f"and no longer than {MAX_SKILL_FILE_PATH_CHARS} characters."
-            ),
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
-    if action not in SKILL_LOAD_ACTIONS:
-        raise ToolError(
-            message=f"action must be one of: {', '.join(SKILL_LOAD_ACTIONS)}.",
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
-    if query is not None and query != query.strip():
-        raise ToolError(
-            message="query must have no leading/trailing whitespace.",
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
+    if skill_name != skill_name.strip():
+        _raise_loader_error("VALIDATION_ERROR", "skill_name must not have leading or trailing whitespace.", inputs)
+    if file_path is not None and file_path != file_path.strip():
+        _raise_loader_error("VALIDATION_ERROR", "file_path must not have leading or trailing whitespace.", inputs)
+    if action == "search":
+        if query is None or query != query.strip():
+            _raise_loader_error(
+                "VALIDATION_ERROR",
+                "query is required for action='search' and must not have leading or trailing whitespace.",
+                inputs,
+            )
+    elif query is not None:
+        _raise_loader_error("VALIDATION_ERROR", "query is only valid when action='search'.", inputs)
 
     agent_id = get_agent_id()
     if not agent_id:
-        # Tools always run inside an agent's turn loop, which binds
-        # ``current_agent_id`` before invoking us. Missing context = caller
-        # bug, not LLM input — refuse loudly instead of leaking tenant-wide
-        # skills via the bypass below.
-        raise ToolError(
-            message="load_skill requires an agent execution context.",
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
+        # Missing agent context is a caller bug, not LLM input: refuse loudly
+        # instead of falling back to tenant-wide skills.
+        _raise_loader_error("MISSING_CONTEXT", "load_skill requires an authenticated agent execution context.", inputs)
+    available_tool_names = get_tools()
+    if available_tool_names is None:
+        _raise_loader_error("MISSING_CONTEXT", "load_skill requires a resolved runtime tool catalog.", inputs)
+    available_artifact_types = get_runtime_artifact_types()
+    if available_artifact_types is None:
+        _raise_loader_error("MISSING_CONTEXT", "load_skill requires a resolved runtime artifact catalog.", inputs)
 
     db = await get_database()
     # Exact name match against the agent's bound catalog only — no aliases.
@@ -190,83 +213,34 @@ async def load_skill(
             resource_id=str(skill.id),
         )
     ]
-    available_tool_names = get_tools()
-    if available_tool_names is None:
-        raise ToolError(
-            message="load_skill requires a resolved runtime tool catalog.",
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
-    available_artifact_types = get_runtime_artifact_types()
-    if available_artifact_types is None:
-        raise ToolError(
-            message="load_skill requires a resolved runtime artifact catalog.",
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
     available_skills = filter_skills_for_runtime(bound_skills, available_tool_names, available_artifact_types)
     skill = next((s for s in bound_skills if s.name == skill_name), None)
     if skill is None:
-        raise ToolError(
-            message=(
-                f"Skill '{skill_name}' not found in this agent's catalog."
-                f"{_format_available_skills(available_skills)} "
-                "Use an exact <name> from <available_skills>."
-            ),
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
+        _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
 
-    if "load_skill" not in available_tool_names or not skill.required_tools <= available_tool_names:
-        raise ToolError(
-            message=f"Skill '{skill_name}' is unavailable because its required tools are not enabled.",
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
-    if not skill.required_artifacts <= available_artifact_types:
-        raise ToolError(
-            message=(
-                f"Skill '{skill_name}' is unavailable because the artifacts it teaches are not assigned to this "
-                f"agent for this run.{_format_available_skills(available_skills)}"
-            ),
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
+    if TOOL_NAME not in available_tool_names or not skill.is_available_for_runtime(
+        available_tool_names, available_artifact_types
+    ):
+        _raise_requirements_unavailable(skill, available_tool_names, available_artifact_types, inputs)
 
+    if skill.name == BRAND_SKILL_NAME:
+        return await _load_runtime_brand_content(action=action, file_path=file_path, query=query, inputs=inputs)
+    if action == "list":
+        return await skill.list_files(db, directory=file_path)
+    if action == "search":
+        if query is None:
+            raise ValueError("action='search' reached the catalog read without a query")
+        return await skill.search_files(db, query=query)
+    if file_path is None:
+        hydrated_skill = await get_skill(db, skill.id)
+        if hydrated_skill is None:
+            _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
+        skill = hydrated_skill
+        if not skill.is_available_for_runtime(available_tool_names, available_artifact_types):
+            _raise_requirements_unavailable(skill, available_tool_names, available_artifact_types, inputs)
+        return await skill.load_content(db)
     try:
-        if skill.name == "brand":
-            return await _load_runtime_brand_content(
-                action=action,
-                file_path=file_path,
-                query=query,
-            )
-        if action == "list":
-            return await skill.list_files(db, directory=file_path)
-        if action == "search":
-            return await skill.search_files(db, query=query)
-        if file_path is None:
-            hydrated_skill = await get_skill(db, skill.id)
-            if hydrated_skill is None:
-                raise ValueError(f"Skill '{skill.name}' no longer exists")
-            skill = hydrated_skill
-            if not skill.is_available_for_runtime(available_tool_names, available_artifact_types):
-                raise ValueError(f"Skill '{skill_name}' requirements changed and are not available in this run")
         return await skill.load_content(db, file_path=file_path)
-    except ValueError as e:
-        raise ToolError(
-            message=str(e),
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        ) from e
+    except ValueError:
+        paths = [entry["path"] for entry in await skill.list_file_entries(db)]
+        _raise_loader_error("SKILL_FILE_NOT_FOUND", _file_not_found_message(skill_name, file_path, paths), inputs)

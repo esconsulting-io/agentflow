@@ -443,6 +443,8 @@ class Tool(Executable):
         requires_sub_agents: bool = False,
         # Artifact types the tool produces; the tool is offered only when all are available to the run.
         required_artifacts: Sequence[str] = (),
+        # Whether the tool only works inside a background (non-blocking) delegated run.
+        requires_background_run: bool = False,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -550,6 +552,7 @@ class Tool(Executable):
         self.required_artifacts = frozenset(
             validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {name!r}")
         )
+        self.requires_background_run = requires_background_run
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
