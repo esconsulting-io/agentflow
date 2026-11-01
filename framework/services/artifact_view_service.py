@@ -120,3 +120,17 @@ async def wait_view_response(tenant: str, command_id: str) -> ViewOutcome:
 async def discard_view_request(tenant: str, command_id: str) -> None:
     redis = await view_redis()
     await redis.delete(*(_key(tenant, kind, command_id) for kind in ("request", "response", "received")))
+
+
+async def refresh_viewer(tenant: str, user: str, credential: ViewCredential, registration: ViewRegistration) -> bool:
+    """Refresh mounted components without changing the originating turn's viewer identity."""
+    viewer = await get_viewer(tenant, user, str(credential.viewer_id), registration.conversation_id)
+    if viewer is None or not secrets.compare_digest(
+        viewer["token_hash"], hashlib.sha256(credential.token.encode()).hexdigest()
+    ):
+        raise PermissionError("View refresh does not belong to this viewer.")
+    viewer["targets"] = [target.model_dump(mode="json") for target in registration.targets]
+    redis = await view_redis()
+    return bool(
+        await redis.set(_key(tenant, "viewer", str(credential.viewer_id)), json.dumps(viewer), ex=1800, xx=True)
+    )

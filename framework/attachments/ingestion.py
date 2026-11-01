@@ -326,15 +326,13 @@ async def ingest_file(
     )
 
     try:
-        # Parse file using appropriate parser. Chart-PNG uploads are storage-only
-        # — they exist solely so the DOCX export pipeline can re-embed the
-        # browser-rendered chart. Skip the vision-LLM call (the agent already
-        # has the chart spec in markdown).
-        if source == "chart_png":
+        # Exports and requested inspection images store original pixels without
+        # a separate vision-caption call. Their consumers read the image directly.
+        if source in {"chart_png", "artifact_image"}:
             from framework.attachments.parsers import ImageParser
 
             if not isinstance(get_parser(file_path), ImageParser):
-                raise ValueError(f"chart_png source requires an image upload, got {file_type.value}")
+                raise ValueError(f"{source} source requires an image upload, got {file_type.value}")
             parsed_content = ImageParser().parse_metadata_only(file_path, original_filename)
         else:
             parser = get_parser(file_path)
@@ -365,7 +363,11 @@ async def ingest_file(
         processing_status = ATTACHMENT_STATUS_READY
         processing_error_code = None
         processing_error = None
-        if source != "chart_png" and file_type.value in VISION_FILE_TYPES and file_size > MAX_IMAGE_SIZE:
+        if (
+            source not in {"chart_png", "artifact_image"}
+            and file_type.value in VISION_FILE_TYPES
+            and file_size > MAX_IMAGE_SIZE
+        ):
             processing_status = ATTACHMENT_STATUS_UNAVAILABLE
             processing_error_code = ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION
             processing_error = (

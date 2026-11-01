@@ -521,10 +521,10 @@ universal_router = APIRouter(
 # save_as_file tool tags are auto-generated from
 # ``framework.artifacts.attachment_formats`` so adding a new
 # ``(artifact_type, fmt)`` pair lights up here without a hand edit.
-# ``chart_png`` is the one upload-only tag — browser-rendered chart screenshots
-# bypass vision-LLM parsing and never originate from save_as_file.
+# Browser exports and inspection images are upload-only provenance tags.
+# Both bypass vision-caption parsing and never originate from save_as_file.
 def _allowed_upload_sources() -> frozenset[str]:
-    return attachment_source_tags() | frozenset({"chart_png"})
+    return attachment_source_tags() | frozenset({"chart_png", "artifact_image"})
 
 
 # Universal attachment upload (no agent requirement)
@@ -536,7 +536,7 @@ async def upload_universal_attachment(
         None,
         description=(
             "Optional provenance tag persisted in attachment metadata. Recognized values: "
-            "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing); "
+            "'chart_png' (chart export) or 'artifact_image' (visual inspection) skip vision-LLM parsing; "
             "artifact export tags set by the save_as_file tool."
         ),
     ),
@@ -582,6 +582,9 @@ async def upload_universal_attachment(
             detail=f"source=chart_png requires a .png upload, got {file_ext}",
         )
 
+    if normalized_source == "artifact_image" and file_ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=400, detail="artifact_image requires a PNG, JPEG or WebP image.")
+
     # Stream to temp for parsing, then upload to S3.
     temp_dir, file_path = await _write_upload_to_temp(file, original_filename)
 
@@ -589,6 +592,8 @@ async def upload_universal_attachment(
 
     # Process file through ingestion system with universal agent_id
     try:
+        if normalized_source == "artifact_image" and os.path.getsize(file_path) > 5_000_000:
+            raise HTTPException(status_code=413, detail="Inspection images must not exceed 5 MB.")
         result = await ingest_file(
             file_path=file_path,
             original_filename=original_filename,

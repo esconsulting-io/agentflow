@@ -93,7 +93,8 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     source = (
         '@surface offices catalog=basic\n@root\n<Column id="layout">'
         '<Map id="offices" title="Offices" markers="{{/places}}" basemap="light" />'
-        '<Map id="customers" title="Customers" markers="{{/clients}}" basemap="light" /></Column>'
+        '<Map id="customers" title="Customers" markers="{{/clients}}" basemap="light" />'
+        '<Image id="satellite" src="https://example.com/satellite.png" alt="Dated satellite view" /></Column>'
     )
     content = {
         "places": [{"id": "tokyo", "lat": 35.6, "lng": 139.6}],
@@ -173,6 +174,13 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
             command = event.content
             assert command["component_id"] == "offices"
             assert not any(item.type == EventType.END for item in collected)
+            image = targets[0].model_copy(update={"kind": "Image", "component_id": "satellite"})
+            await views.refresh_viewer(
+                view_storage,
+                "user-a",
+                credential,
+                ViewRegistration(conversation_id=artifact.conversation_id, targets=[*targets, image]),
+            )
             assert await views.acknowledge_view(
                 view_storage,
                 "user-a",
@@ -194,7 +202,38 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     end = [event for event in collected if event.type == EventType.END][-1]
     assert end.content["result"]["status"] == "applied"
     assert end.content["result"]["observed"]["selected_point_id"] == "tokyo"
+    assert [item["component_id"] for item in end.content["result"]["view_components"]] == [
+        "offices",
+        "customers",
+        "satellite",
+    ]
+    assert end.content["result"]["view_operations"]["artifact.inspect"]["type"] == "object"
     assert artifact.content == original
+    file_id = str(uuid4())
+    inspected = []
+    async for result in module.interact_artifact(artifact.id, "offices", "artifact.inspect", {}, runtime=runtime):
+        inspected.append(result)
+        if result.get("type") == "artifact_view_command":
+            await views.acknowledge_view(
+                view_storage,
+                "user-a",
+                UUID(result["command_id"]),
+                ViewReceipt(
+                    **credential.model_dump(),
+                    outcome=ViewOutcome(
+                        status="applied",
+                        observed={
+                            "file_id": file_id,
+                            "caption": "Offices map",
+                            "captured_at": datetime.now(timezone.utc).isoformat(),
+                        },
+                    ),
+                ),
+            )
+    assert inspected[-1]["type"] == "tool_images"
+    assert inspected[-1]["images"] == [{"file_id": file_id, "caption": "Offices map"}]
+    assert artifact.content == original
+
     from framework.exceptions import ToolError
 
     with pytest.raises(ToolError, match="Point ID is not in this map"):
@@ -254,6 +293,16 @@ async def test_http_receipts_reject_wrong_viewer_and_invalid_outcomes(view_stora
         invalid_view["targets"][0]["kind"] = "Unsupported"
         assert (await client.post("/artifact-views", json=invalid_view)).status_code == 422
         access.assert_awaited_with("conv_http", principal.user_id, required_access_level="editor")
+        refresh = {
+            **credential,
+            "registration": ViewRegistration(conversation_id="conv_http", targets=[target]).model_dump(mode="json"),
+        }
+        assert (await client.patch("/artifact-views", json={**refresh, "token": "wrong" * 10})).status_code == 403
+        assert (
+            await client.patch("/artifact-views", json={**refresh, "registration": invalid_view})
+        ).status_code == 422
+        refreshed = await client.patch("/artifact-views", json=refresh)
+        assert refreshed.status_code == 200 and refreshed.json() == {"refreshed": True}
         command = await views.create_view_request(
             view_storage, credential["viewer_id"], "conv_http", target, "map.fit_locations", {}
         )
@@ -269,3 +318,32 @@ async def test_http_receipts_reject_wrong_viewer_and_invalid_outcomes(view_stora
         assert duplicate.status_code == 409
         assert (await views.wait_view_response(view_storage, command["command_id"])).status == "unavailable"
         await views.discard_view_request(view_storage, command["command_id"])
+
+
+async def test_viewer_refresh_adds_new_visuals_only_for_the_same_authorized_viewer(view_storage):
+    target = ViewTarget(
+        kind="Image",
+        artifact_id="art_visual",
+        component_id="satellite",
+        incarnation=uuid4(),
+        interaction_revision=0,
+        definition_hash="a" * 64,
+        updated_at="2026-10-19T12:00:00Z",
+    )
+    credential = await views.register_viewer(
+        view_storage, "user-a", ViewRegistration(conversation_id="conv_visual", targets=[])
+    )
+    refreshed = ViewRegistration(conversation_id="conv_visual", targets=[target])
+    with pytest.raises(PermissionError):
+        await views.refresh_viewer(view_storage, "user-b", credential, refreshed)
+    with pytest.raises(PermissionError):
+        await views.refresh_viewer(
+            view_storage, "user-a", credential.model_copy(update={"token": "incorrect" * 5}), refreshed
+        )
+    with pytest.raises(PermissionError):
+        await views.refresh_viewer(
+            view_storage, "user-a", credential, refreshed.model_copy(update={"conversation_id": "conv_other"})
+        )
+    assert await views.refresh_viewer(view_storage, "user-a", credential, refreshed) is True
+    viewer = await views.get_viewer(view_storage, "user-a", str(credential.viewer_id), "conv_visual")
+    assert viewer["targets"] == [target.model_dump(mode="json")]

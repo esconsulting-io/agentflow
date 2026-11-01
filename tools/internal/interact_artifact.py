@@ -7,7 +7,8 @@ from typing import Annotated, Any
 from pydantic import Field, JsonValue
 
 from framework import ToolRuntimeContext, tool
-from framework.artifacts.view_controls import VIEW_CONTROLLERS, artifact_view_targets
+from framework.artifacts.inspection import INSPECT_OPERATION
+from framework.artifacts.view_controls import VIEW_CONTROLLERS, artifact_view_targets, view_capabilities
 from framework.artifacts.view_models import ViewTarget
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -24,7 +25,13 @@ from framework.services.artifact_view_service import (
     description=(
         "Control an existing open artifact view without editing saved content. First read_artifact to discover its "
         "view_components and exact supported operations/argument schemas. Target one component_id. "
-        "Pass arguments matching the discovered operation schema. "
+        "Pass arguments matching the discovered operation schema. Successful interactions return current "
+        "view_components and operation schemas, including newly opened content. Use them to finish the user's "
+        "requested inspections in the same turn. "
+        "Run operations on the same component sequentially. Wait for requested view changes to be applied before "
+        "inspecting their result; a capture from before the last change is not verification of that change. "
+        "artifact.inspect requests original image pixels or a current-view export for maps and charts. "
+        "The returned image is delivered to your vision context; inspect only when visual evidence is needed. "
         "Returns applied only after the originating viewer reports its "
         "observed result. Unavailable, failed and superseded are not success. "
         "Never claim the view moved without applied. "
@@ -92,7 +99,15 @@ async def interact_artifact(
                 result.observed = controller.observed(operation, validated, result.observed)
             except ValueError as exc:
                 raise ToolError("Viewer reported an invalid observed result.", tool_name="interact_artifact") from exc
-        yield {"artifact_id": artifact_id, "component_id": component_id, **result.model_dump(mode="json")}
+        output = {"artifact_id": artifact_id, "component_id": component_id, **result.model_dump(mode="json")}
+        if result.status == "applied" and operation != INSPECT_OPERATION:
+            output.update(view_capabilities(await artifact_view_targets(artifact, runtime)))
+        if operation == INSPECT_OPERATION and result.status == "applied":
+            output.update(
+                type="tool_images",
+                images=[{"file_id": result.observed["file_id"], "caption": result.observed["caption"]}],
+            )
+        yield output
     finally:
         response_task.cancel()
         if cancellation is not None:

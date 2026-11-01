@@ -385,18 +385,29 @@ async def test_upload_universal_attachment_rejects_unsupported_file_type(
     assert universal_attachments_harness["ingest_calls"] == []
 
 
-async def test_upload_universal_attachment_with_chart_png_source_pipes_through(
-    api_client: AsyncClient, universal_attachments_harness
+@pytest.mark.parametrize(
+    ("source", "filename", "media_type"),
+    [
+        ("chart_png", "chart.png", "image/png"),
+        ("artifact_image", "map.png", "image/png"),
+        ("artifact_image", "satellite.jpg", "image/jpeg"),
+        ("artifact_image", "image.webp", "image/webp"),
+    ],
+)
+async def test_browser_image_upload_preserves_provenance(
+    api_client: AsyncClient, universal_attachments_harness, source, filename, media_type
 ):
     response = await api_client.post(
         "/api/v1/attachments",
-        files={"file": ("chart.png", b"\x89PNG\r\n\x1a\n", "image/png")},
-        data={"source": "chart_png"},
+        files={"file": (filename, b"\x89PNG\r\n\x1a\n", media_type)},
+        data={"source": source, "conversation_id": "conv-1"},
     )
 
     assert response.status_code == 200
     call = universal_attachments_harness["ingest_calls"][0]
-    assert call["source"] == "chart_png"
+    assert call["source"] == source
+    assert call["conversation_id"] == "conv-1"
+    assert call["tenant"] == "test-tenant"
 
 
 async def test_upload_universal_attachment_accepts_registered_artifact_export_source(
@@ -426,17 +437,18 @@ async def test_upload_universal_attachment_rejects_padded_registered_artifact_so
     assert universal_attachments_harness["ingest_calls"] == []
 
 
-async def test_upload_universal_attachment_chart_png_requires_png_extension(
-    api_client: AsyncClient, universal_attachments_harness
+@pytest.mark.parametrize("source", ["chart_png", "artifact_image"])
+async def test_browser_image_upload_rejects_nonimage_before_ingestion(
+    api_client: AsyncClient, universal_attachments_harness, source
 ):
     response = await api_client.post(
         "/api/v1/attachments",
         files={"file": ("chart.txt", b"not a png", "text/plain")},
-        data={"source": "chart_png"},
+        data={"source": source},
     )
 
     assert response.status_code == 400
-    assert "chart_png" in response.json()["detail"]
+    assert source in response.json()["detail"]
     assert universal_attachments_harness["ingest_calls"] == []
 
 
@@ -815,3 +827,26 @@ async def test_artifact_document_reads_authorize_before_loading_content(
     assert denied.status_code == 403
     assert denied.json()["detail"] == "Access denied"
     assert universal_attachments_harness["content_calls"] == []
+
+
+async def test_inspection_upload_rejects_oversize_and_cleans_temporary_file(
+    api_client: AsyncClient, universal_attachments_harness, monkeypatch, tmp_path
+):
+    temporary = tmp_path / "inspection-upload"
+    temporary.mkdir()
+    image = temporary / "large.png"
+    image.write_bytes(b"x" * 5_000_001)
+
+    async def write_upload(_file, _name):
+        return str(temporary), str(image)
+
+    monkeypatch.setattr(attachments_endpoints, "_write_upload_to_temp", write_upload)
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("large.png", b"pixels", "image/png")},
+        data={"source": "artifact_image", "conversation_id": "conv-1"},
+    )
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Inspection images must not exceed 5 MB."}
+    assert universal_attachments_harness["ingest_calls"] == []
+    assert not temporary.exists()

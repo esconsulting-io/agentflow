@@ -319,7 +319,7 @@ class RuntimeContext:
         child.set_archival_recall_items([item for item in child.archival_recall_items if item["scope"] == "user"])
         child.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(
             child.user_prompt_reminder_blocks,
-            {"<archival_memory>", "<past_conversations>"},
+            {"<archival_memory>", "<past_conversations>", "<artifact_view>"},
         )
         return child
 
