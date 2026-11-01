@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any
+import uuid
 
-from sqlalchemy import and_, case, desc, func, literal, or_, select, true, update
+from sqlalchemy import and_, case, delete, desc, func, literal, or_, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database._postgresql_helpers import _escape_like_pattern, _validate_positive_query_limit
 from framework.database.base import (
@@ -13,13 +15,18 @@ from framework.database.base import (
     WikiDirectoryTreeEntryData,
     WikiPageData,
     WikiPageDeleteStatus,
+    WikiPageHistoryOp,
     WikiPageMoveStatus,
+    WikiPageRestoreStatus,
     WikiPageSummaryData,
     WikiPageTreeEntryData,
+    WikiPageVersionData,
+    WikiPageVersionOp,
+    WikiPageVersionSummaryData,
     WikiPageWriteStatus,
     WikiTreeEntryData,
 )
-from framework.database.migration_models import WikiPage
+from framework.database.migration_models import WikiPage, WikiPageVersion
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_naive
@@ -27,6 +34,15 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY = "wiki:unpartitioned:v1"
+
+# Page history and trash retention. Every recorded version (a deleted page, or the prior content of a replace or
+# edit) expires WIKI_PAGE_VERSION_RETENTION_DAYS after it was recorded; the wiki_page_version_reaper scheduled job
+# purges it. Replace/edit versions are also capped at WIKI_PAGE_EDIT_VERSIONS_PER_PAGE per page inside the writing
+# transaction, so a page rewritten in a loop cannot grow its history between purges. Both bound how long content the
+# user removed stays stored, and the user-facing copy ("restore it from Wiki > Trash for 30 days") names the window.
+WIKI_PAGE_VERSION_RETENTION_DAYS = 30
+WIKI_PAGE_EDIT_VERSIONS_PER_PAGE = 5
+_WIKI_PAGE_EDIT_OPS = ("replaced", "edited")
 
 
 def _wiki_storage_partition_key(scope_partition_key: str | None) -> str:
@@ -61,6 +77,62 @@ def _log_wiki_db_error(operation: str, error: SQLAlchemyError) -> None:
         f"Wiki {operation} failed",
         event="wiki_db_error",
         data={"operation": operation, "error_type": type(error).__name__, "message": redact_text(str(error))},
+    )
+
+
+def _record_wiki_page_version(
+    session: AsyncSession,
+    row: WikiPage,
+    op: WikiPageVersionOp,
+    agent_id: str | None,
+) -> None:
+    """Stage the page's current content as a version in the caller's transaction, before it is changed."""
+    session.add(
+        WikiPageVersion(
+            owner_user_id=row.owner_user_id,
+            scope_partition_key=row.scope_partition_key,
+            path=row.path,
+            content=row.content,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            op=op,
+            agent_id=agent_id,
+        )
+    )
+
+
+async def _prune_wiki_page_edit_versions(session: AsyncSession, row: WikiPage) -> None:
+    """Keep only the newest replace/edit versions of one page, in the caller's transaction."""
+    await session.flush()
+    page_edit_versions = (
+        WikiPageVersion.owner_user_id == row.owner_user_id,
+        WikiPageVersion.scope_partition_key == row.scope_partition_key,
+        WikiPageVersion.path == row.path,
+        WikiPageVersion.op.in_(_WIKI_PAGE_EDIT_OPS),
+    )
+    newest = (
+        select(WikiPageVersion.id)
+        .where(*page_edit_versions)
+        .order_by(WikiPageVersion.recorded_at.desc(), WikiPageVersion.id.desc())
+        .limit(WIKI_PAGE_EDIT_VERSIONS_PER_PAGE)
+    )
+    await session.execute(
+        delete(WikiPageVersion)
+        .where(*page_edit_versions, WikiPageVersion.id.not_in(newest))
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _wiki_page_version_summary(row: Any) -> WikiPageVersionSummaryData:
+    return WikiPageVersionSummaryData(
+        id=str(row.id),
+        path=row.path,
+        op=row.op,
+        size_chars=int(row.size_chars),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        recorded_at=row.recorded_at,
+        agent_id=row.agent_id,
     )
 
 
@@ -413,8 +485,13 @@ class _WikiMixin:
         expected_updated_at: datetime | None = None,
         check_cas: bool = False,
         maintenance_claim: Any | None = None,
+        history_op: WikiPageHistoryOp = "replaced",
+        agent_id: str | None = None,
     ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
-        """Create or update a wiki page, optionally guarded by ``updated_at`` CAS."""
+        """Create or update a wiki page, optionally guarded by ``updated_at`` CAS.
+
+        Updating an existing page records its prior content as a ``history_op`` version in the same transaction.
+        """
         try:
             async with self.async_session_factory() as session:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
@@ -439,6 +516,8 @@ class _WikiMixin:
                         return "conflict", None
 
                 if row:
+                    _record_wiki_page_version(session, row, history_op, agent_id)
+                    await _prune_wiki_page_edit_versions(session, row)
                     row.content = content
                     row.updated_at = _next_wiki_updated_at(row.updated_at)
                 else:
@@ -475,8 +554,9 @@ class _WikiMixin:
         *,
         scope_partition_key: str | None = None,
         expected_updated_at: datetime,
+        agent_id: str | None = None,
     ) -> WikiPageDeleteStatus:
-        """Delete a wiki page guarded by ``updated_at`` CAS."""
+        """Delete a wiki page guarded by ``updated_at`` CAS, moving its content to the trash in the same transaction."""
         try:
             async with self.async_session_factory() as session:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
@@ -496,6 +576,7 @@ class _WikiMixin:
                 if row.updated_at != expected_updated_at:
                     return "conflict"
 
+                _record_wiki_page_version(session, row, "deleted", agent_id)
                 await session.delete(row)
                 await session.commit()
                 return "deleted"
@@ -624,6 +705,190 @@ class _WikiMixin:
         if status == "collision":
             return "collision", None
         raise RuntimeError(f"wiki move returned unsupported status: {status}")
+
+    async def list_wiki_page_versions(
+        self,
+        owner_user_id: str,
+        *,
+        scope_partition_key: str | None = None,
+        path: str | None,
+        deleted_only: bool,
+        before: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[WikiPageVersionSummaryData]:
+        """List one user's recorded versions in one partition, newest first.
+
+        ``path`` narrows to one page's history; ``deleted_only`` narrows to the trash. ``before`` is the exclusive
+        ``(recorded_at, id)`` keyset position of the previous page's last entry.
+        """
+        limit = _validate_positive_query_limit("list_wiki_page_versions", limit)
+        try:
+            storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
+            stmt = (
+                select(
+                    WikiPageVersion.id,
+                    WikiPageVersion.path,
+                    WikiPageVersion.op,
+                    func.char_length(WikiPageVersion.content).label("size_chars"),
+                    WikiPageVersion.created_at,
+                    WikiPageVersion.updated_at,
+                    WikiPageVersion.recorded_at,
+                    WikiPageVersion.agent_id,
+                )
+                .where(
+                    WikiPageVersion.owner_user_id == owner_user_id,
+                    WikiPageVersion.scope_partition_key == storage_partition_key,
+                )
+                .order_by(WikiPageVersion.recorded_at.desc(), WikiPageVersion.id.desc())
+                .limit(limit)
+            )
+            if path is not None:
+                stmt = stmt.where(WikiPageVersion.path == path)
+            if deleted_only:
+                stmt = stmt.where(WikiPageVersion.op == "deleted")
+            if before is not None:
+                before_recorded_at, before_id = before
+                stmt = stmt.where(
+                    or_(
+                        WikiPageVersion.recorded_at < before_recorded_at,
+                        and_(
+                            WikiPageVersion.recorded_at == before_recorded_at,
+                            WikiPageVersion.id < uuid.UUID(before_id),
+                        ),
+                    )
+                )
+            async with self.async_session_factory() as session:
+                result = await session.execute(stmt)
+                return [_wiki_page_version_summary(row) for row in result.all()]
+        except SQLAlchemyError as e:
+            _log_wiki_db_error("list_page_versions", e)
+            raise
+
+    async def get_wiki_page_version(
+        self,
+        owner_user_id: str,
+        version_id: str,
+        *,
+        scope_partition_key: str | None = None,
+    ) -> WikiPageVersionData | None:
+        """Get one recorded version, only when it belongs to this user and partition."""
+        try:
+            storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(WikiPageVersion).where(
+                        WikiPageVersion.id == uuid.UUID(version_id),
+                        WikiPageVersion.owner_user_id == owner_user_id,
+                        WikiPageVersion.scope_partition_key == storage_partition_key,
+                    )
+                )
+                row = result.scalar_one_or_none()
+                if row is None:
+                    return None
+                return WikiPageVersionData(
+                    id=str(row.id),
+                    path=row.path,
+                    op=row.op,
+                    size_chars=len(row.content),
+                    content=row.content,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                    recorded_at=row.recorded_at,
+                    agent_id=row.agent_id,
+                )
+        except SQLAlchemyError as e:
+            _log_wiki_db_error("get_page_version", e)
+            raise
+
+    async def restore_wiki_page_version(
+        self,
+        owner_user_id: str,
+        version_id: str,
+        *,
+        scope_partition_key: str | None = None,
+        expected_updated_at: datetime | None,
+    ) -> tuple[WikiPageRestoreStatus, WikiPageData | None]:
+        """Restore a recorded version to its path in one transaction.
+
+        ``expected_updated_at=None`` restores only into an empty path (``exists`` otherwise) and keeps the version's
+        ``created_at``. A timestamp restores over the live page only when it is still that version (``conflict`` or
+        ``not_found`` otherwise), first recording the live content as a ``replaced`` version so the restore is itself
+        undoable. A restored trash entry leaves the trash; replace/edit versions stay in the history.
+        """
+        try:
+            storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
+            async with self.async_session_factory() as session:
+                version_result = await session.execute(
+                    select(WikiPageVersion)
+                    .where(
+                        WikiPageVersion.id == uuid.UUID(version_id),
+                        WikiPageVersion.owner_user_id == owner_user_id,
+                        WikiPageVersion.scope_partition_key == storage_partition_key,
+                    )
+                    .with_for_update()
+                )
+                version = version_result.scalar_one_or_none()
+                if version is None:
+                    return "version_not_found", None
+                page_result = await session.execute(
+                    select(WikiPage)
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        WikiPage.scope_partition_key == storage_partition_key,
+                        WikiPage.path == version.path,
+                    )
+                    .with_for_update()
+                )
+                row = page_result.scalar_one_or_none()
+                if expected_updated_at is None:
+                    if row is not None:
+                        return "exists", None
+                    row = WikiPage(
+                        owner_user_id=owner_user_id,
+                        scope_partition_key=storage_partition_key,
+                        path=version.path,
+                        content=version.content,
+                        created_at=version.created_at,
+                        updated_at=_next_wiki_updated_at(version.updated_at),
+                    )
+                    session.add(row)
+                else:
+                    if row is None:
+                        return "not_found", None
+                    if row.updated_at != expected_updated_at:
+                        return "conflict", None
+                    _record_wiki_page_version(session, row, "replaced", None)
+                    await _prune_wiki_page_edit_versions(session, row)
+                    row.content = version.content
+                    row.updated_at = _next_wiki_updated_at(row.updated_at)
+                if version.op == "deleted":
+                    await session.delete(version)
+                await session.commit()
+                return "restored", self._wiki_page_to_data(row)
+        except IntegrityError:
+            if expected_updated_at is None:
+                return "exists", None
+            raise
+        except SQLAlchemyError as e:
+            _log_wiki_db_error("restore_page_version", e)
+            raise
+
+    async def purge_expired_wiki_page_versions(self, *, retention_days: int) -> int:
+        """Delete every recorded version older than ``retention_days``; returns the number deleted."""
+        if type(retention_days) is not int or retention_days <= 0:
+            raise ValueError(f"retention_days must be a positive integer, got {retention_days!r}")
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    delete(WikiPageVersion)
+                    .where(WikiPageVersion.recorded_at < func.now() - timedelta(days=retention_days))
+                    .execution_options(synchronize_session=False)
+                )
+                await session.commit()
+                return int(result.rowcount)
+        except SQLAlchemyError as e:
+            _log_wiki_db_error("purge_page_versions", e)
+            raise
 
     def _wiki_page_to_data(self, row: WikiPage) -> WikiPageData:
         return WikiPageData(

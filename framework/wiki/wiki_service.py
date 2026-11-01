@@ -872,7 +872,9 @@ async def upsert_wiki_page(
     expected_updated_at: datetime | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
     partition: WikiScopePartition | None = None,
+    agent_id: str | None = None,
 ) -> WikiPageData:
+    """Create a page, or replace one (recording its prior content in the page history)."""
     validated_path = validate_wiki_page_path(path)
     validated_content = validate_wiki_page_content(content)
     db = await get_database()
@@ -885,6 +887,8 @@ async def upsert_wiki_page(
         expected_updated_at=expected_updated_at,
         check_cas=True,
         maintenance_claim=maintenance_claim,
+        history_op="replaced",
+        agent_id=agent_id,
     )
     page = await _require_saved_wiki_page(result, user_id, validated_path, scope_partition_kwargs)
     _invalidate_prompt_cache(user_id)
@@ -900,7 +904,9 @@ async def edit_wiki_page(
     expected_updated_at: datetime,
     maintenance_claim: MaintenanceClaim | None = None,
     partition: WikiScopePartition | None = None,
+    agent_id: str | None = None,
 ) -> WikiPageData:
+    """Replace one exact passage, recording the page's prior content in its history."""
     if not isinstance(old_text, str) or not old_text:
         raise ValueError("old_text is required")
     if not isinstance(new_text, str):
@@ -933,6 +939,8 @@ async def edit_wiki_page(
         expected_updated_at=expected_updated_at,
         check_cas=True,
         maintenance_claim=maintenance_claim,
+        history_op="edited",
+        agent_id=agent_id,
     )
     page = await _require_saved_wiki_page(result, user_id, validated_path, scope_partition_kwargs)
     _invalidate_prompt_cache(user_id)
@@ -1010,7 +1018,9 @@ async def delete_wiki_page(
     *,
     expected_updated_at: datetime,
     partition: WikiScopePartition | None = None,
+    agent_id: str | None = None,
 ) -> None:
+    """Delete a page, moving its content to the user's wiki trash."""
     if expected_updated_at is None:
         raise ValueError("expected_updated_at is required")
 
@@ -1022,6 +1032,7 @@ async def delete_wiki_page(
         validated_path,
         expected_updated_at=expected_updated_at,
         **scope_partition_kwargs,
+        agent_id=agent_id,
     )
     if delete_status == "conflict":
         raise await _conflict_error(user_id, validated_path, scope_partition_kwargs)

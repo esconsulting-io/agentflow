@@ -25,8 +25,11 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.memory.embedding import MEMORY_EMBEDDING_DIM, MEMORY_EMBEDDING_MODEL
+from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MemoryPolicy
+from framework.services.approval_manager import get_approval_manager
+from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import set_full_context_fixture
@@ -101,11 +104,14 @@ class Tenant:
         ambient_user_id: str | None = None,
         memory_policy: MemoryPolicy | None = None,
         agent_approval_opt_out: bool = False,
+        approval: ApprovalStatus | None = None,
     ) -> list[Event]:
         """Run ``tool`` through ``Tool.run`` as ``user_id`` (default: the tenant user).
 
         ``ambient_user_id`` binds a different principal to the request ContextVars, to prove the tool acts for the
-        runtime identity only.
+        runtime identity only. ``approval`` plays the user deciding an approval-gated call through the process
+        ``ApprovalManager`` (the approval endpoint's path); such a call needs a real ``conversation_id`` (see
+        ``create_conversation``) because its approval card is persisted. A gated call without ``approval`` fails.
         """
         acting_user = user_id or self.user_id
         async with tenant_context(self.name):
@@ -126,7 +132,32 @@ class Tenant:
                 # Store/CAS cases may explicitly exercise the supported per-agent approval opt-out.
                 # Default approval is proved separately through the real agent factory and executor.
                 run_options = {"approval_config_override": None} if agent_approval_opt_out else {}
-                return [event async for event in tool.get().run(arguments, runtime=runtime, **run_options)]
+                events: list[Event] = []
+                async for event in tool.get().run(arguments, runtime=runtime, **run_options):
+                    events.append(event)
+                    if event.type == EventType.APPROVAL_REQUIRED:
+                        assert approval is not None, f"{tool.get().name} asked for approval; pass approval="
+                        outcome = await get_approval_manager().respond_to_approval(
+                            request_id=event.content["id"], status=approval, approver_id=acting_user
+                        )
+                        assert outcome == ApprovalDecisionOutcome.APPLIED
+                return events
+            finally:
+                clear_context()
+
+    async def create_conversation(self, *, user_id: str | None = None) -> str:
+        """Persist a conversation owned by ``user_id`` (default: the tenant user) and return its id."""
+        owner = user_id or self.user_id
+        async with tenant_context(self.name):
+            set_full_context_fixture(bearer_token=None, tenant_id=self.name, user_id=owner)
+            try:
+                db = await get_database()
+                main_agent = await db.get_agent_by_name("MainAgent")
+                assert main_agent is not None
+                conversation = await ConversationService.create_conversation(
+                    owner_user_id=owner, agent_id=main_agent.id, title="Wiki history"
+                )
+                return conversation.id
             finally:
                 clear_context()
 

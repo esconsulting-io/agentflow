@@ -98,7 +98,7 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
         command.upgrade(config, "head")
         script = ScriptDirectory.from_config(config)
         heads = script.get_heads()
-        assert heads == ["0279_retire_conversation_link_tool"]
+        assert heads == ["0280_wiki_page_versions"]
         merge = script.get_revision(_MERGE_HEAD)
         assert merge is not None
         assert set(merge.down_revision) == {_CATALOG_HEAD, _MAIN_HEAD}

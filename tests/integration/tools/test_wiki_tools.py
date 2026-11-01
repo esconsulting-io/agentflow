@@ -11,6 +11,7 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
+from framework.models.approval_models import ApprovalStatus
 from framework.tools.runtime_context import ToolExecutionContext, ToolRuntimeContext
 from framework.wiki import MAX_WIKI_PAGE_CHARS
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
@@ -384,41 +385,23 @@ async def test_delete_wiki_deletes_only_the_current_version(tenant: Tenant) -> N
     """Fails when a stale or missing delete is reported on the success channel or removes a row, a malformed token
     reaches storage, or a current delete leaves the row; also fails when a wiki parameter has no schema description."""
     page = await tenant.seed_page("scratch/old-plan.md", "# Old plan")
+    conversation_id = await tenant.create_conversation()
 
-    stale = tool_error(
-        await tenant.run(
-            delete_wiki,
-            {"path": "scratch/old-plan.md", "expected_updated_at": "2020-01-01T00:00:00"},
-            agent_approval_opt_out=True,
+    async def delete(arguments: dict[str, Any]) -> list[Any]:
+        return await tenant.run(
+            delete_wiki, arguments, conversation_id=conversation_id, approval=ApprovalStatus.APPROVED
         )
-    )
+
+    stale = tool_error(await delete({"path": "scratch/old-plan.md", "expected_updated_at": "2020-01-01T00:00:00"}))
     assert error_summary(stale) == _conflict("scratch/old-plan.md", page["updated_at"], "nothing was deleted")
-    missing = tool_error(
-        await tenant.run(
-            delete_wiki,
-            {"path": "scratch/missing.md", "expected_updated_at": "2020-01-01T00:00:00"},
-            agent_approval_opt_out=True,
-        )
-    )
+    missing = tool_error(await delete({"path": "scratch/missing.md", "expected_updated_at": "2020-01-01T00:00:00"}))
     assert error_summary(missing) == _not_found("scratch/missing.md", "nothing was deleted")
-    malformed = tool_error(
-        await tenant.run(
-            delete_wiki,
-            {"path": "scratch/old-plan.md", "expected_updated_at": "yesterday"},
-            agent_approval_opt_out=True,
-        )
-    )
+    malformed = tool_error(await delete({"path": "scratch/old-plan.md", "expected_updated_at": "yesterday"}))
     assert malformed["error_type"] == "ToolValidationError"
     assert (await tenant.page("scratch/old-plan.md"))["content"] == "# Old plan"
 
-    deleted = tool_result(
-        await tenant.run(
-            delete_wiki,
-            {"path": "scratch/old-plan.md", "expected_updated_at": _ts(page["updated_at"])},
-            agent_approval_opt_out=True,
-        )
-    )
-    assert deleted == "Wiki page deleted: scratch/old-plan.md"
+    deleted = tool_result(await delete({"path": "scratch/old-plan.md", "expected_updated_at": _ts(page["updated_at"])}))
+    assert deleted == "Wiki page deleted: scratch/old-plan.md. The user can restore it from Wiki › Trash for 30 days."
     assert await tenant.page("scratch/old-plan.md") is None
 
     for tool in (load_wiki, write_wiki, edit_wiki, move_wiki, delete_wiki):

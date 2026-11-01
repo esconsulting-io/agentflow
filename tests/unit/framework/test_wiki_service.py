@@ -218,8 +218,10 @@ class FakeWikiDB:
         expected_updated_at: datetime | None = None,
         check_cas: bool = False,
         maintenance_claim: Any | None = None,
+        history_op: str = "replaced",
+        agent_id: str | None = None,
     ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
-        del maintenance_claim
+        del maintenance_claim, history_op, agent_id
         key = (owner_user_id, scope_partition_key, path)
         existing = self.pages.get(key)
         if check_cas:
@@ -248,7 +250,9 @@ class FakeWikiDB:
         *,
         scope_partition_key: str | None = None,
         expected_updated_at: datetime,
+        agent_id: str | None = None,
     ) -> WikiPageDeleteStatus:
+        del agent_id
         key = (owner_user_id, scope_partition_key, path)
         existing = self.pages.get(key)
         if existing is None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Annotated, Literal, TypeAlias
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
@@ -26,6 +27,8 @@ from framework.database.base import (
     WikiPageData,
     WikiPageSummaryData,
     WikiPageTreeEntryData,
+    WikiPageVersionOp,
+    WikiPageVersionSummaryData,
     WikiTreeEntryData,
 )
 from framework.plugins.contracts import ScopeRef
@@ -41,6 +44,7 @@ from framework.wiki import (
     MAX_WIKI_UPDATED_AT_CHARS,
     WIKI_EXPECTED_UPDATED_AT_PATTERN,
     WikiPageConflict,
+    WikiPageExists,
     WikiPageMoveCollision,
     WikiPageNotFound,
     WikiScopePartition,
@@ -53,6 +57,14 @@ from framework.wiki import (
     search_wiki,
     upsert_wiki_page,
     validate_wiki_expected_updated_at,
+)
+from framework.wiki.history_service import (
+    WikiPageVersionNotFound,
+    WikiPageVersionPage,
+    get_wiki_page_version,
+    list_wiki_page_history_page,
+    list_wiki_trash_page,
+    restore_wiki_page_version,
 )
 from framework.wiki.managed_wiki_service import (
     ManagedWikiPageData,
@@ -68,6 +80,8 @@ router = APIRouter(prefix="/wiki", tags=["wiki"])
 MAX_WIKI_API_LIST_LIMIT = 200
 WIKI_PAGE_CONFLICT_ERROR_CODE = "wiki_page_conflict"
 WIKI_PAGE_NOT_FOUND_ERROR_CODE = "wiki_page_not_found"
+WIKI_PAGE_EXISTS_ERROR_CODE = "wiki_page_exists"
+WIKI_PAGE_VERSION_NOT_FOUND_ERROR_CODE = "wiki_page_version_not_found"
 
 
 class StrictWikiApiModel(BaseModel):
@@ -278,11 +292,14 @@ WikiSearchResponse: TypeAlias = Annotated[
 ]
 
 
+WikiPageOperation = Literal["save", "delete", "restore"]
+
+
 class WikiPageConflictDetail(StrictWikiApiModel):
-    error_code: Literal["wiki_page_conflict"]
+    error_code: Literal["wiki_page_conflict", "wiki_page_exists"]
     message: str
     path: str
-    operation: Literal["save", "delete"]
+    operation: WikiPageOperation
 
 
 class WikiPageConflictResponse(StrictWikiApiModel):
@@ -293,11 +310,60 @@ class WikiPageNotFoundDetail(StrictWikiApiModel):
     error_code: Literal["wiki_page_not_found"]
     message: str
     path: str
-    operation: Literal["save", "delete"]
+    operation: WikiPageOperation
 
 
 class WikiPageNotFoundResponse(StrictWikiApiModel):
     detail: WikiPageNotFoundDetail
+
+
+class WikiPageVersionSummaryResponse(StrictWikiApiModel):
+    id: str
+    path: str
+    op: WikiPageVersionOp
+    size_chars: int
+    created_at: datetime
+    updated_at: datetime
+    recorded_at: datetime
+    agent_id: str | None
+
+
+class WikiPageVersionResponse(WikiPageVersionSummaryResponse):
+    content: str
+
+
+class CompleteWikiPageVersionListResponse(CompleteWikiPagination):
+    entries: list[WikiPageVersionSummaryResponse]
+
+
+class ContinuingWikiPageVersionListResponse(ContinuingWikiPagination):
+    entries: list[WikiPageVersionSummaryResponse]
+
+
+WikiPageVersionListResponse: TypeAlias = Annotated[
+    CompleteWikiPageVersionListResponse | ContinuingWikiPageVersionListResponse,
+    Field(discriminator="has_more"),
+]
+
+
+class WikiPageRestoreRequest(StrictWikiApiModel):
+    """Omit or null ``expected_updated_at`` to restore into an empty path; pass the live page's to restore over it."""
+
+    expected_updated_at: str | None = Field(
+        None,
+        max_length=MAX_WIKI_UPDATED_AT_CHARS,
+        pattern=WIKI_EXPECTED_UPDATED_AT_PATTERN,
+    )
+
+
+class WikiPageVersionNotFoundDetail(StrictWikiApiModel):
+    error_code: Literal["wiki_page_version_not_found"]
+    message: str
+    version_id: str
+
+
+class WikiPageVersionNotFoundResponse(StrictWikiApiModel):
+    detail: WikiPageVersionNotFoundDetail
 
 
 def _parse_expected_updated_at(value: str | None):
@@ -325,7 +391,7 @@ def _page_response(page: WikiPageData) -> WikiPageResponse:
     )
 
 
-def _wiki_page_conflict(*, path: str, operation: Literal["save", "delete"]) -> HTTPException:
+def _wiki_page_conflict(*, path: str, operation: WikiPageOperation) -> HTTPException:
     return conflict_error(
         error_code=WIKI_PAGE_CONFLICT_ERROR_CODE,
         message="Wiki page changed since it was loaded.",
@@ -333,7 +399,7 @@ def _wiki_page_conflict(*, path: str, operation: Literal["save", "delete"]) -> H
     )
 
 
-def _wiki_page_not_found(*, path: str, operation: Literal["save", "delete"]) -> HTTPException:
+def _wiki_page_not_found(*, path: str, operation: WikiPageOperation) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail={
@@ -662,3 +728,140 @@ async def delete_wiki_page_endpoint(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     return WikiDeleteResponse(status="deleted")
+
+
+def _version_summary_response(version: WikiPageVersionSummaryData) -> WikiPageVersionSummaryResponse:
+    return WikiPageVersionSummaryResponse(
+        id=version.id,
+        path=version.path,
+        op=version.op,
+        size_chars=version.size_chars,
+        created_at=version.created_at,
+        updated_at=version.updated_at,
+        recorded_at=version.recorded_at,
+        agent_id=version.agent_id,
+    )
+
+
+def _version_list_response(page: WikiPageVersionPage) -> WikiPageVersionListResponse:
+    entries = [_version_summary_response(entry) for entry in page.entries]
+    if page.has_more:
+        assert page.next_cursor is not None
+        return ContinuingWikiPageVersionListResponse(entries=entries, next_cursor=page.next_cursor)
+    return CompleteWikiPageVersionListResponse(entries=entries)
+
+
+def _wiki_page_version_not_found(version_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={
+            "error_code": WIKI_PAGE_VERSION_NOT_FOUND_ERROR_CODE,
+            "message": "Wiki page version not found; it may have been restored or expired.",
+            "version_id": version_id,
+        },
+        headers={AGENTFLOW_ERROR_CODE_HEADER: WIKI_PAGE_VERSION_NOT_FOUND_ERROR_CODE},
+    )
+
+
+@router.get("/trash", response_model=WikiPageVersionListResponse)
+async def list_wiki_trash_endpoint(
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    cursor: Annotated[str | None, Query(max_length=MAX_WIKI_CURSOR_CHARS)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_WIKI_API_LIST_LIMIT)] = 100,
+) -> WikiPageVersionListResponse:
+    """List the caller's deleted pages in this scope partition, newest first."""
+    try:
+        page = await list_wiki_trash_page(
+            context.principal.user_id,
+            cursor=cursor,
+            limit=limit,
+            partition=WikiScopePartition(context.scope_partition_key),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return _version_list_response(page)
+
+
+@router.get("/page/versions", response_model=WikiPageVersionListResponse)
+async def list_wiki_page_versions_endpoint(
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    path: str = Query(..., min_length=1, max_length=MAX_WIKI_PATH_CHARS),
+    cursor: Annotated[str | None, Query(max_length=MAX_WIKI_CURSOR_CHARS)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_WIKI_API_LIST_LIMIT)] = 100,
+) -> WikiPageVersionListResponse:
+    """List every recorded version (deleted, replaced, edited) of one page path, newest first."""
+    try:
+        page = await list_wiki_page_history_page(
+            context.principal.user_id,
+            path,
+            cursor=cursor,
+            limit=limit,
+            partition=WikiScopePartition(context.scope_partition_key),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return _version_list_response(page)
+
+
+@router.get(
+    "/versions/{version_id}",
+    response_model=WikiPageVersionResponse,
+    responses={status.HTTP_404_NOT_FOUND: {"model": WikiPageVersionNotFoundResponse}},
+)
+async def get_wiki_page_version_endpoint(
+    version_id: uuid.UUID,
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
+) -> WikiPageVersionResponse:
+    try:
+        version = await get_wiki_page_version(
+            context.principal.user_id,
+            str(version_id),
+            partition=WikiScopePartition(context.scope_partition_key),
+        )
+    except WikiPageVersionNotFound as e:
+        raise _wiki_page_version_not_found(str(version_id)) from e
+    return WikiPageVersionResponse(**_version_summary_response(version).model_dump(), content=version.content)
+
+
+@router.post(
+    "/versions/{version_id}/restore",
+    response_model=WikiPageResponse,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": WikiPageVersionNotFoundResponse | WikiPageNotFoundResponse},
+        status.HTTP_409_CONFLICT: {"model": WikiPageConflictResponse},
+    },
+)
+async def restore_wiki_page_version_endpoint(
+    version_id: uuid.UUID,
+    request: WikiPageRestoreRequest,
+    context: PersonalResourceContext = Depends(get_personal_resource_context),
+) -> WikiPageResponse:
+    """Restore a version to its path without ever silently overwriting a live page.
+
+    Without ``expected_updated_at`` the path must be empty (409 ``wiki_page_exists`` otherwise). With it, the live page
+    must still be at that ``updated_at`` (409 ``wiki_page_conflict`` / 404 ``wiki_page_not_found`` otherwise) and its
+    content is recorded in the page history before it is replaced.
+    """
+    expected_updated_at = _parse_expected_updated_at(request.expected_updated_at)
+    try:
+        page = await restore_wiki_page_version(
+            context.principal.user_id,
+            str(version_id),
+            expected_updated_at=expected_updated_at,
+            partition=WikiScopePartition(context.scope_partition_key),
+        )
+    except WikiPageVersionNotFound as e:
+        raise _wiki_page_version_not_found(str(version_id)) from e
+    except WikiPageExists as e:
+        raise conflict_error(
+            error_code=WIKI_PAGE_EXISTS_ERROR_CODE,
+            message="A page already exists at this path. Pass its updated_at to restore over it.",
+            extra={"path": e.path, "operation": "restore"},
+        ) from e
+    except WikiPageConflict as e:
+        raise _wiki_page_conflict(path=e.path, operation="restore") from e
+    except WikiPageNotFound as e:
+        raise _wiki_page_not_found(path=e.path, operation="restore") from e
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return _page_response(page)

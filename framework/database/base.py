@@ -976,6 +976,28 @@ class WikiPageData(BaseModel):
 WikiPageMoveStatus = Literal["moved", "not_found", "conflict", "collision"]
 WikiPageWriteStatus = Literal["saved", "not_found", "conflict", "exists"]
 WikiPageDeleteStatus = Literal["deleted", "not_found", "conflict"]
+WikiPageVersionOp = Literal["deleted", "replaced", "edited"]
+WikiPageHistoryOp = Literal["replaced", "edited"]
+WikiPageRestoreStatus = Literal["restored", "version_not_found", "not_found", "conflict", "exists"]
+
+
+class WikiPageVersionSummaryData(BaseModel):
+    """Metadata of one recorded prior version of a personal wiki page."""
+
+    id: str
+    path: str
+    op: WikiPageVersionOp
+    size_chars: int
+    created_at: datetime
+    updated_at: datetime
+    recorded_at: datetime
+    agent_id: str | None
+
+
+class WikiPageVersionData(WikiPageVersionSummaryData):
+    """One recorded prior version of a personal wiki page, with its content."""
+
+    content: str
 
 
 class WikiPageSummaryData(BaseModel):

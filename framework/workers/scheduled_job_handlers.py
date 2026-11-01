@@ -22,7 +22,8 @@ from config.settings import (
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
 )
-from framework.database.connection import get_async_session
+from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
+from framework.database.connection import get_async_session, get_database
 from framework.extensions.contributions import (
     ExtensionContributionError,
     ExtensionScheduledJobContribution,
@@ -62,6 +63,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
+    {"job_type": "wiki_page_version_reaper", "schedule": "30 4 * * *", "timezone": "UTC"},
     {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
 )
 
@@ -477,6 +479,19 @@ async def handle_runtime_scope_policy_snapshot_reaper(tenant_id: str, _config: d
     }
 
 
+async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Purge personal wiki history and trash entries past the retention window."""
+    retention_days = _resolve_positive_int_config(config, "retention_days", WIKI_PAGE_VERSION_RETENTION_DAYS)
+    db = await get_database()
+    deleted = await db.purge_expired_wiki_page_versions(retention_days=retention_days)
+    logger.info(
+        f"wiki_page_version_reaper deleted {deleted} version(s) for tenant {tenant_id}",
+        event="wiki_page_version_reaper.completed",
+        data={"tenant_id": tenant_id, "retention_days": retention_days, "deleted_versions": deleted},
+    )
+    return {"deleted_versions": deleted, "retention_days": retention_days}
+
+
 async def handle_kb_creation_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
     """Recover stale creation leases and enforce retained-input expiry."""
     from framework.knowledge.creation import creation_operations_enabled, recover_creation_operations
@@ -600,6 +615,7 @@ def register_all_handlers() -> None:
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
+    register_job_handler("wiki_page_version_reaper", handle_wiki_page_version_reaper)
     register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
     for job in extension_jobs:
         register_job_handler(job.job_type, job.handler)
