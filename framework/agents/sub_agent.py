@@ -207,13 +207,14 @@ def _tool_definition(name: str, description: str | None, parameters: dict[str, A
 
 
 @lru_cache(maxsize=512)
-def _catalog_input_schema_openai(implementation: type, name: str) -> dict[str, Any]:
-    return _input_schema_openai(implementation, name)
+def _catalog_input_schema_openai(implementation: type) -> dict[str, Any]:
+    # Agent names only label the generated model; cleaned parameters belong to its implementation.
+    return _input_schema_openai(implementation, implementation.__name__)
 
 
 def sub_agent_tool_definition(implementation: type, *, name: str, description: str | None) -> dict[str, Any]:
     """``SubAgent.get_tool_definition()`` from metadata alone, without an instance."""
-    return copy.deepcopy(_tool_definition(name, description, _catalog_input_schema_openai(implementation, name)))
+    return copy.deepcopy(_tool_definition(name, description, _catalog_input_schema_openai(implementation)))
 
 
 class SubAgent(Agent):

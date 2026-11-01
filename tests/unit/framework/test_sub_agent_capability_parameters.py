@@ -12,6 +12,7 @@ import pytest
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 import framework
 from framework.agents.agent import Agent
+import framework.agents.sub_agent as sub_agent_module
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 from framework.models.executable import ExecutionContext
@@ -65,6 +66,38 @@ class TypedHandoffSubAgentForTest(SubAgent):
     """Test sub-agent with a custom handoff schema."""
 
     pass
+
+
+@pytest.mark.parametrize("implementation", [SubAgent, TypedHandoffSubAgentForTest])
+def test_catalog_schema_generation_is_bounded_by_implementation_not_agent_count(monkeypatch, implementation):
+    """Large catalogs retain exact schemas without rebuilding one Pydantic model per agent."""
+    build = sub_agent_module._input_schema_openai
+    expected = build(implementation, "Actual catalog agent")
+    builds = 0
+
+    def counted_build(selected, name):
+        nonlocal builds
+        builds += 1
+        return build(selected, name)
+
+    sub_agent_module._catalog_input_schema_openai.cache_clear()
+    monkeypatch.setattr(sub_agent_module, "_input_schema_openai", counted_build)
+    try:
+        # More than the old 512-entry cache: a second ordered listing used to thrash it again.
+        for _ in range(2):
+            for index in range(830):
+                name, description = f"OwnedAgent{index}", f"Private description {index}"
+                definition = sub_agent_module.sub_agent_tool_definition(
+                    implementation, name=name, description=description
+                )
+                assert definition == {
+                    "type": "function",
+                    "function": {"name": name, "description": description, "parameters": expected},
+                }
+                definition["function"]["parameters"]["properties"].clear()
+        assert builds == 1
+    finally:
+        sub_agent_module._catalog_input_schema_openai.cache_clear()
 
 
 class TestSubAgentCapabilityParameters:
