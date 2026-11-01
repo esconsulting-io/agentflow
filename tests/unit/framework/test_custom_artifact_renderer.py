@@ -574,6 +574,35 @@ def test_threshold_definition_preserves_values_and_rejects_invalid_slider_contra
         validate_custom_artifact_component_data(source, {"rows": [{"label": "Northstar", "value": "68%"}]})
 
 
+def test_definition_accepts_typed_map_marker_example_data() -> None:
+    marker = {"lat": 37.8, "lng": -122.4, "label": "San Francisco"}
+    source = (
+        "@surface store-locations catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root">\n'
+        '  <Map id="map" markers="{{/places}}" />\n'
+        "</Column>"
+    )
+
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"places": [marker]}}
+    )
+
+    assert definition.example_data == {"places": [marker]}
+
+
+
+def test_definition_rejects_catalog_id_outside_mdx() -> None:
+    with pytest.raises(ValidationError, match="catalog_id"):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": _source()},
+                "catalog_id": "basic",
+                "example_data": {"health": "healthy"},
+            }
+        )
+
+
 def test_authoring_context_defaults_to_available() -> None:
     context = CustomArtifactAuthoringContext(label="Renewal", description="Show renewal health.")
     assert context.model_dump() == {

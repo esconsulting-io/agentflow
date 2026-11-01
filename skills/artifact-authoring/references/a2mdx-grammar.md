@@ -1,7 +1,23 @@
 # Custom artifact authoring — A2MDX grammar
 
-The artifact body is one complete A2MDX document. AgentFlow streams the artifact as one finalized payload; the renderer
+`mdx.source` contains one complete A2MDX document. AgentFlow streams the artifact as one finalized payload; the renderer
 parses it once. Do not emit incremental surface updates, sub-document fragments, or revision markers.
+
+The `draft_artifact_renderer` content is one JSON object with exactly this shape:
+
+```json
+{
+  "mdx": {
+    "catalog_id": "basic",
+    "source": "@surface account-snapshot catalog=basic\n\n@root\n<Column id=\"root\">\n  <Text id=\"heading\">Hello</Text>\n</Column>"
+  },
+  "example_data": {}
+}
+```
+
+`mdx` and `example_data` are the only top-level keys. `catalog_id` is inside `mdx`; `example_data` is its sibling. The
+`mdx` object contains only `catalog_id` and `source`. Keep a revision's server-issued `id` on the opening artifact XML
+tag, not in this JSON object.
 
 ## Document shape
 
@@ -143,7 +159,7 @@ Do not invent new component names. Do not embed HTML, CSS, JavaScript, imports, 
 </Column>
 ```
 
-Corresponding `example_data`:
+Corresponding draft `example_data` (one representative marker):
 
 ```json
 {
@@ -152,6 +168,8 @@ Corresponding `example_data`:
   ]
 }
 ```
+
+At runtime, `places` may contain any number of markers with the same object shape.
 
 ## Example
 

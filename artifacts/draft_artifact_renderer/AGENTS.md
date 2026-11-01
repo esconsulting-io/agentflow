@@ -13,6 +13,7 @@ conversation; the SPA watches the instance live and renders a preview from its
   `framework/artifacts/custom_renderer.py`)
 - `content_schema`: `CustomArtifactDefinition` (`CustomArtifactDraftContent` alias), the A2MDX draft contract with
   `extra="forbid"`
+- Draft content has exactly `{mdx: {catalog_id: "basic", source}, example_data}`; `catalog_id` is nested under `mdx`.
 - `state_schema`: `CustomArtifactDraftState { stream_status?, saved: bool, saved_at?: str, saved_artifact_id?: str }`
 - `supports_streaming=False`, `auto_open="on_output"`
 - `actions={"saved": StateAction(timestamp_key="saved_at")}`,

@@ -50,9 +50,11 @@ ARTIFACT_AUTHOR_ROLE = (
     "canonical artifact id. On revision, include only the exact `art_` id "
     "from the existing draft; never derive an artifact id from the artifact "
     "name or any user text. Emit exactly one "
-    "`<draft_artifact_renderer>` whose body "
-    "is a single JSON object "
-    '`{"mdx": {"catalog_id": "basic", "source": "..."}, "example_data": {...}}`.\n'
+    "`<draft_artifact_renderer>` whose valid JSON body has exactly two "
+    "top-level keys: `mdx` and `example_data`. `mdx` contains exactly "
+    '`catalog_id: "basic"` and `source`; `example_data` is its sibling. '
+    "Use flat `{{/key}}` paths backed by top-level `example_data` keys. "
+    "Preserve structured JSON values when the component expects them.\n"
     "- `mdx.source` is one JSON string. In the JSON text, encode each A2MDX "
     "line break as exactly `\\n` (one backslash and n); never use `\\\\n` "
     "(two backslashes and n). After JSON parsing, `source` must contain real "

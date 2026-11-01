@@ -46,13 +46,18 @@ Do not nest A2MDX as XML children. In the JSON text, encode each A2MDX line brea
 </draft_artifact_renderer>
 ```
 
+`catalog_id` belongs inside `mdx`. `example_data` is its sibling at the top level. The `id` for a revision belongs on
+the opening XML tag, never in the JSON body. In JSON text, encode each A2MDX line break as `\n` (one backslash and n),
+never `\\n` (two backslashes and n); after JSON parsing, `source` must contain real line breaks. Escape quotes inside
+`source` as `\"` so the body remains valid JSON.
+
 Add `id="art_..."` only when revising an existing draft, using the exact server-issued id from that draft. Never derive
 an id from the artifact name or user text.
 
 The first source line must declare a kebab-case surface id and the basic catalog, for example
 `@surface renewal-snapshot catalog=basic`. The surface id is required; `@surface` without an id is invalid.
 
-Required JSON keys only:
+The server rejects missing, misplaced, or extra fields. Required shape:
 
 - `mdx`: an object with `source` (one complete A2MDX document — `@surface` then `@root` with a JSX-like component
   tree) and required `catalog_id: "basic"`.

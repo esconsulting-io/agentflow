@@ -1,8 +1,15 @@
 Emit `<draft_artifact_renderer>...</draft_artifact_renderer>` when a tenant administrator is designing a declarative custom artifact from the artifact-lab app.
 
-Load the `artifact-authoring` skill before drafting. The tag body must be a single JSON object (no markdown
-fences, no nested XML children). In the JSON text, encode each A2MDX line break as `\n` (one backslash and n), never
-`\\n` (two backslashes and n); after JSON parsing, `mdx.source` must contain real line breaks. The JSON content must contain:
+Load the `artifact-authoring` skill before drafting. The tag body must be valid JSON (no markdown fences, no nested XML
+children) with exactly this shape and no extra keys:
+
+```json
+{"mdx":{"catalog_id":"basic","source":"@surface account-snapshot catalog=basic\n\n@root\n<Column id=\"root\">\n  <Text id=\"heading\">Hello</Text>\n</Column>"},"example_data":{}}
+```
+
+`catalog_id` is nested under `mdx`; `example_data` is its top-level sibling. In the JSON text, encode each A2MDX line
+break as `\n` (one backslash and n), never `\\n` (two backslashes and n); after JSON parsing, `mdx.source` must
+contain real line breaks. The content keys are:
 
 - `mdx`: an object with `source` (a complete A2MDX document) and required `catalog_id: "basic"`
 - `example_data`: a JSON object whose values back any `{{/key}}` interpolation references in the source. Use enough sample
