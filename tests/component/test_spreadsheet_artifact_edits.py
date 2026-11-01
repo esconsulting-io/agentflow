@@ -132,6 +132,7 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         message_id="part_sheet",
         agent_id="MainAgent",
         user_id="writer",
+        result_budget_chars=60_000,
     )
     page = await read_artifact(current.id, runtime=runtime)
     assert "calculation" not in json.loads(page["content_fragment"])
