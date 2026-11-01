@@ -591,7 +591,6 @@ def test_definition_accepts_typed_map_marker_example_data() -> None:
     assert definition.example_data == {"places": [marker]}
 
 
-
 def test_definition_rejects_catalog_id_outside_mdx() -> None:
     with pytest.raises(ValidationError, match="catalog_id"):
         CustomArtifactDefinition.model_validate(

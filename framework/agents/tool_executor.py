@@ -52,7 +52,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.database.connection import get_database
-from framework.exceptions import ToolExecutionError
+from framework.exceptions import ToolExecutionError, ToolNotFoundError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -86,7 +86,10 @@ from framework.observability.llmobs import (
 )
 from framework.prompts.system_context import named_context_block
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
+from framework.services.agent_relationship_authority_service import (
+    InactiveSubAgentRelationshipError,
+    require_active_sub_agent_relationships,
+)
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
@@ -530,6 +533,8 @@ class _ToolCallBatch:
     trace_parent_call_id: str | None = None
     # The first execution-row write that failed in this batch. The batch raises it once every task has settled.
     persistence_error: ToolExecutionPersistenceError | None = None
+    # Children whose relationship to this agent was revoked or changed since the runtime was built.
+    unavailable_sub_agent_ids: frozenset[str] = frozenset()
 
 
 async def _cache_tool_result(
@@ -1551,6 +1556,20 @@ class ToolExecutor:
             return assigned.name
         return tool_name
 
+    def _unavailable_sub_agent_error(self, tool_name: str, unavailable_ids: frozenset[str]) -> ToolNotFoundError:
+        """The tool result for a call to a child this agent may no longer delegate to."""
+        available = sorted(
+            sub_agent.name
+            for sub_agent in self.tool_manager.iter_sub_agents()
+            if self._require_sub_agent_id(sub_agent, sub_agent.name) not in unavailable_ids
+            and (self.allowed_tool_names is None or sub_agent.name in self.allowed_tool_names)
+        )
+        return ToolNotFoundError(
+            f"`{tool_name}` is not available from `{self.agent_name}`; available sub-agents: "
+            f"{', '.join(f'`{name}`' for name in available) or 'none'}.",
+            tool_name=tool_name,
+        )
+
     def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
         """Callback that revalidates one plain tool after an approval wait."""
         if self.agent_id is None:
@@ -1721,6 +1740,7 @@ class ToolExecutor:
 
         recheck_tools = self.agent_id is not None and bool(requested_tool_names)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
+        unavailable_sub_agent_ids: frozenset[str] = frozenset()
         if recheck_tools or recheck_relationships:
             # A DB round trip that every tool in the batch waits behind, on the
             # deliberately small per-tenant pool. It is the serial head of the
@@ -1748,13 +1768,18 @@ class ToolExecutor:
                             session=recheck_session,
                         )
                     if recheck_relationships:
-                        await require_active_sub_agent_relationships(
-                            db,
-                            self.sub_agent_parent_id,
-                            requested_sub_agent_ids,
-                            self.expected_sub_agent_fingerprints,
-                            session=recheck_session,
-                        )
+                        try:
+                            await require_active_sub_agent_relationships(
+                                db,
+                                self.sub_agent_parent_id,
+                                requested_sub_agent_ids,
+                                self.expected_sub_agent_fingerprints,
+                                session=recheck_session,
+                            )
+                        except InactiveSubAgentRelationshipError as exc:
+                            # Calling a child this agent may no longer delegate to is a bad call, not a broken
+                            # run: each such call fails as its own tool result and the rest of the batch runs.
+                            unavailable_sub_agent_ids = frozenset(exc.child_ids)
             for authorization_event in authorization_events:
                 yield authorization_event
 
@@ -1827,6 +1852,7 @@ class ToolExecutor:
             turn_thinking_blocks=thinking_blocks,
             turn_reasoning_provenance=reasoning_provenance,
             trace_parent_call_id=trace_parent_call_id,
+            unavailable_sub_agent_ids=unavailable_sub_agent_ids,
         )
 
         from framework.observability.tracing import start_span as _te_start_span
@@ -3443,6 +3469,9 @@ class ToolExecutor:
                 terminal_event_seen = True
                 terminal_error_seen = True
                 return
+
+            if is_sub_agent and self._require_sub_agent_id(tool_obj, tool_name) in batch.unavailable_sub_agent_ids:
+                raise self._unavailable_sub_agent_error(tool_name, batch.unavailable_sub_agent_ids)
 
             # Check for cancellation before executing the tool
             if context.cancellation_token and context.cancellation_token.is_set():

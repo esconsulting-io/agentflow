@@ -16,14 +16,15 @@ from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, get_agent_id
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
-    InactiveSubAgentRelationshipError,
     require_active_sub_agent_relationships,
 )
 from framework.services.agent_tool_assignment_service import (
@@ -34,6 +35,7 @@ from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.core, pytest.mark.sub_agents]
 
@@ -1153,38 +1155,77 @@ async def test_dispatch_recheck_blocks_disabled_tool(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dispatch_recheck_blocks_deactivated_relationship(monkeypatch):
-    master = Agent(name="RecheckDeactivatedMaster", description="t")
-    master._db_agent_id = "parent-id"
-    sub = _EchoSubAgent(name="RecheckDeactivatedSub")
-    sub._db_agent_id = "child-id"
-    master.register_sub_agent(sub)
+async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_completes(monkeypatch):
+    """Eval run eval_3a3311b3efe547f2a7c876cb: 10 candidate chats died with InactiveSubAgentRelationshipError.
 
-    async def no_relationships(_db, parent_ids, *, session=None):
-        return dict.fromkeys(parent_ids, ())
-
-    _use_real_authority(monkeypatch, relationship_snapshot=no_relationships)
-
-    executor = ToolExecutor(
-        tool_manager=master.tool_manager,
-        memory_manager=master.memory_manager,
-        agent_name=master.name,
-        agent_id="parent-id",
+    The agent graph changed mid-run, the agent then called a child it could no longer delegate to, and the
+    whole run ended as ``internal_error``. The call must instead come back to the model as a failed tool
+    result it can act on, while an allowed child in the same batch still runs.
+    """
+    delegator = Agent(
+        name="DefaultSubAgent",
+        description="t",
+        llm_service=MockLLMService(
+            responses=[None, "Answered without ResearchAgent."],
+            tool_calls_responses=[
+                [
+                    SimpleNamespace(
+                        id="tc_revoked",
+                        function=SimpleNamespace(name="ResearchAgent", arguments=json.dumps({"message": "dig"})),
+                    ),
+                    SimpleNamespace(
+                        id="tc_allowed",
+                        function=SimpleNamespace(name="SlackAgent", arguments=json.dumps({"message": "look"})),
+                    ),
+                ],
+                [],
+            ],
+        ),
+        enable_reflection=False,
+        max_turns=2,
     )
-    tool_calls = [
-        {
-            "id": "tc_recheck_deactivated",
-            "type": "function",
-            "function": {"name": "RecheckDeactivatedSub", "arguments": json.dumps({"message": "go"})},
+    delegator._db_agent_id = "default-sub-agent-id"
+    for name, child_id in (("ResearchAgent", "research-id"), ("SlackAgent", "slack-id")):
+        child = _EchoSubAgent(name=name)
+        child._db_agent_id = child_id
+        delegator.register_sub_agent(child)
+
+    async def only_slack_remains(_db, parent_ids, *, session=None):
+        return {
+            parent_id: (ActiveSubAgentRelationship(child_id="slack-id", child_name="SlackAgent", fingerprint="fp"),)
+            for parent_id in parent_ids
         }
-    ]
-    context = ExecutionContext(
-        call_id=build_call_id("recheck_deactivated_parent"), stream=True, verbose=True, conversation_history=[]
-    )
 
-    with pytest.raises(InactiveSubAgentRelationshipError):
-        async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
-            pass
+    _use_real_authority(monkeypatch, relationship_snapshot=only_slack_remains)
+
+    async def no_guardrails(**_kwargs):
+        return GuardrailExecutionPlan()
+
+    monkeypatch.setattr(delegator, "_resolve_and_enforce_prompt_guardrails", no_guardrails)
+
+    events = [
+        event
+        async for event in delegator.run(
+            input="who owns the renewal?",
+            conversation_history=[],
+            request_context=RuntimeContext(
+                agent_invocation_mode=AgentInvocationMode.DIRECT,
+                context_snapshots={delegator.name: None},
+            ),
+        )
+    ]
+
+    assert (events[-1].type, events[-1].parent_call_id, events[-1].content["error_type"]) == (EventType.END, None, None)
+    second_request = delegator._llm_service.calls_made[1]["messages"]
+    tool_results = {
+        message["tool_call_id"]: json.loads(message["content"])
+        for message in second_request
+        if message["role"] == "tool"
+    }
+    assert tool_results["tc_allowed"] == "ack"
+    revoked = tool_results["tc_revoked"]
+    assert (revoked["error_type"], revoked["retryable"]) == ("ToolNotFoundError", False)
+    assert classify_agent_chat_error(error_type=revoked["error_type"])["error_category"] == "tool_unavailable"
 
 
 @pytest.mark.asyncio
