@@ -1440,7 +1440,7 @@ class SkillModel(Base):
     __tablename__ = "skills"
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    name = Column(String(64), unique=True, nullable=False)
+    name = Column(String(64), nullable=False)
     description = Column(String(1024), nullable=False)
     body = Column(Text, nullable=False, server_default="")
     tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
@@ -1459,6 +1459,7 @@ class SkillModel(Base):
     __table_args__ = (
         sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
         sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_skills_owner_scope"),
+        Index("idx_skills_active_name", "name", unique=True, postgresql_where=sa.text("is_active = true")),
         Index("idx_skills_tags", "tags", postgresql_using="gin"),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
@@ -1546,7 +1547,7 @@ class ArtifactModel(Base):
     __tablename__ = "artifacts"
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
-    name = Column(String(64), unique=True, nullable=False)
+    name = Column(String(64), nullable=False)
     description = Column(String(1024), nullable=False)
     body = Column(Text, nullable=False, server_default="")  # the teaching prompt
     label = Column(String(255), nullable=False)
@@ -1572,6 +1573,7 @@ class ArtifactModel(Base):
 
     __table_args__ = (
         sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_artifacts_owner_scope"),
+        Index("idx_artifacts_active_name", "name", unique=True, postgresql_where=sa.text("is_active = true")),
         sa.CheckConstraint("display_mode IN ('panel', 'inline')", name="check_artifacts_display_mode"),
         sa.CheckConstraint(
             "(render_spec IS NULL) = (example_content IS NULL)",

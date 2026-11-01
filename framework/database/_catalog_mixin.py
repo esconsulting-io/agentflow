@@ -913,6 +913,7 @@ class _ContentCatalogMixin:
                             f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name"
                             + active_filter
                             + availability_filter
+                            + " ORDER BY is_active DESC, updated_at DESC LIMIT 1"
                         ),
                         {"name": name},
                     )

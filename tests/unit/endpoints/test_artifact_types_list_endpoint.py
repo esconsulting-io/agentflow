@@ -350,6 +350,42 @@ async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
+async def test_runtime_type_specs_prefer_active_definition_for_reused_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archived = _spec(
+        id="44444444-5555-6666-7777-888888888888",
+        name="custom_summary",
+        is_active=False,
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    active = _spec(
+        id="55555555-6666-7777-8888-999999999999",
+        name="custom_summary",
+        updated_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+    )
+
+    async def _list_artifacts(
+        *,
+        db,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> list[Artifact]:
+        assert include_unavailable is True
+        assert include_archived is True
+        return [archived, active]
+
+    monkeypatch.setattr(artifacts_endpoint, "_list_artifacts", _list_artifacts)
+    monkeypatch.setattr(artifacts_endpoint, "get_database", AsyncMock(return_value=object()))
+
+    response = await artifacts_endpoint.list_artifact_types()
+
+    assert len(response) == 1
+    assert response[0]["id"] == active.id
+    assert response[0]["name"] == active.name
+
+
+@pytest.mark.asyncio
 async def test_configuration_artifact_catalog_filters_policy_hidden_types(monkeypatch: pytest.MonkeyPatch) -> None:
     visible = _spec(id="44444444-5555-6666-7777-888888888888", name="visible_summary")
     hidden = _spec(id="55555555-6666-7777-8888-999999999999", name="hidden_summary")
@@ -1146,6 +1182,47 @@ async def test_restore_artifact_type_reactivates_definition_with_assignments_int
 
 
 @pytest.mark.asyncio
+async def test_restore_artifact_type_conflicts_when_name_has_been_reused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeDB:
+        async def restore_db_artifact(self, _row_id: str) -> dict:
+            raise IntegrityError("UPDATE", {}, SimpleNamespace(sqlstate="23505"))
+
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> Artifact:
+        assert include_unavailable is True
+        assert include_archived is True
+        return _spec(
+            id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+            name="custom_artifact",
+            created_by_user_id="auth0|user",
+            is_active=False,
+        )
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", AsyncMock(return_value=None))
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", AsyncMock(return_value=_FakeDB()))
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.restore_artifact_type(
+            id_or_name="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+            current_user=SimpleNamespace(tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 409
+    assert (
+        exc.value.detail
+        == "Artifact type 'custom_artifact' cannot be restored while another active type uses that name."
+    )
+
+
+@pytest.mark.asyncio
 async def test_create_artifact_type_rejects_internal_name(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _require_artifact_type_write(_current_user) -> None:
         return None
@@ -1172,7 +1249,7 @@ async def test_create_artifact_type_rejects_internal_name(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_deleted_row(
+async def test_create_artifact_type_returns_conflict_for_concurrent_active_name_creation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FakeDB:
@@ -1204,7 +1281,7 @@ async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_de
         )
 
     assert exc.value.status_code == 409
-    assert "already exists or is archived" in exc.value.detail
+    assert exc.value.detail == "Artifact type 'custom_artifact' already exists."
 
 
 @pytest.mark.asyncio

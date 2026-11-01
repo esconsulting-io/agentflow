@@ -490,10 +490,7 @@ async def create_skill(
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
-        raise HTTPException(
-            status_code=409,
-            detail=f"Skill '{request.name}' already exists or was previously deleted.",
-        ) from exc
+        raise HTTPException(status_code=409, detail=f"Skill '{request.name}' already exists.") from exc
     skill = await get_skill(db, row["id"], include_disabled=True)
     if skill is None:
         raise HTTPException(status_code=500, detail="Created row not found")

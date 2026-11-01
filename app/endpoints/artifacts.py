@@ -24,7 +24,7 @@ from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
-from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
+from framework.artifacts import Artifact, get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
 from framework.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
@@ -68,6 +68,31 @@ from tools.internal.plan_update import (
 )
 
 logger = get_logger()
+
+
+def _renderable_artifact_specs(specs: list[Artifact]) -> list[Artifact]:
+    """Choose one definition per type name for persisted artifact rendering.
+
+    Runtime artifact instances store the type name, so a reused name must map
+    to one spec. Prefer its active definition, falling back to the most recently
+    updated archived definition when no active row exists.
+    """
+    by_name: dict[str, Artifact] = {}
+    for spec in specs:
+        current = by_name.get(spec.name)
+        spec_priority = (spec.is_active, spec.updated_at.isoformat() if spec.updated_at else "", spec.id)
+        current_priority = (
+            (
+                current.is_active,
+                current.updated_at.isoformat() if current.updated_at else "",
+                current.id,
+            )
+            if current
+            else None
+        )
+        if current_priority is None or spec_priority > current_priority:
+            by_name[spec.name] = spec
+    return sorted(by_name.values(), key=lambda spec: spec.name)
 
 
 async def _require_artifact(artifact_id: str) -> ArtifactData:
@@ -273,11 +298,8 @@ async def list_artifact_types() -> list[dict]:
     result = []
     # Availability gates new agent use, not rendering of artifacts already in
     # conversation history.
-    for spec in await _list_artifacts(
-        db=db,
-        include_unavailable=True,
-        include_archived=True,
-    ):
+    specs = await _list_artifacts(db=db, include_unavailable=True, include_archived=True)
+    for spec in _renderable_artifact_specs(specs):
         runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
         action_surface = resolve_artifact_action_surface(spec.name, spec.actions)
         result.append(
