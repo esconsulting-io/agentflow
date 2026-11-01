@@ -439,61 +439,6 @@ async def test_parent_message_reply_does_not_use_or_publish_final_response_forma
 
 
 @pytest.mark.asyncio
-async def test_parent_message_reply_reserves_fresh_continuation_seq_block(monkeypatch, reserved_seq_blocks):
-    """Parent-message seqs are standalone rows; the child must reserve its own continuation block."""
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
-    context = _sub_agent_context()
-    run_state = _run_state()
-    injected_part = _injected_parent_message()
-    assistant_start_seqs: list[int] = []
-
-    async def _get_pending_injections(**_kwargs):
-        return [injected_part]
-
-    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
-        assistant_start_seqs.append(context.next_seq())
-        yield (
-            None,
-            ChatTurnResult(
-                content="Here is the update.",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=assistant_start_seqs[-1],
-                reasoning_start_seq=None,
-            ),
-        )
-
-    async def _fake_persist_final(self, **_kwargs):  # noqa: ANN001
-        return None
-
-    monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_injections",
-        _get_pending_injections,
-    )
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
-
-    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
-
-    assert outcomes == [TurnOutcome.CONTINUE]
-    assert reserved_seq_blocks == [("conv_1", None, 1000)]
-    assert assistant_start_seqs == [1000]
-    # The reserved assistant range must be followed by the continuation phase
-    # events; the exact tail is intentionally not part of this contract.
-    assert context.seq_counter > assistant_start_seqs[0]
-    pending_phase_ends = [
-        event
-        for event in events
-        if event.type == EventType.END
-        and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") == "check_pending_injections"
-    ]
-    assert len(pending_phase_ends) == 1
-    assert pending_phase_ends[0].content["result"]["injection_count"] == 1
-    assert pending_phase_ends[0].content["success"] is True
-
-
-@pytest.mark.asyncio
 async def test_pending_injection_failure_is_traced_without_crashing_the_turn(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()

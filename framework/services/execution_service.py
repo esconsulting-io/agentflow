@@ -101,22 +101,38 @@ def _same_agent_segment(existing: ConversationPartData, expected: ConversationPa
     )
 
 
-async def _create_conversation_part_with_seq_recovery(
+def _log_seq_collision(part: ConversationPartData, *, operation: str) -> None:
+    logger.error(
+        f"{operation} hit a duplicate conversation seq={part.seq} for part_id={part.id!r}; "
+        "the writer emitted a seq outside a block it owns",
+        event="conversation.seq_collision",
+        data={
+            "conversation_id": part.conversation_id,
+            "seq": part.seq,
+            "part_id": part.id,
+            "part_type": part.part_type,
+            "operation": operation,
+        },
+    )
+
+
+async def _create_conversation_part(
     part: ConversationPartData,
     *,
     operation: str,
     session: Any | None = None,
 ) -> ConversationPartData:
+    """Insert a part at its writer-owned seq.
+
+    A seq collision is an ownership bug in the writer, so it is logged and
+    raised; only an idempotent replay of the very same part is a no-op.
+    """
     db = await get_database()
-
-    async def _create(candidate: ConversationPartData) -> ConversationPartData:
-        if session is None:
-            return await db.create_conversation_part(candidate)
-        async with session.begin_nested():
-            return await db.create_conversation_part(candidate, session=session)
-
     try:
-        return await _create(part)
+        if session is None:
+            return await db.create_conversation_part(part)
+        async with session.begin_nested():
+            return await db.create_conversation_part(part, session=session)
     except IntegrityError as exc:
         if not _is_conversation_part_seq_collision(exc):
             raise
@@ -125,41 +141,11 @@ async def _create_conversation_part_with_seq_recovery(
             existing = await db.get_conversation_part(part.id)
         else:
             existing = await db.get_conversation_part(part.id, session=session)
-        if existing is not None:
-            if _same_agent_segment(existing, part):
-                logger.debug(f"{operation} idempotent no-op after seq collision (part_id={part.id!r})")
-                return existing
-            raise
-
-        repair_counter = getattr(db, "repair_conversation_part_seq_counter", None)
-        if repair_counter is not None:
-            if session is None:
-                await repair_counter(part.conversation_id)
-            else:
-                await repair_counter(part.conversation_id, session=session)
-        if session is None:
-            recovered_seq = await db.reserve_conversation_part_seq_block(part.conversation_id, block_size=1)
-        else:
-            recovered_seq = await db.reserve_conversation_part_seq_block(
-                part.conversation_id,
-                block_size=1,
-                session=session,
-            )
-        recovered_part = part.model_copy(update={"seq": recovered_seq})
-        logger.warning(
-            f"{operation} recovered from duplicate conversation seq "
-            f"by reserving seq={recovered_seq} for part_id={part.id!r}"
-        )
-        return await _create(recovered_part)
-
-
-async def _create_agent_segment_with_seq_recovery(
-    part: ConversationPartData,
-    *,
-    operation: str,
-    session: Any | None = None,
-) -> ConversationPartData:
-    return await _create_conversation_part_with_seq_recovery(part, operation=operation, session=session)
+        if existing is not None and _same_agent_segment(existing, part):
+            logger.debug(f"{operation} idempotent no-op after seq collision (part_id={part.id!r})")
+            return existing
+        _log_seq_collision(part, operation=operation)
+        raise
 
 
 class ExecutionService:
@@ -253,7 +239,7 @@ class ExecutionService:
         validate_execution_status(status)
         if not is_pending_status(status):
             raise ValueError(f"Execution start requires a pending status, got {status!r}")
-        return await _create_conversation_part_with_seq_recovery(
+        return await _create_conversation_part(
             ConversationPartData(
                 id=build_execution_part_id(conversation_id, call_id),
                 conversation_id=conversation_id,
@@ -464,28 +450,29 @@ class ExecutionService:
         if extra_metadata is not None:
             response_updates["extra_metadata"] = json_object_arg(extra_metadata, "extra_metadata")
 
-        async def _complete(updates: dict[str, Any]) -> ConversationPartData | None:
-            complete_kwargs: dict[str, Any] = {
-                "request_part_id": part_id,
-                "response_part_id": response_part_id,
-                "request_updates": request_updates,
-                "response_updates": updates,
-            }
-            if session is not None:
-                complete_kwargs["session"] = session
-            return await db.complete_execution_part_atomic(**complete_kwargs)
-
+        complete_kwargs: dict[str, Any] = {
+            "request_part_id": part_id,
+            "response_part_id": response_part_id,
+            "request_updates": request_updates,
+            "response_updates": response_updates,
+        }
+        if session is not None:
+            complete_kwargs["session"] = session
         try:
-            return await _complete(response_updates)
+            return await db.complete_execution_part_atomic(**complete_kwargs)
         except IntegrityError as exc:
-            if response_seq is None or not _is_conversation_part_seq_collision(exc):
-                raise
-            recovered_response_updates = {key: value for key, value in response_updates.items() if key != "seq"}
-            logger.warning(
-                "ExecutionService.complete_execution_part recovered from duplicate conversation seq "
-                f"by letting the atomic completion reserve a fresh response seq for part_id={part_id!r}"
-            )
-            return await _complete(recovered_response_updates)
+            if response_seq is not None and _is_conversation_part_seq_collision(exc):
+                logger.error(
+                    f"ExecutionService.complete_execution_part hit a duplicate conversation seq={response_seq} "
+                    f"for part_id={response_part_id!r}; the writer emitted a seq outside a block it owns",
+                    event="conversation.seq_collision",
+                    data={
+                        "seq": response_seq,
+                        "part_id": response_part_id,
+                        "operation": "ExecutionService.complete_execution_part",
+                    },
+                )
+            raise
 
     @staticmethod
     async def record_agent_text_segment(
@@ -507,7 +494,7 @@ class ExecutionService:
     ) -> ConversationPartData:
         """Write a visible assistant text segment as a conversation_part."""
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
-        return await _create_agent_segment_with_seq_recovery(
+        return await _create_conversation_part(
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
@@ -548,7 +535,7 @@ class ExecutionService:
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
         persisted_started_at = _database_datetime(started_at, "started_at") or utc_now_naive()
         persisted_completed_at = _database_datetime(completed_at, "completed_at")
-        return await _create_agent_segment_with_seq_recovery(
+        return await _create_conversation_part(
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
@@ -768,7 +755,7 @@ class ExecutionService:
                 )
                 persisted_request_seq = request_seq
                 if existing_request is None:
-                    request_part = await _create_conversation_part_with_seq_recovery(
+                    request_part = await _create_conversation_part(
                         ConversationPartData(
                             id=request_part_id,
                             conversation_id=conversation_id,
@@ -813,7 +800,7 @@ class ExecutionService:
                 if existing_response is not None:
                     response_result = existing_response
                 else:
-                    response_result = await _create_conversation_part_with_seq_recovery(
+                    response_result = await _create_conversation_part(
                         ConversationPartData(
                             id=response_part_id,
                             conversation_id=conversation_id,
@@ -906,7 +893,7 @@ class ExecutionService:
         metadata.update(json_object_arg(extra_metadata, "extra_metadata"))
 
         generated_part_id = part_id or f"interaction_{uuid.uuid4().hex[:12]}"
-        return await _create_conversation_part_with_seq_recovery(
+        return await _create_conversation_part(
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
@@ -940,7 +927,7 @@ class ExecutionService:
         delegated turn and its scoped rebuild render different bytes.
         """
         part_id = f"dq_{uuid.uuid4().hex[:12]}"
-        return await _create_conversation_part_with_seq_recovery(
+        return await _create_conversation_part(
             ConversationPartData(
                 id=part_id,
                 conversation_id=conversation_id,

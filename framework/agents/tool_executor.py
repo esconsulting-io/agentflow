@@ -66,6 +66,7 @@ from framework.memory.recall import (
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
+    CONSUMED_REPLY_SEQ_KEY,
     USER_INTERACTION_EVENT_TYPES,
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
@@ -73,8 +74,10 @@ from framework.models.executable import (
     EventMetadata,
     EventType,
     ExecutionContext,
+    adopt_owned_seq_block,
     is_reasoning_content_type,
     progress_delta_event,
+    reserve_owned_seq_block,
 )
 from framework.observability.llmobs import (
     annotate_llmobs_span,
@@ -1020,25 +1023,22 @@ async def _consume_runner_events(
 
             # Only the runner's own terminal event defines this tool's result; nested
             # child terminals flow through but must not overwrite it.
-            if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
-                is_runner_terminal = False
-                if event_with_seq.call_id == tool_call_id:
-                    result.final_result = event_with_seq.content.get("result")
-                    result.terminal_part_seq = event_with_seq.seq
-                    result.terminal_event_seen = True
-                    result.terminal_end_seen = True
-                    is_runner_terminal = True
-                    # Only the outcome is recorded; downstream derives the status
-                    # from it. The helper still rejects a mismatched
-                    # outcome/status pair before the terminal is trusted.
-                    result.terminal_outcome, _ = terminal_outcome_from_metadata(
-                        event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
-                    )
-                child_final_counter = event_with_seq.content.get("final_seq_counter")
-                if type(child_final_counter) is int and child_final_counter > context.seq_counter:
-                    context.seq_counter = child_final_counter
-                if is_runner_terminal:
-                    break
+            if (
+                event_with_seq.type == EventType.END
+                and isinstance(event_with_seq.content, dict)
+                and event_with_seq.call_id == tool_call_id
+            ):
+                result.final_result = event_with_seq.content.get("result")
+                result.terminal_part_seq = event_with_seq.seq
+                result.terminal_event_seen = True
+                result.terminal_end_seen = True
+                # Only the outcome is recorded; downstream derives the status
+                # from it. The helper still rejects a mismatched
+                # outcome/status pair before the terminal is trusted.
+                result.terminal_outcome, _ = terminal_outcome_from_metadata(
+                    event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
+                )
+                break
             elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
                 result.final_result = _terminal_error_result(event_with_seq.content, tool_name)
                 result.terminal_part_seq = event_with_seq.seq
@@ -2218,6 +2218,17 @@ class ToolExecutor:
         if batch.persistence_error is not None:
             raise batch.persistence_error
 
+        # A tool that consumed a row it did not write (an inline parent reply)
+        # reports that row's seq. It lies past this context's block, so every
+        # later write must come from a fresh owned block to order after it.
+        consumed_reply_seqs = [
+            result["result"][CONSUMED_REPLY_SEQ_KEY]
+            for result in batch.tool_results.values()
+            if isinstance(result.get("result"), dict) and CONSUMED_REPLY_SEQ_KEY in result["result"]
+        ]
+        if context.conversation_id and consumed_reply_seqs and max(consumed_reply_seqs) >= context.seq_counter:
+            await adopt_owned_seq_block(context)
+
         # Rebuild the tool-result history before the memory manager compacts it.
         # This is serial work after the concurrent tools complete, so it must not
         # be included in any tool's own duration.
@@ -2595,47 +2606,31 @@ class ToolExecutor:
         _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
 
-    async def _reserve_child_seq_block(self, context: ExecutionContext) -> tuple[int, int]:
+    async def _reserve_child_seq_block(self, context: ExecutionContext) -> tuple[int, int, int | None]:
         """Reserve a disjoint seq block for one child sub-agent dispatch.
 
-        Returns ``(delegated_query_seq, child_initial_seq)``. Both come from the
-        same reserved block, so the whole dispatch — the parent-written delegated
-        query plus every part the child generates from ``child_initial_seq`` — is
-        confined to one contiguous range that no sibling can enter:
+        Returns ``(delegated_query_seq, child_initial_seq, child_seq_block_end)``.
+        One round trip reserves two blocks: the child owns the first and the
+        dispatching parent adopts the second, so neither ever writes a seq the
+        database can hand to a sibling reservation.
 
-        - ``delegated_query_seq`` is the block start, so it sorts strictly before
-          the child's first part in a seq-ordered history rebuild.
-        - ``child_initial_seq`` is ``block_start + 1``, so the child's first part
-          (its initial ``next_seq()``) lands just after the delegated query and
-          still inside the block.
+        - ``delegated_query_seq`` is the child block's start, so it sorts
+          strictly before the child's first part in a seq-ordered rebuild.
+        - ``child_initial_seq`` is ``block_start + 1``; the child writes from it
+          up to ``child_seq_block_end`` and fails loudly past it.
 
-        Drawing both seqs from the reservation — rather than from the shared
-        parent ``context.seq_counter`` — is what makes sibling dispatches
-        collision-free. The DB seq column and ``context.seq_counter`` share one
-        numbering space, so a ``next_seq()`` taken after a sibling snapped the
-        counter to a block boundary could otherwise equal that sibling's
-        ``block_start`` and collide on the ``(conversation_id, seq)`` unique
-        index. Here the parent counter is only advanced past the whole block; it
-        is never the source of a persisted seq for this dispatch.
-
-        The default block size (65536) is far larger than any real sub-agent
-        transcript plus the one reserved delegated-query slot, so a child
-        overrunning into the next sibling's range cannot occur in practice. The
-        child's END ``final_seq_counter`` stays inside the block, so the existing
-        reconciliation in ``_run_single_tool`` remains correct. Without a
-        conversation nothing is persisted and no unique index applies, so the
-        delegated query takes the next live counter value and the child simply
-        continues from the live counter.
+        Without a conversation nothing is persisted and no unique index applies,
+        so the delegated query takes the next live counter value and the child
+        simply continues from the live counter.
         """
         if not context.conversation_id:
             delegated_query_seq = context.next_seq()
-            return delegated_query_seq, context.seq_counter
+            return delegated_query_seq, context.seq_counter, None
         from framework.services.conversation_service import ConversationService
 
-        block_start = await ConversationService.reserve_conversation_part_seq_block(context.conversation_id)
         block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
-        context.seq_counter = max(context.seq_counter, block_start + block_size)
-        return block_start, block_start + 1
+        block_start = await adopt_owned_seq_block(context, child_block_size=block_size)
+        return block_start, block_start + 1, block_start + block_size
 
     async def _persist_sub_agent_setup(
         self,
@@ -2950,7 +2945,7 @@ class ToolExecutor:
                 history_before_seq=history_before_seq,
             ),
         )
-        delegated_query_seq, child_initial_seq = seq_block
+        delegated_query_seq, child_initial_seq, child_seq_block_end = seq_block
         child_context = (batch.request_context or RuntimeContext()).for_child_agent()
         await _apply_delegated_agent_memory(
             child_context,
@@ -3014,6 +3009,7 @@ class ToolExecutor:
             "message_id": context.message_id,
             "conversation_history": scoped_history,
             "initial_seq": child_initial_seq,
+            "seq_block_end": child_seq_block_end,
             "model": sa_model_override,
             "temperature": sa_temperature_override,
             "max_tokens": batch.params.max_tokens,
@@ -3041,6 +3037,7 @@ class ToolExecutor:
             "request_context": _background_child_context(child_context).to_payload(),
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
+            "seq_block_end": child_seq_block_end,
             "model": sa_model_override,
             "temperature": sa_temperature_override,
             "max_tokens": batch.params.max_tokens,
@@ -3067,7 +3064,7 @@ class ToolExecutor:
 
         return make_runner, dispatch_extra_config, sub_agent_setup_task
 
-    def _build_tool_runner(
+    async def _build_tool_runner(
         self,
         batch: _ToolCallBatch,
         *,
@@ -3114,6 +3111,12 @@ class ToolExecutor:
             "persist_trace_phases": context.persist_trace_phases,
             "execution_started_at": execution_started_at,
         }
+        if context.conversation_id and context.persist_trace_phases:
+            # The tool's own context persists its trace phases with its own
+            # seqs, so it writes from a block it owns, never from 0.
+            run_kwargs["initial_seq"], run_kwargs["seq_block_end"] = await reserve_owned_seq_block(
+                context.conversation_id
+            )
         if self.tool_manager.has_approval_override(tool_name):
             run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
         if self.tool_manager.has_execution_timeout_override(tool_name):
@@ -3542,7 +3545,7 @@ class ToolExecutor:
                 if effective_approval and effective_approval.enabled:
                     dispatch_extra_config["approval_config"] = effective_approval.model_dump(mode="json")
             elif not is_sub_agent and tool_obj is not None:
-                make_runner, dispatch_extra_config = self._build_tool_runner(
+                make_runner, dispatch_extra_config = await self._build_tool_runner(
                     batch,
                     tool_obj=tool_obj,
                     tool_name=tool_name,

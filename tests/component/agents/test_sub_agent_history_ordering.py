@@ -32,6 +32,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
+from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.batch_jobs import make_batch_job_ownership
@@ -294,12 +295,14 @@ class TestInitialSeqPropagation:
 
         class SeqCapturingSub(SubAgent):
             captured_initial_seq: int | None = None
+            captured_seq_block_end: int | None = None
             captured_persist_trace_phases: bool | None = None
             captured_kwargs: dict[str, object] = {}
 
             async def _do(self, _input, context, **kwargs):
                 setup_order.append("sub_agent")
                 SeqCapturingSub.captured_initial_seq = context.initial_seq
+                SeqCapturingSub.captured_seq_block_end = context.seq_block_end
                 SeqCapturingSub.captured_persist_trace_phases = context.persist_trace_phases
                 SeqCapturingSub.captured_kwargs = kwargs
                 yield Event.delta(
@@ -363,8 +366,10 @@ class TestInitialSeqPropagation:
             setup_order.append("delegated")
 
         reserved_block_start = 100_000
+        reserved_block_sizes: list[int] = []
 
-        async def _reserve_block(_conversation_id):
+        async def _reserve_block(_conversation_id, block_size):
+            reserved_block_sizes.append(block_size)
             dispatch_setup_timeline.append("reserve_start")
             await asyncio.sleep(0.01)
             dispatch_setup_timeline.append("reserve_end")
@@ -407,6 +412,12 @@ class TestInitialSeqPropagation:
         # used for the delegated query, and the child runs from block_start + 1
         # so its first part sorts after the delegated query and inside the block.
         assert SeqCapturingSub.captured_initial_seq == reserved_block_start + 1
+        # One reservation holds the child's block and then the parent's own.
+        block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+        assert reserved_block_sizes == [2 * block_size]
+        assert SeqCapturingSub.captured_seq_block_end == reserved_block_start + block_size
+        assert context.seq_block_end == reserved_block_start + 2 * block_size
+        assert reserved_block_start + block_size <= context.seq_counter < context.seq_block_end
         assert SeqCapturingSub.captured_persist_trace_phases is True
         assert get_history_kwargs["before_seq"] == parent_seq_before
         assert dispatch_setup_timeline.index("history_start") < dispatch_setup_timeline.index("reserve_end")

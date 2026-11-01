@@ -51,6 +51,19 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 
+class SeqBlockExhausted(FrameworkError):
+    """A context ran out of its owned conversation seq block.
+
+    Writing past the block would take seqs the database hands to other
+    writers, so the run fails instead of colliding or misordering rows.
+    """
+
+    def __init__(self, call_id: str, seq_block_end: int):
+        super().__init__(f"Execution {call_id} exhausted its owned conversation seq block ending at {seq_block_end}")
+        self.call_id = call_id
+        self.seq_block_end = seq_block_end
+
+
 def is_reasoning_content_type(content_type: Any) -> bool:
     """Return whether an event content type names the private reasoning channel.
 
@@ -271,6 +284,10 @@ class ExecutionContext:
     seq_counter: int = field(default=0)
     depth: int = field(default=0)
     initial_seq: int | None = field(default=None)
+    # Exclusive end of the conversation seq block this context owns. Every seq
+    # ``next_seq`` hands out must come from that block; ``None`` means the
+    # context's range is not bounded by a reservation it tracks.
+    seq_block_end: int | None = field(default=None)
     # The resolved LLM model for this run, set by the owning Agent before tool
     # execution. Tool-executor compaction reads this so the per-call token
     # ceiling applies even when no per-execute ``model`` override is passed.
@@ -279,6 +296,8 @@ class ExecutionContext:
     def __post_init__(self):
         if self.initial_seq is not None:
             self.seq_counter = self.initial_seq
+        if self.seq_block_end is not None and (self.initial_seq is None or self.seq_counter >= self.seq_block_end):
+            raise ValueError("seq_block_end requires an initial_seq inside the owned block")
         if self.root_call_id is None:
             self.root_call_id = self.call_id
 
@@ -302,6 +321,8 @@ class ExecutionContext:
         so CPython's single-threaded event loop cannot interleave it.
         """
         current = self.seq_counter
+        if self.seq_block_end is not None and current >= self.seq_block_end:
+            raise SeqBlockExhausted(self.call_id, self.seq_block_end)
         self.seq_counter += 1
         return current
 
@@ -344,6 +365,55 @@ class ExecutionContext:
 
     def get_custom_metrics(self) -> dict[str, Any]:
         return self.custom_metrics
+
+
+# A tool result key naming the seq of a row the tool consumed but did not write
+# (``message_parent`` consuming the parent's injected reply inline). That row
+# was reserved past the calling context's block, so the executor adopts a fresh
+# owned block before the context writes anything that answers it.
+CONSUMED_REPLY_SEQ_KEY = "consumed_reply_seq"
+
+
+async def reserve_owned_seq_block(conversation_id: str) -> tuple[int, int]:
+    """Reserve a fresh seq block for a run that will build its own context.
+
+    Returns ``(start, end)``; the run passes ``initial_seq`` inside the block
+    and ``seq_block_end=end`` so every seq it emits is one it owns.
+    """
+    from framework.services.conversation_service import ConversationService
+
+    block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+    start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
+    return start, start + block_size
+
+
+async def adopt_owned_seq_block(context: ExecutionContext, *, child_block_size: int = 0) -> int:
+    """Reserve a fresh conversation seq block and make the context write from it.
+
+    One reservation covers ``child_block_size`` leading seqs handed to a child
+    dispatch plus the context's own ``DEFAULT_SEQ_BLOCK_SIZE`` block after them,
+    so a dispatching parent never writes into a range the database hands to the
+    next reservation. Returns the reservation start.
+
+    Concurrent adoptions on one context (parallel sibling dispatches) each
+    reserve a later block; a context already writing from a later block keeps
+    it, because moving back would order its next rows before rows it wrote.
+    """
+    from framework.services.conversation_service import ConversationService
+
+    if not context.conversation_id:
+        raise ValueError("adopt_owned_seq_block requires a conversation_id")
+    if type(child_block_size) is not int or child_block_size < 0:
+        raise ValueError("child_block_size must be a non-negative integer")
+    block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+    reservation_start = await ConversationService.reserve_conversation_part_seq_block(
+        context.conversation_id, block_size=child_block_size + block_size
+    )
+    owned_start = reservation_start + child_block_size
+    if owned_start >= context.seq_counter:
+        context.seq_counter = owned_start
+        context.seq_block_end = owned_start + block_size
+    return reservation_start
 
 
 @dataclass
@@ -665,6 +735,7 @@ class Executable(ABC):
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
         initial_seq: int | None = None,
+        seq_block_end: int | None = None,
         cancellation_token: asyncio.Event | None = None,
         **kwargs,
     ) -> AsyncGenerator[Event, None]:
@@ -688,6 +759,7 @@ class Executable(ABC):
             message_id: Message context ID.
             conversation_history: Conversation history for context.
             initial_seq: Starting sequence number (for continuing existing conversations).
+            seq_block_end: Exclusive end of the reserved seq block ``initial_seq`` starts in.
             cancellation_token: External cancellation token from parent execution.
                 If provided, this execution shares the parent's cancellation signal
                 and will not register/deregister its own call in the cancellation registry.
@@ -742,6 +814,7 @@ class Executable(ABC):
             persist_trace_phases=persist_trace_phases,
             request_started_at=request_started_at,
             initial_seq=initial_seq,
+            seq_block_end=seq_block_end,
             depth=kwargs.get("depth", 0),
         )
 
@@ -1645,8 +1718,6 @@ class Executable(ABC):
             )
             if final_reasoning_result is not None and isinstance(end_event.content, dict):
                 end_event.content["reasoning_summary"] = final_reasoning_result
-            if isinstance(end_event.content, dict):
-                end_event.content["final_seq_counter"] = context.seq_counter
             yield end_event
 
     def get_performance_stats(self) -> dict[str, Any]:

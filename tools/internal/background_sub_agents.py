@@ -44,6 +44,7 @@ from framework.exceptions import ToolError
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
+from framework.models.executable import CONSUMED_REPLY_SEQ_KEY
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import AppliesWhen
@@ -361,6 +362,7 @@ async def _wait_for_scoped_reply(
     scope_call_id: str,
     after_seq: int,
     timeout_seconds: float,
+    part_types: frozenset[str],
     matches: Callable[[Any], bool],
 ) -> dict[str, Any] | None:
     """Poll a call scope for the next part the parent/child is waiting on.
@@ -380,6 +382,7 @@ async def _wait_for_scoped_reply(
             conversation_id,
             parent_call_id=scope_call_id,
             min_seq=after_seq,
+            part_types=part_types,
         )
         for part in parts:
             if matches(part):
@@ -746,6 +749,7 @@ async def message_sub_agent(
             scope_call_id=tool_call_id,
             after_seq=injected_part.seq,
             timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
+            part_types=frozenset({AGENT_TEXT_PART_TYPE}),
             matches=_matches_reply_part,
         )
         response["reply_ready"] = reply is not None
@@ -994,6 +998,7 @@ async def message_parent(
         scope_call_id=child_call_id,
         after_seq=persisted.seq,
         timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
+        part_types=frozenset({"user"}),
         matches=_matches_parent_reply_part,
     )
     if reply is not None:
@@ -1004,6 +1009,7 @@ async def message_parent(
         from framework.services.conversation_service import ConversationService
 
         await ConversationService.mark_parent_reply_consumed_inline(reply["part_id"])
+        response[CONSUMED_REPLY_SEQ_KEY] = reply["seq"]
     response["reply_ready"] = reply is not None
     response["reply"] = reply
     if reply is None:

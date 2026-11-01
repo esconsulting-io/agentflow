@@ -361,6 +361,7 @@ class SubAgent(Agent):
         persist_trace_phases: bool = False,
         request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
+        seq_block_end: int | None = None,
         user_turn_started_at: datetime | None = None,
         execution_started_at: datetime | None = None,
         history_preloaded: bool = False,
@@ -492,6 +493,7 @@ class SubAgent(Agent):
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
             "is_blocking_sub_agent": is_blocking_sub_agent,
             "initial_seq": initial_seq,
+            "seq_block_end": seq_block_end,
             "execution_started_at": execution_started_at,
             "model": model,
             "temperature": temperature,
@@ -578,16 +580,26 @@ class SubAgent(Agent):
             finally:
                 await output_queue.put(inner_done)
 
+        progress_failed = object()
+        progress_error: Exception | None = None
+
         async def _forward_progress_events() -> None:
-            while True:
-                payload = await emitter.queue.get()
-                await output_queue.put(progress_delta_event(payload, context))
+            nonlocal progress_error
+            try:
+                while True:
+                    payload = await emitter.queue.get()
+                    await output_queue.put(progress_delta_event(payload, context))
+            except Exception as exc:  # noqa: BLE001 - forward progress failures (e.g. SeqBlockExhausted) through the wrapper stream.
+                progress_error = exc
+                await output_queue.put(progress_failed)
 
         inner_task = asyncio.create_task(_forward_inner_events(), name=f"sub_agent_inner_{context.call_id}")
         progress_task = asyncio.create_task(_forward_progress_events(), name=f"sub_agent_progress_{context.call_id}")
         try:
             while True:
                 queued = await output_queue.get()
+                if queued is progress_failed:
+                    raise cast(Exception, progress_error)
                 if queued is inner_done:
                     if inner_error is not None:
                         raise inner_error
@@ -607,6 +619,8 @@ class SubAgent(Agent):
                             await progress_task
                     while not output_queue.empty():
                         pending = output_queue.get_nowait()
+                        if pending is progress_failed:
+                            raise cast(Exception, progress_error)
                         if pending is not inner_done:
                             yield cast(Event, pending)
                     while not emitter.queue.empty():
