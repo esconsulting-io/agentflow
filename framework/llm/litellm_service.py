@@ -743,6 +743,10 @@ class LLMProtocolError(RuntimeError):
         self.model = model
 
 
+class ResponsesPreOutputEOFError(LLMProtocolError):
+    """Missing terminal from a function-only request with no exposed response chunks."""
+
+
 def _redact_provider_diagnostic(error: BaseException | str) -> str:
     return redact_text(str(error))
 
@@ -9514,6 +9518,7 @@ class LiteLLMService:
         expected_tool_names: set[str] | None = None,
         model: str = "unknown",
         responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
+        allow_pre_output_eof_retry: bool = False,
     ):
         """
         Normalize Responses API streaming events to chat-completion-compatible chunks.
@@ -9729,6 +9734,10 @@ class LiteLLMService:
                 )
 
         if not saw_terminal_event:
+            _record_terminal_trace()
+            if allow_pre_output_eof_retry and public_text_chunk_count == 0 and reasoning_chunk_count == 0:
+                # Function calls remain buffered until a recognized terminal.
+                raise ResponsesPreOutputEOFError("Responses stream ended without a terminal event", model=model)
             raise LLMProtocolError("Responses stream ended without a terminal event")
 
         # After stream exhaustion, emit accumulated tool calls as a final chunk
@@ -10981,12 +10990,18 @@ class LiteLLMService:
                         _slot.slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
                         expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
                         responses_event_heartbeat = _ResponsesEventHeartbeat()
+                        request_tools = request_params.get("tools")
+                        function_tools_only = request_tools is None or (
+                            isinstance(request_tools, list)
+                            and all(isinstance(tool, dict) and tool.get("type") == "function" for tool in request_tools)
+                        )
                         adapted = self._adapt_responses_stream(
                             _slot.slot_stream,
                             response_metadata,
                             expected_tool_names=expected_tool_names,
                             model=target_model,
                             responses_event_heartbeat=responses_event_heartbeat,
+                            allow_pre_output_eof_retry=function_tools_only,
                         )
                         metrics_stream = self._wrap_stream_with_metrics(
                             adapted,

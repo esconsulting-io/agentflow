@@ -114,6 +114,7 @@ from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
     LLMProtocolError,
+    ResponsesPreOutputEOFError,
     StreamIdleTimeout,
     _chunk_has_model_payload,
     fold_thinking_delta,
@@ -212,7 +213,11 @@ _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
 _TURN_STREAM_MAX_RETRIES = 2
 _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS = 5.0
-_RETRYABLE_TURN_STREAM_EXCEPTIONS = (*LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS, StreamIdleTimeout)
+_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
+    *LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS,
+    StreamIdleTimeout,
+    ResponsesPreOutputEOFError,
+)
 _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
     litellm.exceptions.AuthenticationError,
     litellm.exceptions.BadRequestError,
@@ -4781,6 +4786,15 @@ class Agent(PromptMixin, Executable):
                         warning_message=turn_budget_warning_message,
                     )
             except _RETRYABLE_TURN_STREAM_EXCEPTIONS as exc:
+                if (
+                    isinstance(exc, ResponsesPreOutputEOFError)
+                    and context.cancellation_token is not None
+                    and context.cancellation_token.is_set()
+                ):
+                    raise OperationCancelled(context.call_id) from exc
+                if isinstance(exc, ResponsesPreOutputEOFError) and exc.__cause__ is not None:
+                    # Accounting finalization can re-raise the stream error from its own failure.
+                    raise
                 if isinstance(exc, _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS):
                     raise
                 if streamed_visible_content_to_client or ts.turn_stream_retries >= _TURN_STREAM_MAX_RETRIES:
