@@ -3057,10 +3057,17 @@ class ToolExecutor:
             "is_blocking_sub_agent": True,
             "depth": context.depth + 1,
         }
+        # A background job is conversation-scoped; a blocking child without a
+        # conversation never dispatches, so it carries no background task id.
+        dispatch_request_context = (
+            _background_child_context(
+                child_context, task_id=_background_job_id(context, SUB_AGENT_ASYNC_JOB_ID_PREFIX, tool_call_id)
+            )
+            if context.conversation_id
+            else child_context
+        )
         dispatch_extra_config = {
-            "request_context": _background_child_context(
-                child_context, task_id=async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, tool_call_id)
-            ).to_payload(),
+            "request_context": dispatch_request_context.to_payload(),
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "seq_block_end": child_seq_block_end,

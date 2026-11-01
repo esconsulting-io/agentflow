@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from framework.batch.job_store import sub_agent_async_job_id
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     TASK_ID_RE,
@@ -256,8 +257,9 @@ async def test_message_parent_errors_and_budget(children) -> None:
     unknown = (
         await harness.run_tool("message_parent", {"message": "hi"}, harness.child_runtime("call_without_a_job"))
     ).failed("TASK_NOT_FOUND")
+    unknown_task_id = sub_agent_async_job_id(harness.conversation_id, "call_without_a_job")
     assert unknown["error_message"] == (
-        "Your background task record was not found: 'sub_agent_call_without_a_job'. Nothing was sent; put anything "
+        f"Your background task record was not found: {unknown_task_id!r}. Nothing was sent; put anything "
         "the parent needs in your final answer."
     )
     other_user = harness.runtime(

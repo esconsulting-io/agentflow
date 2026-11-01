@@ -30,7 +30,7 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import JobMetadata, create_job, get_status
+from framework.batch.job_store import JobMetadata, create_job, get_status, sub_agent_async_job_id
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
@@ -313,7 +313,7 @@ class BackgroundChildren:
         not their order in the turn; tell them apart by what they were asked.
         """
         (task_id,) = [
-            f"sub_agent_{part.call_id}"
+            sub_agent_async_job_id(self.conversation_id, part.call_id)
             for part in await self.parts()
             if part.part_type == "sub_agent_request"
             and part.tool_name == tool_name
@@ -329,7 +329,7 @@ class BackgroundChildren:
         for part in await self.parts():
             if part.part_type != "sub_agent_request" or part.tool_name != tool_name or part.call_id is None:
                 continue
-            task_id = f"sub_agent_{part.call_id}"
+            task_id = sub_agent_async_job_id(self.conversation_id, part.call_id)
             if await get_status(task_id) is not None:
                 task_ids.append(task_id)
         return task_ids
@@ -405,7 +405,7 @@ class BackgroundChildren:
         return self.runtime(
             agent=agent,
             parent_call_id=child_call_id,
-            background_task_id=f"sub_agent_{child_call_id}",
+            background_task_id=sub_agent_async_job_id(self.conversation_id, child_call_id),
         )
 
     async def run_tool(self, tool_name: str, arguments: dict[str, Any], runtime: ToolRuntimeContext) -> ToolOutcome:
@@ -433,7 +433,7 @@ class BackgroundChildren:
         dispatch writes it, with ``run_after`` an hour out, so it stays queued.
         """
         tool_call_id = f"toolu_deferred_{uuid.uuid4().hex[:12]}"
-        task_id = f"sub_agent_{tool_call_id}"
+        task_id = sub_agent_async_job_id(self.conversation_id, tool_call_id)
         existing = await create_job(
             job_id=task_id,
             user_id=self.user_id,

@@ -22,6 +22,8 @@ import uuid
 import httpx
 import pytest
 
+from framework.batch.job_store import sub_agent_async_job_id
+
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 
 _BASE_URL = os.environ.get("AGENTFLOW_E2E_BASE_URL", "http://localhost:8000").rstrip("/")
@@ -195,9 +197,10 @@ async def _start_blocked_child(conversation: Conversation, question: str) -> Too
     return asked
 
 
-def _task_id_for(child_call: ToolCall) -> str:
+def _task_id_for(conversation: Conversation, child_call: ToolCall) -> str:
+    assert conversation.conversation_id is not None
     assert child_call.parent_call_id is not None
-    return f"sub_agent_{child_call.parent_call_id}"
+    return sub_agent_async_job_id(conversation.conversation_id, child_call.parent_call_id)
 
 
 async def test_a_background_default_sub_agent_asks_its_parent_and_uses_the_answer() -> None:
@@ -247,7 +250,7 @@ async def test_a_status_question_reads_progress_instead_of_messaging_the_child()
 
     progress = [call for call in turn if call.name == "get_sub_agent_progress"]
     assert progress, [call.name for call in turn]
-    assert progress[0].arguments == {"task_id": _task_id_for(asked)}
+    assert progress[0].arguments == {"task_id": _task_id_for(conversation, asked)}
     assert progress[0].succeeded
     digest = _result_payload(progress[0])
     assert digest["status"] == "running"
@@ -263,7 +266,7 @@ async def test_cancel_stops_the_child_and_a_correction_messages_it() -> None:
     async with _client() as client:
         conversation = await _conversation(client)
         asked = await _start_blocked_child(conversation, "Which quarter should I cover?")
-        task_id = _task_id_for(asked)
+        task_id = _task_id_for(conversation, asked)
 
         before = {call.call_id for call in await conversation.calls()}
         await conversation.say("Tell the sub-agent it should cover Q3 only.")
