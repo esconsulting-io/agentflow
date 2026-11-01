@@ -176,6 +176,7 @@ def test_public_capability_payload_carries_no_inert_fields() -> None:
         "supported_efforts",
         "supports_max_tokens",
         "default_effort",
+        "provider_default_effort",
         "supports_enabled",
         "supports_disabled",
     }
