@@ -52,6 +52,7 @@ _KNOWN_COMPONENTS = frozenset(
         "LineChart",
         "DonutChart",
         "ScatterChart",
+        "BubbleChart",
         "HeatmapChart",
         "Ticket",
         "Map",
@@ -493,7 +494,7 @@ def custom_artifact_visuals(source: str, content: dict[str, JsonValue]) -> dict[
             attributes.get("alt", attributes.get("title", component)),
         )
         for component, attributes, _scope, _paths, _scope_path in _component_contexts(document.root, data, content)
-        if component in {"Image", "BarChart", "LineChart", "DonutChart", "ScatterChart", "HeatmapChart"}
+        if component in {"Image", "BarChart", "LineChart", "DonutChart", "ScatterChart", "BubbleChart", "HeatmapChart"}
     }
 
 

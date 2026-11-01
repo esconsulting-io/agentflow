@@ -31,6 +31,14 @@ Charts — all values are **comma-separated inline data** (not column names):
 - `<donut_chart title="Tasks by Priority" labels="High,Medium,Low" values="45,30,25" />`
 - `<sparkline values="3,5,4,7,6,8" />`
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading. Labels and numbers must not contain commas, apostrophes, or quotes — rewrite the label without them ("Acme Inc") and use plain digits ("1234"). If a value cannot be rewritten safely, use a `<table>` instead.
+Multi-series/stacked bars, scatterplots, bubble charts and heatmaps use the same JSON rows and series metadata as native artifact charts:
+- `<scatter_chart title="Response time vs load" label_key="x" rows='[{"x":1,"latency":12},{"x":2,"latency":18}]' series='[{"key":"latency","label":"Latency (ms)"}]' />`
+- `<heatmap_chart title="Requests by day and channel" rows='[{"label":"Mon","email":12,"chat":8},{"label":"Tue","email":18,"chat":15}]' series='[{"key":"email","label":"Email"},{"key":"chat","label":"Chat"}]' />`
+- `<bar_chart title="Merges by author" stacked="true" rows='[{"label":"Apr","ana":12,"sam":8},{"label":"May","ana":18,"sam":15}]' series='[{"key":"ana","label":"Ana"},{"key":"sam","label":"Sam"}]' />`
+- `<bubble_chart title="Frequency vs concentration" label_key="frequency" group_key="repo" size_key="churn" value_format="percent" rows='[{"frequency":32,"share":0.6,"churn":900,"repo":"API"},{"frequency":55,"share":0.8,"churn":3600,"repo":"SPA"}]' series='[{"key":"share","label":"Author share"}]' />`
+Scatter/bubble charts support `group_key` (one value series, at most 8 groups), `x_scale="log"`, `y_scale="log"`, `x_label`, and `y_label`. Log axes require positive observations. Bubble `size_key` values must be positive; area is proportional to size. Heatmaps support `show_values="true"` for cell labels. `value_format="percent"` formats ratios (0.25 = 25%) on heatmaps/scatter/bubbles. Never invent missing observations to align groups.
+`rows` and `series` must be complete JSON arrays. Series require exactly `key` and `label`; each row must contain every series key with a finite number. `label_key` defaults to `label`: scatter x values must be numbers, heatmap labels must be strings. Preserve labels and values; do not replace missing values with zero. XML-escape attribute delimiters (for example `&apos;` inside a single-quoted attribute). Use native chart tags, not HTML, images, or code fences.
+
 YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." thumbnail="URL" />`
 The UI renders this as an embedded video player the user can watch directly in the chat — always use this tag instead of pasting YouTube URLs. Required: videoId. Optional: title, channel, thumbnail. Wrap multiple in `<gallery>` for a grid layout.
 
