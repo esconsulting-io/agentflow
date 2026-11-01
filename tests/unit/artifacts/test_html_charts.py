@@ -72,9 +72,13 @@ async def test_late_browser_capture_cannot_replace_export_for_newer_source(monke
     from framework.services import artifact_service as module
 
     html = source()
-    artifact = SimpleNamespace(artifact_type="html_canvas", content={"html": html}, conversation_id="conv_1")
+    artifact = SimpleNamespace(
+        id="art_1", artifact_type="html_canvas", content={"html": html}, conversation_id="conv_1"
+    )
     db = SimpleNamespace(
-        get_artifact=AsyncMock(return_value=artifact), verify_conversation_access=AsyncMock(return_value=True)
+        get_artifact=AsyncMock(return_value=artifact),
+        verify_conversation_access=AsyncMock(return_value=True),
+        verify_artifact_mutation_access=AsyncMock(return_value=True),
     )
     monkeypatch.setattr(module, "get_database", AsyncMock(return_value=db))
     commit = AsyncMock(return_value=(artifact, {}, False, [], None))

@@ -96,6 +96,7 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     db = SimpleNamespace(
         get_artifact=AsyncMock(return_value=current),
         verify_conversation_access=AsyncMock(return_value=True),
+        verify_artifact_mutation_access=AsyncMock(return_value=True),
         update_artifact_content_state_with_system_events=save,
         update_artifact_content_with_system_events=save,
     )

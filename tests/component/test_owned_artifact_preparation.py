@@ -64,6 +64,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
     database = SimpleNamespace(
         get_artifact=AsyncMock(return_value=current),
         verify_conversation_access=AsyncMock(return_value=True),
+        verify_artifact_mutation_access=AsyncMock(return_value=True),
         update_artifact_content_with_system_events=save,
     )
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=database))
