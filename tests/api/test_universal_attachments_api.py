@@ -545,8 +545,8 @@ async def test_get_universal_attachment_details_returns_preview(api_client: Asyn
     universal_attachments_harness["attachment_contents"]["universal-file-details"] = {
         "metadata": {
             "file_id": "universal-file-details",
-            "original_name": "details.txt",
-            "file_type": ".txt",
+            "original_name": "details.pptx",
+            "file_type": ".pptx",
             "file_size": 42,
             "conversation_id": "conv-1",
             "uploaded_at": "2026-04-10T11:00:00Z",
@@ -559,6 +559,13 @@ async def test_get_universal_attachment_details_returns_preview(api_client: Asyn
         },
     }
 
+    content_metadata = universal_attachments_harness["attachment_contents"]["universal-file-details"]["metadata"]
+    content_metadata["content_preview_truncated"] = True
+    universal_attachments_harness["attachment_metadata"]["universal-file-details"] = {
+        **content_metadata,
+        "content_preview_truncated": False,
+    }
+
     response = await api_client.get("/api/v1/attachments/universal-file-details")
 
     assert response.status_code == 200
@@ -566,6 +573,8 @@ async def test_get_universal_attachment_details_returns_preview(api_client: Asyn
     assert payload["metadata"]["file_id"] == "universal-file-details"
     assert payload["content"]["summary"] == "detail-summary"
     assert payload["content"]["full_text_length"] == len("universal details body")
+
+    assert payload["metadata"]["content_preview_truncated"] is True
 
 
 async def test_get_universal_attachment_content_formats_file_type(

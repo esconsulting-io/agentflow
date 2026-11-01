@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import sys
 import tracemalloc
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -84,10 +84,20 @@ def test_build_attachment_excerpt_walks_only_the_prefix_it_can_use():
 
 
 @pytest.mark.asyncio
-async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monkeypatch, tmp_path):
-    source_path = tmp_path / "pricing.txt"
+@pytest.mark.parametrize("suffix", [".txt", ".pptx"])
+async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monkeypatch, tmp_path, suffix):
+    from framework.services import slide_deck_jobs
+
+    source_path = tmp_path / f"pricing{suffix}"
     source_path.write_text("Enterprise pricing and onboarding details. " * 20)
     stored_rows = []
+    queued_decks = []
+
+    async def enqueue(file_id, *, tenant, user_id):
+        assert stored_rows[-1].metadata["processing_status"] == "ready"
+        queued_decks.append((file_id, tenant, user_id))
+
+    monkeypatch.setattr(slide_deck_jobs, "enqueue_slide_deck", enqueue)
 
     class _FakeParser:
         async def parse(self, _file_path: str):
@@ -102,7 +112,7 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
 
     class _FakeS3:
         async def upload_file(self, *_args, **_kwargs):
-            return "attachments/universal/conv-1/pricing.txt"
+            return f"attachments/universal/conv-1/pricing{suffix}"
 
         async def delete_file(self, _key: str):
             raise AssertionError("successful persistence must not roll back S3")
@@ -134,7 +144,7 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
-        original_filename="pricing.txt",
+        original_filename=f"pricing{suffix}",
         agent_id="universal",
         conversation_id="conv-1",
         tenant="tenant-a",
@@ -148,6 +158,7 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
     assert stored_rows[0].metadata["text_excerpt_truncated"] is True
     assert result["metadata"]["content_preview_truncated"] is True
     assert stored_rows[0].metadata["content_preview_truncated"] is True
+    assert queued_decks == ([(result["file_id"], "tenant-a", "user-1")] if suffix == ".pptx" else [])
 
 
 @pytest.mark.asyncio
@@ -1043,6 +1054,43 @@ async def test_delete_attachment_raises_on_s3_delete_failure(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Failed to delete S3 object for attachment file-1"):
         await ingestion_module.delete_attachment("file-1")
+
+
+@pytest.mark.asyncio
+async def test_pptx_read_requires_checksum_before_accessing_storage(monkeypatch):
+    storage = Mock()
+    monkeypatch.setattr(ingestion_module, "get_s3_service", storage)
+
+    with pytest.raises(ValueError, match="missing its original checksum; re-upload"):
+        await ingestion_module.get_attachment_content(
+            "file-1",
+            tenant="tenant-a",
+            metadata={"file_id": "file-1", "file_type": ".pptx", "s3_key": "attachments/deck.pptx"},
+        )
+
+    storage.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content_hash", [None, "", "invalid-sha256"])
+async def test_pptx_delete_validates_checksum_before_deleting_any_data(monkeypatch, tmp_path, content_hash):
+    original = tmp_path / "deck.pptx"
+    original.write_bytes(b"retained original")
+    storage = Mock()
+    db = SimpleNamespace(delete_attachment=AsyncMock())
+    monkeypatch.setattr(ingestion_module, "get_s3_service", storage)
+
+    with pytest.raises(ValueError, match="checksum"):
+        await ingestion_module._delete_attachment_data(
+            "file-1",
+            {"s3_key": "attachments/deck.pptx", "file_path": str(original), "content_hash": content_hash},
+            db=db,
+            tenant="tenant-a",
+        )
+
+    assert original.read_bytes() == b"retained original"
+    storage.assert_not_called()
+    db.delete_attachment.assert_not_awaited()
 
 
 @pytest.mark.asyncio

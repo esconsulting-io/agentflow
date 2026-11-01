@@ -368,6 +368,30 @@ class DocxParser:
             }
 
 
+class PowerPointParser:
+    """Use the KB reader so chat previews and full source reads agree."""
+
+    async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
+        from framework.knowledge.sources.pptx import read_powerpoint
+
+        text, metadata = await read_powerpoint(file_path)
+        slide_count = metadata["slide_count"]
+        return _mark_preview_truncated(
+            {
+                "text": _truncate_context_text(text, max_length),
+                "structured": metadata,
+                "summary": f"PowerPoint with {slide_count} slide{'s' if slide_count != 1 else ''}",
+            },
+            max_length is not None and len(text) > max_length,
+        )
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
+        return await self._parse(file_path, MAX_TEXT_LENGTH)
+
+    async def parse_full(self, file_path: str) -> dict[str, Any]:
+        return await self._parse(file_path, None)
+
+
 class ExcelParser:
     """Parser for Excel (XLSX) files."""
 
@@ -580,6 +604,7 @@ PARSER_REGISTRY: dict[FileType, FileParser] = {
     FileType.CSV: CSVParser(),
     FileType.DOCX: DocxParser(),
     FileType.XLS: ExcelParser(),
+    FileType.PPTX: PowerPointParser(),
     FileType.XLSX: ExcelParser(),
     FileType.JSON: JSONParser(),
     FileType.HTML: HTMLParser(),

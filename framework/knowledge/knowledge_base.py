@@ -646,7 +646,7 @@ class KnowledgeBase:
         config = file_image_text_config(self.source_config)
         return {
             "image_text": config,
-            "tenant_id": self._storage_tenant() if config is not None else None,
+            "tenant_id": self._storage_tenant() if config is not None else self._tenant or get_tenant_id(),
             "image_text_kb_id": self.id if config is not None else None,
         }
 

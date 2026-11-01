@@ -82,6 +82,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "list_youtube_videos",
         "model_council",
         "model_election",
+        "view_slides",
         "read_kb_document",
         "read_settings",
         "retrieval",

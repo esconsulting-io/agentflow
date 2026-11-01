@@ -10,7 +10,8 @@
     "^/api/v1/llm/config$",
     "^/api/v1/llm/config/model-options$",
     "^/api/v1/models$",
-    "^/api/v1/documents/download$"
+    "^/api/v1/documents/download$",
+    "^/api/v1/documents/slide-preview$"
   ],
   "fixtures": {
     "attachment_metadata_id": {"path": "/api/v1/attachments?query=load-test-metadata.txt&limit=1", "items": "attachments", "field": "file_id"},

@@ -1648,6 +1648,8 @@ class Tool(Executable):
         func = self.func
         if func is None:
             raise ValueError("No function available for direct execution")
+        # Runtime dependencies belong to the invocation, never public error inputs.
+        validated_args = dict(validated_args)
 
         # Custom persisted tools retain their explicit hidden framework parameters.
         # cancellation_token is included so tools that dispatch their

@@ -441,8 +441,8 @@ async def test_get_attachment_details_truncates_preview(api_client: AsyncClient,
         "metadata": {
             "file_id": "file-details",
             "agent_id": AGENT_ID,
-            "original_name": "details.txt",
-            "file_type": ".txt",
+            "original_name": "details.pptx",
+            "file_type": ".pptx",
             "file_size": 600,
             "conversation_id": "conv-1",
             "uploaded_at": "2026-04-10T09:00:00Z",
@@ -455,6 +455,13 @@ async def test_get_attachment_details_truncates_preview(api_client: AsyncClient,
         },
     }
 
+    content_metadata = attachments_harness["attachment_contents"]["file-details"]["metadata"]
+    content_metadata["content_preview_truncated"] = True
+    attachments_harness["attachment_metadata"]["file-details"] = {
+        **content_metadata,
+        "content_preview_truncated": False,
+    }
+
     response = await api_client.get(f"/api/v1/agents/{AGENT_ID}/attachments/file-details")
 
     assert response.status_code == 200
@@ -463,6 +470,8 @@ async def test_get_attachment_details_truncates_preview(api_client: AsyncClient,
     assert payload["content"]["full_text_length"] == 600
     assert payload["content"]["text_preview"].endswith("...")
     assert len(payload["content"]["text_preview"]) == 503
+
+    assert payload["metadata"]["content_preview_truncated"] is True
 
 
 async def test_get_attachment_details_blocks_cross_agent_access(api_client: AsyncClient, attachments_harness):

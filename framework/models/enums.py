@@ -194,6 +194,7 @@ class FileType(str, Enum):
     PDF = ".pdf"
     CSV = ".csv"
     DOCX = ".docx"
+    PPTX = ".pptx"
     XLS = ".xls"
     XLSX = ".xlsx"
     JSON = ".json"

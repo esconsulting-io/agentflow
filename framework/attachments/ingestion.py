@@ -310,6 +310,15 @@ async def ingest_file(
 
     file_type = FileType(ext)
 
+    content_hash = None
+    if file_type == FileType.PPTX:
+
+        def hash_original() -> str:
+            with Path(file_path).open("rb") as original:
+                return hashlib.file_digest(original, "sha256").hexdigest()
+
+        content_hash = await asyncio.to_thread(hash_original)
+
     file_id = str(uuid.uuid4())
     s3_service = get_s3_service(normalized_tenant)
     s3_key = await _upload_to_attachment_s3(
@@ -326,6 +335,7 @@ async def ingest_file(
         "original_name": original_filename,
         "file_type": file_type.value,
         "file_size": file_size,
+        "content_hash": content_hash,
         "agent_id": agent_id,
         "conversation_id": conversation_id,
         "uploaded_by_user_id": uploaded_by_user_id,
@@ -494,6 +504,14 @@ async def ingest_file(
             f"Ingested file: {original_filename} ({file_type.value}) "
             f"-> {metadata['estimated_tokens']:,} tokens for {agent_id}/{conversation_id}"
         )
+
+    if file_type == FileType.PPTX and metadata.get("processing_status") == ATTACHMENT_STATUS_READY:
+        from framework.services.slide_deck_jobs import enqueue_slide_deck
+
+        try:
+            await enqueue_slide_deck(file_id, tenant=normalized_tenant, user_id=uploaded_by_user_id)
+        except Exception:  # noqa: BLE001 - native evidence remains usable; explicit view_slides can prepare a cold deck
+            logger.exception("Slide asset preparation could not be queued", event="attachment.slides.queue_failed")
 
     return {"file_id": file_id, "metadata": metadata, "content": response_content}
 
@@ -808,6 +826,7 @@ def _attachment_metadata(attachment: AttachmentData) -> dict[str, Any]:
         "original_name": attachment.filename,
         "file_type": attachment.file_type,
         "file_size": attachment.file_size,
+        "content_hash": attachment.metadata.get("content_hash") if attachment.metadata else None,
         "content_type": attachment.content_type,
         "conversation_id": attachment.conversation_id,
         "metadata": attachment.metadata or {},
@@ -907,8 +926,33 @@ async def get_attachment_content(
         if not s3_key:
             raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
 
+        content_hash = resolved_metadata.get("content_hash")
+        if resolved_metadata.get("file_type") == ".pptx" and not isinstance(content_hash, str):
+            raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
+
         try:
             s3_service = get_s3_service(normalized_tenant)
+
+            if resolved_metadata.get("file_type") == ".pptx":
+                from framework.attachments.parsers import MAX_TEXT_LENGTH, _truncate_context_text
+                from framework.knowledge.sources.slide_deck import load_slide_deck
+
+                deck = await load_slide_deck(normalized_tenant, s3_key, resolved_metadata["content_hash"])
+                if deck is not None:
+                    text = deck.text
+                    content = {
+                        "text": text if full else _truncate_context_text(text),
+                        "summary": (
+                            f"PowerPoint with {len(deck.manifest.slides)} slides; visuals available with view_slides"
+                        ),
+                        "structured": {"slide_count": len(deck.manifest.slides)},
+                    }
+                    if not full and len(text) > MAX_TEXT_LENGTH:
+                        content["content_preview_truncated"] = True
+                    return {
+                        "metadata": {**resolved_metadata, "content_preview_truncated": len(text) > MAX_TEXT_LENGTH},
+                        "content": content,
+                    }
 
             # Download file from S3 to temp location
             temp_file_path = await s3_service.download_file(s3_key)
@@ -1130,6 +1174,16 @@ async def _delete_attachment_data(
     db: Any,
     tenant: str,
 ) -> None:
+    s3_key = metadata.get("s3_key")
+    slide_asset_key = None
+    if s3_key and s3_key.lower().endswith(".pptx"):
+        from framework.knowledge.sources.slide_deck import asset_key
+
+        content_hash = metadata.get("content_hash")
+        if not isinstance(content_hash, str):
+            raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
+        slide_asset_key = asset_key(s3_key, content_hash)
+
     file_path = metadata.get("file_path")
     if file_path and Path(file_path).exists():
         try:
@@ -1138,11 +1192,12 @@ async def _delete_attachment_data(
         except OSError as e:
             raise RuntimeError(f"Failed to delete local attachment file for {file_id}") from e
 
-    s3_key = metadata.get("s3_key")
     if s3_key:
         try:
             s3_service = get_s3_service(tenant)
             await s3_service.delete_file(s3_key)
+            if slide_asset_key is not None:
+                await s3_service.delete_file(slide_asset_key)
             logger.debug(f"Deleted S3 file: {s3_key}")
         except Exception as e:
             raise RuntimeError(f"Failed to delete S3 object for attachment {file_id}") from e

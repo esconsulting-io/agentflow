@@ -447,6 +447,20 @@ class BatchJobWorker(PollingWorker):
                 )
                 if dispatched:
                     logger.info("Dispatched system KB reindex job", extra={"job_id": job_id, "tenant": self.tenant})
+            elif operation == "slide_deck_prepare":
+                from framework.services.slide_deck_jobs import process_slide_deck_job
+
+                self._dispatch_background_job(
+                    job_id=job_id,
+                    claim_generation=claim_generation,
+                    operation=operation,
+                    task_name=f"slide_deck_prepare_{job_id}",
+                    awaitable_factory=lambda: process_slide_deck_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
+                    ),
+                )
             elif operation == "agent_lab_recommendation":
                 if not is_model_catalog_ready() and not is_initial_catalog_refresh_complete():
                     logger.debug(

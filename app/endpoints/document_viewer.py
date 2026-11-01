@@ -29,6 +29,7 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
+from framework.knowledge.sources.slide_deck import load_slide_deck
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.s3_service import get_s3_service
@@ -69,6 +70,72 @@ def _required_query_value(value: str | None, name: str) -> str:
     if validated is None:
         raise HTTPException(status_code=400, detail=f"{name} is required")
     return validated
+
+
+@router.get("/slide-preview", response_class=Response)
+async def get_slide_preview(
+    request: Request,
+    source: Annotated[DocumentSource, Query(description="PowerPoint document source")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    file_id: Annotated[str | None, Query(description="Attachment UUID")] = None,
+    kb_id: Annotated[str | None, Query(description="Knowledge base ID")] = None,
+    document_id: Annotated[str | None, Query(description="Retained KB document ID")] = None,
+) -> Response:
+    """Read the original-bound cached slide PDF without rendering or writing on GET."""
+    if source == "attachment":
+        metadata = await get_authorized_attachment_metadata(_required_query_value(file_id, "file_id"), current_user)
+        filename = metadata["original_name"]
+        key = metadata.get("s3_key")
+        checksum = metadata.get("content_hash")
+    else:
+        _, reference = await _authorized_knowledge_base_original(
+            request=request, current_user=current_user, kb_id=kb_id, document_id=document_id
+        )
+        filename = reference.original_filename or reference.source_file
+        key = reference.object_key
+        checksum = reference.checksum_sha256
+    if Path(filename).suffix.lower() != ".pptx":
+        raise HTTPException(status_code=415, detail="Slide previews require a PowerPoint (.pptx) original.")
+    if not key or not checksum:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "slide_preview_unavailable",
+                "message": "Re-upload or rebuild this deck to prepare a preview.",
+            },
+        )
+    try:
+        deck = await load_slide_deck(current_user.tenant_name, key, checksum)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "slide_preview_unavailable",
+                "message": "The slide preview is invalid. Re-upload or rebuild this deck.",
+            },
+        ) from exc
+    except Exception as exc:
+        logger.exception("Slide preview storage read failed", event="attachment.slides.preview_read_failed")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "slide_preview_storage_unavailable",
+                "message": "File storage is unavailable. Try again shortly or contact an administrator.",
+            },
+        ) from exc
+    if deck is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "slide_preview_not_ready",
+                "message": "The slide preview is not ready yet. Try again shortly or download the original.",
+            },
+        )
+    return Response(
+        content=deck.pdf,
+        media_type="application/pdf",
+        headers=download_headers(Path(filename).stem + ".pdf", "application/pdf", disposition="inline"),
+    )
 
 
 def _optional_query_value(value: str | None, name: str) -> str | None:
@@ -343,6 +410,7 @@ async def get_attachment_document_view(
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")
+    metadata = file_content["metadata"]
     content = file_content["content"]
 
     return _document_payload(

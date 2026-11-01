@@ -451,8 +451,9 @@ Optional repository settings:
 The disposable seed includes a database-only retained-source inventory fixture. It exercises
 `GET /api/v1/knowledge-bases/{id}/sources` without embeddings or object-storage calls.
 The fixture is explicitly recorded in the dataset manifest; it does not prove original-file storage.
-Original downloads are provider-bound and validated separately by the original-file API/integration
-suite, rather than treated as an unconfigured route in this database load profile.
+Original downloads and cached slide previews require object storage and are provider-bound. They are
+validated separately by the original-file and slide-preview API suites, rather than treated as
+unconfigured routes in this database-only load profile. This profile does not measure preview latency.
 
 The seeded KB catalog and source inventory each have a two-checkout budget: catalog data plus
 one batched agent-assignment lookup, and authorized KB lookup plus one source-inventory query,

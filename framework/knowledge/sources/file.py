@@ -20,6 +20,7 @@ from framework.knowledge.chunking import (
 )
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.image_text import ImageTextConfig, ImageTextExtractionError
+from framework.knowledge.sources.slide_errors import SlidePreparationError
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
@@ -243,13 +244,33 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     tenant_id=self.tenant_id,
                     image_text_cache=image_text_cache,
                 )
+                if Path(file_path).suffix.lower() == ".pptx" and self.file_sources is not None:
+                    from framework.knowledge.source_files import verify_local_source_file
+                    from framework.knowledge.sources.slide_deck import ASSET_VERSION, prepare_slide_deck
+
+                    if self.tenant_id is None:
+                        raise ValueError("Slide preparation requires an explicit tenant")
+                    original = self.file_sources[file_path]
+                    original_hash = verify_local_source_file(file_path, original)
+                    deck = await prepare_slide_deck(
+                        self.tenant_id, original.object_key, original_hash, file_path=file_path
+                    )
+                    content = deck.text
+                    offset = 0
+                    spans = []
+                    for slide in deck.manifest.slides:
+                        length = len(slide.text())
+                        spans.append((slide.number, offset, offset + length))
+                        offset += length + 2
+                    extraction_metadata["slide_spans"] = spans
+                    extraction_metadata["slide_assets_version"] = ASSET_VERSION
             except operational_errors:
                 raise
             except Exception as e:
                 if self.file_sources is not None:
                     self.extraction_errors[source_file.source_file] = (
                         str(e)
-                        if isinstance(e, ImageTextExtractionError)
+                        if isinstance(e, (ImageTextExtractionError, SlidePreparationError))
                         else "The file could not be read. Upload a valid copy."
                     )
                     logger.warning(
@@ -266,6 +287,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 continue
 
             page_spans = extraction_metadata.pop("image_text_page_spans", None)
+            slide_spans = extraction_metadata.pop("slide_spans", None)
+            if slide_spans is not None:
+                page_spans = slide_spans
             metadata = {
                 "source_type": document_type,
                 "file_name": Path(file_path).name,
@@ -340,6 +364,8 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     }
                     if page_number is not None:
                         metadata.update(page_number=page_number, chunk_index=chunk_index)
+                        if file_data["document_type"] == "powerpoint":
+                            metadata["slide_number"] = page_number
                         for key in ("chunk_position", "chunk_end_position"):
                             metadata[key] += start
                     yield Document(

@@ -44,19 +44,34 @@ async def _chunks(kb_id):
         ).all()
 
 
-async def test_explicit_powerpoint_rebuild_removes_previously_indexed_speaker_notes(
+async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retained_original(
     source_kb, processing_tenant, funded_processing_tenant, monkeypatch, tmp_path
 ):
-    """Unchanged original bytes must be re-read, rather than replaying the retired parser's content."""
+    """A pre-upgrade index must be replaced atomically with current retained-source evidence."""
+    from io import BytesIO
+
+    from botocore.exceptions import ClientError
+    from PIL import Image, ImageDraw
     from pptx import Presentation
     from pptx.util import Inches
+    import pymupdf
 
+    from framework.knowledge import source_text
+    from framework.knowledge.source_text import SourceTextReference
+    from framework.knowledge.sources import slide_deck
+    from framework.knowledge.sources.pptx import read_powerpoint
     from framework.llm.litellm_service import LiteLLMService
 
     kb, database = source_kb
     budget_context, _fence, _authority = funded_processing_tenant
     notes = "Presenter-only exception: contact the private recovery coordinator."
     visible = "Urgent supplier incidents require escalation within four hours."
+    image_text = "Control 7391: Quarterly recovery review"
+    obsolete = "Retired extraction marker must disappear after the explicit rebuild."
+    screenshot = Image.new("RGB", (900, 150), "white")
+    ImageDraw.Draw(screenshot).text((20, 30), image_text, fill="black", font_size=30)
+    image_bytes = BytesIO()
+    screenshot.save(image_bytes, "PNG")
     presentation = Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
     slide.shapes.add_textbox(0, 0, Inches(6), Inches(1)).text = visible
@@ -64,6 +79,7 @@ async def test_explicit_powerpoint_rebuild_removes_previously_indexed_speaker_no
     for row_index, row in enumerate([["Service", "Target"], ["Production recovery", "4 hours"]]):
         for column_index, value in enumerate(row):
             table.cell(row_index, column_index).text = value
+    slide.shapes.add_picture(BytesIO(image_bytes.getvalue()), 0, Inches(3), width=Inches(6))
     slide.notes_slide.notes_text_frame.text = notes
     original = tmp_path / "original.pptx"
     presentation.save(original)
@@ -83,29 +99,72 @@ async def test_explicit_powerpoint_rebuild_removes_previously_indexed_speaker_no
         s3_key=source.object_key,
         file_hash=source.checksum_sha256,
         source_version=version,
-        chunks=[Document(id="legacy-notes", content=f"{visible}\n[Speaker Notes: {notes}]", metadata={})],
+        chunks=[Document(id="legacy-visible-only", content=f"{visible}\n{obsolete}", metadata={})],
         embeddings=[[0.1] * 1536],
     )
-    assert notes in "\n".join(content for _identity, content in await _chunks(kb.id))
+    incumbent = "\n".join(content for _identity, content in await _chunks(kb.id))
+    assert notes not in incumbent
+    assert image_text not in incumbent
+    assert obsolete in incumbent
     downloads = []
     embedded = []
+    extraction_keys = []
+
+    # This test owns upgrade/publication, not the external OCR engine. Seed a
+    # real archive for the exact retained bytes using the production archive
+    # builder and native reader, with only OCR's library boundary controlled.
+    rendered = tmp_path / "rendered.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page(width=720, height=540)
+        page.insert_text((30, 40), image_text, fontsize=20)
+        document.save(rendered)
+    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", lambda page, **_kwargs: page.get_textpage())
+    native, _metadata = await read_powerpoint(str(original))
+    checksum = hashlib.sha256(payload).hexdigest()
+    cached_key = slide_deck.asset_key(source.object_key, checksum)
+    objects = {
+        source.object_key: payload,
+        cached_key: slide_deck._render_archive(rendered, [native], source.object_key, checksum),
+    }
 
     class Store:
+        async def list_kb_files(self, _kb_id):
+            raise AssertionError("Explicit rebuild must use retained source inventory")
+
         async def download_kb_file(self, key):
             assert key == source.object_key
             path = tmp_path / "download.pptx"
-            path.write_bytes(payload)
+            path.write_bytes(objects[key])
             downloads.append(path)
             return str(path)
 
+        async def download_bytes(self, key, *, max_bytes):
+            if key not in objects:
+                raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+            assert len(objects[key]) <= max_bytes
+            return objects[key]
+
+        async def upload_bytes(self, content, file_type, *parts, metadata=None, content_type=None):
+            key = "/".join((file_type, *parts))
+            objects[key] = content
+            extraction_keys.append(key)
+            return key
+
+    store = Store()
+
     async def embed(_self, texts, batch_size=256):
+        # The incumbent remains the published generation until all new evidence
+        # has been processed; the worker must never publish partial slide data.
+        assert "\n".join(content for _identity, content in await _chunks(kb.id)) == incumbent
         embedded.extend(texts)
         return [[0.1] * 1536 for _ in texts]
 
     async def forbid_model_call(*_args, **_kwargs):
-        raise AssertionError("Native PowerPoint reindex must not call an image or enrichment model")
+        raise AssertionError("PowerPoint rebuild must not call an image or enrichment model")
 
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr(source_text, "get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     monkeypatch.setattr(LiteLLMService, "create_chat_completion", forbid_model_call)
     submission = await refresh.submit_reindex_job(
@@ -120,16 +179,34 @@ async def test_explicit_powerpoint_rebuild_removes_previously_indexed_speaker_no
         )
         assert (await get_status(submission.job_id))["status"] == "completed"
         content = "\n".join(content for _identity, content in await _chunks(kb.id))
-        for required in (visible, "Service | Target", "Production recovery | 4 hours"):
+        for required in (visible, "Service | Target", "Production recovery | 4 hours", notes, image_text):
             assert required in content
             assert required in "\n".join(embedded)
-        assert notes not in content
-        assert notes not in "\n".join(embedded)
+        assert obsolete not in content
+        assert obsolete not in "\n".join(embedded)
         current = (await list_source_files(kb_id=UUID(kb.id)))[0]
         assert current.state == "indexed"
         assert current.generation != version.generation
         assert current.published_generation == current.generation
         assert current.checksum_sha256 == source.checksum_sha256
+        async with get_async_session() as session:
+            receipts = (
+                (
+                    await session.execute(
+                        sa.text("SELECT DISTINCT chunk_metadata->'kb_source_text' FROM kb_documents WHERE kb_id=:id"),
+                        {"id": UUID(kb.id)},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert len(receipts) == 1
+        receipt = SourceTextReference.model_validate(receipts[0])
+        assert receipt.original_sha256 == checksum
+        assert receipt.object_key in extraction_keys
+        saved_text = objects[receipt.object_key].decode("utf-8")
+        assert notes in saved_text and image_text in saved_text
+        assert hashlib.sha256(objects[receipt.object_key]).hexdigest() == receipt.checksum_sha256
         assert len(downloads) == 1 and not downloads[0].exists()
         assert original.read_bytes() == payload
     finally:

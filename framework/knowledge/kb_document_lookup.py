@@ -79,6 +79,10 @@ async def lookup_kb_document_reference(
         raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="invalid_metadata")
     if mapping["file_name"] is not None:
         reference["file_name"] = mapping["file_name"]
+    if mapping["original_sha256"] is not None:
+        if mapping["originals"] != 1:
+            raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="invalid_metadata")
+        reference["original_sha256"] = mapping["original_sha256"]
     if mapping.get("source_text") is not None or mapping.get("has_image_text"):
         if mapping["source_text"] is None or mapping["source_text_variants"] != 1 or mapping["originals"] != 1:
             raise KBSourceObjectIntegrityError(kb_id=kb_id, document_id=document_id, reason="invalid_metadata")

@@ -50,6 +50,7 @@ ASYNC_JOB_OPERATIONS = {
     "goal_turn_review",
     "goal_timer",
     "agent_lab_recommendation",
+    "slide_deck_prepare",
 }
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "submission_unknown"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})

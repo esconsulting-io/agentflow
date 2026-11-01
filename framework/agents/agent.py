@@ -1812,6 +1812,22 @@ class Agent(PromptMixin, Executable):
         requested_model = target_model
         effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
         working_messages = await _finalize_llm_messages(working_messages)
+        from framework.vision.slide_messages import append_slide_images
+
+        slide_started = time.perf_counter()
+        previous_message_count = len(working_messages)
+        working_messages = await append_slide_images(
+            working_messages, model=effective_model, automatic=request_context.slide_context
+        )
+        if len(working_messages) > previous_message_count:
+            slide_content = working_messages[-1]["content"]
+            image_count = (
+                sum(part.get("type") == "image_url" for part in slide_content) if isinstance(slide_content, list) else 0
+            )
+            context.add_custom_metric("slide_images_supplied", image_count)
+            context.add_custom_metric(
+                "slide_image_preparation_ms", round((time.perf_counter() - slide_started) * 1000, 1)
+            )
         working_messages = await self.memory_manager.fit_tool_messages_to_model(working_messages, model=effective_model)
 
         chain = response_chain or ResponseChainManager(

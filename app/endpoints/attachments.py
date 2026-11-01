@@ -401,6 +401,7 @@ async def get_attachment_details(
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+    metadata = file_content["metadata"]
     content = file_content["content"]
 
     return {
@@ -731,6 +732,7 @@ async def get_universal_attachment_details(
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+    metadata = file_content["metadata"]
     content = file_content["content"]
 
     return {

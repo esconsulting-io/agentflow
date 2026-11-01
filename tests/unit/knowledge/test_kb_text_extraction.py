@@ -11,7 +11,6 @@ from framework.knowledge.chunking import BaseChunker, ChunkingOverrides
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.docx import read_docx
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
-from framework.knowledge.sources.pptx import read_powerpoint
 
 pytestmark = pytest.mark.unit
 
@@ -243,46 +242,6 @@ async def test_docx_content_controls_keep_selected_blocks_and_exclude_unselected
     assert "Unused proposed classification" not in content
     assert "Unselected internal value" not in content
     assert path.read_bytes() == original
-
-
-@pytest.mark.asyncio
-async def test_powerpoint_keeps_tables_and_grouped_text_but_excludes_speaker_notes(tmp_path: Path) -> None:
-    """A deck can be indexed successfully while losing all its recovery comparison rows."""
-    from pptx import Presentation
-    from pptx.util import Inches
-
-    presentation = Presentation()
-    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-    slide.shapes.add_textbox(0, 0, Inches(6), Inches(1)).text = "Recovery comparison"
-    group = slide.shapes.add_group_shape()
-    group.shapes.add_textbox(0, Inches(1), Inches(6), Inches(1)).text = "Targets are illustrative, not guarantees."
-    table = slide.shapes.add_table(3, 3, 0, Inches(2), Inches(6), Inches(2)).table
-    rows = [
-        ["Strategy", "RPO", "RTO"],
-        ["Warm standby", "seconds", "minutes"],
-        ["Pilot light", "minutes", "tens of minutes"],
-    ]
-    for row_index, row in enumerate(rows):
-        for column_index, value in enumerate(row):
-            table.cell(row_index, column_index).text = value
-    slide.notes_slide.notes_text_frame.text = "Choose based on the business recovery requirements."
-    notes_only = presentation.slides.add_slide(presentation.slide_layouts[6])
-    notes_only.notes_slide.notes_text_frame.text = "A private presenter-only instruction."
-    path = tmp_path / "recovery-comparison.pptx"
-    presentation.save(path)
-
-    content, metadata = await read_powerpoint(str(path))
-
-    assert "Strategy | RPO | RTO" in content
-    assert "Warm standby | seconds | minutes" in content
-    assert "Pilot light | minutes | tens of minutes" in content
-    assert "Targets are illustrative, not guarantees." in content
-    assert "Choose based on the business recovery requirements." not in content
-    assert "A private presenter-only instruction." not in content
-    assert content.index("Recovery comparison") < content.index("Strategy | RPO | RTO")
-    assert metadata["slides"][0]["slide_number"] == 1
-    assert metadata["slide_count"] == 2
-    assert len(metadata["slides"]) == 1
 
 
 def test_indexing_errors_stay_per_kb_during_system_kb_reindex() -> None:

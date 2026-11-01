@@ -48,7 +48,7 @@ _TEXT_EXTENSION_PATTERN = "|".join(sorted(extension.removeprefix(".") for extens
 
 AttachmentFileType = Literal[
     "", ".csv", ".docx", ".html", ".jpeg", ".jpg", ".json", ".m4a", ".md", ".mp3", ".mp4", ".ogg", ".pdf", ".png",
-    ".txt", ".vtt", ".wav", ".webm", ".webp", ".xls", ".xlsx", ".xml", ".yaml", ".yml",
+    ".pptx", ".txt", ".vtt", ".wav", ".webm", ".webp", ".xls", ".xlsx", ".xml", ".yaml", ".yml",
 ]  # fmt: skip
 assert set(get_args(AttachmentFileType)) - {""} == {member.value for member in FileType} | TEXT_FILE_EXTENSIONS
 AttachmentOrigin = Literal["", "uploaded", "generated"]
