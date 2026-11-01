@@ -166,7 +166,10 @@ def _args_schema(implementation: type, name: str) -> type[BaseModel]:
             str,
             Field(
                 ...,
-                description="The specific task, request, or question to delegate to this specialized agent.",
+                description=(
+                    "The user's request with its meaning unchanged and no added constraints, plus the context "
+                    "and the fields or evidence to return."
+                ),
             ),
         ),
         **_sub_agent_control_fields(),
