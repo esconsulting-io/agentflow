@@ -12,7 +12,6 @@ pytestmark = pytest.mark.unit
     ("method_name", "args"),
     [
         ("get_scoped_memory_checkpoint", ("conv_1", " bad_scope ")),
-        ("get_scoped_last_response_id", ("conv_1", "", "openai", "openai/gpt-5.4")),
     ],
 )
 async def test_scoped_metadata_getters_validate_scope_before_read(method_name: str, args: tuple[str, ...]) -> None:

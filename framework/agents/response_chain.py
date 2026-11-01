@@ -48,6 +48,9 @@ class ResponseChainManager:
     """Manages response_id loading, preparation, recording, and error recovery.
 
     Created once per ``Agent._do()`` invocation and used across chat turns.
+    Only the root conversation chain is persisted. A delegated invocation keeps
+    its chain in its own context, so sibling invocations of one sub-agent never
+    continue each other's provider-side state.
     """
 
     def __init__(
@@ -76,10 +79,6 @@ class ResponseChainManager:
     @cached_property
     def _is_scoped(self) -> bool:
         return bool(self._context.conversation_id and self._context.parent_call_id and self._scope_key)
-
-    @cached_property
-    def _can_persist(self) -> bool:
-        return self._is_root or self._is_scoped
 
     def _log_data(self) -> dict[str, Any]:
         data: dict[str, Any] = {"conversation_id": self._context.conversation_id}
@@ -132,14 +131,6 @@ class ResponseChainManager:
         provider = self._provider
         if not self._context.conversation_id or provider is None:
             return None
-        scope_key = self._scope_key
-        if self._is_scoped and scope_key:
-            return await ConversationService.get_scoped_last_response_id(
-                self._context.conversation_id,
-                scope_key,
-                provider=provider,
-                model=self._model,
-            )
         return await ConversationService.get_last_response_id(
             self._context.conversation_id,
             provider=provider,
@@ -148,16 +139,6 @@ class ResponseChainManager:
 
     async def _set_persisted_id(self, response_id: str) -> None:
         if not self._context.conversation_id or not self._provider:
-            return
-        scope_key = self._scope_key
-        if self._is_scoped and scope_key:
-            await ConversationService.set_scoped_last_response_id(
-                self._context.conversation_id,
-                scope_key,
-                response_id,
-                self._provider,
-                self._model,
-            )
             return
         await ConversationService.set_last_response_id(
             self._context.conversation_id,
@@ -168,13 +149,6 @@ class ResponseChainManager:
 
     async def _clear_persisted_id(self) -> None:
         if not self._context.conversation_id:
-            return
-        scope_key = self._scope_key
-        if self._is_scoped and scope_key:
-            await ConversationService.clear_scoped_last_response_id(
-                self._context.conversation_id,
-                scope_key,
-            )
             return
         await ConversationService.clear_last_response_id(self._context.conversation_id)
 
@@ -237,7 +211,7 @@ class ResponseChainManager:
                 layer has already loaded the conversation row for checkpoint
                 windowing and can pass the cached value through.
         """
-        if not self._can_persist:
+        if not self._is_root:
             return
 
         ctx = self._context
@@ -331,7 +305,7 @@ class ResponseChainManager:
         """Persist (or clear) the response_id returned by the LLM."""
         if not self._provider:
             self._clear_response_metrics()
-            if self._can_persist and not self._persisted_id_known_absent:
+            if self._is_root and not self._persisted_id_known_absent:
                 try:
                     await self._clear_persisted_id()
                     self._persisted_id_known_absent = True
@@ -346,12 +320,12 @@ class ResponseChainManager:
 
         if resp_id is not None:
             self._set_response_metrics(resp_id)
-            if self._can_persist:
+            if self._is_root:
                 self._schedule_persisted_id_update(resp_id)
                 await asyncio.sleep(0)
         else:
             self._clear_response_metrics()
-            if self._can_persist:
+            if self._is_root:
                 self._schedule_persisted_id_update(None)
                 await asyncio.sleep(0)
 
@@ -372,7 +346,7 @@ class ResponseChainManager:
         )
         self._record_chain_fallback("stale_previous_response_id")
         self._clear_response_metrics()
-        if self._can_persist:
+        if self._is_root:
             try:
                 await self.drain_persistence()
                 await self._clear_persisted_id()
@@ -392,7 +366,7 @@ class ResponseChainManager:
         """
         self._record_chain_fallback("prompt_changed")
         self._clear_response_metrics()
-        if not self._can_persist:
+        if not self._is_root:
             return
         try:
             await self.drain_persistence()
