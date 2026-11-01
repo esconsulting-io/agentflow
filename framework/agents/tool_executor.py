@@ -125,7 +125,7 @@ from framework.tools.result_serialization import (
     tool_result_to_storage,
     validate_retrieval_source,
 )
-from framework.tools.result_summarizers import cache_large_result
+from framework.tools.result_summarizers import cache_large_result, dataset_declaration
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
 from framework.utils.async_tasks import fire_and_forget
@@ -551,6 +551,7 @@ async def _cache_tool_result(
             result=result,
             tool_name=tool_name,
             conversation_id=conversation_id,
+            tool_call_id=tool_call_id,
             mode=mode,
         )
     except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
@@ -3772,7 +3773,20 @@ class ToolExecutor:
                                     HANDLER_COMPLETE_EXECUTION_PART,
                                     {
                                         "part_id": tool_call_id,
-                                        "output_data": dispatch_outcome.persistence_output_data,
+                                        "output_data": (
+                                            # A cached declared dataset's tool_response part is the durable
+                                            # source ref views bind to, so it keeps every row instead of the
+                                            # client-bounded preview; history replays the cached profile.
+                                            _tool_persistence_output_data(
+                                                get_full_tool_result(dispatch_outcome.llm_result),
+                                                is_sub_agent=is_sub_agent,
+                                            )
+                                            if cached_summary is not None
+                                            and "cache_id" in cached_summary
+                                            and tool_name is not None
+                                            and dataset_declaration(tool_name) is not None
+                                            else dispatch_outcome.persistence_output_data
+                                        ),
                                         "error_info": dispatch_outcome.persistence_error_info,
                                         "status": dispatch_outcome.persistence_status,
                                         "extra_metadata": cached_meta,

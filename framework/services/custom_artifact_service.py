@@ -8,13 +8,20 @@ import uuid
 from pydantic import ValidationError
 from sqlalchemy import select, update
 
+from framework.artifacts.a2mdx_components import MAP_COUNTRY_IDS
+from framework.artifacts.a2mdx_diagram import DiagramGraph
+from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftState,
+    a2mdx_asset_references,
+    component_data_contracts,
+    validate_custom_artifact_runtime_data,
 )
+from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database.connection import get_async_session, get_current_tenant
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.plugins.contracts import ScopeRef
@@ -35,43 +42,167 @@ class CustomArtifactDraftInvalidError(ValueError):
     pass
 
 
+class CustomArtifactDraftAuthoringDetailsError(CustomArtifactDraftInvalidError):
+    def __init__(self, context: object) -> None:
+        super().__init__("Review the artifact name and description before saving.")
+        details = context if isinstance(context, dict) else {}
+        self.authoring_context = {
+            field: details[field] if isinstance(details.get(field), str) else None for field in ("label", "description")
+        }
+
+
 def build_custom_artifact_mdx_teaching_prompt(
     *,
     name: str,
     label: str,
     description: str,
     example_data: dict,
+    mdx_source: str,
 ) -> str:
     """Teach the LLM to emit runtime data while the catalog owns presentation."""
     import json
 
-    example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
+    validate_custom_artifact_runtime_data(example_data, example_data, mdx_source=mdx_source)
+    example = dict(example_data)
+    # Compact independently so one component constraint does not retain unrelated large datasets.
+    for key, value in example_data.items():
+        if not isinstance(value, list) or len(value) < 2:
+            continue
+        candidate = {**example, key: value[:1]}
+        try:
+            validate_custom_artifact_runtime_data(example_data, candidate, mdx_source=mdx_source)
+        except ValueError:
+            continue
+        example = candidate
+    example_json = json.dumps(example, indent=2, ensure_ascii=False)
+    contracts = component_data_contracts(mdx_source)
+    asset_contract = (
+        "Image, Audio, Video and caption file references must use real attachments uploaded or generated in the "
+        "current conversation, with a compatible file type. Example file IDs do not grant access in another chat. "
+        "The server rejects unavailable or incompatible references before saving. Correct the reported file fields "
+        "and retry; do not present rejected content or claim a save.\n"
+        if a2mdx_asset_references(mdx_source, example_data)
+        else ""
+    )
+    calendar_keys = contracts.get("Calendar", set())
+    row_contract = ""
+    if calendar_keys:
+        row_contract = f"""
+Calendar row contract overrides the representative row shape for root data keys:
+{json.dumps(sorted(calendar_keys))}.
+Each event requires unique nonempty string id/title/start/end. Optional fields: boolean all_day, nonempty string
+description/location. Timed start/end require valid ISO timestamps with seconds and an explicit Z or numeric
+timezone offset, at most millisecond precision. all_day=true requires YYYY-MM-DD civil dates with exclusive end.
+End must be after start. Maximum 200 events. Optional fields may differ across events; timed and all-day records
+may share one array. Do not invent or add other event fields. Root keys and unrelated data retain their example shape.
+"""
+    if timeline_keys := contracts.get("Timeline"):
+        row_contract += f"""
+Timeline row contract overrides the representative row shape for root data keys: {json.dumps(sorted(timeline_keys))}.
+Each row requires unique nonempty string id and nonempty string title. Optional nonempty strings: date, description,
+status. Optional tone requires status and must be neutral, positive, warning, critical, or info. Maximum 100 rows.
+Optional fields may differ across rows; no other fields. Preserve array order and date text exactly as supplied.
+"""
+    if kanban_keys := contracts.get("Kanban"):
+        row_contract += f"""
+Kanban card contract overrides the representative row shape for root data keys: {json.dumps(sorted(kanban_keys))}.
+Each card requires unique nonempty string id, nonempty string title, and column matching an exact declared column id.
+Optional nonempty strings: description, owner, priority, due. Maximum 200 cards. Optional fields may differ across
+cards; no other fields. Preserve supplied order and wording; do not infer priority or parse due text into dates.
+"""
+    if map_keys := contracts.get("Map"):
+        row_contract += f"""
+Map marker contract overrides the representative row shape for root data keys: {json.dumps(sorted(map_keys))}.
+Each marker requires finite numeric lat (-90..90) and lng (-180..180). Optional nonempty string label and id;
+provided ids must be unique. Maximum 200 locations. Optional category is a nonempty string (at most 8 categories);
+optional value is finite numeric and nonnegative. color_by="category" requires category on every marker;
+color_by="value" uses a sequential spectrum and requires value on every marker. value_label and category_label
+name these encodings; supplying both fields enables a Color by dropdown. State the value unit, source, time period
+and geographic scope in accompanying content. size_by="value" requires value on every marker. Use one encoding only.
+Optional details is an object with at most 32 simple field names. When Map has child detail components,
+every marker must supply all details fields used
+by the saved layout. Preserve those exact fields, attachment references and types. Other fields are unsupported.
+Selection, grouping overlapping points, the location list, PNG and GeoJSON downloads are native; do not simulate them.
+Map supports literal basemap="overview"|"light"|"streets" (default overview). Overview is bundled locally;
+Light/Streets use free OpenFreeMap for detailed zoomable maps. No geocoding, routing, API key or paid fallback.
+Polar coordinates remain exact and require World overview; detailed maps need network/WebGL.
+"""
+    if region_keys := contracts.get("Map.regions"):
+        row_contract += f"""
+Map country-data contract overrides representative row shapes for root keys: {json.dumps(sorted(region_keys))}.
+Each row has exactly country and value. Country IDs are unique, uppercase and must use these supported bundled
+outline IDs: {json.dumps(sorted(MAP_COUNTRY_IDS))}.
+Value is a finite number or null. Numeric zero is real data; null and unsupplied countries mean No data.
+The native map owns shading, legend, hover details and exact-data downloads. Preserve supplied values;
+do not geocode names, invent measurements, substitute zero for missing data, or add fields.
+"""
+    if diagram_keys := contracts.get("Diagram"):
+        row_contract += f"""
+Diagram graph contract overrides the representative example shape for root data keys:
+{json.dumps(sorted(diagram_keys))}. Graphs may have different node/edge counts and optional fields from the example,
+including an empty graph. Node ids must be unique; edge ids must be unique. Every edge source/target must reference
+a supplied node id. Preserve supplied ids, labels, descriptions, tones, direction and order; do not invent connections.
+Each graph must satisfy this JSON Schema (topology references are additionally validated):
+{json.dumps(DiagramGraph.model_json_schema(), ensure_ascii=False)}
+"""
     return f"""# {label}
 
 {description}
 
 Use this artifact when the user needs the finished result described above. The catalog owns the A2MDX renderer.
-Emit exactly one raw `<{name}>` tag whose body is a single valid JSON object containing runtime data only.
+For a general request matching this template, when the user has not supplied a replacement dataset,
+call create_artifact(artifact_type="{name}", use_template=true) with content omitted.
+The server copies the complete saved example, including all rows and button wiring. Do not reconstruct it from this
+representative shape. Use this only when that supplied data matches the request; preserve its demo labels and dates.
+Do not generate a replacement dataset merely to satisfy required fields. Do not invent measurements, satellite
+URLs or placeholder values. This default creation is one tool call, not a large XML response.
+For changes afterward, use read_artifact and update_artifact on the saved ID.
+
+For different authored data, supply complete content to create_artifact or emit exactly one raw `<{name}>` tag
+whose body is a single valid JSON object containing runtime data only.
 Use exactly this envelope, replacing the example values with the requested data while keeping the same keys and JSON
-value types:
+value types, except any component-owned row contracts below:
 
 <{name}>
 {example_json}
 </{name}>
+
+Example arrays show sample rows, not a fixed row count. Runtime arrays must satisfy the saved component contracts.
+Outside explicit component-owned contracts, every row must retain the first example row's keys and JSON value types.
 
 Do not wrap the tag or its JSON body in a Markdown fence or blockquote. Do not emit nested XML field tags,
 A2MDX components, HTML, or Markdown in place of the JSON object. Use JSON escaping for quotes and line breaks
 inside string values. On a new artifact, omit the id attribute so the server assigns it; when revising, use only
 the exact server-issued artifact id from the conversation. Always close the outer tag with `</{name}>`.
 
-Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys. Use
-only information supported by the conversation and available context. If a required value is unavailable, do not
+Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys
+outside any explicit row contracts below. Use only information supported by the conversation and available context.
+If a required value is unavailable, do not
 emit the artifact; explain what is missing instead of inventing a value.
+{row_contract}
+{asset_contract}
+
+Never emit or copy `<artifact-marker ...>` from conversation history: it is a server transport marker, not
+creation syntax. Do not use a self-closing tag. New creation must not include `ref`, `artifact_id`, `type`,
+or `stream_status` attributes.
+
+To revise an existing instance, read its complete saved content with `read_artifact`. When `update_artifact` is
+available, call it with the existing ID, the returned content_hash as expected_content_hash, and the complete revised
+JSON object. Claim a save only after it returns saved=true. An artifact reference cannot save changes.
+If that tool is unavailable, emit
+`<{name} id="art_existing_id">` followed by the complete revised JSON and `</{name}>`.
+Use the exact existing artifact ID and preserve every field the user did not ask to change.
+A self-closing `<artifact ref="art_existing_id" />` only presents saved content; it does not save a revision.
+
 """
 
 
 async def finalize_custom_artifact_draft(
-    draft_id: str, *, user_id: str, creation_scope_path: tuple[ScopeRef, ...] = ()
+    draft_id: str,
+    *,
+    user_id: str,
+    authoring_context: CustomArtifactAuthoringContext | None = None,
+    creation_scope_path: tuple[ScopeRef, ...] = (),
 ) -> uuid.UUID:
     """Create a catalog row and mark its draft saved in one transaction."""
     async with get_async_session() as session, session.begin():
@@ -117,11 +248,30 @@ async def finalize_custom_artifact_draft(
         if not isinstance(metadata, dict) or metadata.get("surface") != _AUTHORING_SURFACE:
             raise CustomArtifactDraftInvalidError("Artifact draft was not created from Artifacts settings.")
 
+        context_value = (
+            authoring_context.model_dump(mode="json")
+            if authoring_context is not None
+            else metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY)
+        )
         try:
-            context = CustomArtifactAuthoringContext.model_validate(metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY))
+            context = CustomArtifactAuthoringContext.model_validate(context_value)
+        except ValidationError as exc:
+            raise CustomArtifactDraftAuthoringDetailsError(context_value) from exc
+        try:
             definition = CustomArtifactDefinition.model_validate(draft.content)
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
+
+        try:
+            await validate_a2mdx_assets(
+                session,
+                a2mdx_asset_references(definition.mdx.source, dict(definition.example_data)),
+                artifact_type=CUSTOM_ARTIFACT_DRAFT_TYPE,
+                conversation_id=None,
+                path_prefix="example_data",
+            )
+        except ArtifactContentValidationError as exc:
+            raise CustomArtifactDraftInvalidError(exc.feedback) from exc
 
         if creation_scope_path:
             await require_catalog_owner_writes(session)
@@ -133,6 +283,7 @@ async def finalize_custom_artifact_draft(
             label=context.label,
             description=context.description,
             example_data=dict(definition.example_data),
+            mdx_source=definition.mdx.source,
         )
         session.add(
             ArtifactModel(
@@ -197,6 +348,11 @@ async def finalize_custom_artifact_draft(
             "saved_artifact_id": str(catalog_id),
         }
         draft.updated_at = now
+        if authoring_context is not None:
+            conversation.origin_metadata = {
+                **metadata,
+                CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY: context.model_dump(mode="json"),
+            }
         conversation.updated_at = utc_now_naive()
         conversation.replay_version += 1
 
@@ -211,6 +367,7 @@ async def finalize_custom_artifact_draft(
 
 
 __all__ = [
+    "CustomArtifactDraftAuthoringDetailsError",
     "CustomArtifactDraftInvalidError",
     "CustomArtifactDraftNotFoundError",
     "build_custom_artifact_mdx_teaching_prompt",

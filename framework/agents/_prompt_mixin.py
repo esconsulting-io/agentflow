@@ -63,6 +63,7 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
+from framework.services.artifact_view_service import get_viewer
 from framework.utils.local_ttl_cache import MISSING
 
 logger = get_logger()
@@ -580,6 +581,30 @@ class PromptMixin:
         # replace the parent's memory with the child's recall policy. Scoping
         # it again here would discard that child memory.
         ctx = request_context.copy() if request_context is not None else RuntimeContext()
+        if (
+            ctx.agent_invocation_mode == AgentInvocationMode.DIRECT
+            and ctx.interactive_client
+            and ctx.artifact_viewer_id
+            and context.tenant_id
+            and context.user_id
+            and context.conversation_id
+        ):
+            viewer = await get_viewer(
+                context.tenant_id, context.user_id, ctx.artifact_viewer_id, context.conversation_id
+            )
+            if viewer is not None:
+                components = [
+                    {key: target[key] for key in ("artifact_id", "component_id", "kind")}
+                    for target in viewer["targets"]
+                ]
+                ctx.add_user_prompt_blocks(
+                    reminders=[
+                        "<artifact_view>\nOpen visual components at the start of this request: "
+                        + escape(json.dumps(components, ensure_ascii=False))
+                        + ". This supersedes earlier availability results. Read the artifact for current authorized "
+                        "capabilities before interacting or inspecting.\n</artifact_view>"
+                    ]
+                )
         if context.parent_call_id:
             archival_memory_block = build_archival_memory_block(ctx.archival_recall_items)
             if archival_memory_block is not None:

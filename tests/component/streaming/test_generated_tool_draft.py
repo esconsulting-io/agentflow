@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactService
+from framework.tools.draft import ToolDraftValidationUnavailableError
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 from framework.tools.sandbox.registration import resolve_deno_tool_registration
@@ -103,8 +104,8 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
 
     output, middleware = await emit(calculator)
 
-    assert "couldn't prepare this tool draft" in output
-    assert "Nothing was registered" in output
+    assert output == ""
+    assert middleware.generation_feedback is not None
     assert "artifact-marker" not in output
     assert "export function" not in output
     assert await middleware.process_chunk("Ready to save!") == ""
@@ -115,22 +116,22 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
     assert diagnostic["conversation_id"] == "conv_discount"
     assert diagnostic["message_id"] == "msg_discount"
     if failure == "wrapper":
-        assert 'Declared inputs: ["discount_percent", "price"]' in output
-        assert 'Function parameters: ["args"]' in output
+        assert 'Declared inputs: ["discount_percent", "price"]' in middleware.generation_feedback
+        assert 'Function parameters: ["args"]' in middleware.generation_feedback
         assert diagnostic["failure_code"] == "parameter_names_mismatch"
     elif failure == "required":
-        assert 'Input rules require: ["price"]' in output
-        assert 'Function requires: ["discount_percent", "price"]' in output
+        assert 'Input rules require: ["price"]' in middleware.generation_feedback
+        assert 'Function requires: ["discount_percent", "price"]' in middleware.generation_feedback
         assert diagnostic["failure_code"] == "required_inputs_mismatch"
     elif failure == "unsafe_name":
-        assert "non-identifier" in output
+        assert "non-identifier" in middleware.generation_feedback
         assert "/private/" not in output + str(diagnostic)
         assert "do-not-expose" not in output + str(diagnostic)
         assert "ghp_" not in output + str(diagnostic)
-        assert "[REDACTED]" in output
+        assert "[REDACTED]" in middleware.generation_feedback
     else:
         assert diagnostic["failure_code"] in {"invalid_schema", "registration_failed"}
-    assert diagnostic["reason"] in output
+    assert diagnostic["reason"] in middleware.generation_feedback
     assert "export function" not in str(diagnostic)
 
 
@@ -153,8 +154,9 @@ async def test_generation_and_revision_preserve_one_draft_and_reject_a_broken_re
 
     broken = copy.deepcopy(revised)
     broken["function_code"] = "export function calculate_discount(args) { return args; }"
-    output, _ = await emit(broken, artifact_id="art_discount")
-    assert "couldn't prepare this tool draft" in output
+    output, middleware = await emit(broken, artifact_id="art_discount")
+    assert output == ""
+    assert "Function parameters" in middleware.generation_feedback
     assert rows["art_discount"].content == revised
     assert updated.await_count == 1
 
@@ -162,9 +164,8 @@ async def test_generation_and_revision_preserve_one_draft_and_reject_a_broken_re
 @pytest.mark.asyncio
 async def test_generation_explains_unavailable_validation_without_publishing(calculator, storage, monkeypatch):
     monkeypatch.setenv("AGENTFLOW_DENO_PATH", "/missing/deno")
-    output, _ = await emit(calculator)
-    assert "couldn't prepare this tool draft" in output
-    assert "Nothing was registered" in output
+    with pytest.raises(ToolDraftValidationUnavailableError):
+        await emit(calculator)
     assert storage[0] == {}
 
 
@@ -172,8 +173,8 @@ async def test_generation_explains_unavailable_validation_without_publishing(cal
 async def test_malformed_generated_json_does_not_escape_as_raw_code(storage):
     middleware = ArtifactMiddleware("conv_discount", "msg_discount", allowed_artifact_types={"draft_tool"})
     output = await middleware.process_chunk('<draft_tool>{"name": "calculate_discount", nope}</draft_tool>')
-    assert "couldn't prepare this tool draft" in output
-    assert "incomplete or invalid" in output
+    assert output == ""
+    assert "incomplete or invalid" in middleware.generation_feedback
     assert "<draft_tool>" not in output
     assert storage[0] == {}
 
@@ -256,7 +257,7 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
 
     invalid = copy.deepcopy(calculator)
     invalid["args_schema"]["required"] = ["price", "discount_percent"]
-    output, _ = await emit(invalid, artifact_id="art_discount")
-    assert 'Input rules require: ["discount_percent", "price"]' in output
-    assert 'Function requires: ["price"]' in output
+    output, middleware = await emit(invalid, artifact_id="art_discount")
+    assert 'Input rules require: ["discount_percent", "price"]' in middleware.generation_feedback
+    assert 'Function requires: ["price"]' in middleware.generation_feedback
     assert storage[0]["art_discount"].content == calculator

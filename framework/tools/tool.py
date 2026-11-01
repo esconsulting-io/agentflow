@@ -71,6 +71,7 @@ from framework.tools.clean_validation import (
     typed_call_arguments,
     validate_parameters_clean,
 )
+from framework.tools.datasets import DatasetContractError, canonical_dataset_result
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependency,
     ToolIntegrationDependencyInput,
@@ -1920,7 +1921,11 @@ class Tool(Executable):
                         normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
                         normalized_event = replace(
                             chunk,
-                            content=_bounded_live_payload_to_jsonable(chunk.content, live_content_type),
+                            content=(
+                                self._terminal_result_to_jsonable(chunk.content, context)
+                                if is_terminal_delta
+                                else _bounded_live_payload_to_jsonable(chunk.content, live_content_type)
+                            ),
                             parent_call_id=normalized_parent_call_id,
                             root_call_id=context.root_call_id,
                             metadata=normalized_metadata,
@@ -1933,7 +1938,11 @@ class Tool(Executable):
                     else:
                         # Otherwise, wrap raw content in Event.delta
                         live_content_type = validate_live_stream_content_type(chunk)
-                        normalized_chunk = _bounded_live_payload_to_jsonable(chunk, live_content_type)
+                        normalized_chunk = (
+                            _bounded_live_payload_to_jsonable(chunk, live_content_type)
+                            if live_content_type
+                            else self._terminal_result_to_jsonable(chunk, context)
+                        )
                         if normalized_chunk is None:
                             continue
                         if live_content_type:
@@ -1973,7 +1982,7 @@ class Tool(Executable):
                 if not emitted_result_delta and terminal_result_seen:
                     event = Event.delta(
                         call_id=context.call_id,
-                        content=_bounded_tool_result_to_jsonable(terminal_result_from_events),
+                        content=self._terminal_result_to_jsonable(terminal_result_from_events, context),
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         metadata=context.metadata,
@@ -1999,12 +2008,38 @@ class Tool(Executable):
             # Single result - yield it as a single delta
             yield Event.delta(
                 call_id=context.call_id,
-                content=_bounded_tool_result_to_jsonable(result),
+                content=self._terminal_result_to_jsonable(result, context),
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,
                 seq=context.next_seq(),
             )
+
+    def _terminal_result_to_jsonable(self, value: Any, context: ExecutionContext) -> Any:
+        """JSON form of this tool's result; a declared dataset passes the dataset boundary first.
+
+        A dataset's numeric ``Decimal`` values become JSON numbers here, before the generic
+        serializer would turn them into strings, and a result that breaks its declared dataset
+        contract fails the call instead of reaching the cache, the model or a view.
+        """
+        from framework.tools.result_summarizers import dataset_declaration
+
+        declaration = dataset_declaration(self.name)
+        if declaration is not None:
+            try:
+                value = canonical_dataset_result(
+                    value, items_key=declaration.items_key, columns_key=declaration.columns_key
+                )
+            except DatasetContractError as exc:
+                raise ToolExecutionError(
+                    message=f"{self.name} returned a result that violates its declared dataset schema: {exc}",
+                    tool_name=self.name,
+                    inputs={},
+                    execution_id=context.call_id,
+                    is_retryable=False,
+                    error_type="DatasetContractError",
+                ) from exc
+        return _bounded_tool_result_to_jsonable(value)
 
     async def _persist_live_output_delta(self, event: Event, context: ExecutionContext) -> None:
         if event.type != EventType.DELTA or event.call_id != context.call_id:

@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
-from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.specs import normalize_artifact_state
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
@@ -61,6 +61,8 @@ from framework.database.base import (
     SHORTHAND_MEMORY_PREFIX,
     SYSTEM_EVENT_PART_TYPE,
     ApprovalArtifactPersistenceProjection,
+    ArtifactCatalogChangedError,
+    ArtifactContentConflict,
     ArtifactData,
     ArtifactPersistenceProjection,
     ArtifactReviewMarkerProjection,
@@ -115,7 +117,7 @@ from framework.database.migration_models import (
     UserSettings,
     visible_root_message_part_filter,
 )
-from framework.exceptions import ArtifactActionEventLimitError
+from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
@@ -2797,7 +2799,9 @@ class PostgreSQLDatabase(
         )
         catalog_updated_at = result.scalar_one_or_none()
         if catalog_updated_at != projection.catalog_updated_at:
-            raise RuntimeError(f"Artifact type {projection.artifact_type!r} changed during artifact persistence")
+            raise ArtifactCatalogChangedError(
+                f"Artifact type {projection.artifact_type!r} changed during artifact persistence"
+            )
         return projection.projector
 
     async def _lock_artifact_for_review_projection(
@@ -3648,6 +3652,7 @@ class PostgreSQLDatabase(
         expected_version: int | None = None,
         preserve_content_keys: Sequence[str] = (),
         *,
+        expected_updated_at: str | None = None,
         system_event_builder: Callable[
             [ArtifactData, dict[str, Any]],
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
@@ -3667,6 +3672,8 @@ class PostgreSQLDatabase(
                     return None
 
                 self._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
+                if expected_updated_at is not None and db_artifact.updated_at.isoformat() != expected_updated_at:
+                    raise OptimisticLockError("This artifact changed. Refresh it before editing.")
 
                 current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
                 if preserve_content_keys:
@@ -3723,6 +3730,8 @@ class PostgreSQLDatabase(
         system_events: Sequence[dict[str, Any]] = (),
         expected_version: int | None = None,
         *,
+        expected_content_hash: str | None = None,
+        content_transformer: Callable[[ArtifactData], dict[str, Any]] | None = None,
         system_event_builder: Callable[
             [ArtifactData],
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
@@ -3746,8 +3755,12 @@ class PostgreSQLDatabase(
 
                 previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
                 current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
+                if expected_content_hash is not None and canonical_json_hash(current_content) != expected_content_hash:
+                    raise ArtifactContentConflict("Artifact content changed. Read the current content before retrying.")
+                if content_transformer is not None:
+                    content = content_transformer(self._artifact_to_data(db_artifact))
                 next_state = self._merge_artifact_state(db_artifact.artifact_type, previous_state, state)
-                content_changed = content != current_content
+                content_changed = not json_values_equal(content, current_content)
                 state_changed = next_state != previous_state
                 if content_changed:
                     db_artifact.content = content
@@ -3908,8 +3921,13 @@ class PostgreSQLDatabase(
         action_name: str,
         event_limit: int,
         review_marker_projection: ArtifactReviewMarkerProjection,
+        expected_updated_at: str | None = None,
+        outbox_intent: tuple[str, dict[str, Any]] | None = None,
     ) -> bool:
         """Persist an artifact action against the catalog policy loaded by its caller."""
+        from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+
+        outbox_id: str | None = None
         async with self.async_session_factory() as session, session.begin():
             db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
                 session,
@@ -3933,7 +3951,6 @@ class PostgreSQLDatabase(
                             FROM conversation_parts
                             WHERE conversation_id = :conversation_id
                               AND id = :part_id
-                              AND replaced_at IS NULL
                         ) AS existing_event,
                         count(*) FILTER (WHERE strpos(id, :prefix) = 1) AS event_count
                     FROM conversation_parts
@@ -3951,6 +3968,8 @@ class PostgreSQLDatabase(
             count = count_result.one()
             if count.existing_event:
                 return False
+            if expected_updated_at is not None and db_artifact.updated_at.isoformat() != expected_updated_at:
+                raise ArtifactContentConflict("This artifact changed. Reload it before submitting.")
             if int(count.event_count or 0) >= event_limit:
                 raise ArtifactActionEventLimitError(
                     f"Artifact action {action_name!r} already has {event_limit} recorded events "
@@ -3961,6 +3980,8 @@ class PostgreSQLDatabase(
                 conversation_id=conversation_id,
                 system_events=(system_event,),
             )
+            if outbox_intent is not None:
+                outbox_id = await enqueue_outbox_in_session(session, outbox_intent[0], outbox_intent[1])
             if action_name in review_marker_projection.review_resolves_on:
                 artifact = self._artifact_to_data(db_artifact)
                 artifact = artifact.model_copy(update={"state": {**artifact.state, action_name: True}})
@@ -3968,6 +3989,16 @@ class PostgreSQLDatabase(
                     session,
                     artifact,
                     review_marker_projector,
+                )
+        if outbox_id is not None and outbox_intent is not None:
+            try:
+                schedule_outbox_apply(outbox_id, outbox_intent[0], outbox_intent[1])
+            except RuntimeError:
+                logger.warning(
+                    "Artifact action committed; the outbox worker will apply its follow-up",
+                    event="artifact.action.inline_wake_failed",
+                    data={"artifact_id": artifact_id, "outbox_id": outbox_id},
+                    exc_info=True,
                 )
         await notify_conversation_stream_changed(conversation_id)
         return True

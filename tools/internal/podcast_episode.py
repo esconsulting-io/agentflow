@@ -391,8 +391,8 @@ async def _generate_script(
         resolved_model = await resolve_tenant_model(
             get_tenant_id(),
             _SCRIPT_MODEL,
-            use_case="tool",
             allow_fallback=True,
+            require_json_schema=True,
         )
     except TenantModelPolicyError as exc:
         raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc

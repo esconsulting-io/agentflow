@@ -41,6 +41,7 @@ class RuntimeContext:
     retrieval_mode: RetrievalMode | None = None
     memory_enabled: bool = True
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
+    artifact_viewer_id: str | None = None
     browser_location: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None
@@ -91,6 +92,7 @@ class RuntimeContext:
             self.retrieval_mode = validate_retrieval_mode(self.retrieval_mode)
         self.memory_enabled = _bool_or_default(self.memory_enabled, "memory_enabled", default=True)
         self.set_archival_recall_items(self.archival_recall_items)
+        self.artifact_viewer_id = _optional_string(self.artifact_viewer_id, "artifact_viewer_id")
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
         self.knowledge_base_scope = _optional_knowledge_base_scope(self.knowledge_base_scope)
@@ -179,6 +181,7 @@ class RuntimeContext:
             "retrieval_mode",
             "archival_recall_items",
             "browser_location",
+            "artifact_viewer_id",
             "prompt_block_overrides",
             "db_prompt_block_rows",
             "context_snapshots",
@@ -321,7 +324,7 @@ class RuntimeContext:
         child.set_archival_recall_items([item for item in child.archival_recall_items if item["scope"] == "user"])
         child.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(
             child.user_prompt_reminder_blocks,
-            {"<archival_memory>", "<past_conversations>"},
+            {"<archival_memory>", "<past_conversations>", "<artifact_view>"},
         )
         return child
 

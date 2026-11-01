@@ -8,10 +8,45 @@ clear, user-facing error states without showing raw provider diagnostics.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal, get_args
 
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
+
+AgentChatErrorCategory = Literal[
+    "access_denied",
+    "agent_rate_limit",
+    "generation_failed",
+    "internal_error",
+    "model_policy",
+    "network",
+    "not_found",
+    "persistence_failure",
+    "provider_auth",
+    "provider_payment_required",
+    "provider_rate_limit",
+    "provider_rejected_request",
+    "provider_safety_policy",
+    "provider_timeout",
+    "provider_unavailable",
+    "request_cancelled",
+    "request_too_large",
+    "required_context",
+    "response_format",
+    "session_expired",
+    "stream_parse",
+    "tenant_budget",
+    "tool_approval",
+    "tool_auth",
+    "tool_configuration",
+    "tool_failure",
+    "tool_rate_limit",
+    "tool_unavailable",
+    "tool_validation",
+    "user_budget",
+    "validation_error",
+]
+AGENT_CHAT_ERROR_CATEGORIES: frozenset[str] = frozenset(get_args(AgentChatErrorCategory))
 
 ERROR_CLASSIFICATION_KEYS = (
     "error_source",
@@ -49,6 +84,10 @@ _CHARGE_UNKNOWN_USER_MESSAGE = (
     "AgentFlow could not confirm what this request cost, so it is treated as possibly charged and its "
     "budget hold stays in place."
 )
+GENERATED_CONTENT_FAILURE_USER_MESSAGE = (
+    "I couldn't create a valid result after trying to correct it. Please try again."
+)
+TOOL_FAILURE_USER_MESSAGE = "The tool couldn't complete the request. Please try again."
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 # Every reasoning rejection the resolver and the dispatch-time clamp raise. The
 # message already names the model and the supported alternative, so it is shown
@@ -136,7 +175,7 @@ _PROVIDER_ERROR_TYPES = (
     | _PROVIDER_SAFETY_TYPES
 )
 _TOOL_WRAPPER_ERROR_TYPES = frozenset({"ToolError", "ToolExecutionError"})
-_TOOL_ERROR_CATEGORY_BY_TYPE = {
+_TOOL_ERROR_CATEGORY_BY_TYPE: dict[str, AgentChatErrorCategory] = {
     "CONFIGURATION_ERROR": "tool_configuration",
     "INTEGRATION_NOT_CONFIGURED": "tool_configuration",
     "YOUTUBE_API_KEY_MISSING": "tool_configuration",
@@ -215,11 +254,12 @@ def _default_retryable(category: str) -> bool:
         "stream_parse",
         "internal_error",
         "response_format",
+        "generation_failed",
         "required_context",
     }
 
 
-def _category_from_status(status_code: int | None) -> str | None:
+def _category_from_status(status_code: int | None) -> AgentChatErrorCategory | None:
     if status_code == 401:
         return "session_expired"
     if status_code == 403:
@@ -243,7 +283,7 @@ def _category_from_error(
     structured_tool_error: bool = False,
     transported_error_type: bool = False,
     prefer_status_code: bool = False,
-) -> str:
+) -> AgentChatErrorCategory:
     normalized_message = _message_key(error_message)
 
     if prefer_status_code and (status_category := _category_from_status(status_code)):
@@ -283,6 +323,10 @@ def _category_from_error(
         return "validation_error"
     if error_type == "ResponseFormatValidationError":
         return "response_format"
+    if error_type in {"GeneratedContentValidationError", "ArtifactPresentationContractError"}:
+        return "generation_failed"
+    if error_type == "ToolDraftValidationUnavailableError":
+        return "tool_unavailable"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
@@ -320,7 +364,7 @@ def _category_from_error(
     return _category_from_status(status_code) or "internal_error"
 
 
-def _category_from_provider_failure(exc: BaseException | None) -> str | None:
+def _category_from_provider_failure(exc: BaseException | None) -> AgentChatErrorCategory | None:
     if exc is None:
         return None
     provider_error_type = getattr(exc, "provider_error_type", None)
@@ -382,7 +426,16 @@ def classify_agent_chat_error(
         "error_category": category,
         "retryable": _default_retryable(category) if explicit_retryable is None else bool(explicit_retryable),
     }
-    if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
+    if category == "internal_error":
+        result["user_message"] = "We couldn't complete your request. Please try again."
+    elif effective_error_type == "ToolDraftValidationUnavailableError":
+        result["user_message"] = "The tool validation service is unavailable. Please try again later."
+        result["retryable"] = True
+    elif effective_error_type == "ArtifactPresentationContractError":
+        result["user_message"] = "I couldn't display a valid artifact. Please try again."
+    elif category == "generation_failed":
+        result["user_message"] = GENERATED_CONTENT_FAILURE_USER_MESSAGE
+    elif effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
     elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
         result["user_message"] = (

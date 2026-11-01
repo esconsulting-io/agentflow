@@ -52,6 +52,7 @@ from framework.artifacts.defaults import (
     ArtifactAutoOpen,
     ArtifactBackendActionRoute,
     ArtifactCacheRefNormalizer,
+    ArtifactContentPreparer,
     ArtifactDefault,
     ArtifactExportFormat,
     ProgressPhrase,
@@ -99,6 +100,11 @@ class ArtifactContentValidationError(ValueError):
         self.type_name = type_name
         self.errors = errors
         super().__init__(f"Content for artifact type '{type_name}' does not match its declared schema.")
+
+    @property
+    def feedback(self) -> str:
+        """Bounded field-level feedback for the authoring agent or an explicit edit failure."""
+        return "\n".join(f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in self.errors[:8])
 
 
 def get_event_actions(type_name: str) -> frozenset[str]:
@@ -192,18 +198,25 @@ def normalize_artifact_state(type_name: str, state: dict) -> dict:
         raise ArtifactStateValidationError(type_name, exc.errors()) from exc
 
 
-def normalize_artifact_content(type_name: str, content: dict) -> dict:
+PREVIOUS_CONTENT_CONTEXT_KEY = "previous_content"
+
+
+def normalize_artifact_content(type_name: str, content: dict, *, previous: dict | None = None) -> dict:
     """Validate and normalize artifact content through its declared schema.
 
     Unknown artifact types, or types without a content schema, pass through unchanged.
     This mirrors ``normalize_artifact_state`` so persistence paths can enforce
     the contracts that manifests already publish.
+
+    ``previous`` is the saved content this content replaces (``None`` for new content). Schemas
+    read it from the validation context under ``PREVIOUS_CONTENT_CONTEXT_KEY`` so parts a save
+    leaves unchanged keep the contract they were saved under.
     """
     schema = get_content_schema(type_name)
     if schema is None:
         return content
     try:
-        return schema.model_validate(content).model_dump(mode="json")
+        return schema.model_validate(content, context={PREVIOUS_CONTENT_CONTEXT_KEY: previous}).model_dump(mode="json")
     except ValidationError as exc:
         raise ArtifactContentValidationError(type_name, exc.errors()) from exc
 
@@ -262,11 +275,14 @@ def artifact(
     tool_actions: dict[str, ToolAction] | None = None,
     server_managed_state_keys: Sequence[str] = (),
     server_managed_content_keys: Sequence[str] = (),
+    derived_content_keys: Sequence[str] = (),
+    content_preparer: ArtifactContentPreparer | None = None,
     llm_authored: bool = True,
     export_formats: Sequence[ArtifactExportFormat] = (),
     default_export_format: ArtifactExportFormat | None = None,
     new_agent_order: int | None = None,
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
+    cache_ref_sources: Sequence[str] = (),
     content_attributes: Sequence[str] = (),
     description: str,
     agent: str | list[str] | None = None,
@@ -343,6 +359,10 @@ def artifact(
     ``cache_ref_normalizer`` optionally converts a cached tool result into the
     artifact's canonical content shape before a ``ref=\"cr_...\"`` tag is expanded.
     It must be synchronous and perform no I/O.
+
+    ``cache_ref_sources`` names the cached tools whose results this type
+    displays: a ``ref="cr_..."`` tag of this type expands only a cache entry one
+    of these tools produced, wherever that tool registers its summarizer.
 
     ``content_attributes`` declares XML attributes that belong in the parsed
     artifact content. Undeclared attributes remain transport metadata.
@@ -457,6 +477,23 @@ def artifact(
         server_managed_content_keys,
         field_name="server_managed_content_keys",
     )
+    validated_derived_content_keys = _validate_policy_keys(
+        type_name, derived_content_keys, field_name="derived_content_keys"
+    )
+    if content_preparer is not None and not inspect.iscoroutinefunction(content_preparer):
+        raise TypeError("Artifact content_preparer must be an async function.")
+    if validated_derived_content_keys and (content_preparer is None or supports_streaming):
+        raise ValueError("Derived artifact content requires a content_preparer and supports_streaming=False.")
+    if validated_derived_content_keys & validated_managed_content_keys:
+        raise ValueError("Derived and immutable artifact content keys must be disjoint.")
+    if validated_derived_content_keys:
+        if content_schema is None:
+            raise ValueError("Derived artifact content requires a content_schema.")
+        if any(
+            key not in content_schema.model_fields or content_schema.model_fields[key].is_required()
+            for key in validated_derived_content_keys
+        ):
+            raise ValueError("Derived content fields must be declared in content_schema with defaults.")
     validated_content_attributes = _validate_policy_keys(
         type_name,
         content_attributes,
@@ -473,6 +510,10 @@ def artifact(
         raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_normalizer must be callable.")
     if cache_ref_normalizer is not None and inspect.iscoroutinefunction(cache_ref_normalizer):
         raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_normalizer must be synchronous.")
+    if isinstance(cache_ref_sources, str) or not all(
+        isinstance(source, str) and source for source in cache_ref_sources
+    ):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_sources must be a sequence of tool names.")
     validated_tool_actions: dict[str, ArtifactToolActionConfig] = {}
     managed_state_owners: dict[str, str] = {}
     for action_name, tool_action in (tool_actions or {}).items():
@@ -630,11 +671,14 @@ def artifact(
                 backend_action_routes=validated_backend_action_routes,
                 server_managed_state_keys=validated_managed_state_keys,
                 server_managed_content_keys=validated_managed_content_keys,
+                derived_content_keys=validated_derived_content_keys,
+                content_preparer=content_preparer,
                 llm_authored=llm_authored,
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,
                 new_agent_order=new_agent_order,
                 cache_ref_normalizer=cache_ref_normalizer,
+                cache_ref_sources=frozenset(cache_ref_sources),
                 content_attributes=validated_content_attributes,
             )
         )
@@ -799,6 +843,7 @@ __all__ = [
     "get_event_schema",
     "get_state_schema",
     "is_tool_backed_artifact_type",
+    "PREVIOUS_CONTENT_CONTEXT_KEY",
     "normalize_artifact_content",
     "normalize_artifact_state",
 ]

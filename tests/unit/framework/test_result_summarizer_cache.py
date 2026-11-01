@@ -185,6 +185,7 @@ async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
         result={"records": []},
         tool_name="not_registered",
         conversation_id="conv_1",
+        tool_call_id="call_test",
         mode="always",
     )
 
@@ -197,7 +198,9 @@ async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
     captured: dict[str, object] = {}
 
     class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+        async def store_ref(
+            self, conversation_id, encoded_data, encoded_byte_length, *, tool_name, tool_call_id, items_key, ttl_seconds
+        ):
             captured["conversation_id"] = conversation_id
             captured["encoded_data"] = encoded_data
             captured["encoded_byte_length"] = encoded_byte_length
@@ -229,7 +232,7 @@ async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
     monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
 
     cached = await result_summarizers.cache_large_result(
-        deep_research_result, "deep_research", "conv_research", mode="threshold"
+        deep_research_result, "deep_research", "conv_research", tool_call_id="call_test", mode="threshold"
     )
 
     assert cached is not None
@@ -268,6 +271,7 @@ async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatc
             result={"items": [1, 2, 3]},
             tool_name="cache_failure_fixture",
             conversation_id="conv_1",
+            tool_call_id="call_test",
             mode="always",
         )
     finally:
@@ -297,6 +301,7 @@ async def test_cache_large_result_leaves_full_result_when_store_is_skipped(monke
             result={"items": [1, 2, 3]},
             tool_name="cache_skip_fixture",
             conversation_id="conv_1",
+            tool_call_id="call_test",
             mode="always",
         )
     finally:
@@ -326,6 +331,7 @@ async def test_cache_large_result_returns_bounded_summary_when_result_exceeds_ca
             result={"items": [1, 2, 3]},
             tool_name="cache_oversize_fixture",
             conversation_id="conv_1",
+            tool_call_id="call_test",
             mode="always",
         )
     finally:
@@ -355,6 +361,7 @@ async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypat
             result={"items": [1]},
             tool_name="summary_failure_fixture",
             conversation_id="conv_1",
+            tool_call_id="call_test",
             mode="always",
         )
     finally:
@@ -373,7 +380,9 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
     captured: dict[str, object] = {}
 
     class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+        async def store_ref(
+            self, conversation_id, encoded_data, encoded_byte_length, *, tool_name, tool_call_id, items_key, ttl_seconds
+        ):
             captured["conversation_id"] = conversation_id
             captured["encoded_data"] = encoded_data
             captured["encoded_byte_length"] = encoded_byte_length
@@ -404,6 +413,7 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
             result=large_result,
             tool_name="serialize_once_fixture",
             conversation_id="conv_serialize_once",
+            tool_call_id="call_test",
             mode="threshold",
         )
     finally:
@@ -449,6 +459,7 @@ async def test_cache_summary_can_explicitly_declare_complete(monkeypatch):
             result={"items": [1, 2, 3]},
             tool_name="complete_summary_fixture",
             conversation_id="conv_complete",
+            tool_call_id="call_test",
             mode="always",
         )
     finally:
@@ -473,7 +484,9 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
     captured: dict[str, object] = {}
 
     class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+        async def store_ref(
+            self, conversation_id, encoded_data, encoded_byte_length, *, tool_name, tool_call_id, items_key, ttl_seconds
+        ):
             captured["encoded_data"] = encoded_data
             return CachedResultRef(cache_id="cr_123456abcdef", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
 
@@ -489,6 +502,7 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
             result=bounded,
             tool_name="unbounded_fixture",
             conversation_id="conv_unbounded",
+            tool_call_id="call_test",
             mode="always",
         )
     finally:
@@ -531,6 +545,7 @@ async def test_small_threshold_result_skips_serialization(monkeypatch):
             result=small_result,
             tool_name="small_threshold_fixture",
             conversation_id="conv_small",
+            tool_call_id="call_test",
             mode="threshold",
         )
     finally:

@@ -388,6 +388,8 @@ def test_provider_message_words_do_not_reclassify_first_party_errors() -> None:
     assert result["error_source"] == "agentflow"
     assert result["error_category"] == "internal_error"
     assert builtin_timeout["error_category"] == "internal_error"
+    assert result["user_message"] == "We couldn't complete your request. Please try again."
+    assert builtin_timeout["user_message"] == result["user_message"]
 
 
 def test_provider_safety_heuristic_is_limited_to_provider_error_types() -> None:
@@ -555,3 +557,36 @@ def test_error_part_extra_metadata_carries_each_diagnostic_once() -> None:
         classification=classification,
     )
     assert "error_info" not in without_extras
+
+
+@pytest.mark.parametrize(
+    ("error_type", "expected_message"),
+    [
+        (
+            "GeneratedContentValidationError",
+            "I couldn't create a valid result after trying to correct it. Please try again.",
+        ),
+        ("ArtifactPresentationContractError", "I couldn't display a valid artifact. Please try again."),
+    ],
+)
+def test_repair_exhaustion_and_validation_outage_have_distinct_controlled_messages(
+    error_type: str, expected_message: str
+) -> None:
+    failure = enrich_error_info(
+        {
+            "error_type": error_type,
+            "error_message": "artifact art_private is not reusable in conversation conv_private",
+        },
+        request_id="call_repair",
+    )
+    outage = enrich_error_info(
+        {"error_type": "ToolDraftValidationUnavailableError", "error_message": "/private/internal/deno unavailable"},
+        request_id="call_validation",
+    )
+    assert failure["error_category"] == "generation_failed"
+    assert failure["error_message"] == expected_message
+    assert failure["retryable"] is True
+    assert failure["request_id"] == "call_repair"
+    assert outage["error_category"] == "tool_unavailable"
+    assert outage["error_message"] == "The tool validation service is unavailable. Please try again later."
+    assert outage["retryable"] is True

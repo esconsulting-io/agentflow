@@ -98,6 +98,7 @@
     "GET /api/v1/batches/{batch_id}/output",
     "GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}",
     "GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}/items",
+    "GET /api/v1/conversations/{conversation_id}/datasets/{cache_id}",
     "GET /api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot",
     "GET /api/v1/conversations/{conversation_id}/context-usage/{call_id}",
     "GET /api/v1/conversations/{conversation_id}/runs/{run_id}",

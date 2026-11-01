@@ -17,6 +17,20 @@ from tests.fixtures.principals import canonical_test_user_id, set_full_context_f
 pytestmark = [pytest.mark.unit]
 
 
+def test_stream_error_retains_known_provider_rate_limit_classification():
+    from litellm.exceptions import RateLimitError
+
+    event = sse_utils.create_error_event(
+        RateLimitError(message="Rate limit reached", llm_provider="openai", model="test-model"),
+        call_id="rate_limited_root",
+    )
+
+    assert event["content"]["error_category"] == "provider_rate_limit"
+    assert event["content"]["retryable"] is True
+    assert event["content"]["provider"] == "openai"
+    assert event["content"]["request_id"] == "rate_limited_root"
+
+
 @pytest.fixture(autouse=True)
 def reset_sse_slot_context():
     clear_context()
@@ -767,6 +781,11 @@ async def test_create_sse_response_error_seq_follows_last_event_seq(monkeypatch)
     assert chunks[2].startswith("id: 2049\ndata: ")
     assert error_payload["seq"] == 2049
     assert error_payload["root_call_id"] == "root_call"
+    assert error_payload["content"]["request_id"] == "root_call"
+    assert error_payload["content"]["error_type"] == "RuntimeError"
+    assert error_payload["content"]["error_category"] == "internal_error"
+    assert error_payload["content"]["error_message"] == "We couldn't complete your request. Please try again."
+    assert "stream failed" not in json.dumps(error_payload)
     assert lease.released is True
 
 

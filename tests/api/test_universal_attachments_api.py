@@ -172,6 +172,7 @@ def universal_attachments_harness(monkeypatch):
         file_id: str,
         tenant: str | None = None,
         *,
+        source_text: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         state["content_calls"].append({"file_id": file_id, "tenant": tenant, "metadata": metadata})
@@ -180,6 +181,8 @@ def universal_attachments_harness(monkeypatch):
     async def _get_authorized_attachment_metadata(
         file_id: str,
         _current_user: AuthenticatedPrincipal,
+        *,
+        artifact_id: str | None = None,
     ) -> dict[str, Any]:
         state["authorized_metadata_calls"].append(file_id)
         metadata = state["attachment_metadata"].get(file_id)
@@ -233,12 +236,15 @@ def universal_attachments_harness(monkeypatch):
             app.dependency_overrides[get_current_user] = previous_user_override
 
 
+@pytest.mark.parametrize(
+    ("filename", "mime"), [("universal.txt", "text/plain"), ("review.mp4", "video/mp4"), ("captions.vtt", "text/vtt")]
+)
 async def test_upload_universal_attachment_without_conversation_id(
-    api_client: AsyncClient, universal_attachments_harness
+    api_client: AsyncClient, universal_attachments_harness, filename, mime
 ):
     response = await api_client.post(
         "/api/v1/attachments",
-        files={"file": ("universal.txt", b"hello universal", "text/plain")},
+        files={"file": (filename, b"hello universal", mime)},
     )
 
     assert response.status_code == 200
@@ -247,6 +253,7 @@ async def test_upload_universal_attachment_without_conversation_id(
 
     assert len(universal_attachments_harness["ingest_calls"]) == 1
     call = universal_attachments_harness["ingest_calls"][0]
+    assert call["original_filename"] == filename
     assert call["agent_id"] == "universal"
     assert call["conversation_id"] is None
     assert call["tenant"] == "test-tenant"
@@ -374,21 +381,33 @@ async def test_upload_universal_attachment_rejects_unsupported_file_type(
     )
 
     assert response.status_code == 400
-    assert "Unsupported file type" in response.json()["detail"]
+    assert "Unsupported file type: .exe." in response.json()["detail"]
+    assert universal_attachments_harness["ingest_calls"] == []
 
 
-async def test_upload_universal_attachment_with_chart_png_source_pipes_through(
-    api_client: AsyncClient, universal_attachments_harness
+@pytest.mark.parametrize(
+    ("source", "filename", "media_type"),
+    [
+        ("chart_png", "chart.png", "image/png"),
+        ("artifact_image", "map.png", "image/png"),
+        ("artifact_image", "satellite.jpg", "image/jpeg"),
+        ("artifact_image", "image.webp", "image/webp"),
+    ],
+)
+async def test_browser_image_upload_preserves_provenance(
+    api_client: AsyncClient, universal_attachments_harness, source, filename, media_type
 ):
     response = await api_client.post(
         "/api/v1/attachments",
-        files={"file": ("chart.png", b"\x89PNG\r\n\x1a\n", "image/png")},
-        data={"source": "chart_png"},
+        files={"file": (filename, b"\x89PNG\r\n\x1a\n", media_type)},
+        data={"source": source, "conversation_id": "conv-1"},
     )
 
     assert response.status_code == 200
     call = universal_attachments_harness["ingest_calls"][0]
-    assert call["source"] == "chart_png"
+    assert call["source"] == source
+    assert call["conversation_id"] == "conv-1"
+    assert call["tenant"] == "test-tenant"
 
 
 async def test_upload_universal_attachment_accepts_registered_artifact_export_source(
@@ -418,17 +437,18 @@ async def test_upload_universal_attachment_rejects_padded_registered_artifact_so
     assert universal_attachments_harness["ingest_calls"] == []
 
 
-async def test_upload_universal_attachment_chart_png_requires_png_extension(
-    api_client: AsyncClient, universal_attachments_harness
+@pytest.mark.parametrize("source", ["chart_png", "artifact_image"])
+async def test_browser_image_upload_rejects_nonimage_before_ingestion(
+    api_client: AsyncClient, universal_attachments_harness, source
 ):
     response = await api_client.post(
         "/api/v1/attachments",
         files={"file": ("chart.txt", b"not a png", "text/plain")},
-        data={"source": "chart_png"},
+        data={"source": source},
     )
 
     assert response.status_code == 400
-    assert "chart_png" in response.json()["detail"]
+    assert source in response.json()["detail"]
     assert universal_attachments_harness["ingest_calls"] == []
 
 
@@ -734,3 +754,99 @@ async def test_download_universal_attachment_requires_s3_key(api_client: AsyncCl
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Attachment universal-no-key has no S3 key"
+
+
+@pytest.mark.parametrize("route", ["metadata", "content", "viewer"])
+async def test_artifact_document_reads_authorize_before_loading_content(
+    api_client: AsyncClient, universal_attachments_harness, monkeypatch, route: str
+):
+    """Allow replayed artifact files, rejecting forged references before reading content."""
+    file_id = "11111111-1111-4111-8111-111111111111"
+    metadata = {
+        "file_id": file_id,
+        "original_name": "Café, Québec & 東京.txt",
+        "file_type": ".txt",
+        "file_size": 42,
+        "uploaded_at": "2026-04-10T12:00:00Z",
+        "conversation_id": None,
+        "metadata": {"conversation_id": "conv-1"},
+        "s3_key": "private/key",
+    }
+    universal_attachments_harness["attachment_contents"][file_id] = {
+        "metadata": metadata,
+        "content": {"text": "Document contents", "summary": "Summary"},
+    }
+    artifact = SimpleNamespace(conversation_id="conv-1", content={"file": {"file_id": file_id}})
+
+    async def get_metadata(requested_file_id, tenant):
+        assert (requested_file_id, tenant) == (file_id, "test-tenant")
+        return metadata
+
+    async def get_artifact(artifact_id):
+        assert artifact_id == "art_document"
+        return artifact
+
+    monkeypatch.setattr(attachment_access_endpoints, "get_attachment_metadata", get_metadata)
+    monkeypatch.setattr(attachment_access_endpoints.ArtifactService, "get_artifact", get_artifact)
+
+    async def require_access(conversation_id, user_id):
+        assert user_id == canonical_test_user_id("auth0|universal-attachments-test-user")
+        universal_attachments_harness["verify_calls"].append(conversation_id)
+        assert conversation_id == "conv-1"
+
+    monkeypatch.setattr(attachment_access_endpoints, "require_conversation_access", require_access)
+    for endpoint_module in (attachments_endpoints, document_viewer_endpoints):
+        monkeypatch.setattr(
+            endpoint_module,
+            "get_authorized_attachment_metadata",
+            attachment_access_endpoints.get_authorized_attachment_metadata,
+        )
+    url = (
+        f"/api/v1/documents/viewer?source=attachment&file_id={file_id}&artifact_id=art_document"
+        if route == "viewer"
+        else f"/api/v1/attachments/{file_id}/{route}?artifact_id=art_document"
+    )
+    response = await api_client.get(url)
+    assert response.status_code == 200
+    if route == "metadata":
+        assert response.json() == {
+            "file_id": file_id,
+            "original_name": metadata["original_name"],
+            "file_type": ".txt",
+            "file_size": 42,
+            "content_type": None,
+        }
+        assert universal_attachments_harness["content_calls"] == []
+    else:
+        assert response.json()["content"] == "Document contents"
+        assert len(universal_attachments_harness["content_calls"]) == 1
+    assert universal_attachments_harness["verify_calls"] == ["conv-1"]
+    universal_attachments_harness["content_calls"].clear()
+    artifact.content = {"file": {"file_id": "22222222-2222-4222-8222-222222222222"}}
+    denied = await api_client.get(url)
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "Access denied"
+    assert universal_attachments_harness["content_calls"] == []
+
+
+async def test_inspection_upload_rejects_oversize_and_cleans_temporary_file(
+    api_client: AsyncClient, universal_attachments_harness, monkeypatch, tmp_path
+):
+    temporary = tmp_path / "inspection-upload"
+    temporary.mkdir()
+    image = temporary / "large.png"
+    image.write_bytes(b"x" * 5_000_001)
+
+    async def write_upload(_file, _name):
+        return str(temporary), str(image)
+
+    monkeypatch.setattr(attachments_endpoints, "_write_upload_to_temp", write_upload)
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("large.png", b"pixels", "image/png")},
+        data={"source": "artifact_image", "conversation_id": "conv-1"},
+    )
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Inspection images must not exceed 5 MB."}
+    assert universal_attachments_harness["ingest_calls"] == []
+    assert not temporary.exists()

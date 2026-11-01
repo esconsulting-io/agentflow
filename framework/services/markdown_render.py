@@ -1,4 +1,4 @@
-"""Shared markdown-to-document helpers used by DOCX and PDF report exports.
+"""Shared Markdown rendering for report previews and DOCX/PDF exports.
 
 Both exports share the same content contract:
 
@@ -11,8 +11,9 @@ Both exports share the same content contract:
 
 This module owns:
 
-* the chart-fence regex and sentinel tag used to round-trip charts through
-  ``markdown.markdown()`` without losing positional ordering;
+* CommonMark parsing with tables, matching the SPA's core list and code semantics;
+* plain-text excerpts that preserve inline punctuation and literal values;
+* document-level chart fences and sentinel tags used to preserve positional ordering;
 * the constants the SPA uses for the ``attachment://`` URI scheme;
 * the concurrent attachment fetcher both exporters call before walking the
   HTML tree.
@@ -25,20 +26,24 @@ HTML to xhtml2pdf.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import json
 import re
 from typing import Any
 
 from bs4 import BeautifulSoup  # pyright: ignore[reportPrivateImportUsage]
-import markdown
+from markdown_it import MarkdownIt
+from markdown_it.renderer import RendererHTML
+from markdown_it.token import Token
+from markdown_it.utils import EnvType, OptionsDict
+from mdit_py_plugins.footnote import footnote_plugin
 
 from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-CHART_BLOCK_RE = re.compile(r"```chart\s*\n([\s\S]*?)```")
-_MARKDOWN_EXTENSIONS = ["tables", "fenced_code"]
+_MARKDOWN = MarkdownIt("commonmark", {"html": True}).enable("table").use(footnote_plugin)
 
 # A chart sentinel inserted in place of each chart fence before HTML conversion
 # so the per-format embed routine has a stable element to swap out. Markdown
@@ -62,42 +67,69 @@ CHART_PLACEHOLDER_TEXT = (
 IMAGE_PLACEHOLDER_TEXT = "[Image preview not available - embedded attachment was missing or unsupported.]"
 
 
-def replace_chart_blocks_with_sentinels(md_text: str) -> tuple[list[dict[str, Any] | None], str]:
-    """Replace each chart fence with a sentinel HTML tag carrying its index.
+def _render_chart_fence(
+    renderer: RendererHTML, tokens: Sequence[Token], index: int, options: OptionsDict, env: EnvType
+) -> str:
+    token = tokens[index]
+    if token.level != 0 or token.info.strip() != "chart":
+        return renderer.fence(tokens, index, options, env)
 
-    Returns the parsed specs (in order, with ``None`` for unparseable fences)
-    and the transformed markdown that the markdown library will convert.
-    """
-    specs: list[dict[str, Any] | None] = []
+    try:
+        parsed = json.loads(token.content)
+        spec = parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        spec = None
+    specs = env["chart_specs"]
+    chart_index = len(specs)
+    specs.append(spec)
+    return f'<{CHART_SENTINEL_TAG} data-index="{chart_index}"></{CHART_SENTINEL_TAG}>\n'
 
-    def _replace(match: re.Match[str]) -> str:
-        idx = len(specs)
-        raw = match.group(1)
-        try:
-            spec = json.loads(raw)
-            if not isinstance(spec, dict):
-                spec = None
-        except json.JSONDecodeError:
-            spec = None
-        specs.append(spec)
-        # Leading blank line so markdown treats the sentinel as a block-level
-        # element rather than wrapping it inside a paragraph.
-        return f'\n\n<{CHART_SENTINEL_TAG} data-index="{idx}"></{CHART_SENTINEL_TAG}>\n\n'
 
-    transformed = CHART_BLOCK_RE.sub(_replace, md_text)
-    return specs, transformed
+_MARKDOWN.add_render_rule("fence", _render_chart_fence)
+
+
+def _render_markdown_list(
+    renderer: RendererHTML, tokens: Sequence[Token], index: int, options: OptionsDict, env: EnvType
+) -> str:
+    tokens[index].attrSet("data-report-list", "markdown")
+    return renderer.renderToken(tokens, index, options, env)
+
+
+_MARKDOWN.add_render_rule("ordered_list_open", _render_markdown_list)
+_MARKDOWN.add_render_rule("bullet_list_open", _render_markdown_list)
 
 
 def render_markdown_to_html(md_text: str) -> tuple[list[dict[str, Any] | None], str]:
-    """Run the chart-fence replacement + markdown render shared by every exporter.
+    """Parse one document, preserving literal examples and document-wide references.
 
-    Returns ``(chart_specs, html)``. Exporters then walk the HTML and fill in
-    chart sentinels + ``attachment://`` images via the shared resolution
-    helpers.
+    Document-level chart fences render as sentinels for each exporter's image
+    walker. Per-render state keeps concurrent exports' chart indices isolated.
     """
-    chart_specs, transformed = replace_chart_blocks_with_sentinels(md_text)
-    html = markdown.markdown(transformed, extensions=_MARKDOWN_EXTENSIONS)
+    chart_specs: list[dict[str, Any] | None] = []
+    html = _MARKDOWN.render(md_text, {"chart_specs": chart_specs})
     return chart_specs, html
+
+
+def chart_fences(md_text: str) -> list[Token]:
+    """The document-level ``chart`` fences, in order, exactly as ``render_markdown_to_html`` extracts them."""
+    return [
+        token
+        for token in _MARKDOWN.parse(md_text, {})
+        if token.type == "fence" and token.level == 0 and token.info.strip() == "chart"
+    ]
+
+
+def render_markdown_to_text(md_text: str) -> str:
+    """Extract visible preview text using the document's Markdown grammar."""
+    _, html = render_markdown_to_html(md_text)
+    soup = BeautifulSoup(html, "html.parser")
+    for hidden in soup.find_all(["script", "style", CHART_SENTINEL_TAG]):
+        hidden.decompose()
+    for image in soup.find_all("img"):
+        image.replace_with(get_string_attr(image, "alt") or "")
+    for block in soup.find_all(["p", "div", "li", "th", "td", "br", "pre", "h1", "h2", "h3", "h4", "h5", "h6"]):
+        block.append(" ")
+    return " ".join(soup.get_text().split())
 
 
 def collect_referenced_file_ids(

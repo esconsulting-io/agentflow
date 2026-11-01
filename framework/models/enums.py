@@ -178,6 +178,13 @@ class FileType(str, Enum):
     WEBP = ".webp"
     HTML = ".html"
     MD = ".md"
+    MP4 = ".mp4"
+    WEBM = ".webm"
+    MP3 = ".mp3"
+    WAV = ".wav"
+    OGG = ".ogg"
+    M4A = ".m4a"
+    VTT = ".vtt"
 
     @classmethod
     def image_types(cls) -> frozenset[str]:

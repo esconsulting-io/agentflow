@@ -220,7 +220,11 @@ async def test_canvas_repaired_html_validation_failure_is_actionable_tool_error(
     async def fake_llm_json(**_: object) -> dict[str, object]:
         return responses.pop(0)
 
-    with patch.object(html_canvas_module, "_llm_json", new=fake_llm_json), pytest.raises(ToolError) as exc_info:
+    with (
+        patch.object(html_canvas_module, "_llm_json", new=fake_llm_json),
+        patch.object(html_canvas_module, "get_artifact_brand_guidance", new=AsyncMock(return_value="")),
+        pytest.raises(ToolError) as exc_info,
+    ):
         await html_canvas_module._materialize_html(
             artifact_type="html_canvas",
             tool_name="create_html_canvas",

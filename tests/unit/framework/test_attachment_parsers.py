@@ -14,7 +14,6 @@ import pytest
 
 from framework.attachments.parsers import (
     MAX_TEXT_LENGTH,
-    PARSER_REGISTRY,
     DocxParser,
     HTMLParser,
     JSONParser,
@@ -22,31 +21,45 @@ from framework.attachments.parsers import (
     TextParser,
     get_parser,
 )
-from framework.models.enums import FileType
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def test_md_routes_to_text_parser() -> None:
-    """``.md`` and ``.txt`` share a single TextParser instance — registering the
-    same parser for both keeps the markdown body uninterpreted in LLM context."""
-    assert isinstance(PARSER_REGISTRY[FileType.MD], TextParser)
-    assert PARSER_REGISTRY[FileType.MD] is PARSER_REGISTRY[FileType.TXT]
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extension", "src"),
+    [
+        (".md", "# Heading\n\nSome **bold** body text."),
+        (".vtt", "WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nCafé, Québec & 東京\n"),
+    ],
+)
+async def test_text_attachment_parser_preserves_authored_text_and_caption_cues(tmp_path, extension, src) -> None:
+    path = tmp_path / f"source{extension}"
+    path.write_text(src, encoding="utf-8")
+    result = await get_parser(str(path)).parse(str(path))
+    assert result["text"] == src
+    assert result["summary"] == f"Text file with {len(src.split()):,} words"
 
 
 @pytest.mark.asyncio
-async def test_md_parser_returns_raw_text(tmp_path) -> None:
-    src = "# Heading\n\nSome **bold** body text."
-    md_path = tmp_path / "doc.md"
-    md_path.write_text(src, encoding="utf-8")
-
-    parser = get_parser(str(md_path))
-    result = await parser.parse(str(md_path))
-
-    assert result["text"] == src
-    # TextParser surfaces a word-count summary so the agent's context window
-    # gets at least a one-line breadcrumb about size.
-    assert "words" in result["summary"]
+@pytest.mark.parametrize(
+    ("extension", "kind"),
+    [(".mp4", "video"), (".webm", "video"), (".mp3", "audio"), (".wav", "audio"), (".ogg", "audio"), (".m4a", "audio")],
+)
+async def test_playable_attachments_produce_metadata_without_reading_binary_as_a_transcript(
+    tmp_path, extension, kind
+) -> None:
+    path = tmp_path / f"review{extension}"
+    path.write_bytes(b"\x00\xff\x80binary media")
+    parser = get_parser(str(path))
+    expected = f"{kind.capitalize()} file: {path.name}. Stored for playback; no transcript has been extracted."
+    for result in [await parser.parse(str(path)), await parser.parse_full(str(path))]:
+        assert result == {
+            "text": expected,
+            "summary": expected,
+            "structured": {"media_type": kind, "transcript_available": False},
+        }
+    assert path.read_bytes() == b"\x00\xff\x80binary media"
 
 
 @pytest.mark.asyncio
@@ -256,11 +269,3 @@ async def test_pdf_parser_closes_document_when_page_parsing_fails(monkeypatch, t
         await PDFParser().parse(str(tmp_path / "broken.pdf"))
 
     assert document.closed is True
-
-
-def test_filetype_enum_includes_html_and_md() -> None:
-    assert FileType.is_supported(".html")
-    assert FileType.is_supported(".md")
-    extensions = FileType.get_supported_extensions()
-    assert ".html" in extensions
-    assert ".md" in extensions

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from types import SimpleNamespace
 import uuid
 
@@ -9,6 +10,7 @@ import pytest
 from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext, validate_custom_artifact_runtime_data
 from framework.services import custom_artifact_service
 from framework.streaming.artifact_parsers import parse_artifact_xml
+from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, dumps_tool_message
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -16,16 +18,31 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     name = "custom_artifact_831d888503f64b859eadf184b64a7e81"
     example = {"studio_name": "QA North & South", "member_count": 42, "notes": 'Growth < 5%; "up"\nNext line'}
+    example["records"] = [{"name": f"Record {i}", "description": "Detailed source material " * 50} for i in range(40)]
+    example["source_note"] = "Required field after the large array"
+    example["shares"] = [{"label": "Not started", "value": 0}, {"label": "Complete", "value": 5}]
+    mdx_source = (
+        "@surface studio-summary catalog=basic\n\n@root\n"
+        '<Column id="root"><Text id="studio">{{/studio_name}}</Text>'
+        '<DonutChart id="chart" rows="{{/shares}}" /></Column>'
+    )
+    before = deepcopy(example)
     prompt = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
-        name=name, label="Studio summary", description="Summarize studio performance.", example_data=example
+        name=name,
+        label="Studio summary",
+        description="Summarize studio performance.",
+        example_data=example,
+        mdx_source=mdx_source,
     )
     start = prompt.index(f"<{name}>\n")
     end = prompt.index(f"</{name}>", start) + len(f"</{name}>")
     content = parse_artifact_xml(name, prompt[start:end])
-    assert content == example
-    validate_custom_artifact_runtime_data(example, content)
-    assert "Do not emit nested XML field tags" in prompt
-    assert "Do not wrap the tag or its JSON body in a Markdown fence" in prompt
+    assert len(dumps_tool_message(prompt)) <= MIN_TOOL_RESULT_BUDGET_CHARS, (
+        "The model must receive the complete creation contract"
+    )
+    validate_custom_artifact_runtime_data(example, content, mdx_source=mdx_source)
+    assert content == {**example, "records": example["records"][:1]}
+    assert example == before
 
 
 class _Transaction:
@@ -68,8 +85,10 @@ def _patch_session(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("correct_details", [False, True])
 async def test_finalize_uses_authoritative_conversation_metadata(
     monkeypatch: pytest.MonkeyPatch,
+    correct_details: bool,
 ) -> None:
     draft = SimpleNamespace(
         id="draft-1",
@@ -108,10 +127,19 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     )
     session = _Session(draft, conversation)
     _patch_session(monkeypatch, session)
+    original_content = draft.content.copy()
+    if correct_details:
+        conversation.origin_metadata["custom_artifact_authoring"]["description"] = "x" * 1025
+        conversation.origin_metadata["source_id"] = "preserved"
 
     artifact_id = await custom_artifact_service.finalize_custom_artifact_draft(
         "draft-1",
         user_id="auth0|user",
+        authoring_context=(
+            CustomArtifactAuthoringContext(label="Account snapshot", description="Summarize account health.")
+            if correct_details
+            else None
+        ),
     )
 
     catalog = session.added[0]
@@ -131,6 +159,38 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     assert draft.state["saved_artifact_id"] == str(artifact_id)
     assert conversation.replay_version == 4
     assert len(session.executed) == 1
+    assert draft.content == original_content
+    if correct_details:
+        assert conversation.origin_metadata == {
+            "surface": "artifacts_settings",
+            "source_id": "preserved",
+            "custom_artifact_authoring": {
+                "label": "Account snapshot",
+                "description": "Summarize account health.",
+                "available": True,
+            },
+        }
+
+
+@pytest.mark.asyncio
+async def test_finalize_reports_invalid_authoring_details_without_touching_the_draft(monkeypatch) -> None:
+    context = {"label": "Account snapshot", "description": "x" * 1025}
+    draft = SimpleNamespace(
+        id="draft-1", artifact_type="draft_artifact_renderer", conversation_id="conversation-1", state={}, content={}
+    )
+    conversation = SimpleNamespace(
+        scope_partition_key=None,
+        origin_metadata={"surface": "artifacts_settings", "custom_artifact_authoring": context},
+    )
+    session = _Session(draft, conversation)
+    _patch_session(monkeypatch, session)
+    with pytest.raises(custom_artifact_service.CustomArtifactDraftAuthoringDetailsError) as exc:
+        await custom_artifact_service.finalize_custom_artifact_draft("draft-1", user_id="auth0|user")
+    assert exc.value.authoring_context == context
+    assert draft.state == {}
+    assert conversation.origin_metadata["custom_artifact_authoring"] == context
+    assert session.added == []
+    assert session.executed == []
 
 
 def test_custom_artifact_authoring_context_defaults_to_available() -> None:
@@ -199,8 +259,10 @@ async def test_finalize_rejects_legacy_renderer_drafts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("catalog_active", [False, True])
 async def test_finalize_retry_returns_existing_catalog_row(
     monkeypatch: pytest.MonkeyPatch,
+    catalog_active: bool,
 ) -> None:
     artifact_id = uuid.uuid4()
     draft = SimpleNamespace(
@@ -215,37 +277,7 @@ async def test_finalize_retry_returns_existing_catalog_row(
         },
     )
     session = _Session(draft)
-    session.catalog_row = SimpleNamespace(is_active=False)
-    _patch_session(monkeypatch, session)
-
-    result = await custom_artifact_service.finalize_custom_artifact_draft(
-        "draft-1",
-        user_id="auth0|user",
-    )
-
-    assert result == artifact_id
-    assert session.added == []
-    assert session.executed == []
-
-
-@pytest.mark.asyncio
-async def test_finalize_retry_returns_existing_catalog_row_normalizes_uuid(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    artifact_id = uuid.UUID("999a21a0-eb39-4a8a-b5bc-fac2e55ce730")
-    draft = SimpleNamespace(
-        id="draft-1",
-        artifact_type="draft_artifact_renderer",
-        conversation_id="conversation-1",
-        content={},
-        state={
-            "saved": True,
-            "saved_at": "2026-07-16T12:00:00+00:00",
-            "saved_artifact_id": "999a21a0-eb39-4a8a-b5bc-fac2e55ce730",
-        },
-    )
-    session = _Session(draft)
-    session.catalog_row = SimpleNamespace(is_active=True)
+    session.catalog_row = SimpleNamespace(is_active=catalog_active)
     _patch_session(monkeypatch, session)
 
     result = await custom_artifact_service.finalize_custom_artifact_draft(

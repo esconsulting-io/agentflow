@@ -1,0 +1,244 @@
+"""Protect calculated saved snapshots, exact exports and the shared/native edit boundaries."""
+
+import base64
+from copy import deepcopy
+from datetime import datetime, timezone
+from io import BytesIO
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from openpyxl import load_workbook
+import pytest
+
+from framework.artifacts.catalog import Artifact
+from framework.artifacts.content_edits import editable_artifact_content
+from framework.artifacts.json_contract import canonical_json_hash
+from framework.artifacts.specs import ArtifactContentValidationError
+from framework.database.base import ArtifactData
+from framework.exceptions import ToolError
+from framework.services import artifact_service as service
+from framework.services.artifact_service import ArtifactService
+from framework.tools.runtime_context import build_tool_runtime_context
+from tools.internal.read_artifact import read_artifact
+from tools.internal.update_artifact import update_artifact
+
+
+def workbook():
+    return {
+        "title": "Revenue model",
+        "sheets": [
+            {
+                "name": "Inputs",
+                "cells": {
+                    "A1": {"value": "Units"},
+                    "B1": {"value": 10},
+                    "A2": {"value": "Price"},
+                    "B2": {"value": 25},
+                    "A3": {"value": "=literal data"},
+                    "C4": {"value": None, "number_format": "$#,##0.00"},
+                    "D1": {"value": 0},
+                    "D2": {"value": False},
+                },
+            },
+            {
+                "name": "Forecast",
+                "cells": {
+                    "A1": {"value": "Revenue", "bold": True},
+                    "B1": {"formula": "=Inputs!B1*Inputs!B2", "number_format": "$#,##0.00"},
+                    "A3": {"formula": "=SEQUENCE(3)"},
+                    "B3": {"formula": "=SUM(A3:A5)"},
+                },
+            },
+        ],
+    }
+
+
+async def test_dependent_values_and_spills_are_the_same_in_preview_and_formula_preserving_export():
+    saved = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
+    sheets = saved["calculation"]["sheets"]
+    assert sheets[1]["cells"]["B1"] == {"value": 250.0, "display": "$250.00"}
+    assert [sheets[1]["cells"][f"A{row}"]["value"] for row in (3, 4, 5)] == [1, 2, 3]
+    assert sheets[1]["cells"]["B3"]["value"] == 6
+    assert sheets[0]["cells"]["A3"]["value"] == "=literal data"
+    assert sheets[1]["row_count"] == 5
+    assert saved["sheets"][0]["cells"]["C4"]["value"] is None
+    assert sheets[0]["row_count"] == 4
+    file = BytesIO(base64.b64decode(saved["calculation"]["xlsx_base64"]))
+    values = load_workbook(file, data_only=True)
+    file.seek(0)
+    formulas = load_workbook(file, data_only=False)
+    assert values["Forecast"]["B1"].value == 250
+    assert values["Forecast"]["B1"].number_format == "$#,##0.00"
+    assert formulas["Forecast"]["B1"].value == "=Inputs!B1*Inputs!B2"
+    assert formulas["Inputs"]["A3"].data_type == "s"
+    assert values["Forecast"]["A5"].value == 3
+    assert values["Inputs"]["C4"].value is None
+    assert values["Inputs"]["C4"].number_format == "$#,##0.00"
+    assert values["Inputs"]["D1"].value == 0
+    assert values["Inputs"]["D2"].value is False
+    assert "calculation" not in editable_artifact_content("spreadsheet", saved)
+
+
+async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_never_write(monkeypatch):
+    import tools.internal.update_artifact as editor
+
+    initial = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
+    current = ArtifactData(id="art_sheet", conversation_id="conv_sheet", artifact_type="spreadsheet", content=initial)
+    writes = []
+
+    async def save(_id, content, *_args, **kwargs):
+        transformer = kwargs.get("content_transformer")
+        current.content = transformer(current) if transformer else content
+        writes.append(deepcopy(current.content))
+        return current
+
+    db = SimpleNamespace(
+        get_artifact=AsyncMock(return_value=current),
+        verify_conversation_access=AsyncMock(return_value=True),
+        update_artifact_content_state_with_system_events=save,
+        update_artifact_content_with_system_events=save,
+    )
+    monkeypatch.setattr(service, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(editor, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(
+        editor, "list_artifacts", AsyncMock(return_value=[SimpleNamespace(id="sheet", name="spreadsheet")])
+    )
+    monkeypatch.setattr(
+        service,
+        "_load_artifact_context_spec",
+        AsyncMock(
+            return_value=(
+                Artifact(
+                    id="sheet",
+                    name="spreadsheet",
+                    description="Workbook",
+                    label="Spreadsheet",
+                    icon="table_cells",
+                    body="",
+                    default_status="Ready",
+                    in_progress_status="Calculating",
+                    updated_at=datetime.now(timezone.utc),
+                ),
+                None,
+            )
+        ),
+    )
+    monkeypatch.setattr(ArtifactService, "_build_review_marker_projection", AsyncMock(return_value=None))
+    runtime = build_tool_runtime_context(
+        call_id="call_sheet",
+        conversation_id="conv_sheet",
+        message_id="part_sheet",
+        agent_id="MainAgent",
+        user_id="writer",
+        result_budget_chars=60_000,
+    )
+    page = await read_artifact(current.id, runtime=runtime)
+    assert "calculation" not in json.loads(page["content_fragment"])
+    events = [
+        item
+        async for item in update_artifact(
+            current.id,
+            page["content_hash"],
+            patch={
+                "format": "json_patch",
+                "operations": [{"op": "replace", "path": "/sheets/0/cells/B2/value", "value": 50}],
+            },
+            runtime=runtime,
+        )
+    ]
+    assert events[0]["artifact_id"] == current.id
+    assert events[0]["content"]["calculation"]["sheets"][1]["cells"]["B1"]["value"] == 500
+    assert events[1]["saved"] is True
+    result = await read_artifact(current.id, path="/calculation/sheets/1/cells/B1", runtime=runtime)
+    assert json.loads(result["content_fragment"])["value"] == 500
+    snapshot = canonical_json_hash(current.content)
+    for formula in (
+        "=1/0",
+        "=UNKNOWN_FUNCTION(1)",
+        "=B1",
+        '=IF(FALSE,WEBSERVICE("https://example.invalid"),1)',
+        '=IF(FALSE,_xlfn.WEBSERVICE("https://example.invalid"),1)',
+        '=HYPERLINK("https://example.invalid","Open")',
+        "=IF(FALSE,'[remote.xlsx]Sheet1'!A1,1)",
+        "=cmd|' /C calc'!A1",
+    ):
+        with pytest.raises(ToolError, match="Calculation rejected"):
+            async for _ in update_artifact(
+                current.id,
+                snapshot,
+                patch={
+                    "format": "json_patch",
+                    "operations": [{"op": "replace", "path": "/sheets/1/cells/B1/formula", "value": formula}],
+                },
+                runtime=runtime,
+            ):
+                pytest.fail("A failed candidate emitted a save or live snapshot")
+        assert canonical_json_hash(current.content) == snapshot
+        assert len(writes) == 1
+    with pytest.raises(ToolError, match="read-only"):
+        async for _ in update_artifact(
+            current.id,
+            snapshot,
+            patch={"format": "json_patch", "operations": [{"op": "add", "path": "/calculation", "value": {}}]},
+            runtime=runtime,
+        ):
+            pytest.fail("Agent overwrote calculated output")
+    native = editable_artifact_content("spreadsheet", current.content)
+    native["sheets"][0]["cells"]["B1"]["value"] = 20
+    await ArtifactService.update_artifact_content_for_user(current.id, native, "user-edit", "writer")
+    assert current.content["calculation"]["sheets"][1]["cells"]["B1"]["value"] == 1000
+    assert len(writes) == 2
+    broken = editable_artifact_content("spreadsheet", current.content)
+    broken["sheets"][1]["cells"]["B1"]["formula"] = "=1/0"
+    with pytest.raises(ArtifactContentValidationError) as failure:
+        await ArtifactService.update_artifact_content_for_user(current.id, broken, "user-edit", "writer")
+    assert len(writes) == 2
+    assert "Calculation rejected" in failure.value.feedback
+
+
+async def test_header_download_and_agent_materialization_export_the_identical_saved_workbook(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.endpoints import artifacts
+    from framework.spreadsheets.export import XLSX_CONTENT_TYPE
+    from tests.fixtures.principals import authenticated_principal_fixture
+    from tools.attachments.save_as_file import _build_from_artifact
+
+    saved = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
+    current = ArtifactData(
+        id="art_sheet_download",
+        conversation_id="conv_sheet",
+        artifact_type="spreadsheet",
+        content=saved,
+        state={},
+        created_by_part_id="part_sheet",
+        updated_by_part_id="part_sheet",
+    )
+    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=current))
+    monkeypatch.setattr(artifacts, "require_conversation_access", AsyncMock(return_value=True))
+    app = FastAPI()
+    app.include_router(artifacts.router)
+    app.dependency_overrides[artifacts.get_current_user] = lambda: authenticated_principal_fixture(
+        user_id="sheet-reader", tenant_name="tenant-a"
+    )
+    with TestClient(app) as client:
+        response = client.get(f"/artifacts/{current.id}/download?format=xlsx")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == XLSX_CONTENT_TYPE
+        assert response.content == base64.b64decode(saved["calculation"]["xlsx_base64"])
+        assert client.get(f"/artifacts/{current.id}/download?format=exe").status_code == 422
+        current.artifact_type = "report"
+        invalid = client.get(f"/artifacts/{current.id}/download?format=xlsx")
+        assert invalid.status_code == 400
+        assert invalid.json()["detail"] == "XLSX export requires a spreadsheet artifact"
+    current.artifact_type = "spreadsheet"
+    payload, filename, media_type, kind = await _build_from_artifact(
+        current.id, "xlsx", conversation_id=current.conversation_id, tenant="tenant-a"
+    )
+    assert payload == response.content
+    assert filename == "Revenue-model.xlsx"
+    assert media_type == XLSX_CONTENT_TYPE
+    assert kind == "spreadsheet"

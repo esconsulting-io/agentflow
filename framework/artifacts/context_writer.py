@@ -21,6 +21,14 @@ from framework.services.system_events import (
 ArtifactSystemEventPayload = dict[str, Any]
 
 
+def artifact_action_part_id(artifact_id: str, action_name: str, unique_suffix: str | None = None) -> str:
+    """Use None for a terminal slot; an empty event identity is invalid."""
+    if unique_suffix == "":
+        raise ValueError("unique_suffix must be non-empty when provided")
+    identity = f"ctx_action_{artifact_id}_{action_name}"
+    return f"{identity}_{unique_suffix}" if unique_suffix is not None else identity
+
+
 def _escape_system_event_body(body: str) -> str:
     """Neutralize characters that could let user-supplied text synthesize fake
     system-event child tags on the LLM's next turn.
@@ -78,16 +86,9 @@ def build_artifact_action_event_payload(
     summary: str,
     unique_suffix: str | None = None,
 ) -> ArtifactSystemEventPayload:
-    if unique_suffix is not None and not unique_suffix:
-        # Fail loud per the "no silent defaults for required data" rule:
-        # an empty-string suffix would collapse to the terminal-action slot
-        # and overwrite a prior event. Callers that don't want a suffix
-        # pass ``None`` (or omit the arg) explicitly.
-        raise ValueError("unique_suffix must be non-empty when provided")
-
     event = build_system_event(
         kind=SystemEventKind.ARTIFACT_ACTION,
-        trigger_display=f"{label} {action_name}",
+        trigger_display=f"{label}: {action_name.replace('_', ' ')}",
         body=_escape_system_event_body(summary),
         attrs={"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
         metadata={
@@ -101,11 +102,8 @@ def build_artifact_action_event_payload(
             artifact_type=artifact_type,
         ),
     )
-    part_id = f"ctx_action_{artifact_id}_{action_name}"
-    if unique_suffix:
-        part_id = f"{part_id}_{unique_suffix}"
     return {
-        "part_id": part_id,
+        "part_id": artifact_action_part_id(artifact_id, action_name, unique_suffix),
         "content": event.content,
         "extra_metadata": event.extra_metadata,
     }
@@ -122,6 +120,8 @@ async def write_artifact_action_part(
     event_limit: int,
     review_marker_projection: ArtifactReviewMarkerProjection,
     unique_suffix: str | None = None,
+    expected_updated_at: str | None = None,
+    outbox_intent: tuple[str, dict[str, Any]] | None = None,
 ) -> tuple[str, bool]:
     """Persist a system event with an artifact user-action.
 
@@ -154,5 +154,7 @@ async def write_artifact_action_part(
         action_name=action_name,
         event_limit=event_limit,
         review_marker_projection=review_marker_projection,
+        expected_updated_at=expected_updated_at,
+        outbox_intent=outbox_intent,
     )
     return str(payload["part_id"]), created

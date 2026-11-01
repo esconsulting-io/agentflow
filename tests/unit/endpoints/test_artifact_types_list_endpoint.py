@@ -499,6 +499,8 @@ async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) 
     response = await artifact_types_endpoint.get_artifact_type_details(id_or_name="event_fixture")
 
     assert response["agents"] == ["AccountAgent", "ResearchAgent"]
+    assert response["required_tools"] == ["load_artifact_spec"]
+    assert response["required_skills"] == []
     assert response["body"] == ""
     assert response["name"] == "event_fixture"
     assert response["actions"] == {}
@@ -1297,9 +1299,11 @@ async def test_create_artifact_type_defaults_available_and_starts_unassigned(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("correct_details", [False, True])
 @pytest.mark.parametrize("scoped", [False, True])
 async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_catalog_row(
     monkeypatch: pytest.MonkeyPatch,
+    correct_details: bool,
     scoped: bool,
 ) -> None:
     artifact_id = "97e80b87-8bbb-47b2-b3b0-a6cf604f5bf1"
@@ -1364,7 +1368,16 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
         assert current_runtime_scope_partition() == expected_partition
         access_calls.append((conversation_id, user_id, required_access_level))
 
-    async def _finalize_custom_artifact_draft(draft_id: str, *, user_id: str, creation_scope_path=()):
+    context = (
+        artifact_types_endpoint.CustomArtifactAuthoringContext(label="Release", description="Release overview.")
+        if correct_details
+        else None
+    )
+
+    async def _finalize_custom_artifact_draft(
+        draft_id: str, *, user_id: str, authoring_context, creation_scope_path=()
+    ):
+        assert authoring_context == context
         assert creation_scope_path == expected_path
         finalize_calls.append((draft_id, user_id))
         return artifact_id
@@ -1386,6 +1399,7 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
         http_request=Request(
             {"type": "http", "headers": [(b"x-agentflow-scope-id", b"untrusted-input")] if scoped else []}
         ),
+        authoring_context=context,
     )
 
     assert access_calls == [("conversation-1", principal.user_id, "editor")]
@@ -1397,6 +1411,40 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
     assert response["example_data"] == _custom_example_data()
     assert response["render_spec"] is None
     assert response["example_content"] is None
+
+
+@pytest.mark.asyncio
+async def test_from_draft_returns_reviewable_details_for_invalid_authoring_context(monkeypatch) -> None:
+    context = {"label": "Release", "description": "x" * 1025}
+
+    async def allow(*_args, **_kwargs):
+        return None
+
+    async def get_draft(_draft_id):
+        return SimpleNamespace(artifact_type="draft_artifact_renderer", conversation_id="conversation-1")
+
+    async def get_db():
+        return SimpleNamespace(get_artifact=get_draft)
+
+    async def finalize(*_args, **_kwargs):
+        raise artifact_types_endpoint.CustomArtifactDraftAuthoringDetailsError(context)
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", allow)
+    monkeypatch.setattr(artifact_types_endpoint, "require_conversation_access", allow)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", get_db)
+    monkeypatch.setattr(artifact_types_endpoint, "finalize_custom_artifact_draft", finalize)
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.create_artifact_type_from_draft(
+            draft_id="draft-1",
+            current_user=authenticated_principal_fixture(user_id="auth0|user", tenant_name="tenant-a"),
+            http_request=Request({"type": "http", "headers": []}),
+        )
+    assert exc.value.status_code == 409
+    assert exc.value.detail == {
+        "code": "artifact_authoring_details_invalid",
+        "message": "Review the artifact name and description before saving.",
+        "authoring_context": context,
+    }
 
 
 @pytest.mark.asyncio

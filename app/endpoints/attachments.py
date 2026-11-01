@@ -8,12 +8,12 @@ Handles file upload, processing, and management for agent conversations.
 import os
 import shutil
 import tempfile
-from typing import Any, Literal, overload
+from typing import Annotated, Any, Literal, overload
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints.attachment_access import (
@@ -74,6 +74,16 @@ class AttachmentResponse(BaseModel):
     processing_error_code: str | None = None
     processing_error: str | None = None
     content_preview_truncated: bool = False
+
+
+class AttachmentFileMetadataResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str
+    original_name: str
+    file_type: str
+    file_size: int
+    content_type: str | None
 
 
 def _attachment_response(metadata: dict[str, Any]) -> AttachmentResponse:
@@ -234,7 +244,7 @@ async def upload_attachment(
     Upload and process file attachment for agent conversation.
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supports the document, image, audio, video, and WebVTT extensions declared by FileType.
     """
 
     conversation_id = _validate_conversation_id(conversation_id, required=True)
@@ -511,10 +521,10 @@ universal_router = APIRouter(
 # save_as_file tool tags are auto-generated from
 # ``framework.artifacts.attachment_formats`` so adding a new
 # ``(artifact_type, fmt)`` pair lights up here without a hand edit.
-# ``chart_png`` is the one upload-only tag — browser-rendered chart screenshots
-# bypass vision-LLM parsing and never originate from save_as_file.
+# Browser exports and inspection images are upload-only provenance tags.
+# Both bypass vision-caption parsing and never originate from save_as_file.
 def _allowed_upload_sources() -> frozenset[str]:
-    return attachment_source_tags() | frozenset({"chart_png"})
+    return attachment_source_tags() | frozenset({"chart_png", "artifact_image"})
 
 
 # Universal attachment upload (no agent requirement)
@@ -526,7 +536,7 @@ async def upload_universal_attachment(
         None,
         description=(
             "Optional provenance tag persisted in attachment metadata. Recognized values: "
-            "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing); "
+            "'chart_png' (chart export) or 'artifact_image' (visual inspection) skip vision-LLM parsing; "
             "artifact export tags set by the save_as_file tool."
         ),
     ),
@@ -536,7 +546,7 @@ async def upload_universal_attachment(
     Upload and process file attachment universally (not tied to specific agent).
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supports the document, image, audio, video, and WebVTT extensions declared by FileType.
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
 
@@ -572,6 +582,9 @@ async def upload_universal_attachment(
             detail=f"source=chart_png requires a .png upload, got {file_ext}",
         )
 
+    if normalized_source == "artifact_image" and file_ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=400, detail="artifact_image requires a PNG, JPEG or WebP image.")
+
     # Stream to temp for parsing, then upload to S3.
     temp_dir, file_path = await _write_upload_to_temp(file, original_filename)
 
@@ -579,6 +592,8 @@ async def upload_universal_attachment(
 
     # Process file through ingestion system with universal agent_id
     try:
+        if normalized_source == "artifact_image" and os.path.getsize(file_path) > 5_000_000:
+            raise HTTPException(status_code=413, detail="Inspection images must not exceed 5 MB.")
         result = await ingest_file(
             file_path=file_path,
             original_filename=original_filename,
@@ -681,6 +696,23 @@ async def list_universal_attachments(
 
 
 # Universal attachment details (no agent requirement)
+@universal_router.get("/{file_id}/metadata", response_model=AttachmentFileMetadataResponse)
+async def get_universal_attachment_file_metadata(
+    file_id: Annotated[str, Path(description="The attachment file ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    artifact_id: Annotated[str | None, Query(description="Owning artifact context for attachment access")] = None,
+) -> AttachmentFileMetadataResponse:
+    """Read display metadata without loading or parsing stored file content."""
+    metadata = await get_authorized_attachment_metadata(file_id, current_user, artifact_id=artifact_id)
+    return AttachmentFileMetadataResponse(
+        file_id=metadata["file_id"],
+        original_name=metadata["original_name"],
+        file_type=metadata["file_type"],
+        file_size=metadata["file_size"],
+        content_type=metadata.get("content_type"),
+    )
+
+
 @universal_router.get("/{file_id}")
 async def get_universal_attachment_details(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
@@ -726,9 +758,10 @@ async def get_universal_attachment_details(
 async def get_universal_attachment_content(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
+    artifact_id: Annotated[str | None, Query(description="Owning artifact context for attachment access")] = None,
 ):
     """Get full text content of an attachment for preview."""
-    return await get_attachment_document_view(current_user=current_user, file_id=file_id)
+    return await get_attachment_document_view(current_user=current_user, file_id=file_id, artifact_id=artifact_id)
 
 
 @universal_router.get("/{file_id}/excerpt", response_model=AttachmentExcerptResponse)

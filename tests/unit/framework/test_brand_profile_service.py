@@ -188,7 +188,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
     )
     monkeypatch.setattr(brand_profile_service, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(brand_profile_service, "invalidate_tenant_prompt_block_cache", invalidate_cache)
+    monkeypatch.setattr("framework.prompts.block_registry.invalidate_tenant_prompt_block_cache", invalidate_cache)
 
     await brand_profile_service.render_and_persist_brand_skill()
 
@@ -220,7 +220,7 @@ async def test_render_and_persist_brand_skill_invalidates_cache_when_render_fail
     monkeypatch.setattr(brand_profile_service, "load_skill_defaults", lambda: [brand_default])
     monkeypatch.setattr(brand_profile_service, "get_brand_profile", AsyncMock(side_effect=render_error))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(brand_profile_service, "invalidate_tenant_prompt_block_cache", invalidate_cache)
+    monkeypatch.setattr("framework.prompts.block_registry.invalidate_tenant_prompt_block_cache", invalidate_cache)
 
     with pytest.raises(RuntimeError, match="render failed"):
         await brand_profile_service.render_and_persist_brand_skill()

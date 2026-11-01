@@ -785,7 +785,7 @@ async def test_get_attachment_metadata_includes_content_type(monkeypatch):
             "text_excerpt": "Quarterly security review findings.",
             "text_excerpt_truncated": False,
         }
-        uploaded_at = None
+        uploaded_at = datetime(2026, 10, 18, 0, 23)
         file_path = "attachments/file-1_briefing.mp3"
 
     class _FakeDb:
@@ -802,6 +802,7 @@ async def test_get_attachment_metadata_includes_content_type(monkeypatch):
     assert result is not None
     assert result["file_type"] == ".mp3"
     assert result["content_type"] == "audio/mpeg"
+    assert result["uploaded_at"] == "2026-10-18T00:23:00+00:00"
     assert result["text_excerpt"] == "Quarterly security review findings."
     assert result["text_excerpt_truncated"] is False
 

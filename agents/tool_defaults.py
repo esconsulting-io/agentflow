@@ -11,7 +11,7 @@ additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
 agents with narrower contracts declare their exact tools instead.
 """
 
-from config.settings import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED, MAIN_AGENT_NAME
 from framework.extensions.contributions import extension_contribution_registry
 from framework.tools.catalog import PLANNING_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
@@ -19,6 +19,7 @@ from tools.goals import GOAL_STATE_TOOL_NAMES
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
         "ask_question",
+        "create_artifact",
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
@@ -32,6 +33,9 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "move_wiki",
         "message_sub_agent",
         "read_conversation",
+        "read_artifact",
+        "interact_artifact",
+        "update_artifact",
         "recall_memory",
         "save_memory",
         "search_current_conversation",
@@ -68,6 +72,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "create_podcast_episode",
         "edit_file",
         "edit_settings",
+        "forecast_timeseries",
         "get_current_weather",
         "get_url_context",
         "get_user_location",
@@ -102,6 +107,8 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "load_skill",
             "load_wiki",
             "read_conversation",
+            "read_artifact",
+            "interact_artifact",
             "recall_memory",
             "search_web",
             "validate_artifact",
@@ -125,6 +132,10 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
 def get_system_agent_tool_defaults() -> dict[str, frozenset[str]]:
     """Return bundled defaults plus configured extension contributions."""
     combined = dict(SYSTEM_AGENT_TOOL_DEFAULTS)
+    if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
+        from tools.dev_fixtures.sales import SALES_FIXTURE_TOOL_NAMES
+
+        combined[MAIN_AGENT_NAME] = combined[MAIN_AGENT_NAME] | SALES_FIXTURE_TOOL_NAMES
     for agent_name, tool_names in extension_contribution_registry.agent_tool_defaults().items():
         combined[agent_name] = combined.get(agent_name, frozenset()) | tool_names
     return combined

@@ -1,8 +1,12 @@
+from textwrap import shorten
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from framework.artifacts import StateAction, artifact
+from framework.artifacts.report_charts import validate_report_charts
+from framework.artifacts.specs import PREVIOUS_CONTENT_CONTEXT_KEY
+from framework.services.markdown_render import render_markdown_to_text
 
 
 class ReportContent(BaseModel):
@@ -10,6 +14,16 @@ class ReportContent(BaseModel):
 
     title: str = Field(default="Report", description="Display title for the report.")
     content: str = Field(description="Markdown body of the report.")
+
+    @field_validator("content")
+    @classmethod
+    def validate_charts(cls, content: str, info: ValidationInfo) -> str:
+        if not isinstance(info.context, dict) or PREVIOUS_CONTENT_CONTEXT_KEY not in info.context:
+            raise RuntimeError("Report content is validated through normalize_artifact_content")
+        previous = info.context[PREVIOUS_CONTENT_CONTEXT_KEY]
+        saved = previous.get("content") if isinstance(previous, dict) else None
+        validate_report_charts(content, saved_markdown=saved if isinstance(saved, str) else None)
+        return content
 
 
 @artifact(
@@ -33,10 +47,27 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Report:**
     `<report><title>...</title><content>...markdown...</content></report>`
     Required: title, content.
+    Preserve supplied facts, values, dates, and chart labels exactly. Do not invent account activity, causes,
+    health thresholds, or trends. Distinguish proposed next steps from observed facts; label assumptions explicitly.
     The `content` field is full Markdown — use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.
     Do NOT repeat the title as the first heading inside `content` — the title is already displayed separately above the document body.
     Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.
-    For charts, embed a fenced code block with language `chart` containing a JSON object: `{"type":"bar","series":[...],"categories":[...]}`.
+    For charts, embed a fenced code block with language `chart` holding one JSON object: a chat chart tag written
+    as JSON. `type` is line, bar, donut, scatter, bubble or heatmap (an area chart is `line`, which shades its
+    area; a pie is `donut`; radar is not available, so use a grouped bar); add an optional `title` and exactly the
+    attributes that tag accepts (label_key, series, group_key, stacked, horizontal, value_format, currency, bands,
+    annotations, ...) as JSON values (arrays and booleans, not strings). One data source: `"ref":"cr_…"` binds a
+    tool dataset (saving the report snapshots its rows), or `"rows":[...]` for small data you authored. At most
+    2,000 rows; reports have no density mode, so aggregate long series in the tool first. For a forecast, bind the
+    forecast_timeseries result with the `report_chart` from its summary, as-is apart from title and formatting.
+    Annotate only with events, causes and targets the user or a tool gave; describe peaks and dips by when and how
+    much, never with drivers you were not told.
+    ```chart
+    {"type":"line","ref":"cr_0123456789ab","title":"Weekly revenue","label_key":"period",
+     "series":[{"key":"revenue","label":"Revenue"}],"value_format":"currency","currency":"USD",
+     "annotations":[{"type":"event","at":"2025-06-02","label":"Checkout outage"}]}
+    ```
+    Place `chart` fences at the top level of the Markdown, never inside a list or block quote — a nested fence renders as a plain code block.
     Use this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.
     Do not use this for short inline answers — use it only when the user wants a standalone document they can review, edit, and download.
     To attach the report to an outbound message, call `save_as_file(ref="<art_id>", format="docx")` (or `format="pdf"`) and pass the returned `{file_id, name}` into the message's attachments array.
@@ -44,9 +75,9 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """
     body = content.get("content") or ""
     title = content.get("title") or "Untitled report"
-    preview = body[:200] if isinstance(body, str) else ""
+    preview = render_markdown_to_text(body) if isinstance(body, str) else ""
     return {
         "title": title,
-        "subtitle": preview[:80] if preview else None,
-        "content_preview": preview,
+        "subtitle": shorten(preview, width=80, placeholder="…") if preview else None,
+        "content_preview": shorten(preview, width=200, placeholder="…"),
     }

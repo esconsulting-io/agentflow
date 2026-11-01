@@ -1,0 +1,3044 @@
+"""Data-bound views end to end: a cached dataset renders in full while its rows stay out of model context.
+
+Every test drives real chat turns through ``/internal/evals/{agent_id}/chat`` against a live PostgreSQL
+tenant: the real MainAgent, tool executor, result cache, outbox-persisted tool_response parts, streaming
+view validation, history rebuild and the conversation dataset endpoint. Only the language model is
+scripted, so each test can state exactly what the model emitted and then inspect what the model was
+shown on the following call.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from decimal import Decimal
+import html
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+from bs4 import BeautifulSoup
+from docx import Document
+from docx.oxml.ns import qn
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from PIL import Image
+import pymupdf
+import pytest
+import sqlalchemy as sa
+import tiktoken
+
+from agents import tool_defaults
+from app.endpoints import (  # noqa: F401 - internal_evals registers the internal chat route
+    conversations,
+    execution,
+    internal_evals,
+    shared as shared_endpoint,
+    skills as skills_endpoint,
+)
+from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.artifacts.report_charts import ReportChartError, validate_report_charts
+from framework.artifacts.specs import ArtifactContentValidationError
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
+from framework.context.tool_context import set_tenant_context
+from framework.database.connection import get_database, tenant_context
+from framework.identity.principal import PrincipalRef
+from framework.services import ServiceRegistry
+from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_service import ConversationService
+from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.dataset_service import resolve_dataset
+from framework.services.docx_export import markdown_to_docx, render_report_docx
+from framework.services.markdown_render import (
+    CHART_PLACEHOLDER_TEXT,
+    extract_chart_file_id,
+    render_markdown_to_html,
+)
+from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
+from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.tools.datasets import series_entry
+from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
+from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.utils.mock_services import MockLLMService
+from tests.utils.real_data_factory import RealTestDataFactory
+from tools.dev_fixtures import sales as sales_fixture
+from tools.dev_fixtures.sales import (
+    REGIONS,
+    register_sales_fixture_tools,
+    sales_fixture_manifest,
+    sales_orders,
+    sales_timeseries,
+    sales_warehouse_summary,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+MANIFEST_PATH = Path(__file__).parents[1] / "fixtures" / "data_views" / "sales_fixture_manifest.json"
+CACHE_ID = re.compile(r"cr_[a-f0-9]{12}")
+FEEDBACK_MARKER = "could not be rendered and was not shown to the user"
+# Model-visible tool output must stay bounded no matter how many rows the dataset holds.
+TOOL_MESSAGE_BUDGET_CHARS = 12_000
+
+Script = Callable[[list[dict[str, Any]]], tuple[str | None, list[Any] | None]]
+
+
+def tool_call(name: str, arguments: dict[str, Any]) -> list[Any]:
+    return [
+        SimpleNamespace(
+            id=RealTestDataFactory.create_unique_id("call"),
+            function=SimpleNamespace(name=name, arguments=json.dumps(arguments)),
+        )
+    ]
+
+
+def tool_messages(messages: list[dict[str, Any]]) -> list[str]:
+    return [str(message.get("content")) for message in messages if message.get("role") == "tool"]
+
+
+def latest_cache_id(messages: list[dict[str, Any]]) -> str:
+    return CACHE_ID.findall(tool_messages(messages)[-1])[-1]
+
+
+def has_feedback(messages: list[dict[str, Any]]) -> bool:
+    return any(FEEDBACK_MARKER in str(message.get("content")) for message in messages)
+
+
+class ScriptedLLM(MockLLMService):
+    """Plays one scripted step per model call and records every request it receives."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.steps: list[Script] = []
+        self.requests: list[list[dict[str, Any]]] = []
+        self.last_tools: list[dict[str, Any]] = []
+
+    def _get_intelligent_response(self, messages, tools):
+        tool_names = {tool["function"]["name"] for tool in tools}
+        self.last_tools = tools
+        if "get_sales_timeseries" not in tool_names:
+            # Auxiliary model calls (titles, summaries) are not part of the scripted turn.
+            return "Sales review", None
+        self.requests.append(json.loads(json.dumps(messages, default=str)))
+        if not self.steps:
+            raise AssertionError("The scripted model was called more times than the test planned")
+        return self.steps.pop(0)(messages)
+
+
+async def _machine_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="auth0", issuer="https://tenant.auth0.test", subject="data-view-evals@clients", kind="service"
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
+        email="service-user",
+        tenant_name=os.environ["TENANT"],
+        name="data-view-evals",
+        auth0_client_id="data-view-evals",
+        token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE],
+    )
+
+
+@pytest.fixture
+async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # noqa: ARG001 - prerequisite gate
+    register_sales_fixture_tools()
+    monkeypatch.setattr(tool_defaults, "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", True)
+    register_runtime_catalog_modules()
+    db = await get_database()
+    await bootstrap_tenant(db)
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
+    llm = ScriptedLLM()
+    ServiceRegistry.register("llm_service", llm)
+    try:
+        previous_registry = shared_endpoint.get_agent_registry()
+    except RuntimeError:
+        previous_registry = None
+    shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
+
+    app = FastAPI()
+    app.include_router(execution.internal_router)
+    app.include_router(conversations.router, prefix="/api/v1")
+    app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.include_router(skills_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[skills_endpoint.get_current_user] = _machine_principal
+    created: list[str] = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
+        async def new_conversation() -> str:
+            response = await client.post(
+                "/api/v1/conversations", json={"agent_id": agent.id, "title": "Sales", "origin_type": "system_chat"}
+            )
+            assert response.status_code == 200, response.text
+            conversation_id = response.json()["conversation"]["id"]
+            created.append(conversation_id)
+            return conversation_id
+
+        async def streamed_turn(conversation_id: str, message: str, *steps: Script) -> list[dict[str, Any]]:
+            """Drive a turn through the streaming chat path the SPA uses and return its SSE events."""
+            llm.steps = list(steps)
+            events: list[dict[str, Any]] = []
+            async with client.stream(
+                "POST",
+                f"/internal/evals/{agent.id}/chat",
+                json={
+                    "message": message,
+                    "conversation_id": conversation_id,
+                    "message_id": RealTestDataFactory.create_unique_id("up"),
+                    "stream": True,
+                    "automated": False,
+                },
+            ) as response:
+                assert response.status_code == 200, await response.aread()
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        payload = line.removeprefix("data: ")
+                        if payload.startswith("{"):
+                            events.append(json.loads(payload))
+            assert not llm.steps, "the turn ended before every scripted model step ran"
+            return events
+
+        async def turn(conversation_id: str, message: str, *steps: Script) -> dict[str, Any]:
+            llm.steps = list(steps)
+            response = await client.post(
+                f"/internal/evals/{agent.id}/chat",
+                json={
+                    "message": message,
+                    "conversation_id": conversation_id,
+                    "message_id": RealTestDataFactory.create_unique_id("up"),
+                    "stream": False,
+                    "automated": False,
+                },
+            )
+            assert response.status_code == 200, response.text
+            assert not llm.steps, "the turn ended before every scripted model step ran"
+            return response.json()
+
+        async def dataset(conversation_id: str, cache_id: str, *, status: int = 200) -> dict[str, Any]:
+            response = await client.get(f"/api/v1/conversations/{conversation_id}/datasets/{cache_id}")
+            assert response.status_code == status, response.text
+            return response.json()
+
+        yield SimpleNamespace(
+            llm=llm,
+            new_conversation=new_conversation,
+            turn=turn,
+            streamed_turn=streamed_turn,
+            dataset=dataset,
+            client=client,
+        )
+    shared_endpoint.set_agent_registry(previous_registry)
+    set_tenant_context(os.environ["TENANT"])
+    for conversation_id in created:
+        await get_result_cache().clear_conversation(conversation_id)
+        await db.delete_conversation(conversation_id)
+
+
+async def agent_text(conversation_id: str) -> str:
+    parts = await ConversationService.get_conversation_parts(conversation_id, part_type="agent_text")
+    return "\n".join(part.content or "" for part in parts)
+
+
+VIEW_TAG = re.compile(
+    r"<(?:line_chart|bar_chart|donut_chart|scatter_chart|heatmap_chart|bubble_chart|table|metric) ref="
+    r"""(?:"[^"]*"|'[^']*'|[^"'>])*/>"""
+)
+
+
+def view_tags(text: str) -> list[str]:
+    return VIEW_TAG.findall(text)
+
+
+async def durable_tool_response(conversation_id: str, cache_id: str) -> None:
+    """Wait for the outbox to apply the tool_response part that durably holds the dataset."""
+    for _ in range(100):
+        parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+        if any((part.extra_metadata or {}).get("cached_tool_result", {}).get("cache_id") == cache_id for part in parts):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"tool_response part for {cache_id} was never persisted")
+
+
+def assert_no_rows_leak(text: str, rows: list[dict[str, Any]], *, numeric_key: str) -> None:
+    """No row values beyond the profile's bounded statistics/samples appear in ``text``.
+
+    The profile legitimately shows the first sample rows and the rows holding each column's
+    three highest and lowest values (past any partial boundary periods), so the probe skips the five
+    highest and lowest.
+    """
+    values = sorted(row[numeric_key] for row in rows)
+    extremes = {*values[:5], *values[-5:]}
+    hidden = [row for row in rows[5:] if row[numeric_key] not in extremes]
+    assert len(hidden) > 10, "the leak probe needs rows outside the profile samples"
+    for row in hidden[:: max(1, len(hidden) // 25)]:
+        assert f'"{numeric_key}": {row[numeric_key]}' not in text and f'"{numeric_key}":{row[numeric_key]}' not in text
+    # Inlined rows are JSON arrays; the inline ``<chart data='{…}'>`` grammar in the prompt is not a leak.
+    assert "data='[" not in text
+
+
+def fetch(name: str, **arguments: Any) -> Script:
+    return lambda _messages: (None, tool_call(name, arguments))
+
+
+def emit(render: Callable[[str], str]) -> Script:
+    """Emit text built around the cache_id of the most recent tool result."""
+    return lambda messages: (render(latest_cache_id(messages)), None)
+
+
+SERIES_REVENUE = 'series=\'[{"key":"revenue","label":"Revenue"}]\''
+
+
+def line_chart(cache_id: str) -> str:
+    return f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title="Weekly revenue 2025" />'
+
+
+# ---------------------------------------------------------------------------
+# Phase 0 + A1 + B1 + B5: the tag persists unexpanded; rows never re-enter model context
+# ---------------------------------------------------------------------------
+
+
+async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(harness):
+    weekly = sales_timeseries("week", "2025-01-01", "2025-12-31", "none", False)["rows"]
+    manifest = sales_fixture_manifest()
+    # The committed manifest the live run checks against is exactly what the fixture tool serves.
+    assert json.loads(MANIFEST_PATH.read_text()) == manifest
+    conversation_id = await harness.new_conversation()
+    emitted: list[str] = []
+
+    def chart(messages):
+        (tool_output,) = tool_messages(messages)
+        assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+        profile = json.loads(tool_output)["summary"]
+        # T3: the requested range is honoured exactly; both clipped boundary weeks are flagged.
+        assert profile["covered_range"] == {"start": "2025-01-01", "end": "2025-12-31"}
+        assert profile["partial_periods"] == ["2024-12-30", "2025-12-29"]
+        revenue_profile = next(column for column in profile["columns"] if column["name"] == "revenue")
+        assert revenue_profile["currency"] == "USD"
+        peak = revenue_profile["top"][0]
+        tag = line_chart(latest_cache_id(messages))
+        emitted.append(tag)
+        return f"Weekly revenue peaked at {peak['revenue']} in the week of {peak['period']}.\n\n{tag}", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales for the past year.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        chart,
+    )
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == emitted
+    assert_no_rows_leak(persisted, weekly, numeric_key="revenue")
+
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    dataset = await harness.dataset(conversation_id, cache_id)
+    assert dataset["rows"] == weekly
+    assert dataset["total_rows"] == 53 and dataset["truncated"] is False
+    assert dataset["tool_name"] == "get_sales_timeseries"
+    assert dataset["columns"] == [
+        {"name": "period", "type_family": "temporal", "currency": None},
+        {"name": "revenue", "type_family": "numeric", "currency": "USD"},
+        {"name": "orders", "type_family": "numeric", "currency": None},
+    ]
+    # Interior weeks match the manifest exactly; the clipped weeks sum to the exact calendar-year total.
+    assert dataset["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
+    for row in dataset["rows"][1:]:
+        assert manifest["weekly_revenue"][row["period"]] == row["revenue"]
+    assert sum(row["revenue"] for row in dataset["rows"]) == manifest["revenue_by_year"]["2025"]
+
+    await harness.turn(
+        conversation_id, "Thanks - what's our biggest region?", lambda _m: ("I will check regions next.", None)
+    )
+    follow_up = json.dumps(harness.llm.requests[-1])
+    assert cache_id in follow_up
+    assert_no_rows_leak(follow_up, weekly, numeric_key="revenue")
+
+
+# ---------------------------------------------------------------------------
+# A3: a 20k-row table; the model saw a bounded profile, the endpoint serves every row
+# ---------------------------------------------------------------------------
+
+
+async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harness):
+    orders = sales_orders("2024-01-01", "2025-12-31")["rows"]
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Show every order in a table.",
+        fetch("get_sales_orders", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'Here are all orders.\n\n<table ref="{cache_id}" searchable="true" />'),
+    )
+    (tool_output,) = tool_messages(harness.llm.requests[-1])
+    assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == [f'<table ref="{cache_id}" searchable="true" />']
+    assert_no_rows_leak(persisted, orders, numeric_key="revenue")
+    dataset = await harness.dataset(conversation_id, cache_id)
+    assert dataset["total_rows"] == len(dataset["rows"]) == 20_101
+    assert dataset["rows"] == orders
+
+    # The stream snapshot and the trace never load the full rows behind the cached summary.
+    await durable_tool_response(conversation_id, cache_id)
+    snapshot = await conversations._build_conversation_stream_snapshot(conversation_id, "data-view-evals")
+    (response_part,) = [part for part in snapshot["_parts"] if part["part_type"] == "tool_response"]
+    assert response_part["output_data"] is None
+    assert "SO-020101" not in json.dumps(snapshot["messages"], default=str)
+    trace = await get_conversation_trace(conversation_id)
+    assert "SO-020101" not in json.dumps(trace, default=str)
+
+
+# ---------------------------------------------------------------------------
+# A4: one cache id drives a chart, a table and a metric in one response
+# ---------------------------------------------------------------------------
+
+
+async def test_one_dataset_drives_chart_table_and_metric(harness):
+    manifest = sales_fixture_manifest()
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def three_views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                line_chart(cache_id),
+                f'<table ref="{cache_id}" columns=\'[{{"key":"period","label":"Week"}},'
+                f'{{"key":"revenue","label":"Revenue","format":"currency","currency":"USD"}}]\' />',
+                f'<metric ref="{cache_id}" label="2025 revenue" aggregate="sum" field="revenue" '
+                'format="currency" currency="USD" />',
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Chart monthly revenue, list the months in a table, and show the yearly total.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        three_views,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert sum(row["revenue"] for row in dataset["rows"]) == manifest["revenue_by_year"]["2025"]
+
+
+# ---------------------------------------------------------------------------
+# A6 + D1: invalid views go back to the agent, which repairs; nothing invalid is streamed or persisted
+# ---------------------------------------------------------------------------
+
+
+async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persisted(harness):
+    conversation_id = await harness.new_conversation()
+
+    def repair(messages):
+        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        assert "2000 rows" in feedback
+        return None, tool_call(
+            "get_sales_timeseries",
+            {"grain": "week", "start": "2024-01-01", "end": "2025-12-31", "group_by": "region"},
+        )
+
+    response = await harness.turn(
+        conversation_id,
+        "Plot daily sales by region.",
+        fetch("get_sales_timeseries", grain="day", start="2024-01-01", end="2025-12-31", group_by="region"),
+        # A ref-bound bar chart keeps the 2,000-row chart limit (only ref line charts lift it).
+        emit(
+            lambda cache_id: (
+                f'Daily sales:\n<bar_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />'
+            )
+        ),
+        repair,
+        emit(
+            lambda cache_id: (
+                f'Weekly by region:\n<line_chart ref="{cache_id}" label_key="period" group_key="region" '
+                f"{SERIES_REVENUE} />"
+            )
+        ),
+    )
+    persisted = await agent_text(conversation_id)
+    assert "Daily sales" not in persisted and "Daily sales" not in json.dumps(response)
+    (tag,) = view_tags(persisted)
+    weekly_id = latest_cache_id(harness.llm.requests[-1])
+    assert weekly_id in tag
+    dataset = await harness.dataset(conversation_id, weekly_id)
+    assert dataset["total_rows"] == 105 * len(REGIONS)
+    assert [column["name"] for column in dataset["columns"]] == ["period", "region", "revenue", "orders"]
+
+
+async def test_unknown_field_and_chart_format_are_fed_back_before_any_view_is_shown(harness):
+    conversation_id = await harness.new_conversation()
+    seen_feedback: list[str] = []
+
+    def capture_then(script: Script) -> Script:
+        def step(messages):
+            seen_feedback.append(
+                next(str(m["content"]) for m in reversed(messages) if FEEDBACK_MARKER in str(m.get("content")))
+            )
+            return script(messages)
+
+        return step
+
+    profit = 'series=\'[{"key":"profit","label":"Profit"}]\''
+    await harness.turn(
+        conversation_id,
+        "Plot the profit column.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {profit} />'),
+        capture_then(
+            emit(
+                lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} format="currency" />'
+            )
+        ),
+        capture_then(
+            emit(
+                lambda cache_id: (
+                    "There is no profit column; revenue instead.\n"
+                    f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+                )
+            )
+        ),
+    )
+    assert "Unknown field 'profit'" in seen_feedback[0]
+    assert "value_format" in seen_feedback[1]
+    persisted = await agent_text(conversation_id)
+    (tag,) = view_tags(persisted)
+    assert "profit" not in tag and "format=" not in tag
+
+
+# ---------------------------------------------------------------------------
+# D3: adversarial labels are carried as data, never as markup
+# ---------------------------------------------------------------------------
+
+
+async def test_adversarial_region_labels_stay_data(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Compare regions.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(
+            lambda cache_id: (
+                f'<bar_chart ref="{cache_id}" label_key="region" {SERIES_REVENUE} title="Revenue by region" />\n'
+                f'<table ref="{cache_id}" />'
+            )
+        ),
+    )
+    persisted = await agent_text(conversation_id)
+    assert len(view_tags(persisted)) == 2
+    assert "<script>" not in persisted and "</table>" not in persisted and "東京" not in persisted
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert [row["region"] for row in dataset["rows"]] == list(REGIONS)
+    assert {row["region"]: row["revenue"] for row in dataset["rows"]} == sales_fixture_manifest()["revenue_by_region"]
+
+
+# ---------------------------------------------------------------------------
+# C2: the durable tool_response part serves the dataset after the cache row is gone
+# ---------------------------------------------------------------------------
+
+
+async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    before = await harness.dataset(conversation_id, cache_id)
+    await durable_tool_response(conversation_id, cache_id)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+
+    assert await harness.dataset(conversation_id, cache_id) == before
+    assert len(before["rows"]) == 24
+
+    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None))
+    assert view_tags(await agent_text(conversation_id))[-1] == bar
+
+
+# ---------------------------------------------------------------------------
+# D9 + D10: foreign, cross-tenant and fabricated ids never resolve
+# ---------------------------------------------------------------------------
+
+
+async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposable_processing_tenant):
+    source = await harness.new_conversation()
+    await harness.turn(
+        source,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    foreign_id = latest_cache_id(harness.llm.requests[-1])
+    source_rows = (await harness.dataset(source, foreign_id))["rows"]
+    await durable_tool_response(source, foreign_id)
+
+    target = await harness.new_conversation()
+    fabricated = "cr_0123456789ab"
+    for ref in (foreign_id, fabricated):
+
+        def explain(messages, ref=ref):
+            feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+            assert f"{ref} is not a cached result issued in this conversation" in feedback
+            return "I need to run the sales query in this conversation first.", None
+
+        await harness.turn(
+            target,
+            f"Chart {ref}.",
+            lambda _m, ref=ref: (f'<line_chart ref="{ref}" label_key="period" {SERIES_REVENUE} />', None),
+            explain,
+        )
+        await harness.dataset(target, ref, status=404)
+    assert view_tags(await agent_text(target)) == []
+    assert_no_rows_leak(json.dumps(harness.llm.requests[-1]), source_rows, numeric_key="revenue")
+    await harness.dataset(source, "cr_bad", status=404)
+
+    # Another tenant's database and cache scope never see the source conversation's dataset.
+    async with tenant_context(disposable_processing_tenant):
+        set_tenant_context(disposable_processing_tenant)
+        assert await resolve_dataset(source, foreign_id) is None
+    set_tenant_context(os.environ["TENANT"])
+
+
+async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
+    conversation_id = await harness.new_conversation()
+    set_tenant_context(os.environ["TENANT"])
+    cache = get_result_cache()
+    encoded = json.dumps({"items": [{"id": 1}]})
+    undeclared = await cache.store(
+        conversation_id, encoded, len(encoded), tool_name="list_records", tool_call_id="call_plain", ttl_seconds=60
+    )
+    await harness.dataset(conversation_id, undeclared, status=422)
+
+    # A declared dataset tool whose output violates its own schema is a 422, never a 500.
+    malformed = json.dumps({"columns": [{"name": "order_id", "type_family": "string"}]})
+    broken = await cache.store(
+        conversation_id,
+        malformed,
+        len(malformed),
+        tool_name="get_sales_orders",
+        tool_call_id="call_broken",
+        ttl_seconds=60,
+    )
+    detail = (await harness.dataset(conversation_id, broken, status=422))["detail"]
+    assert "Re-run get_sales_orders" in detail
+
+
+async def _tool_response_part(conversation_id: str, call_status: str) -> Any:
+    for _ in range(100):
+        parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+        if parts and parts[-1].status == call_status:
+            return parts[-1]
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"no {call_status} tool_response part was persisted")
+
+
+async def persist_as_pre_deploy_preview(conversation_id: str, cache_id: str) -> None:
+    """Make ``cache_id``'s durable source what pre-deploy code stored: a client-bounded preview, no live cache row."""
+    await durable_tool_response(conversation_id, cache_id)
+    preview = {"truncated": True, "original_type": "dict", "preview": '{"rows": [', "omitted_chars": 400_000}
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_parts SET output_data = CAST(:output AS jsonb) "
+                "WHERE conversation_id = :conversation_id AND part_type = 'tool_response' "
+                "AND (extra_metadata -> 'cached_tool_result' ->> 'cache_id') = :cache_id"
+            ),
+            {"output": json.dumps(preview), "conversation_id": conversation_id, "cache_id": cache_id},
+        )
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+
+
+async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
+    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
+
+    def re_run(messages):
+        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        assert f"{cache_id} came from get_sales_timeseries before its rows were stored" in feedback
+        assert "Re-run get_sales_timeseries" in feedback
+        return "I need to re-run the sales query to chart it again.", None
+
+    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None), re_run)
+    assert bar not in await agent_text(conversation_id)
+    assert "Re-run get_sales_timeseries" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
+
+
+async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_response(harness):
+    migration_path = Path(__file__).parents[2] / "migrations" / "versions" / "0270_dataset_source_lookup.py"
+    spec = importlib.util.spec_from_file_location("migration_0270_dataset_source_lookup", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await durable_tool_response(conversation_id, cache_id)
+    (part,) = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(CACHED_RESULTS_TABLE)
+            .where(CACHED_RESULTS_TABLE.c.id == cache_id)
+            .values(tool_name=None, tool_call_id=None)
+        )
+        await session.commit()
+    cache = get_result_cache()
+    assert await cache.get_source(conversation_id, cache_id) is None
+
+    async with db.async_session_factory() as session:
+        await session.execute(migration.BACKFILL_CACHE_PROVENANCE)
+        await session.commit()
+    source = await cache.get_source(conversation_id, cache_id)
+    assert source is not None
+    assert (source.tool_name, source.tool_call_id) == ("get_sales_timeseries", part.call_id)
+
+
+async def test_warehouse_decimal_money_and_averages_reach_the_dataset_endpoint_as_json_numbers(harness):
+    """Snowflake's DictCursor returns Decimal for scaled NUMBER columns: SUM of money and AVG."""
+    warehouse = sales_warehouse_summary("2024-01-01", "2024-03-31")
+    assert {type(record["revenue"]) for record in warehouse["records"]} == {Decimal}
+    assert {type(record["avg_order_value"]) for record in warehouse["records"]} == {Decimal}
+    expected = [
+        {
+            **record,
+            # An integral Decimal is an exact int; any other finite Decimal is the nearest double.
+            "revenue": int(record["revenue"]),
+            "avg_order_value": float(record["avg_order_value"]),
+        }
+        for record in warehouse["records"]
+    ]
+    assert all(not row["avg_order_value"].is_integer() for row in expected)
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Show Q1 2024 revenue and average order value by region.",
+        fetch("query_sales_warehouse", start="2024-01-01", end="2024-03-31"),
+        emit(lambda cache_id: f'<table ref="{cache_id}" />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    assert view_tags(await agent_text(conversation_id)) == [f'<table ref="{cache_id}" />']
+
+    def assert_numbers(dataset: dict[str, Any]) -> None:
+        assert dataset["tool_name"] == "query_sales_warehouse" and dataset["truncated"] is False
+        assert dataset["rows"] == expected
+        for row in dataset["rows"]:
+            assert type(row["revenue"]) is int and type(row["orders"]) is int
+            assert type(row["avg_order_value"]) is float
+
+    assert_numbers(await harness.dataset(conversation_id, cache_id))
+    # The durable tool_response part serves the same numbers once the result cache row is gone.
+    await durable_tool_response(conversation_id, cache_id)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+    assert_numbers(await harness.dataset(conversation_id, cache_id))
+
+
+async def test_non_numeric_value_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {**orders, "rows": [{**row, "revenue": str(row["revenue"])} for row in orders["rows"]]}
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "numeric column 'revenue' holds" in tool_output and "finite JSON numbers or null" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        return "The order query returned malformed revenue values.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+
+
+async def test_dataset_violating_its_declared_schema_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {**orders, "rows": [{**row, "margin": 1} for row in orders["rows"]]}
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "get_sales_orders returned a result that violates its declared dataset schema" in tool_output
+        assert "undeclared columns: ['margin']" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+        return "The order query failed, so I cannot list the orders.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+    assert_no_rows_leak(json.dumps(harness.llm.requests[-1]), orders["rows"], numeric_key="revenue")
+
+
+# ---------------------------------------------------------------------------
+# C6: below the root (depth > 0) view tags pass through unvalidated for the parent to render
+# ---------------------------------------------------------------------------
+
+
+async def test_sub_agent_stream_passes_ref_views_through_unvalidated(harness):
+    conversation_id = await harness.new_conversation()
+    # Unknown id and unknown field: a root stream would reject this; a sub-agent stream must not touch it.
+    tag = '<line_chart ref="cr_0123456789ab" label_key="period" series=\'[{"key":"profit","label":"Profit"}]\' />'
+    middleware = ArtifactMiddleware(
+        conversation_id,
+        RealTestDataFactory.create_unique_id("msg"),
+        expand_cache_refs=False,
+        allowed_artifact_types=frozenset(),
+    )
+    chunks = ["Sub-agent result:\n", tag[:9], tag[9:40], tag[40:], "\nCache reference: cr_0123456789ab"]
+    output = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
+    assert output == "".join(chunks)
+    assert middleware.generation_feedback is None
+
+
+# ---------------------------------------------------------------------------
+# One quote-aware tag grammar: quoted `<`/`>` parse; broken quoting fails closed and is repaired
+# ---------------------------------------------------------------------------
+
+
+async def test_angle_brackets_inside_quoted_attributes_parse_as_values(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" title="Weeks > $40k" '
+                'series=\'[{"key":"revenue","label":"Revenue <USD>"}]\' />',
+                f'<table ref="{cache_id}" columns=\'[{{"key":"orders","label":"Orders <5 days>"}}]\' />',
+            ]
+        )
+        return "Two views:\n" + "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Chart and list weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == tags
+    assert not any(FEEDBACK_MARKER in json.dumps(request) for request in harness.llm.requests)
+
+
+async def test_unbalanced_quote_fails_closed_and_the_repaired_view_is_shown(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        cache_id = latest_cache_id(messages)
+        return (
+            f'Q1 view:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1&apos;s\' />',
+            None,
+        )
+
+    response = await harness.turn(
+        conversation_id,
+        "Plot Q1.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-03-31"),
+        emit(
+            lambda cache_id: (
+                f'Broken view:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1\'s\' />'
+            )
+        ),
+        repair,
+    )
+    assert "tag never closed" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert "Broken view" not in persisted and "Broken view" not in json.dumps(response)
+    (tag,) = view_tags(persisted)
+    assert "Q1&apos;s" in tag
+
+
+async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_history(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'Here it is:\n<line_chart ref="{cache_id}" label_key="per'),
+        lambda _messages: ("The chart could not be drawn; weekly revenue totals 2510490.", None),
+    )
+    persisted = await agent_text(conversation_id)
+    assert "<line_chart" not in persisted and "Here it is" not in persisted
+    await harness.turn(conversation_id, "Thanks.", lambda _m: ("You're welcome.", None))
+    # The system prompt teaches the tag; the replayed conversation must not contain it.
+    history = json.dumps([m for m in harness.llm.requests[-1] if m.get("role") != "system"])
+    assert "<line_chart" not in history and 'label_key=\\"per' not in history
+
+
+async def test_view_tag_inside_a_fenced_code_block_is_literal_text(harness):
+    conversation_id = await harness.new_conversation()
+    example = (
+        "Syntax example:\n```xml\n"
+        f'<line_chart ref="cr_0123456789ab" label_key="period" {SERIES_REVENUE} />\n'
+        "<table>\n```\nDone."
+    )
+    await harness.turn(conversation_id, "Show the chart syntax.", lambda _m: (example, None))
+    persisted = await agent_text(conversation_id)
+    assert '<line_chart ref="cr_0123456789ab"' in persisted and "<table>" in persisted
+    assert not any(FEEDBACK_MARKER in json.dumps(request) for request in harness.llm.requests)
+
+
+async def test_entity_quotes_inside_json_attributes_are_rejected_and_backslash_quotes_accepted(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    entity = 'series=\'[{"key":"revenue","label":"He said &quot;hi&quot;"}]\''
+    escaped = 'series=\'[{"key":"revenue","label":"He said \\"hi\\""}]\''
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f'<bar_chart ref="{latest_cache_id(messages)}" label_key="period" {escaped} />', None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {entity} />'),
+        repair,
+    )
+    assert "series must be a complete JSON array" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert '\\"hi\\"' in tag
+
+
+async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    repaired = '<bar_chart title="Pipeline" x="Open,Won" y="12,8" />'
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f"Pipeline:\n{repaired}", None
+
+    response = await harness.turn(
+        conversation_id,
+        "Chart the pipeline.",
+        lambda _m: ('Pipeline:\n<bar_chart title="Pipeline" label_key="stage" />', None),
+        repair,
+    )
+    assert "<bar_chart> has no data source" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert repaired in persisted and 'label_key="stage"' not in persisted
+    assert 'label_key=\\"stage\\"' not in json.dumps(response)
+
+
+# ---------------------------------------------------------------------------
+# Prompt surface: a concise always-on rich-UI block, with the full grammar in the rich-ui skill
+# ---------------------------------------------------------------------------
+
+
+async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness):
+    conversation_id = await harness.new_conversation()
+    loaded: list[str] = []
+
+    def load(messages):
+        system = str(messages[0]["content"])
+        print(f"MAINAGENT_SYSTEM_PROMPT_TOKENS={len(tiktoken.get_encoding('o200k_base').encode(system))}")
+        assert "<name>rich-ui</name>" in system
+        return None, tool_call("load_skill", {"skill_name": "rich-ui"})
+
+    def answer(messages):
+        loaded.append(tool_messages(messages)[-1])
+        return "Ready to chart.", None
+
+    await harness.turn(conversation_id, "Make me a stacked bar chart.", load, answer)
+    assert "# Rich UI: advanced options" in loaded[0]
+
+    response = await harness.client.get("/api/v1/skills")
+    assert response.status_code == 200, response.text
+    (rich_ui,) = [skill for skill in response.json() if skill["name"] == "rich-ui"]
+    assert rich_ui["default_for_new_agent"] is True
+
+
+async def test_main_agent_prompt_carries_the_no_invented_causes_rule(harness):
+    conversation_id = await harness.new_conversation()
+    systems: list[str] = []
+
+    def answer(messages):
+        systems.append(" ".join(str(messages[0]["content"]).split()))
+        return "Noted.", None
+
+    await harness.turn(conversation_id, "Why did revenue spike in December?", answer)
+    (system,) = systems
+    for phrase in (
+        "when, how much, how unusual",
+        "Call a pattern recurring only if the data shows it in at least two separate periods",
+        "otherwise say it appears once in the data shown",
+        'Never explain why (no drivers, mechanisms or "likely because") unless the user or a tool gave the cause',
+        "Supporting facts are fine",
+        "offer to check specific causes",
+    ):
+        assert phrase in system, phrase
+
+
+# ---------------------------------------------------------------------------
+# B2 + B3: cache ids in artifact tags become repair feedback, never a failed turn or an empty artifact
+# ---------------------------------------------------------------------------
+
+
+async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expected: str) -> None:
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f'Weekly sales:\n<table ref="{latest_cache_id(messages)}" />', None
+
+    response = await harness.turn(
+        conversation_id,
+        "Show weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f"Broken:\n{bad_tag(cache_id)}"),
+        repair,
+    )
+    assert expected in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert "Broken" not in persisted and "no longer available" not in persisted
+    assert len(view_tags(persisted)) == 1
+    assert "Broken" not in json.dumps(response)
+    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    assert artifacts == []
+
+
+async def test_cache_id_in_artifact_ref_is_fed_back_not_a_failed_turn(harness):
+    await _artifact_ref_is_repaired(
+        harness, lambda cache_id: f'<artifact ref="{cache_id}" />', "takes only art_… artifact ids"
+    )
+
+
+async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(harness):
+    await _artifact_ref_is_repaired(
+        harness,
+        lambda cache_id: f'<warehouse_query_result ref="{cache_id}" />',
+        "came from get_sales_timeseries",
+    )
+
+
+async def test_unknown_cache_id_in_artifact_type_is_fed_back_not_persisted_as_the_answer(harness):
+    await _artifact_ref_is_repaired(
+        harness,
+        lambda _cache_id: '<warehouse_query_result ref="cr_0123456789ab" />',
+        "cr_0123456789ab is not a live cached result in this conversation",
+    )
+
+
+async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def capture(script: Script) -> Script:
+        def step(messages):
+            feedback.append(
+                next(str(m["content"]) for m in reversed(messages) if FEEDBACK_MARKER in str(m.get("content")))
+            )
+            return script(messages)
+
+        return step
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" orientation="vertical" {SERIES_REVENUE} />'
+            )
+        ),
+        capture(
+            emit(lambda cache_id: f'<bar_chart ref="{cache_id}" rows=\'[]\' label_key="period" {SERIES_REVENUE} />')
+        ),
+        capture(emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
+    )
+    assert "<line_chart> does not support orientation" in feedback[0]
+    assert "group_key, label_key, series" in feedback[0]
+    assert "Remove rows/data" in feedback[1] and "group_key, horizontal, label_key, series, stacked" in feedback[1]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert tag.startswith("<bar_chart")
+
+
+# ---------------------------------------------------------------------------
+# B1: ui_core is in the default composition at the direct position only
+# ---------------------------------------------------------------------------
+
+
+async def test_ui_core_renders_for_direct_chat_and_not_for_delegated_agents(harness):
+    conversation_id = await harness.new_conversation()
+    seen: dict[str, Any] = {}
+
+    def delegate(messages):
+        system = str(messages[0]["content"])
+        seen["direct"] = system
+        print(f"MAINAGENT_SYSTEM_PROMPT_TOKENS={len(tiktoken.get_encoding('o200k_base').encode(system))}")
+        schema = next(t for t in harness.llm.last_tools if t["function"]["name"] == "DefaultSubAgent")
+        seen["schema"] = schema
+        required = schema["function"]["parameters"].get("required", [])
+        arguments = dict.fromkeys(required, "Summarise how revenue trends are usually charted.")
+        return None, tool_call("DefaultSubAgent", arguments)
+
+    def child(messages):
+        # The delegated DefaultSubAgent's model call comes next in the same turn.
+        seen["delegated"] = str(messages[0]["content"])
+        return "Revenue trends are usually charted weekly.", None
+
+    await harness.turn(
+        conversation_id, "Ask a sub-agent how revenue is charted.", delegate, child, lambda _m: ("Done.", None)
+    )
+    assert "<ui_core>" in seen["direct"]
+    assert "Data: every chart, table, and metric takes exactly one source" in seen["direct"]
+    assert seen["delegated"] != seen["direct"] and "<execution_protocol>" in seen["delegated"]
+    assert "<ui_core>" not in seen["delegated"]
+
+
+# ---------------------------------------------------------------------------
+# Run 2: group_key, duplicate labels, horizontal bars, requested range, final repair, partial periods
+# ---------------------------------------------------------------------------
+
+
+def _feedbacks(messages: list[dict[str, Any]]) -> list[str]:
+    return [str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))]
+
+
+async def test_group_key_splits_long_rows_on_line_and_bar_for_ref_and_inline(harness):
+    conversation_id = await harness.new_conversation()
+    inline_rows = html.escape(
+        json.dumps(
+            [
+                {"month": "Jan", "team": "A", "deals": 3},
+                {"month": "Jan", "team": "B", "deals": 5},
+                {"month": "Feb", "team": "A", "deals": 4},
+                {"month": "Feb", "team": "B", "deals": 6},
+            ]
+        ),
+        quote=False,
+    ).replace("'", "&apos;")
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+    tags: list[str] = []
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+                f'<bar_chart ref="{cache_id}" label_key="period" group_key="region" stacked="true" {SERIES_REVENUE} />',
+                f'<line_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+                f'<bar_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue by region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    for tag in tags:
+        assert tag in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+async def test_repeated_labels_without_group_key_are_rejected_with_a_group_key_hint(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return (
+            f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+            None,
+        )
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue by region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        repair,
+    )
+    assert "repeated period value" in feedback[0] and "group_key" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert 'group_key="region"' in tag
+
+
+async def test_horizontal_is_a_bar_chart_option_only(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    bar = ""
+
+    def repair(messages):
+        nonlocal bar
+        feedback.extend(_feedbacks(messages))
+        bar = f'<bar_chart ref="{latest_cache_id(messages)}" label_key="region" horizontal="true" {SERIES_REVENUE} />'
+        return bar, None
+
+    await harness.turn(
+        conversation_id,
+        "Compare regions horizontally.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="region" horizontal="true" {SERIES_REVENUE} />'),
+        repair,
+    )
+    assert "<line_chart> does not support horizontal" in feedback[0]
+    assert view_tags(await agent_text(conversation_id)) == [bar]
+
+
+async def test_profile_states_requested_and_covered_range_and_endpoint_lists_partial_periods(harness):
+    conversation_id = await harness.new_conversation()
+    profiles: list[dict[str, Any]] = []
+
+    def chart(messages):
+        profiles.append(json.loads(tool_messages(messages)[-1])["summary"])
+        return f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />', None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales from March 2025.",
+        fetch("get_sales_timeseries", grain="week", start="2025-03-05", end="2025-12-31"),
+        chart,
+    )
+    assert profiles[0]["requested_range"] == {"start": "2025-03-05", "end": "2025-12-31"}
+    assert profiles[0]["covered_range"] == {"start": "2025-03-05", "end": "2025-12-31"}
+    # T4: what the source holds overall is declared, never inferred from the query window.
+    assert profiles[0]["available_range"] == {"start": "2024-01-01", "end": "2025-12-31"}
+    weekly = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    # T3: both boundary weeks are clipped to the request and flagged, the first starting before it.
+    assert weekly["partial_periods"] == {"column": "period", "values": ["2025-03-03", "2025-12-29"]}
+    first = weekly["rows"][0]
+    assert first["period"] == "2025-03-03"
+    expected_first = sales_timeseries("day", "2025-03-05", "2025-03-09", "none", False)["rows"]
+    assert first["revenue"] == sum(row["revenue"] for row in expected_first)
+
+    await harness.turn(
+        conversation_id,
+        "And the orders?",
+        fetch("get_sales_orders", start="2025-12-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<table ref="{cache_id}" />'),
+    )
+    orders = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert orders["partial_periods"] is None
+
+
+async def test_last_repair_attempt_asks_for_an_explanation_and_the_turn_ends_with_it(harness):
+    conversation_id = await harness.new_conversation()
+    final_instruction: list[str] = []
+    impossible = 'series=\'[{"key":"region","label":"Region"}]\''
+    explanation = "I couldn't draw that bubble chart: region is text, so it cannot be a numeric series."
+
+    def explain(messages):
+        final_instruction.append(json.dumps(messages[-2:]))
+        return explanation, None
+
+    response = await harness.turn(
+        conversation_id,
+        "Bubble chart of region against revenue.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
+        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
+        explain,
+    )
+    assert "This is your last attempt" in final_instruction[0]
+    assert "explain why it could not be drawn" in final_instruction[0]
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and view_tags(persisted) == []
+    assert "couldn't create a valid result" not in json.dumps(response)
+
+
+async def test_view_repairs_running_out_stream_and_persist_an_explanation_not_an_error(harness):
+    """T1: the model keeps emitting an infeasible view after the last-attempt instruction (as the live run did)."""
+    conversation_id = await harness.new_conversation()
+    impossible = 'series=\'[{"key":"revenue","label":"Revenue"}]\''
+
+    def bubble(cache_id: str) -> str:
+        return (
+            f'Here is the chart:\n<bubble_chart ref="{cache_id}" label_key="orders" size_key="revenue" {impossible} />'
+        )
+
+    events = await harness.streamed_turn(
+        conversation_id,
+        "Make a bubble chart of 2025 monthly orders (x) versus revenue (y), with bubble size by revenue.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(bubble),
+        emit(bubble),
+        emit(bubble),
+    )
+    assert "This is your last attempt" in json.dumps(harness.llm.requests[-1])
+    assert not [event for event in events if event.get("type") == "error"]
+    streamed = "".join(str(event["content"]) for event in events if event.get("type") == "delta")
+    explanation = (
+        "I couldn't draw the bubble chart because the same column was used for more than one part of the chart."
+    )
+    assert explanation in streamed
+    assert "size_key" not in streamed and "revenue" not in streamed
+
+    # After a reload the explanation is the persisted answer; no view tag or generic error remains.
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and "size_key" not in persisted
+    assert view_tags(persisted) == []
+    messages = (await harness.client.get(f"/api/v1/conversations/{conversation_id}/messages")).json()["messages"]
+    assistant = [m for m in messages if m["role"] == "assistant"]
+    assert assistant and explanation in assistant[-1]["content"]
+
+
+async def test_series_of_very_different_magnitude_are_fed_back_as_separate_charts(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
+    orders = 'series=\'[{"key":"orders","label":"Orders"}]\''
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        cache_id = latest_cache_id(messages)
+        return (
+            f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />\n'
+            f'<line_chart ref="{cache_id}" label_key="period" {orders} />'
+        ), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue and orders.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {both} />'),
+        repair,
+    )
+    assert "differ by more than 50x" in feedback[0] and "separate charts" in feedback[0]
+    assert len(view_tags(await agent_text(conversation_id))) == 2
+
+
+# ---------------------------------------------------------------------------
+# Long series: a ref-bound line chart has no row ceiling; every other chart and inline rows keep 2,000
+# ---------------------------------------------------------------------------
+
+
+async def test_ref_line_chart_binds_a_long_hourly_series_and_the_endpoint_returns_every_row(harness):
+    hourly = sales_timeseries("hour", "2024-01-01", "2025-12-31", "none", False)["rows"]
+    assert len(hourly) == 17_544
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def chart(messages):
+        tags.append(f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />')
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Plot hourly revenue for the last two years.",
+        fetch("get_sales_timeseries", grain="hour", start="2024-01-01", end="2025-12-31"),
+        chart,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["total_rows"] == len(dataset["rows"]) == 17_544
+    assert dataset["rows"] == hourly
+    # The manifest's incident spikes are their day's peak hour and the outage hours are near zero, so a
+    # downsampled chart can be checked for keeping them.
+    manifest = json.loads(MANIFEST_PATH.read_text())
+    revenue = {row["period"]: row["revenue"] for row in dataset["rows"]}
+    for spike in manifest["hourly_spikes"]:
+        day = [value for period, value in revenue.items() if period.startswith(spike[:10])]
+        assert revenue[spike] == max(day)
+    for hour in manifest["hourly_outage"]:
+        assert revenue[hour] < 0.05 * max(v for p, v in revenue.items() if p.startswith(hour[:10]))
+
+
+async def test_ref_line_chart_with_group_key_binds_long_rows(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def chart(messages):
+        cache_id = latest_cache_id(messages)
+        tags.append(f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />')
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Plot hourly revenue by region for January.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-01-01", end="2025-01-31", group_by="region"),
+        chart,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["total_rows"] == 31 * 24 * len(REGIONS)
+
+
+async def test_inline_rows_over_the_chart_limit_are_rejected(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    # Compact JSON: the scripted model streams one delta per whitespace-separated word.
+    rows = json.dumps([{"label": f"p{index}", "value": index} for index in range(2001)], separators=(",", ":"))
+    small = json.dumps([{"label": "a", "value": 1}, {"label": "b", "value": 2}], separators=(",", ":"))
+    value = 'series=\'[{"key":"value","label":"Value"}]\''
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return f"<line_chart rows='{small}' {value} />", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart these points.",
+        lambda _m: (f"<line_chart rows='{rows}' {value} />", None),
+        repair,
+    )
+    assert "cannot contain more than 2000 rows" in feedback[0]
+    (tag,) = re.findall(r"<line_chart rows=[^>]*/>", await agent_text(conversation_id))
+    assert '"label":"a"' in tag
+
+
+async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    tags: list[str] = []
+
+    def capture(script: Script) -> Script:
+        def step(messages):
+            feedback.append(_feedbacks(messages)[-1])
+            return script(messages)
+
+        return step
+
+    def accepted(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" currency="USD" '
+                f"{SERIES_REVENUE} />",
+                f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="JPY" '
+                f"{SERIES_REVENUE} />",
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue in dollars.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" {SERIES_REVENUE} />'
+            )
+        ),
+        capture(
+            emit(
+                lambda cache_id: (
+                    f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="XYZ" '
+                    f"{SERIES_REVENUE} />"
+                )
+            )
+        ),
+        accepted,
+    )
+    assert 'value_format="currency" requires currency' in feedback[0]
+    assert "'XYZ' is not an ISO 4217 currency code" in feedback[1]
+    assert view_tags(await agent_text(conversation_id)) == tags
+
+
+# ---------------------------------------------------------------------------
+# Phase B: forecast_timeseries and line_chart bands
+# ---------------------------------------------------------------------------
+
+
+def forecast_of(**arguments: Any) -> Script:
+    """Call forecast_timeseries on the dataset the previous tool returned."""
+    return lambda messages: (
+        None,
+        tool_call("forecast_timeseries", {"dataset": latest_cache_id(messages), **arguments}),
+    )
+
+
+async def test_weekly_forecast_end_to_end_with_bands_and_a_note(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+    notes: list[str] = []
+
+    def chart(messages):
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        notes.append(summary["note"])
+        # The summary hands the agent a ready-to-use view tag bound to its own cache id; shown as-is.
+        assert summary["view_tag"].startswith(f'<line_chart ref="{latest_cache_id(messages)}"')
+        assert summary["report_chart"]["ref"] == latest_cache_id(messages)
+        tags.append(summary["view_tag"])
+        return f"Forecast: {notes[-1]}\n{tags[-1]}", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue for the next quarter.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        chart,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["tool_name"] == "forecast_timeseries"
+    assert [column["name"] for column in dataset["columns"]] == [
+        "date",
+        "actual",
+        "forecast",
+        "lo80",
+        "hi80",
+        "lo95",
+        "hi95",
+    ]
+    # The partial last week is left out of the fit; 104 whole weeks of history plus 12 forecast weeks.
+    assert dataset["total_rows"] == 104 + 12
+    history, future = dataset["rows"][:104], dataset["rows"][104:]
+    assert all(row["forecast"] is None for row in history[:-1])
+    assert history[-1]["forecast"] == history[-1]["actual"] == history[-1]["lo95"]
+    assert all(
+        row["actual"] is None and row["lo95"] <= row["lo80"] <= row["forecast"] <= row["hi80"] <= row["hi95"]
+        for row in future
+    )
+    assert future[0]["date"] == "2025-12-29"
+    assert dataset["note"] == notes[0]
+    assert (
+        "Holt-Winters" in dataset["note"]
+        and "holdout MAPE" in dataset["note"]
+        and "80%/95% intervals" in dataset["note"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "bands", "expected"),
+    [
+        (
+            [{"d": "a", "a": 10, "f": 10, "lo": 10, "hi": 10}, {"d": "b", "a": None, "f": 12, "lo": 13, "hi": 15}],
+            [{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}],
+            "needs lo <= f <= hi",
+        ),
+        (
+            [
+                {"d": "a", "a": 10, "f": 10, "l8": 10, "h8": 10, "l9": 10, "h9": 10},
+                {"d": "b", "a": None, "f": 12, "l8": 9, "h8": 15, "l9": 11, "h9": 13},
+            ],
+            [
+                {"for": "f", "lower": "l8", "upper": "h8", "label": "80% interval"},
+                {"for": "f", "lower": "l9", "upper": "h9", "label": "95% interval"},
+            ],
+            "the 95% band must contain the narrower band",
+        ),
+        (
+            [{"d": "a", "a": 10, "f": 10, "lo": 10, "hi": 10}, {"d": "b", "a": None, "f": 12, "lo": 11, "hi": 13}],
+            [{"for": "f", "lower": "lo", "upper": "hi", "label": "likely range"}],
+            "must state its interval level",
+        ),
+        (
+            [{"d": "a", "a": 10, "f": None, "lo": 9, "hi": 11}, {"d": "b", "a": 11, "f": 11, "lo": 11, "hi": 11}],
+            [{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}],
+            "must be null where f is null",
+        ),
+    ],
+    ids=["order", "nesting", "missing_level", "misaligned_nulls"],
+)
+async def test_band_validation_failures_are_fed_back(harness, rows, bands, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    series = json.dumps(
+        [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    )
+    tag = (
+        f"<line_chart rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\" "
+        f"series='{series}' bands='{json.dumps(bands, separators=(',', ':'))}' />"
+    )
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "The forecast bands were inconsistent, so I left the chart out.", None
+
+    await harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag, None), explain)
+    assert expected in feedback[0]
+
+
+async def test_forecast_with_group_key_and_too_short_history(harness):
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def short(messages):
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages), "date_key": "period", "value_key": "revenue", "horizon": 3},
+        )
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "That history is too short to forecast.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue from the first half of 2025.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-06-30"),
+        short,
+        record,
+    )
+    assert "too short to forecast" in errors[0] and "at least 8" in errors[0]
+
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue per region.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28", group_by="region"),
+        forecast_of(date_key="period", value_key="revenue", horizon=4, levels=[80], group_key="region"),
+        lambda messages: (f'<table ref="{latest_cache_id(messages)}" />', None),
+    )
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert {row["group"] for row in dataset["rows"]} == set(REGIONS)
+    assert dataset["total_rows"] == len(REGIONS) * (51 + 4)
+    # One compact line for all groups, not one note per group.
+    assert "\n" not in dataset["note"]
+    assert dataset["note"].startswith(
+        f"Holt's damped trend per region ({len(REGIONS)} models), 51 weeks; holdout MAPE "
+    )
+    assert dataset["note"].endswith("; 80% intervals")
+
+
+async def test_forecast_columns_drawn_without_bands_are_fed_back_and_long_horizons_rejected(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    errors: list[str] = []
+    plain = (
+        'series=\'[{"key":"forecast","label":"Forecast"},{"key":"lo95","label":"Low"},{"key":"hi95","label":"High"}]\''
+    )
+
+    def too_long(messages):
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages), "date_key": "period", "value_key": "revenue", "horizon": 30},
+        )
+
+    def valid(messages):
+        errors.append(tool_messages(messages)[-1])
+        return None, tool_call(
+            "forecast_timeseries",
+            {"dataset": latest_cache_id(messages[:-2]), "date_key": "period", "value_key": "revenue", "horizon": 6},
+        )
+
+    def hint(messages):
+        feedback.extend(_feedbacks(messages))
+        return json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue for the next 30 months.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        too_long,
+        valid,
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {plain} />'),
+        hint,
+    )
+    assert "horizon 30 exceeds the limit of 24 months" in errors[0]
+    assert "at most as many periods as the history" in errors[0]
+    assert "This dataset is a forecast" in feedback[0]
+    assert 'a band for "forecast" with lower "lo80" and upper "hi80"' in feedback[0]
+    assert 'the "actual" series with role "actual"' in feedback[0]
+    assert "remove hi95, lo95 from series" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert "bands=" in tag and '"role":"forecast"' in tag
+
+
+async def test_grouped_forecast_draws_bands_per_group_with_its_declared_currency(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    tags: list[str] = []
+
+    def plain(messages):
+        cache_id = latest_cache_id(messages)
+        series = 'series=\'[{"key":"forecast","label":"Forecast"}]\''
+        return f'<line_chart ref="{cache_id}" label_key="date" group_key="group" {series} />', None
+
+    def hinted(messages):
+        feedback.extend(_feedbacks(messages))
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        assert next(c for c in summary["columns"] if c["name"] == "forecast")["currency"] == "USD"
+        tags.append(summary["view_tag"])
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue per region with intervals.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28", group_by="region"),
+        forecast_of(date_key="period", value_key="revenue", horizon=4, group_key="region"),
+        plain,
+        hinted,
+    )
+    assert "This dataset is a forecast" in feedback[0] and 'a band for "forecast" with lower "lo80"' in feedback[0]
+    assert 'group_key="group"' in tags[0] and 'value_format="currency" currency="USD"' in tags[0]
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    currencies = {column["name"]: column["currency"] for column in dataset["columns"]}
+    assert currencies["forecast"] == currencies["lo95"] == currencies["actual"] == "USD"
+    assert currencies["date"] is None and currencies["group"] is None
+
+
+async def test_ordinary_group_key_charts_keep_the_one_series_rule(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = json.dumps(
+        [
+            {"m": "Jan", "team": "A", "won": 3, "lost": 2},
+            {"m": "Jan", "team": "B", "won": 4, "lost": 1},
+            {"m": "Feb", "team": "A", "won": 5, "lost": 2},
+        ],
+        separators=(",", ":"),
+    )
+    both = json.dumps([{"key": "won", "label": "Won"}, {"key": "lost", "label": "Lost"}], separators=(",", ":"))
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "One series per grouped chart.", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot won and lost deals by team.",
+        lambda _m: (f"<line_chart rows='{rows}' label_key=\"m\" group_key=\"team\" series='{both}' />", None),
+        explain,
+    )
+    assert "group_key requires exactly one value series" in feedback[0]
+
+
+async def test_forecast_bounds_stay_non_negative_and_zero_series_are_clipped_with_a_note(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Forecast weekly revenue.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=26),
+        lambda messages: (json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None),
+    )
+    positive = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    lowers = [row[key] for row in positive["rows"] for key in ("lo80", "lo95") if row[key] is not None]
+    assert min(lowers) > 0
+    assert "multiplicative error" in positive["note"] and "clipped" not in positive["note"]
+
+    # Hourly order counts contain zeros: additive errors, with lower bounds clipped at 0 and said so.
+    await harness.turn(
+        conversation_id,
+        "Forecast hourly orders.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-12-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="orders", horizon=48),
+        lambda messages: (json.loads(tool_messages(messages)[-1])["summary"]["view_tag"], None),
+    )
+    zeros = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    lowers = [row[key] for row in zeros["rows"] for key in ("lo80", "lo95") if row[key] is not None]
+    assert min(lowers) == 0
+    assert "additive error" in zeros["note"] and zeros["note"].endswith("lower bounds clipped at 0")
+
+
+# ---------------------------------------------------------------------------
+# Phase C: annotations on line and bar charts
+# ---------------------------------------------------------------------------
+
+
+def _annotations(entries: list[dict[str, Any]]) -> str:
+    return "annotations='" + json.dumps(entries, separators=(",", ":")).replace("'", "&apos;") + "'"
+
+
+async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+    timeline = _annotations(
+        [
+            {"type": "event", "at": "2025-06-02", "label": "Checkout outage", "detail": "Reported by the ops tool"},
+            {"type": "range", "from": "2025-11-24", "to": "2025-12-22", "label": "Holiday promo"},
+            {"type": "target", "value": 60000, "label": "Weekly goal"},
+        ]
+    )
+    rows = json.dumps(
+        [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}],
+        separators=(",", ":"),
+    )
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+    categories = _annotations(
+        [
+            {"type": "event", "at": "South", "label": "New rep"},
+            {"type": "range", "from": "North", "to": "West", "label": "Pilot regions"},
+            {"type": "target", "value": 14, "label": "Quota"},
+        ]
+    )
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {timeline} />',
+                f"<bar_chart rows='{rows}' {deals} {categories} />",
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly 2025 revenue with the outage, promo and goal marked.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == tags[:2] and tags[2] in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        ([{"type": "event", "at": "2026-03-02", "label": "Launch"}], "is outside the data's range"),
+        ([{"type": "range", "from": "2025-06-02", "to": "2025-03-03", "label": "Promo"}], "needs from before to"),
+        ([{"type": "target", "value": 10_000_000, "label": "Goal"}], "is far outside the data"),
+        ([{"type": "event", "at": "2025-06-02", "label": "x" * 41}], "label must be plain text of 1-40 characters"),
+        ([{"type": "note", "at": "2025-06-02", "label": "Hmm"}], 'Chart annotations must be one of: {"type":"event"'),
+        (
+            [{"type": "event", "at": "2025-06-02", "label": "Launch", "color": "red"}],
+            "Chart annotations must be one of",
+        ),
+        (
+            [{"type": "event", "at": "2025-06-02T00:00:00+00:00", "label": "Launch"}],
+            "must not carry a UTC offset; the period labels have none",
+        ),
+    ],
+    ids=[
+        "at_out_of_range",
+        "from_not_before_to",
+        "far_target",
+        "label_too_long",
+        "unknown_type",
+        "extra_key",
+        "offset_on_a_local_axis",
+    ],
+)
+async def test_invalid_annotations_are_fed_back(harness, entries, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the annotations out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly 2025 revenue with markers.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} {_annotations(entries)} />'
+            )
+        ),
+        explain,
+    )
+    assert expected in feedback[0]
+
+
+async def test_local_annotation_on_an_offset_time_axis_is_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps(
+        [{"at": f"2025-06-0{day}T00:00:00+00:00", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":")
+    )
+    marker = _annotations([{"type": "event", "at": "2025-06-03T00:00:00", "label": "Deploy"}])
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the deploy marker out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart daily revenue with the deploy marked.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"at\" {SERIES_REVENUE} {marker} />", None),
+        explain,
+    )
+    assert "Chart annotation at '2025-06-03T00:00:00' needs a UTC offset like the at labels" in feedback[0]
+
+
+_CATEGORY_ROWS = [{"label": "North", "deals": 12}, {"label": "South", "deals": 8}, {"label": "West", "deals": 15}]
+
+
+@pytest.mark.parametrize(
+    ("rows", "entries", "expected"),
+    [
+        (
+            _CATEGORY_ROWS,
+            [{"type": "event", "at": ["South"], "label": "New rep"}],
+            "at ['South'] must equal an existing",
+        ),
+        (_CATEGORY_ROWS, [{"type": "event", "at": {"South": 1}, "label": "New rep"}], "must equal an existing label"),
+        (
+            _CATEGORY_ROWS,
+            [{"type": "range", "from": ["North"], "to": "West", "label": "Pilot"}],
+            "from ['North'] must equal an existing label value",
+        ),
+        (
+            [*_CATEGORY_ROWS[:2], {"label": "West", "deals": 10**400}],
+            [{"type": "target", "value": 14, "label": "Quota"}],
+            "BarChart series deals must be a finite number",
+        ),
+    ],
+    ids=["list_at", "object_at", "list_from", "row_beyond_float_range"],
+)
+async def test_malformed_categorical_annotations_and_rows_are_fed_back(harness, rows, entries, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "I left the markers out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart deals by region with markers.",
+        lambda _m: (
+            f"<bar_chart rows='{json.dumps(rows, separators=(',', ':'))}' {deals} {_annotations(entries)} />",
+            None,
+        ),
+        explain,
+    )
+    assert expected in feedback[0]
+
+
+async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"day": f"0001-01-0{day}", "revenue": 100 + day} for day in range(1, 9)], separators=(",", ":"))
+    marker = _annotations([{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}])
+    tag = f"<line_chart rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
+    await harness.turn(conversation_id, "Chart revenue with launch week marked.", lambda _m: (tag, None))
+    assert tag in await agent_text(conversation_id)
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+# ---------------------------------------------------------------------------
+# Phase C live-run fixes: long-format groups, pasteable series entries, plain fallbacks
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("grain", "start", "end", "periods"),
+    [
+        ("hour", "2025-01-01", "2025-01-02", 48),
+        ("day", "2025-01-01", "2025-01-31", 31),
+        ("week", "2025-01-06", "2025-12-28", 51),
+        ("month", "2025-01-01", "2025-12-31", 12),
+        ("total", "2025-01-01", "2025-12-31", 1),
+    ],
+)
+async def test_group_by_region_is_long_format_at_every_grain_and_charts_with_group_key(
+    harness, grain, start, end, periods
+):
+    conversation_id = await harness.new_conversation()
+    chart = "bar_chart" if grain == "total" else "line_chart"
+    await harness.turn(
+        conversation_id,
+        f"Revenue by region per {grain}.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end, group_by="region"),
+        emit(lambda cache_id: f'<{chart} ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />'),
+    )
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert [column["name"] for column in dataset["columns"]] == ["period", "region", "revenue", "orders"]
+    assert dataset["total_rows"] == periods * len(REGIONS)
+    assert {row["region"] for row in dataset["rows"]} == set(REGIONS)
+    assert len(view_tags(await agent_text(conversation_id))) == 1
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+async def test_profile_series_entries_paste_unchanged_into_series_for_hostile_column_names(harness):
+    conversation_id = await harness.new_conversation()
+    names = ['O\'Brien, "East"', "R&D <beta>", "it's & <it's>"]
+    rows = [
+        {"label": label, **{name: 10 * (index + 1) + offset for index, name in enumerate(names)}}
+        for offset, label in enumerate(["Q1", "Q2", "Q3"])
+    ]
+    rows_attr = html.escape(json.dumps(rows, ensure_ascii=False), quote=False).replace("'", "&apos;")
+
+    def chart(messages):
+        (profile_text,) = tool_messages(messages)
+        entries = {
+            column["name"]: column["series_entry"]
+            for column in json.loads(profile_text)["summary"]["columns"]
+            if "series_entry" in column
+        }
+        assert set(entries) == {"revenue", "orders"}
+        assert entries == {
+            "revenue": '{"key": "revenue", "label": "Revenue"}',
+            "orders": '{"key": "orders", "label": "Orders"}',
+        }
+        series = "[" + ",".join(series_entry(name) for name in names) + "]"
+        return f"<bar_chart rows='{rows_attr}' series='{series}' stacked=\"true\" />", None
+
+    await harness.turn(
+        conversation_id,
+        "Compare the three teams by quarter.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        chart,
+    )
+    persisted = await agent_text(conversation_id)
+    assert "<bar_chart rows=" in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+    tag = persisted[persisted.index("<bar_chart") :]
+    series_value = html.unescape(re.search(r"series='([^']*)'", tag).group(1))
+    # Names that are not simple column names keep their own text as the label.
+    assert [(entry["key"], entry["label"]) for entry in json.loads(series_value)] == [(name, name) for name in names]
+
+
+async def test_exhausted_view_repairs_explain_in_plain_words_without_field_names(harness):
+    conversation_id = await harness.new_conversation()
+    bad = 'series=\'[{"key":"OBrien, East","label":"OBrien, East"}]\''
+
+    def chart(cache_id: str) -> str:
+        return f'<line_chart ref="{cache_id}" label_key="period" {bad} />'
+
+    events = await harness.streamed_turn(
+        conversation_id,
+        "Plot monthly revenue for each region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(chart),
+        emit(chart),
+        emit(chart),
+    )
+    assert "Unknown field 'OBrien, East'" in _feedbacks(harness.llm.requests[-1])[0]
+    streamed = "".join(
+        event["content"] for event in events if event.get("type") == "delta" and isinstance(event["content"], str)
+    )
+    persisted = await agent_text(conversation_id)
+    expected = "I couldn't draw the line chart because one of the column names couldn't be referenced."
+    for text in (streamed, persisted):
+        assert expected in text
+        assert not any(token in text for token in ("OBrien", "revenue", "period", "[", "]", "{", "'O", "dataset"))
+
+
+async def test_profile_extremes_skip_partial_periods_so_peaks_and_dips_need_no_row_fetch(harness):
+    conversation_id = await harness.new_conversation()
+    weekly = sales_timeseries("week", "2025-01-01", "2025-12-31", "none", False)
+    by_region = sales_timeseries("month", "2025-01-01", "2025-12-31", "region", False)["rows"]
+    profiles: list[dict[str, Any]] = []
+
+    def capture(messages: list[dict[str, Any]]) -> None:
+        profiles.append(json.loads(tool_messages(messages)[-1])["summary"])
+
+    def by_region_next(messages):
+        capture(messages)
+        return None, tool_call(
+            "get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31", "group_by": "region"}
+        )
+
+    def describe(messages):
+        capture(messages)
+        return "Done.", None
+
+    await harness.turn(
+        conversation_id,
+        "When did weekly revenue peak and dip in 2025?",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        by_region_next,
+        describe,
+    )
+    weekly_profile, region_profile = profiles
+    partial = weekly["partial_periods"]
+    assert partial == ["2024-12-30", "2025-12-29"]
+    assert weekly_profile["extremes_note"] == "top/bottom rows exclude the partial_periods"
+    full_weeks = [row for row in weekly["rows"] if row["period"] not in partial]
+    revenue = next(column for column in weekly_profile["columns"] if column["name"] == "revenue")
+    ranked = sorted(full_weeks, key=lambda row: row["revenue"])
+    highest = sorted(full_weeks, key=lambda row: row["revenue"], reverse=True)
+    assert revenue["top"] == [{"period": r["period"], "revenue": r["revenue"]} for r in highest[:3]]
+    assert revenue["bottom"] == [{"period": r["period"], "revenue": r["revenue"]} for r in ranked[:3]]
+    # A partial boundary week is the overall minimum, but never reported as a dip.
+    assert revenue["min"] < ranked[0]["revenue"]
+
+    # Long format: each extreme names its period and region, and no period is partial here.
+    assert "extremes_note" not in region_profile
+    orders = next(column for column in region_profile["columns"] if column["name"] == "orders")
+    top = max(by_region, key=lambda row: row["orders"])
+    assert orders["top"][0] == {"period": top["period"], "region": top["region"], "orders": top["orders"]}
+    assert len(orders["top"]) == len(orders["bottom"]) == 3
+
+
+# ---------------------------------------------------------------------------
+# Report charts: the shared chart spec as JSON, with ref snapshots on save
+# ---------------------------------------------------------------------------
+
+REPORT_FEEDBACK = "artifact failed validation and could not be finalized"
+
+
+def report_xml(title: str, *charts: dict[str, Any]) -> str:
+    blocks = "\n\n".join("```chart\n" + json.dumps(chart) + "\n```" for chart in charts)
+    return f"Here is the report.\n<report><title>{title}</title><content>Summary.\n\n{blocks}\n</content></report>"
+
+
+def saved_charts(markdown: str) -> list[dict[str, Any]]:
+    specs, _html = render_markdown_to_html(markdown)
+    return [spec for spec in specs if spec is not None]
+
+
+async def only_report(conversation_id: str) -> Any:
+    (report,) = [
+        a
+        for a in await ArtifactService.get_artifacts_by_conversation(conversation_id)
+        if a.artifact_type == "report" and a.state.get("stream_status") == "complete"
+    ]
+    return report
+
+
+async def test_report_binds_a_forecast_by_ref_and_saves_a_row_snapshot_outside_model_history(harness):
+    conversation_id = await harness.new_conversation()
+    summaries: list[dict[str, Any]] = []
+
+    def report(messages):
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        summaries.append(summary)
+        return report_xml("Revenue outlook", {**summary["report_chart"], "title": "Weekly revenue forecast"}), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a report with a forecast of weekly revenue.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        report,
+    )
+    (summary,) = summaries
+    forecast_id = summary["report_chart"]["ref"]
+    dataset = await harness.dataset(conversation_id, forecast_id)
+    (chart,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert "ref" not in chart
+    assert chart["rows"] == dataset["rows"]
+    assert chart["source"]["cache_id"] == forecast_id and chart["source"]["tool_name"] == "forecast_timeseries"
+    assert chart["note"] == summary["note"]
+    assert [band["lower"] for band in chart["bands"]] == ["lo80", "lo95"]
+    assert chart["value_format"] == "currency" and chart["currency"] == "USD"
+
+    # The snapshot lives only in the artifact: the next model call sees the marker, never the rows.
+    histories: list[str] = []
+
+    def answer(messages):
+        histories.append(json.dumps(messages, default=str))
+        return "Glad it helps.", None
+
+    await harness.turn(conversation_id, "Thanks!", answer)
+    actuals = [row for row in dataset["rows"] if row["actual"] is not None]
+    assert_no_rows_leak(histories[0], actuals, numeric_key="actual")
+
+    # A later @mention of the report hands downstream agents the same elided view.
+    report_id = (await only_report(conversation_id)).id
+    (mention,) = await resolve_agentflow_output_entities(
+        [{"ref_type": ARTIFACT_REF_TYPE, "ref_id": f"{conversation_id}::{report_id}"}]
+    )
+    assert f"rows snapshotted from {forecast_id}; not shown" in mention["content"]
+    assert_no_rows_leak(mention["content"], actuals, numeric_key="actual")
+
+
+async def test_report_charts_keep_annotations_currency_and_inline_categories(harness):
+    conversation_id = await harness.new_conversation()
+    annotations = [
+        {"type": "event", "at": "2025-06", "label": "Checkout outage"},
+        {"type": "target", "value": 240000, "label": "Monthly goal"},
+    ]
+    inline = {
+        "type": "bar",
+        "title": "Deals by team",
+        "rows": [{"team": "North", "deals": 12}, {"team": "South", "deals": 8}],
+        "label_key": "team",
+        "series": [{"key": "deals", "label": "Deals"}],
+        "annotations": [{"type": "event", "at": "South", "label": "New rep"}],
+    }
+
+    def report(messages):
+        monthly = {
+            "type": "line",
+            "ref": latest_cache_id(messages),
+            "title": "Monthly revenue",
+            "label_key": "period",
+            "series": [{"key": "revenue", "label": "Revenue"}],
+            "value_format": "currency",
+            "currency": "USD",
+            "annotations": annotations,
+        }
+        return report_xml("2025 review", monthly, inline), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a 2025 review with the outage and our goal marked.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        report,
+    )
+    monthly, categories = saved_charts((await only_report(conversation_id)).content["content"])
+    assert monthly["annotations"] == annotations and monthly["currency"] == "USD"
+    assert [row["period"] for row in monthly["rows"]] == [f"2025-{month:02d}" for month in range(1, 13)]
+    assert categories == inline
+    assert not any(REPORT_FEEDBACK in json.dumps(request) for request in harness.llm.requests)
+
+
+@pytest.mark.parametrize(
+    ("grain", "start", "end", "broken", "expected"),
+    [
+        (
+            "month",
+            "2025-01-01",
+            "2025-12-31",
+            {"series": [{"key": "profit", "label": "Profit"}]},
+            "Unknown field 'profit'",
+        ),
+        ("hour", "2025-01-01", "2025-03-31", {}, "Reports have no density mode"),
+        (
+            "month",
+            "2025-01-01",
+            "2025-12-31",
+            {"annotations": [{"type": "event", "at": "2026-02", "label": "Launch"}]},
+            "is outside the data's range",
+        ),
+    ],
+    ids=["unknown_field", "over_row_limit", "annotation_out_of_range"],
+)
+async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
+    harness, grain, start, end, broken, expected
+):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def chart(cache_id: str, **overrides: Any) -> dict[str, Any]:
+        return {
+            "type": "line",
+            "ref": cache_id,
+            "label_key": "period",
+            "series": [{"key": "revenue", "label": "Revenue"}],
+            **overrides,
+        }
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return None, tool_call("get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"})
+
+    await harness.turn(
+        conversation_id,
+        "Write a revenue report.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end),
+        emit(lambda cache_id: report_xml("Revenue", chart(cache_id, **broken))),
+        repair,
+        emit(lambda cache_id: report_xml("Revenue", chart(cache_id))),
+    )
+    assert expected in feedback[0] and "Chart 1:" in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert len(saved["rows"]) == 12 and "ref" not in saved
+
+
+@pytest.mark.parametrize(
+    ("retired", "expected"),
+    [
+        ("area", "type 'area' is not a chart type: use \"line\", which draws a shaded area"),
+        ("pie", "type 'pie' is not a chart type: use \"donut\""),
+        ("radar", "type 'radar' is not a chart type: radar isn't supported; use a grouped \"bar\""),
+    ],
+)
+async def test_retired_chart_types_in_the_shared_spec_name_their_replacement(harness, retired, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    block = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "rows": rows}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return report_xml("Regions", {"type": "bar", **block}), None
+
+    await harness.turn(
+        conversation_id,
+        f"Write a report with a {retired} chart of revenue by region.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        emit(lambda _cache_id: report_xml("Regions", {"type": retired, **block})),
+        repair,
+    )
+    assert expected in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert saved["type"] == "bar"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("rows", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
+        ("ref", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
+        ("legacy", "legacy ['bar'] charts have no shared equivalent"),
+    ],
+)
+async def test_non_string_report_chart_types_are_fed_back(harness, source, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    shared = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}]}
+    legacy = {"series": [{"name": "Revenue", "data": [3, 2]}], "categories": ["North", "South"]}
+
+    def broken(cache_id: str) -> dict[str, Any]:
+        if source == "rows":
+            return {"type": ["bar"], **shared, "rows": rows}
+        if source == "ref":
+            return {"type": {"kind": "bar"}, **shared, "label_key": "period", "ref": cache_id}
+        return {"type": ["bar"], **legacy}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return report_xml("Regions", {"type": "bar", **shared, "rows": rows}), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a report with a chart of revenue by region.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: report_xml("Regions", broken(cache_id))),
+        repair,
+    )
+    assert "Chart 1:" in feedback[0] and expected in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert saved["type"] == "bar"
+
+
+async def test_report_ref_to_a_pre_deploy_preview_source_is_fed_back_as_a_re_run(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Fetch monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        lambda _messages: ("Fetched.", None),
+    )
+    stale = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, stale)
+    feedback: list[str] = []
+    chart = {"type": "line", "label_key": "period", "series": [{"key": "revenue", "label": "Revenue"}]}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return None, tool_call("get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"})
+
+    await harness.turn(
+        conversation_id,
+        "Write a revenue report from that.",
+        lambda _messages: (report_xml("Revenue", {**chart, "ref": stale}), None),
+        repair,
+        emit(lambda cache_id: report_xml("Revenue", {**chart, "ref": cache_id})),
+    )
+    assert "Chart 1:" in feedback[0] and "Re-run get_sales_timeseries" in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert len(saved["rows"]) == 12 and saved["source"]["cache_id"] != stale
+
+
+async def test_legacy_report_charts_stay_readable_and_agent_saves_convert_them(harness):
+    conversation_id = await harness.new_conversation()
+    legacy = {
+        "type": "bar",
+        "series": [{"name": "Revenue", "data": [44, 55, 67]}, {"name": "Cost", "data": [30, 31, 40]}],
+        "categories": ["Q1", "Q2", "Q3"],
+        "options": {"chart": {"stacked": True}},
+    }
+    # An existing saved report written in the legacy shape is still accepted as saved (e.g. a browser re-save).
+    existing = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Old", "content": "```chart\n" + json.dumps(legacy) + "\n```"},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+    )
+    assert saved_charts(existing.content["content"]) == [legacy]
+    await ArtifactService.delete_artifact(existing.id)
+
+    await harness.turn(
+        conversation_id,
+        "Write a quarterly report.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        emit(lambda _cache_id: report_xml("Quarterly", legacy)),
+    )
+    (converted,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert converted == {
+        "type": "bar",
+        "rows": [
+            {"label": "Q1", "Revenue": 44, "Cost": 30},
+            {"label": "Q2", "Revenue": 55, "Cost": 31},
+            {"label": "Q3", "Revenue": 67, "Cost": 40},
+        ],
+        "label_key": "label",
+        "series": [{"key": "Revenue", "label": "Revenue"}, {"key": "Cost", "label": "Cost"}],
+        "stacked": True,
+    }
+
+
+async def test_saved_report_charts_from_older_rules_stay_editable_and_accept_png_stamps(harness):
+    conversation_id = await harness.new_conversation()
+    conversation = await ConversationService.get_conversation(conversation_id)
+    assert conversation is not None and conversation.owner_user_id is not None
+    # Saved under the earlier report contract: no type (it defaulted to bar), a root key the shared spec does
+    # not accept, and series 1,000x apart, which the chat validators now split into separate charts.
+    old_chart = {
+        "rows": [{"q": "Q1", "deals": 12, "revenue": 12000}, {"q": "Q2", "deals": 15, "revenue": 15500}],
+        "series": [{"key": "deals", "label": "Deals"}, {"key": "revenue", "label": "Revenue"}],
+        "label_key": "q",
+        "colors": ["#2563eb", "#16a34a"],
+    }
+    with pytest.raises(ReportChartError):
+        validate_report_charts("```chart\n" + json.dumps(old_chart) + "\n```", saved_markdown=None)
+    body = "Summary.\n\n```chart\n" + json.dumps(old_chart) + "\n```\n"
+    saved = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Pipeline", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+        validate_content=False,
+    )
+
+    # A user edit elsewhere in the document saves; the untouched chart is not re-judged.
+    edited_body = body.replace("Summary.", "Summary, reviewed by finance.")
+    edited = await ArtifactService.update_artifact_content_for_user(
+        saved.id,
+        {**saved.content, "content": edited_body},
+        RealTestDataFactory.create_unique_id("msg"),
+        conversation.owner_user_id,
+    )
+    assert edited is not None and edited.content["content"] == edited_body
+
+    # The browser's PNG write-back stamps the same block and saves.
+    stamped_chart = {**old_chart, "_rendered_png_file_id": "chart-pipeline-png", "_rendered_png_spec_hash": "9f8e7d6c"}
+    stamped_body = edited_body.replace(json.dumps(old_chart), json.dumps(stamped_chart))
+    stamped = await ArtifactService.update_artifact_content(
+        saved.id, {**edited.content, "content": stamped_body}, RealTestDataFactory.create_unique_id("msg")
+    )
+    assert stamped is not None
+    specs, _html = render_markdown_to_html(stamped.content["content"])
+    assert [extract_chart_file_id(spec) for spec in specs if spec is not None] == ["chart-pipeline-png"]
+
+    # Changing the chart itself holds it to the current contract.
+    changed_body = stamped_body.replace('"label_key": "q"', '"label_key": "quarter"')
+    with pytest.raises(ArtifactContentValidationError) as rejected:
+        await ArtifactService.update_artifact_content_state_with_context(
+            saved.id, {**stamped.content, "content": changed_body}, {}, RealTestDataFactory.create_unique_id("msg")
+        )
+    assert "Chart 1" in rejected.value.feedback
+    current = await ArtifactService.get_artifact(saved.id)
+    assert current is not None and current.content["content"] == stamped_body
+
+
+async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_png(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Write a forecast report.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        lambda messages: (
+            report_xml("Outlook", json.loads(tool_messages(messages)[-1])["summary"]["report_chart"]),
+            None,
+        ),
+    )
+    report = await only_report(conversation_id)
+    (chart,) = saved_charts(report.content["content"])
+    # The browser renders each chart (bands, annotations, currency) to a PNG and writes its file id back.
+    rendered = {**chart, "_rendered_png_file_id": "chart-forecast-png", "_rendered_png_spec_hash": "1a2b3c4d"}
+    markdown = "Summary.\n\n```chart\n" + json.dumps(rendered) + "\n```\n"
+    updated = await ArtifactService.update_artifact_content(
+        report.id, {**report.content, "content": markdown}, RealTestDataFactory.create_unique_id("msg")
+    )
+    assert updated is not None
+    specs, _html = render_markdown_to_html(updated.content["content"])
+    assert [extract_chart_file_id(spec) for spec in specs if spec is not None] == ["chart-forecast-png"]
+    docx_bytes = await markdown_to_docx(
+        updated.content["content"], title="Outlook", tenant=os.environ["TENANT"], conversation_id=conversation_id
+    )
+    text = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(docx_bytes)).paragraphs)
+    # The PNG was never uploaded here, so the export places the chart's visible placeholder at its position.
+    assert CHART_PLACEHOLDER_TEXT in text and "Summary." in text
+
+    # With the browser's PNG in hand (S3 serves it in production), the PDF embeds it at the chart's position.
+    pdf_specs, pdf_soup = prepare_report_pdf(updated.content["content"])
+    pdf = pymupdf.open(
+        stream=render_report_pdf(
+            pdf_specs, pdf_soup, title="Outlook", image_bytes_by_id={"chart-forecast-png": _chart_png(1456, 770)}
+        ),
+        filetype="pdf",
+    )
+    assert sum(len(page.get_image_info()) for page in pdf) == 1
+
+
+def _chart_png(width: int, height: int) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (37, 99, 235)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+async def test_consecutive_report_charts_export_as_separate_blocks_within_the_page_width():
+    images = {"chart-a": _chart_png(1456, 770), "chart-b": _chart_png(1456, 650)}
+    fences = "".join(
+        "```chart\n"
+        + json.dumps(
+            {
+                "type": "bar",
+                "rows": [{"region": "North", "revenue": 1}],
+                "label_key": "region",
+                "series": [{"key": "revenue", "label": "Revenue"}],
+                "_rendered_png_file_id": file_id,
+            }
+        )
+        + "\n```\n"
+        for file_id in images
+    )
+    markdown = "Two charts in a row.\n\n" + fences + "\nAfter.\n"
+    validate_report_charts(markdown, saved_markdown=None)
+
+    specs, soup = prepare_report_pdf(markdown)
+    pdf = pymupdf.open(stream=render_report_pdf(specs, soup, title="Layout", image_bytes_by_id=images), filetype="pdf")
+    page = pdf[0]
+    content_left, content_right = 54, page.rect.width - 54
+    first, second = (pymupdf.Rect(info["bbox"]) for info in page.get_image_info())
+    for box, (pixel_width, pixel_height) in ((first, (1456, 770)), (second, (1456, 650))):
+        assert content_left - 1 <= box.x0 and box.x1 <= content_right + 1
+        assert box.width > 0.95 * (content_right - content_left)
+        assert abs(box.height / box.width - pixel_height / pixel_width) < 0.01
+    assert second.y0 >= first.y1, "each chart is its own block, stacked rather than side by side"
+
+    specs, html_text = render_markdown_to_html(markdown)
+    document = Document(
+        io.BytesIO(
+            render_report_docx(specs, BeautifulSoup(html_text, "html.parser"), title="Layout", image_bytes_by_id=images)
+        )
+    )
+    section = document.sections[-1]
+    assert section.page_width is not None and section.left_margin is not None and section.right_margin is not None
+    usable = section.page_width - section.left_margin - section.right_margin
+    pictures = [p for p in document.paragraphs if p._element.findall(".//" + qn("w:drawing"))]
+    assert len(pictures) == 2
+    for paragraph in pictures:
+        assert len(paragraph._element.findall(".//" + qn("w:drawing"))) == 1
+    assert [shape.width for shape in document.inline_shapes] == [usable, usable]
+
+
+def read_artifact_call(artifact_id: str) -> Script:
+    return lambda _messages: (None, tool_call("read_artifact", {"artifact_id": artifact_id, "limit": 8192}))
+
+
+def read_document(messages: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    result = json.loads(tool_messages(messages)[-1])
+    return json.loads(result["content_fragment"]), result["content_hash"]
+
+
+def text_patch(artifact_id: str, content_hash: str, old: str, new: str) -> list[Any]:
+    return tool_call(
+        "update_artifact",
+        {
+            "artifact_id": artifact_id,
+            "expected_content_hash": content_hash,
+            "patch": {"format": "text", "operations": [{"path": "/content", "old_text": old, "new_text": new}]},
+        },
+    )
+
+
+async def test_read_artifact_elides_chart_rows_and_patches_keep_or_rebind_them(harness):
+    conversation_id = await harness.new_conversation()
+    chart = {
+        "type": "line",
+        "title": "Monthly revenue",
+        "label_key": "period",
+        "series": [{"key": "revenue", "label": "Revenue"}],
+    }
+    await harness.turn(
+        conversation_id,
+        "Write a 2025 revenue report.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: report_xml("Revenue", {**chart, "ref": cache_id})),
+    )
+    report = await only_report(conversation_id)
+    (saved,) = saved_charts(report.content["content"])
+    # The browser stamps the PNG it rendered; those stamps are renderer metadata, not the agent's to see.
+    stamps = {"_rendered_png_file_id": "chart-monthly-png", "_rendered_png_spec_hash": "5e6f7a8b"}
+    saved = {**saved, **stamps}
+    await ArtifactService.update_artifact_content(
+        report.id,
+        {**report.content, "content": "Summary.\n\n```chart\n" + json.dumps(saved) + "\n```\n"},
+        RealTestDataFactory.create_unique_id("msg"),
+    )
+    monthly_id = saved["source"]["cache_id"]
+    outcomes: list[str] = []
+
+    def retitle(messages):
+        document, content_hash = read_document(messages)
+        body = document["content"]
+        # The agent reads every field but the rows, which stay a stub naming their source.
+        assert f'"rows": "<12 rows snapshotted from {monthly_id}; not shown #' in body
+        assert str(saved["rows"][3]["revenue"]) not in body and '"partial_periods"' in body
+        assert "_rendered_png" not in body
+        return None, text_patch(report.id, content_hash, '"title": "Monthly revenue"', '"title": "Revenue by month"')
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Done.", None
+
+    await harness.turn(conversation_id, "Rename the chart.", read_artifact_call(report.id), retitle, record)
+    assert '"saved": true' in outcomes[-1]
+    (retitled,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert retitled["title"] == "Revenue by month"
+    assert retitled["rows"] == saved["rows"] and retitled["source"] == saved["source"]
+    assert {key: retitled[key] for key in stamps} == stamps
+
+    def edit_rows(messages):
+        document, content_hash = read_document(messages)
+        stub = re.search(r'"rows": "(<[^"]*>)"', document["content"]).group(1)
+        return None, text_patch(report.id, content_hash, stub, "<12 rows, but I changed them>")
+
+    await harness.turn(conversation_id, "Change the March value.", read_artifact_call(report.id), edit_rows, record)
+    assert "is not a saved rows stub" in outcomes[-1]
+
+    rebound_ids: list[str] = []
+
+    def rebind_patch(messages):
+        rebound_ids.append(CACHE_ID.findall(tool_messages(messages)[-2])[-1])
+        document, content_hash = read_document(messages)
+        stub_field = re.search(r'"rows": "<[^"]*>"', document["content"]).group(0)
+        return None, text_patch(report.id, content_hash, stub_field, f'"ref": "{rebound_ids[0]}"')
+
+    await harness.turn(
+        conversation_id,
+        "Show 2024 instead.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2024-12-31"),
+        read_artifact_call(report.id),
+        rebind_patch,
+        record,
+    )
+    assert '"saved": true' in outcomes[-1]
+    (rebound,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert "ref" not in rebound and rebound["source"]["cache_id"] == rebound_ids[0]
+    assert [row["period"] for row in rebound["rows"]] == [f"2024-{month:02d}" for month in range(1, 13)]
+    assert rebound["title"] == "Revenue by month"
+
+
+async def test_report_snapshot_keeps_partial_periods_for_dashing(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Write a weekly revenue report for 2025.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: report_xml(
+                "Weekly",
+                {
+                    "type": "line",
+                    "ref": cache_id,
+                    "label_key": "period",
+                    "series": [{"key": "revenue", "label": "Revenue"}],
+                },
+            )
+        ),
+    )
+    (chart,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert chart["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
+
+
+async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Fetch weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-06", end="2025-12-28"),
+        lambda _messages: ("Fetched.", None),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, cache_id)
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "I need to re-run the sales query before forecasting.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast that.",
+        lambda _messages: (
+            None,
+            tool_call(
+                "forecast_timeseries", {"dataset": cache_id, "date_key": "period", "value_key": "revenue", "horizon": 4}
+            ),
+        ),
+        record,
+    )
+    assert "ForecastDatasetUnavailable" in errors[0]
+    assert "Re-run get_sales_timeseries" in errors[0]
+
+
+async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harness, monkeypatch):
+    """The boundary checks numeric columns only; a malformed label reaching a ref view is author feedback."""
+    monthly = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)
+    broken_rows = [dict(row) for row in monthly["rows"]]
+    broken_rows[3]["period"] = [broken_rows[3]["period"]]
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *_args: {**monthly, "rows": broken_rows})
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    explanation = "One month's period label is malformed, so I can't chart this result."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue for 2025.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        explain,
+    )
+    assert "LineChart row label must be a nonempty string" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and view_tags(persisted) == []
+
+
+async def test_inline_rows_with_an_integer_beyond_float_range_are_fed_back_for_repair(harness):
+    conversation_id = await harness.new_conversation()
+    huge = "1" + "0" * 400
+    rows = f'[{{"month":"Jan","revenue":{huge},"orders":1}},{{"month":"Feb","revenue":2,"orders":3}}]'
+    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
+    feedback: list[str] = []
+    explanation = "January's revenue is not a finite number, so I can't chart it."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Chart this revenue and orders.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"month\" {both} />", None),
+        explain,
+    )
+    assert "LineChart series revenue must be a finite number" in feedback[0]
+    assert explanation in await agent_text(conversation_id)
+
+
+async def test_integer_beyond_float_range_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {
+        **orders,
+        "rows": [{**row, "revenue": 10**400} if index == 2 else row for index, row in enumerate(orders["rows"])],
+    }
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "numeric column 'revenue' holds" in tool_output and "finite JSON numbers or null" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        return "The order query returned an out-of-range revenue value.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+
+
+def _relabel_month_past_december(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "period": f"2025-{index + 2:02d}"} for index, row in enumerate(result["rows"])]
+    return {**result, "rows": rows}
+
+
+def _mix_utc_offsets(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "period": f"{row['period']}T00:00"} for row in result["rows"]]
+    rows[-1]["period"] += "+00:00"
+    return {**result, "rows": rows}
+
+
+def _space_separated_times(result: dict[str, Any]) -> dict[str, Any]:
+    return {**result, "rows": [{**row, "period": f"{row['period']} 00:00"} for row in result["rows"]]}
+
+
+def _blank_first_region(result: dict[str, Any]) -> dict[str, Any]:
+    rows = [{**row, "region": "" if row["region"] == REGIONS[0] else row["region"]} for row in result["rows"]]
+    return {**result, "rows": rows}
+
+
+@pytest.mark.parametrize(
+    ("source", "relabel", "group_key", "expected"),
+    [
+        (("month", "2025-01-01", "2025-12-31", "none"), _relabel_month_past_december, None, "'2025-13' is not one of"),
+        (("day", "2025-03-01", "2025-03-31", "none"), _mix_utc_offsets, None, "mixes time labels"),
+        (("day", "2025-03-01", "2025-03-31", "none"), _space_separated_times, None, "'2025-03-01 00:00' is not one"),
+        (
+            ("week", "2025-01-06", "2025-12-28", "region"),
+            _blank_first_region,
+            "region",
+            "region values must be nonempty strings",
+        ),
+    ],
+    ids=["month_13", "mixed_utc_offsets", "space_separated_times", "blank_group"],
+)
+async def test_forecast_rejects_malformed_period_labels_and_blank_groups(
+    harness, monkeypatch, source, relabel, group_key, expected
+):
+    grain, start, end, group_by = source
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *args: relabel(sales_timeseries(*args)))
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "The source periods are malformed, so I can't forecast them.", None
+
+    grouping = {"group_key": group_key} if group_key is not None else {}
+    await harness.turn(
+        conversation_id,
+        "Forecast revenue.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end, group_by=group_by),
+        forecast_of(date_key="period", value_key="revenue", horizon=2, **grouping),
+        record,
+    )
+    assert expected in errors[0] and CACHE_ID.search(errors[0]) is None
+
+
+async def test_forecast_future_periods_keep_the_history_label_form(harness, monkeypatch):
+    def utc_seconds(*args: Any) -> dict[str, Any]:
+        result = sales_timeseries(*args)
+        return {**result, "rows": [{**row, "period": f"{row['period']}:00Z"} for row in result["rows"]]}
+
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", utc_seconds)
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Forecast hourly revenue.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-03-03", end="2025-03-09"),
+        forecast_of(date_key="period", value_key="revenue", horizon=3, levels=[80]),
+        lambda messages: (f'<table ref="{latest_cache_id(messages)}" />', None),
+    )
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert [row["date"] for row in dataset["rows"][-3:]] == [
+        "2025-03-10T00:00:00Z",
+        "2025-03-10T01:00:00Z",
+        "2025-03-10T02:00:00Z",
+    ]
+
+
+async def test_unhashable_series_roles_and_band_groups_are_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [
+        {"d": "a", "g": ["x"], "a": 10, "f": 10, "lo": 10, "hi": 10},
+        {"d": "b", "g": ["x"], "a": None, "f": 12, "lo": 11, "hi": 13},
+    ]
+    roles = [{"key": "a", "label": "Actual", "role": ["actual"]}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    series = [{"key": "a", "label": "Actual", "role": "actual"}, {"key": "f", "label": "Forecast", "role": "forecast"}]
+    bands = json.dumps([{"for": "f", "lower": "lo", "upper": "hi", "label": "80% interval"}], separators=(",", ":"))
+
+    def tag(series_items: list[dict[str, Any]], extra: str = "") -> str:
+        return (
+            f"<line_chart rows='{json.dumps(rows, separators=(',', ':'))}' label_key=\"d\"{extra} "
+            f"series='{json.dumps(series_items, separators=(',', ':'))}' bands='{bands}' />"
+        )
+
+    def explain(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        return "The chart's roles and groups were malformed, so I left it out.", None
+
+    def grouped(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        return tag(series, ' group_key="g"'), None
+
+    await harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag(roles), None), grouped, explain)
+    assert 'LineChart series role must be "actual" or "forecast"' in feedback[0]
+    assert "LineChart group value must be a nonempty string" in feedback[1]
+
+
+async def test_forecast_view_with_a_non_string_series_key_is_fed_back(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    malformed = 'series=\'[{"key":["actual"],"label":"Actual","role":"actual"}]\''
+
+    def hinted(messages):
+        feedback.extend(_feedbacks(messages))
+        return "The chart's series were malformed, so I left it out.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=6),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="date" {malformed} />'),
+        hinted,
+    )
+    assert "This dataset is a forecast" in feedback[0]
+    assert view_tags(await agent_text(conversation_id)) == []
+
+
+async def test_forecast_of_a_long_hourly_series_keeps_its_band_chart_within_the_row_limit(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def chart(messages):
+        tags.append(json.loads(tool_messages(messages)[-1])["summary"]["view_tag"])
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast tomorrow's hourly revenue.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-01-01", end="2025-04-30"),
+        forecast_of(date_key="period", value_key="revenue", horizon=24),
+        chart,
+    )
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["total_rows"] == 2000
+    assert dataset["rows"][1975]["date"] == "2025-04-30T23:00" and dataset["rows"][1976]["date"] == "2025-05-01T00:00"
+    assert "fitted on 2000 hours" in dataset["note"] and "chart shows the last 1976 hours of history" in dataset["note"]
+
+
+@pytest.mark.parametrize(
+    ("empty", "expected"),
+    [
+        (False, "The dataset has no history rows to forecast outside its partial periods"),
+        (True, "The dataset has no history rows to forecast; provide at least 8 periods"),
+    ],
+    ids=["only_a_partial_month", "no_rows"],
+)
+async def test_forecast_of_a_dataset_without_whole_periods_is_a_tool_error(harness, monkeypatch, empty, expected):
+    if empty:
+        monkeypatch.setattr(
+            sales_fixture,
+            "sales_timeseries",
+            lambda *args: {**sales_timeseries(*args), "rows": [], "partial_periods": []},
+        )
+    conversation_id = await harness.new_conversation()
+    errors: list[str] = []
+
+    def record(messages):
+        errors.append(tool_messages(messages)[-1])
+        return "There is no whole period of history to forecast from.", None
+
+    await harness.turn(
+        conversation_id,
+        "Forecast monthly revenue from mid-March.",
+        fetch("get_sales_timeseries", grain="month", start="2025-03-05", end="2025-03-20"),
+        forecast_of(date_key="period", value_key="revenue", horizon=1),
+        record,
+    )
+    assert expected in errors[0] and CACHE_ID.search(errors[0]) is None
+
+
+async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(harness):
+    conversation_id = await harness.new_conversation()
+    rows = json.dumps([{"label": month, "revenue": 100} for month in ("Jan", "Feb", "Mar")], separators=(",", ":"))
+    feedback: list[str] = []
+
+    def tag(target: int) -> str:
+        marker = _annotations([{"type": "target", "value": target, "label": "Goal"}])
+        return f"<line_chart rows='{rows}' {SERIES_REVENUE} {marker} />"
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return tag(140), None
+
+    await harness.turn(conversation_id, "Chart flat revenue against the goal.", lambda _m: (tag(160), None), repair)
+    assert "Chart annotation target 160 is far outside the data (100 to 100)" in feedback[0]
+    assert "by half the value, at least 0.5, when every value is equal" in feedback[0]
+    assert tag(140) in await agent_text(conversation_id)
+
+
+async def test_charts_over_identical_rows_keep_their_own_png_stamps_through_an_agent_edit(harness):
+    conversation_id = await harness.new_conversation()
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    shared = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "rows": rows}
+    line = {"type": "line", **shared, "_rendered_png_file_id": "line-png", "_rendered_png_spec_hash": "1111aaaa"}
+    bar = {"type": "bar", **shared, "_rendered_png_file_id": "bar-png", "_rendered_png_spec_hash": "2222bbbb"}
+    body = "Summary.\n\n" + "\n\n".join("```chart\n" + json.dumps(chart) + "\n```" for chart in (line, bar)) + "\n"
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Regions", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+    )
+    outcomes: list[str] = []
+
+    def revise(messages):
+        document, content_hash = read_document(messages)
+        assert "_rendered_png" not in document["content"]
+        return None, text_patch(report.id, content_hash, "Summary.", "Summary, revised.")
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Done.", None
+
+    await harness.turn(conversation_id, "Revise the summary.", read_artifact_call(report.id), revise, record)
+    assert '"saved": true' in outcomes[-1]
+    saved = await ArtifactService.get_artifact(report.id)
+    assert saved is not None and saved.content["content"].startswith("Summary, revised.")
+    specs, _html = render_markdown_to_html(saved.content["content"])
+    assert [(spec["type"], extract_chart_file_id(spec)) for spec in specs if spec is not None] == [
+        ("line", "line-png"),
+        ("bar", "bar-png"),
+    ]
+
+
+async def test_a_new_chart_fence_that_is_not_one_json_object_is_rejected_on_save(harness):
+    conversation_id = await harness.new_conversation()
+    conversation = await ConversationService.get_conversation(conversation_id)
+    assert conversation is not None and conversation.owner_user_id is not None
+    # Saved before chart fences were required to parse: it stays editable while unchanged.
+    body = 'Summary.\n\n```chart\n{"type": "bar", "rows": [\n```\n'
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Draft", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+        validate_content=False,
+    )
+    edited_body = body.replace("Summary.", "Summary, reviewed.")
+    edited = await ArtifactService.update_artifact_content_for_user(
+        report.id,
+        {**report.content, "content": edited_body},
+        RealTestDataFactory.create_unique_id("msg"),
+        conversation.owner_user_id,
+    )
+    assert edited is not None and edited.content["content"] == edited_body
+    for added, expected in (
+        ("{not json", "Chart 2: must be one JSON object"),
+        ("[1, 2]", "Chart 2: must be one JSON object"),
+    ):
+        with pytest.raises(ArtifactContentValidationError) as rejected:
+            await ArtifactService.update_artifact_content_for_user(
+                report.id,
+                {**edited.content, "content": edited_body + "\n```chart\n" + added + "\n```\n"},
+                RealTestDataFactory.create_unique_id("msg"),
+                conversation.owner_user_id,
+            )
+        assert expected in rejected.value.feedback

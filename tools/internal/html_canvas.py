@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
@@ -15,6 +16,7 @@ from artifacts.motion_html_canvas.progress import (
 from config.settings import DEFAULT_TOOL_LLM_CONFIG, DEFAULT_TOOL_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
+from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
 from framework.artifacts.html_safety import HtmlValidationError, HtmlValidationResult, validate_html_canvas_document
 from framework.artifacts.progress import (
     advance_artifact_progress,
@@ -33,6 +35,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
+from framework.services.brand_profile_service import get_artifact_brand_guidance
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.serialization import safe_json_loads
 
@@ -53,6 +56,9 @@ _HTML_SANDBOX_CONTRACT = (
     "images, image-set(), or @import; inline CSS and Google Fonts links only."
 )
 _HTML_RESUBMIT_INSTRUCTION = "Fix the HTML and resubmit it in the html parameter."
+_FRONTEND_DESIGN_GUIDANCE = (
+    Path(__file__).with_name("html_canvas_design").joinpath("SKILL.md").read_text(encoding="utf-8")
+)
 
 _HTML_CANVAS_SCHEMA = strict_json_schema(
     "html_canvas_result",
@@ -158,19 +164,39 @@ def _html_canvas_prompt(*, brief: str, source_context: str, style_hint: str | No
 Return strict JSON with:
 - title: short artifact title
 - html: complete HTML document
-- source_summary: one-sentence summary of the source/context, or an empty string
+- source_summary: one sentence about the supplied source/data, or an empty string; never describe generation or repairs
 
-Design requirements:
-- Make it visually appealing and specific to the brief, not generic.
-- If the style hint names a template or visual system, preserve its palette, typography, spacing rhythm,
-  density, and decorative vocabulary unless doing so would violate this contract.
+Design guidance (Anthropic frontend-design; apply within the host contract below):
+{_FRONTEND_DESIGN_GUIDANCE}
+
+Host contract (takes precedence over general design guidance):
+- This is a single generation call. Plan and critique internally; return only the required JSON.
+  Do not ask follow-up questions, claim to have taken screenshots, or invent facts to complete the design.
+- The user's brief and style hint own the visual direction. No mandatory layout, component kit, or palette.
 - Use inline CSS and optional Google Fonts stylesheet links only.
 - Do not include any <script>, <noscript>, iframe, form, object, embed, external images, remote CSS url(),
   image-set(), @import, inline event handlers, or navigation links.
 - Prefer CSS, SVG, gradients, layout, typography, and data-shaped visual treatments.
-- Fit in a bounded iframe without requiring tiny text or horizontal overflow.
+- This is a responsive document, not a fixed-size slide. Its inline viewport is typically 320-800 CSS px
+  wide and 320-560 CSS px tall; expanded view can be wider. These are design targets, not fixed dimensions.
+  Vertical scrolling is available. Do not lock the document to a viewport height or hide essential overflow.
+- Reflow content to the available width. Base column count and typography on the space each item actually
+  has, including long titles, currency values, and translated labels. Do not shrink the entire page to fit.
+- Keep each numeric value together; never wrap between its digits to make a metric card fit. Give the value
+  more space or move the card to another row. Do not print style instructions as visible metadata.
+- Size SVGs responsively and reserve space inside their viewBox for complete axis and value labels.
+  Avoid collisions between labels and marks. Use comparable units on a shared scale.
+- Prefer normal HTML/CSS text flow for labels in simple comparisons. If using SVG text, budget the full label
+  width before the plot and space for end values after it; align labels with text-anchor rather than guessing
+  that they will fit. Show one scale per chart unless a second scale adds distinct information.
+- Wide tables or diagrams may use a local scrollable region when necessary; keep surrounding text readable.
 - Use accessible contrast and semantic HTML.
-- Avoid one-note purple/blue gradients, generic centered hero layouts, and decorative clutter.
+- Preserve supplied facts exactly; do not invent causes, trends, or health thresholds.
+- This canvas cannot run scripts or use inputs/forms. Do not imitate unavailable filters,
+  sliders, or data-changing controls with decorative labels; clearly describe any static alternative.
+
+Native chart contract:
+{HTML_CHART_GUIDANCE}
 
 Brief:
 {brief.strip()}{style}
@@ -281,6 +307,7 @@ async def _materialize_html(
             "source_summary": cleaned_source[:240],
         }
     else:
+        prompt += await get_artifact_brand_guidance()
         candidate = await _llm_json(prompt=prompt, response_format=response_format, tool_name=tool_name)
         candidate_html = str(candidate.get("html") or "")
         try:
@@ -484,6 +511,9 @@ async def _create_canvas_artifact(
     description=(
         "Create a durable sandboxed HTML artifact and return its ID. "
         "Use for polished raw HTML visuals that do not need timed playback."
+        " Scripts, inputs, forms, and event handlers are prohibited; do not use it for filters or scenario sliders."
+        " This creates a new HTML document; it cannot instantiate a saved artifact type or A2MDX renderer. "
+        "For a saved type, load its artifact spec and emit its runtime data using its exact catalog tag."
     ),
     tags=["artifact", "html", "canvas", "design"],
     group="Agent Capabilities",
@@ -502,6 +532,9 @@ async def create_html_canvas(
 ) -> AsyncGenerator[Any, None]:
     """
     Create a general-purpose HTML canvas artifact.
+
+    This tool creates a new HTML document. It does not resolve or instantiate
+    saved artifact types or A2MDX renderers; use their catalog specs and tags.
 
     Args:
         brief: What the HTML artifact should communicate.

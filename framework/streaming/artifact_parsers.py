@@ -226,7 +226,12 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "line_chart",
     "bar_chart",
     "donut_chart",
+    "scatter_chart",
+    "bubble_chart",
+    "heatmap_chart",
     "sparkline",
+    # Ref-bound only: ``<metric ref="cr_…" …/>`` aggregates one field of a cached dataset.
+    "metric",
 }
 
 SELF_CLOSING_TAGS: set[str] = {
@@ -652,8 +657,8 @@ def _parse_xml_text_fields(inner_content: str) -> dict[str, Any] | None:
         boundary_start, position = boundaries[offset]
         if key in _INLINE_MARKUP_TAGS:
             continue
-        raw = _decode_xml_text_field(inner_content[end:boundary_start].strip())
-        if not raw:
+        raw = _decode_xml_text_field(inner_content[end:boundary_start])
+        if not raw.strip():
             continue
         if key == "body":
             new_body_is_sendable = _looks_like_email_body(raw)
@@ -755,14 +760,6 @@ def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any
     if isinstance(reply_all, str) and reply_all in _DRAFT_EMAIL_BOOL_LITERALS:
         result["reply_all"] = _DRAFT_EMAIL_BOOL_LITERALS[reply_all]
     return result
-
-
-def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
-    """Fill draft_email fields that may be omitted while the agent is composing."""
-    coalesced = dict(content)
-    if coalesced.get("to") in (None, ""):
-        coalesced["to"] = ""
-    return coalesced
 
 
 def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = False) -> dict[str, Any]:

@@ -99,6 +99,7 @@ def normalize_cached_result(result):
     },
     server_managed_state_keys=("delivery_id",),
     new_agent_order=200,
+    cache_ref_sources=("get_followup_candidates",),
     cache_ref_normalizer=normalize_cached_result,
     auto_open="on_complete",
     stream_progress=True,
@@ -118,6 +119,7 @@ Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
 - **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and `stream_result` controls partial result persistence.
 - **Runtime policy** — backend action route metadata, server-managed fields, declared `content_attributes`, LLM authorship, export formats, and ordered new-agent defaults live beside the artifact they govern. Only declared XML attributes become artifact content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
+- **Cached-result sources** — `cache_ref_sources` names the cached tools whose results `<artifact_type ref="cr_..." />` may expand; a cache id from any other tool is fed back to the agent.
 - **Cached-result shape** — `cache_ref_normalizer` is an optional synchronous, no-I/O transform from cached tool output to canonical artifact content before `<artifact_type ref="cr_..." />` expansion.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.

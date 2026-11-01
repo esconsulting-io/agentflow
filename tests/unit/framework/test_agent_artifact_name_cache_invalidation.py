@@ -96,6 +96,53 @@ async def test_post_commit_runtime_invalidation_drops_the_committing_tenant() ->
 
 
 @pytest.mark.asyncio
+async def test_attached_artifact_becomes_visible_in_a_previously_empty_prompt(monkeypatch) -> None:
+    """A warm worker must expose a newly assigned type on the very next turn."""
+    from app.endpoints.shared import invalidate_runtime_caches_after_commit
+    from framework.context.tool_context import clear_context
+    from framework.prompts import block_registry
+    from framework.prompts.block_registry import PromptBlockEmpty, PromptBlockRegistration, PromptBlockRegistry
+    from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+    async def no_redis():
+        return None
+
+    registry = PromptBlockRegistry()
+    monkeypatch.setattr(block_registry, "prompt_block_registry", registry)
+    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", no_redis)
+    set_current_tenant("tenant-a")
+    set_full_context_fixture(tenant_id="tenant-a", user_id=canonical_test_user_id("artifact-author"), bearer_token=None)
+    assigned = False
+
+    async def catalog_prompt():
+        if not assigned:
+            raise PromptBlockEmpty()
+        return "<artifact><name>custom_artifact_delivery</name><label>Delivery status</label></artifact>"
+
+    registry._register(
+        PromptBlockRegistration(name="available_artifacts", agents=["MainAgent"], builder=catalog_prompt, ttl=300)
+    )
+    try:
+        assert await registry.build_blocks("MainAgent") == {}
+        assigned = True
+        assert await registry.build_blocks("MainAgent") == {}
+        await invalidate_runtime_caches_after_commit(
+            "agent-1",
+            tools=True,
+            operation="artifact attachment",
+            tool_state=_NoopToolState(),
+            registry_factory=_NoopRegistry,
+        )
+        assert await registry.build_blocks("MainAgent") == {
+            "available_artifacts": "<available_artifacts>\n"
+            "<artifact><name>custom_artifact_delivery</name><label>Delivery status</label></artifact>\n"
+            "</available_artifacts>"
+        }
+    finally:
+        clear_context()
+
+
+@pytest.mark.asyncio
 async def test_post_commit_runtime_invalidation_runs_before_a_failing_registry_lookup() -> None:
     """The registry branch returns early on failure; the cache must already be clear."""
     from app.endpoints.shared import invalidate_runtime_caches_after_commit

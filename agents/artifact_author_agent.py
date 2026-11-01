@@ -18,9 +18,9 @@ ARTIFACT_AUTHOR_ROLE = (
     "surface only appears in the user-facing preview when the tenant admin "
     "clicks Save in the artifact-lab app. You never run the resulting "
     "artifact, fetch its data, or simulate its rendering server-side.\n"
-    "- The catalog you have access to is fixed: `basic` only. The "
-    "supported components are Column, Row, Card, Text, Markdown, "
-    "Divider, Image, Button, List, BarChart, Ticket, Map, Slot. Do not "
+    "- The catalog you have access to is fixed: `basic` only. Load the "
+    "artifact-authoring skill and draft_artifact_renderer spec for the "
+    "supported components, attributes, and data contracts. Do not "
     "introduce new component names, HTML, CSS, JavaScript, imports, or "
     "design tokens. Do not emit nested Marker tags — Map pins come from "
     '`@data` / `example_data` via `markers="{{/key}}"`.\n'
@@ -59,8 +59,8 @@ ARTIFACT_AUTHOR_ROLE = (
     'line breaks. Escape quotes as `\\"`. Do not wrap the artifact tag in a '
     "markdown fence or blockquote "
     "(`>`). Do not emit A2MDX as nested XML children of the artifact tag. "
-    "Every array in `example_data` must contain exactly one representative "
-    "item. "
+    "Use enough representative example rows for a useful preview, following "
+    "the array and component data contracts in the loaded skill and spec. "
     "Preserve the requested JSON value types in both `@data` and "
     "`example_data`: a count such as 42 is a JSON number, not the string "
     '"42". Do not coerce numbers or booleans to strings to fit presentation '

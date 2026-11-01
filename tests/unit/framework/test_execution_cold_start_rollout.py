@@ -1127,7 +1127,11 @@ async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_te
                 "output_data": None,
                 "error_info": {
                     "error_type": "ValueError",
-                    "error_message": "Unsupported terminal outcome: 'legacy_vendor_value'",
+                    "error_message": "We couldn't complete your request. Please try again.",
+                    "error_source": "agentflow",
+                    "error_category": "internal_error",
+                    "retryable": True,
+                    "request_id": "tool_1",
                 },
                 "status": "failed",
             },

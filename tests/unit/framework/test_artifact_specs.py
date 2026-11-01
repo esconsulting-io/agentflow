@@ -1,5 +1,6 @@
 """Tests for artifact type specs: summarizers."""
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -776,3 +777,49 @@ class TestGroupBContentSchemas:
         assert "row_count" not in normalized
         assert "executed_at" not in normalized
         assert "comment" not in normalized["columns"][0]
+
+
+def test_required_derived_outputs_are_rejected_at_registration_before_authoring():
+    from pydantic import BaseModel
+
+    class InvalidContent(BaseModel):
+        text: str
+        word_count: int
+
+    async def prepare(content):
+        return {**content, "word_count": len(content["text"].split())}
+
+    with pytest.raises(ValueError, match="Derived content fields must be declared in content_schema with defaults"):
+        artifact(
+            artifact_type="invalid_required_derived_output",
+            label="Invalid derived output",
+            description="Reject output-only fields that prevent validating a new input document.",
+            content_schema=InvalidContent,
+            content_preparer=prepare,
+            derived_content_keys=("word_count",),
+            supports_streaming=False,
+        )
+
+
+@pytest.mark.parametrize("chart_type", ["bar", "scatter", "bubble", "heatmap"])
+def test_report_chart_rows_use_the_shared_component_validation_before_persistence(chart_type: str) -> None:
+    numeric = chart_type in {"scatter", "bubble"}
+    spec = {
+        "type": chart_type,
+        "rows": [{"x": 1 if numeric else "Apr", "y": 0.25, "size": 25}],
+        "series": [{"key": "y", "label": "Share"}],
+        "label_key": "x",
+    }
+    if chart_type == "bubble":
+        spec["size_key"] = "size"
+    markdown = "```chart\n" + json.dumps(spec) + "\n```"
+    assert normalize_artifact_content("report", {"content": markdown})["content"] == markdown
+    if chart_type == "bubble":
+        missing_size = {key: value for key, value in spec.items() if key != "size_key"}
+        with pytest.raises(ArtifactContentValidationError) as missing:
+            normalize_artifact_content("report", {"content": "```chart\n" + json.dumps(missing_size) + "\n```"})
+        assert "requires attributes: size_key" in missing.value.feedback
+    spec["rows"][0]["y"] = "0.25"
+    with pytest.raises(ArtifactContentValidationError) as error:
+        normalize_artifact_content("report", {"content": "```chart\n" + json.dumps(spec) + "\n```"})
+    assert "finite number" in error.value.feedback

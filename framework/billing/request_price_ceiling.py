@@ -1,4 +1,4 @@
-"""Request-sized chat reservations and bounded embedding/rerank reservations.
+"""Request-sized chat reservations and bounded embedding/rerank/TTS reservations.
 
 Chat admission is an estimate, not a promise that actual spend cannot exceed
 the hold or cap. Settlement always records the entire actual charge.
@@ -27,6 +27,8 @@ def price_request_reservation(
         if snapshot.provider != "cohere":
             raise AuthorityUnavailable("This rerank provider has no certified admission bound")
         return estimate_cohere_rerank_reservation(snapshot, request_params=request_params)
+    if snapshot.operation == "tts":
+        return estimate_xai_tts_reservation(snapshot, request_params=request_params)
     if snapshot.operation != "embedding" or type(context_window) is not int or context_window <= 0:
         raise AuthorityUnavailable("This provider operation has no certified admission bound")
     inputs = request_params.get("input")
@@ -50,6 +52,36 @@ def price_request_reservation(
     ceiling = (rate * context_window * count).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
     if ceiling <= 0:
         raise AuthorityUnavailable("Embedding admission requires a positive captured price ceiling")
+    usd_units(ceiling)
+    return replace(snapshot, conservative=True, ceiling_usd=ceiling)
+
+
+def estimate_xai_tts_reservation(
+    snapshot: AttemptPriceSnapshot, *, request_params: Mapping[str, Any]
+) -> AttemptPriceSnapshot:
+    """Bound xAI's input-character charge with the submitted UTF-8 byte count.
+
+    Bytes cover code points, UTF-16 units and grapheme clusters without guessing
+    a provider's Unicode counting convention. Output duration adds no meter:
+    https://docs.x.ai/developers/models/text-to-speech
+    """
+    if snapshot.provider != "xai" or snapshot.model_name != "xai/tts" or snapshot.operation != "tts":
+        raise AuthorityUnavailable("This provider operation has no certified admission bound")
+    text = request_params.get("text")
+    if not isinstance(text, str) or not text:
+        raise AuthorityUnavailable("TTS admission requires non-empty text")
+    try:
+        count = len(text.encode("utf-8"))
+    except UnicodeError as exc:
+        raise AuthorityUnavailable("TTS admission requires valid UTF-8 text") from exc
+    if not snapshot.rates or any(
+        rate.meter != "input_characters" or rate.unit != "character" for rate in snapshot.rates
+    ):
+        raise AuthorityUnavailable("TTS request contains an unsupported billable meter")
+    rate = max(rate.unit_price / rate.unit_size for rate in snapshot.rates)
+    ceiling = (rate * count).quantize(Decimal("0.00000001"), rounding=ROUND_CEILING)
+    if ceiling <= 0:
+        raise AuthorityUnavailable("TTS admission requires a positive captured price ceiling")
     usd_units(ceiling)
     return replace(snapshot, conservative=True, ceiling_usd=ceiling)
 

@@ -243,7 +243,7 @@ async def test_write_artifact_action_part_renders_expected_system_event_envelope
         "artifact_id": "art_tt_1",
         "artifact_type": "tasks_table",
         "trigger_type": "artifact_action",
-        "trigger_display": "Tasks task_created",
+        "trigger_display": "Tasks: task created",
         "show_in_timeline": True,
         "show_in_history": True,
         "system_event_version": 1,

@@ -95,6 +95,10 @@ class ToolDraftGenerationError(ValueError):
         self.failure_code = failure_code
 
 
+class ToolDraftValidationUnavailableError(RuntimeError):
+    """Draft checking infrastructure is unavailable; changing generated code cannot fix it."""
+
+
 def validate_generated_tool_draft(content: dict[str, Any]) -> None:
     """Check generated output without executing code or registering a tool.
 
@@ -113,7 +117,7 @@ def validate_generated_tool_draft(content: dict[str, Any]) -> None:
             "The generated input rules are not a valid JSON Schema.", failure_code="invalid_schema"
         ) from exc
     if not deno_executable_ready():
-        raise ToolDraftGenerationError("The tool validation service is unavailable. Please try again when it recovers.")
+        raise ToolDraftValidationUnavailableError("The tool validation service is unavailable. Please try again later.")
     try:
         resolve_deno_tool_registration(
             name=draft.name,

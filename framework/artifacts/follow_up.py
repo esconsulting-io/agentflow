@@ -257,6 +257,7 @@ async def trigger_artifact_action_follow_up(
                 event_id=event_id,
             ),
             extra_metadata={
+                "fully_hidden": True,
                 "artifact_id": artifact_id,
                 "artifact_type": artifact_type,
                 "action_name": action_name,

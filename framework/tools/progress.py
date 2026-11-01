@@ -12,6 +12,7 @@ from framework.artifacts.progress import (
     ArtifactProgress as _ArtifactProgress,
     ArtifactResultDelta as _ArtifactResultDelta,
 )
+from framework.artifacts.view_models import ArtifactViewCommand
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -25,6 +26,7 @@ TOOL_PROGRESS_CONTENT_TYPE = "tool_progress"
 TOOL_RESULT_DELTA_CONTENT_TYPE = "tool_result_delta"
 LIVE_STREAM_CONTENT_TYPES = frozenset(
     {
+        "artifact_view_command",
         TOOL_PROGRESS_CONTENT_TYPE,
         TOOL_RESULT_DELTA_CONTENT_TYPE,
         _ARTIFACT_PROGRESS_CONTENT_TYPE,
@@ -70,7 +72,9 @@ def get_live_stream_content_type(payload: Any) -> str | None:
 def validate_live_stream_content_type(payload: Any) -> str | None:
     """Validate a newly emitted live payload and return its content type."""
     payload_type = get_live_stream_content_type(payload)
-    if payload_type == _ARTIFACT_PROGRESS_CONTENT_TYPE:
+    if payload_type == "artifact_view_command":
+        ArtifactViewCommand.model_validate(payload)
+    elif payload_type == _ARTIFACT_PROGRESS_CONTENT_TYPE:
         _ArtifactProgress.model_validate(payload)
     elif payload_type == _ARTIFACT_RESULT_DELTA_CONTENT_TYPE:
         _ArtifactResultDelta.model_validate(payload)

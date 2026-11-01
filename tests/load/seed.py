@@ -120,6 +120,35 @@ async def seed_source_inventory() -> str:
     return kb.id
 
 
+async def seed_attachment_metadata(client: httpx.AsyncClient) -> str:
+    """Seed display metadata only; the load profile does not read object storage."""
+    from framework.attachments import save_attachment_metadata
+
+    filename = "load-test-metadata.txt"
+    response = await client.get("/api/v1/attachments", params={"query": filename, "limit": 1})
+    attachments = response.raise_for_status().json()["attachments"]
+    if attachments:
+        return attachments[0]["file_id"]
+    response = await client.get("/api/v1/conversations", params={"limit": 1})
+    conversations = response.raise_for_status().json()["conversations"]
+    if not conversations:
+        raise RuntimeError("The attachment metadata fixture requires a seeded conversation")
+    file_id = str(uuid4())
+    await save_attachment_metadata(
+        {
+            "file_id": file_id,
+            "conversation_id": conversations[0]["id"],
+            "original_name": filename,
+            "file_type": ".txt",
+            "file_size": 0,
+            "content_type": "text/plain",
+            "estimated_tokens": 0,
+            "summary": "Database-only attachment metadata load fixture; no stored bytes.",
+        }
+    )
+    return file_id
+
+
 async def seed(
     *,
     base_url: str,
@@ -133,6 +162,7 @@ async def seed(
     inventory_kb_id = None if api_only else await seed_source_inventory()
     created = 0
     seeded_objects = []
+    attachment_metadata_id = None
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=60) as client:
         agents = (await client.get("/api/v1/agents")).raise_for_status().json()
         agent_id = next(agent["id"] for agent in agents if agent["name"] == agent_name)
@@ -161,6 +191,9 @@ async def seed(
                 response.raise_for_status()
             seeded_objects.append(cycle["name"])
 
+        if not api_only:
+            attachment_metadata_id = await seed_attachment_metadata(client)
+
         # Without an enrolled authority the budget routes answer 503 until the first chat turn.
         (await client.post("/api/v1/admin/budget/prepare")).raise_for_status()
     return {
@@ -170,6 +203,7 @@ async def seed(
         "seeded_objects": seeded_objects,
         "budget_authority": "enrolled",
         "source_inventory_kb_id": inventory_kb_id,
+        "attachment_metadata_id": attachment_metadata_id,
     }
 
 

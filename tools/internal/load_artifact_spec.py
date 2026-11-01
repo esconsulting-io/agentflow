@@ -20,6 +20,8 @@ from framework.context.tool_context import get_agent_id, get_artifacts, get_auth
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.services.brand_profile_service import get_artifact_brand_guidance
+from framework.services.custom_artifact_service import build_custom_artifact_mdx_teaching_prompt
 
 MAX_ARTIFACT_TYPE_CHARS = 64
 ARTIFACT_TYPE_PATTERN = r"^[a-z0-9_]+$"
@@ -92,7 +94,15 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             inputs=inputs,
         )
 
-    if not spec.body.strip():
+    if spec.mdx_source is not None and spec.example_data is not None:
+        body = build_custom_artifact_mdx_teaching_prompt(
+            name=spec.name,
+            label=spec.label,
+            description=spec.description,
+            example_data=spec.example_data,
+            mdx_source=spec.mdx_source,
+        )
+    elif not spec.body.strip():
         raise ToolError(
             message=f"Artifact type '{artifact_type}' has an empty teaching body.",
             tool_name="load_artifact_spec",
@@ -100,4 +110,18 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             is_retryable=False,
             inputs=inputs,
         )
-    return spec.body
+    else:
+        body = spec.body
+    return (
+        body
+        + """
+
+When read_artifact and update_artifact are available, edit a saved instance by its exact ID.
+read_artifact supports a JSON pointer path to select a field.
+Use the returned whole-content hash with update_artifact. Its patch accepts format=text (operations: path,
+unique old_text, new_text) or format=json_patch (RFC 6902 operations). Read exact relevant text, preserve
+unrelated data, and reread on ambiguity or conflict. For a deliberate full rewrite, read every page and
+supply content instead of patch. Editing this instance does not change the artifact type or publish a draft.
+"""
+        + await get_artifact_brand_guidance()
+    )

@@ -12,7 +12,38 @@ import pytest
 import app.endpoints.conversations as conversations_endpoint
 from app.endpoints.conversations import ConversationCreateRequest
 from app.endpoints.execution import _conversation_creation_payload_from_request
-from app.endpoints.shared import BaseAgentRequest, ConversationAccessPolicy, conversation_access_policy_to_grants
+from app.endpoints.shared import (
+    BaseAgentRequest,
+    ConversationAccessPolicy,
+    ToolCallRequest,
+    conversation_access_policy_to_grants,
+)
+
+
+@pytest.mark.parametrize(
+    ("request_model", "required"),
+    [
+        (BaseAgentRequest, {"message": "Design an artifact", "conversation_id": "conv_1", "message_id": "msg_1"}),
+        (ToolCallRequest, {"arguments": {}}),
+        (ConversationCreateRequest, {"agent_id": "agent_1"}),
+    ],
+)
+def test_authoring_origin_metadata_obeys_catalog_limits_before_conversation_creation(request_model, required) -> None:
+    context = {"label": "L" * 255, "description": "📊" * 1024}
+    metadata = {"surface": "artifacts_settings", "custom_artifact_authoring": context}
+    request = request_model(**required, origin_metadata=metadata)
+    assert request.origin_metadata == metadata
+
+    for field, maximum in (("label", 255), ("description", 1024)):
+        with pytest.raises(ValidationError) as exc:
+            request_model(
+                **required,
+                origin_metadata={**metadata, "custom_artifact_authoring": {**context, field: "x" * (maximum + 1)}},
+            )
+        error = exc.value.errors()[0]
+        assert error["loc"] == ("origin_metadata", "custom_artifact_authoring", field)
+        assert error["type"] == "string_too_long"
+        assert error["ctx"] == {"max_length": maximum}
 
 
 @pytest.fixture(autouse=True)

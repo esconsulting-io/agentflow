@@ -31,6 +31,8 @@ import xml.etree.ElementTree as ET
 
 import html5lib
 
+from framework.artifacts.html_charts import validate_html_chart_slots
+
 MAX_HTML_BYTES = 512 * 1024
 MAX_HTML_DEPTH = 128
 MAX_HTML_ATTRIBUTES = 256
@@ -177,7 +179,9 @@ class _BoundedHtmlParser(html5lib.HTMLParser):
         super().mainLoop()
 
 
-def validate_html_canvas_document(html: str, *, require_motion: bool = False) -> HtmlValidationResult:
+def validate_html_canvas_document(
+    html: str, *, require_motion: bool = False, max_bytes: int = MAX_HTML_BYTES
+) -> HtmlValidationResult:
     """Validate a self-contained HTML artifact document and return its canonical form.
 
     ``require_motion`` adds the stricter frame-deck contract used by
@@ -188,14 +192,14 @@ def validate_html_canvas_document(html: str, *, require_motion: bool = False) ->
     if not isinstance(html, str) or not html.strip():
         raise HtmlValidationError("HTML content is required.")
 
-    if len(html.encode("utf-8")) > MAX_HTML_BYTES:
-        raise HtmlValidationError(f"HTML exceeds the {MAX_HTML_BYTES // 1024}KB limit.")
+    if len(html.encode("utf-8")) > max_bytes:
+        raise HtmlValidationError(f"HTML exceeds the {max_bytes // 1024}KB limit.")
 
     root = _parse_document(html)
     _validate_tree(root, svg_depth=0)
     canonical = _serialize_document(root)
-    if len(canonical.encode("utf-8")) > MAX_HTML_BYTES:
-        raise HtmlValidationError(f"HTML exceeds the {MAX_HTML_BYTES // 1024}KB limit.")
+    if len(canonical.encode("utf-8")) > max_bytes:
+        raise HtmlValidationError(f"HTML exceeds the {max_bytes // 1024}KB limit.")
 
     # The browser parses the canonical string, so validate that parse too and
     # require the serialization to be a fixed point of parse + serialize.
@@ -206,6 +210,10 @@ def validate_html_canvas_document(html: str, *, require_motion: bool = False) ->
     _require_canonical_head(canonical)
 
     if not require_motion:
+        try:
+            validate_html_chart_slots(canonical)
+        except ValueError as exc:
+            raise HtmlValidationError(str(exc)) from exc
         return HtmlValidationResult(html=canonical)
     return _validate_motion_contract(reparsed, canonical)
 
@@ -266,7 +274,7 @@ def _validate_tree(root: ET.Element, *, svg_depth: int) -> None:
             lowered_name = attr_name.lower()
 
             if lowered_name.startswith("on"):
-                raise HtmlValidationError(f"Inline event handlers are not supported: {lowered_name}.")
+                raise HtmlValidationError("Inline event handlers are not supported.")
             if lowered_name in _REJECTED_ATTRS:
                 raise HtmlValidationError(f"{lowered_name} is not supported in HTML canvas artifacts.")
             if lowered_name in _URL_ATTRS and not (tag_name == "link" and lowered_name == "href"):

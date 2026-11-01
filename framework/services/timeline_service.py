@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import re
 from typing import Any
 
+from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.context_usage import public_context_usage_from_metrics
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -808,8 +809,16 @@ class TimelineBuilder:
         )
         seq_cursor += 1
 
-        live_output = ep.output_data if response_part is None and isinstance(ep.output_data, dict) else None
+        live_output = ep.output_data if isinstance(ep.output_data, dict) else None
         live_content_type = get_live_stream_content_type(live_output)
+        # Saved artifact snapshots synchronize open panels even when the tool
+        # completes between conversation-stream polls. Transient progress does not.
+        if response_part is not None and (
+            not live_output
+            or live_content_type != ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+            or not isinstance(live_output.get("updated_at"), str)
+        ):
+            live_output = None
         if live_output and live_content_type:
             events.append(
                 {
@@ -1204,6 +1213,8 @@ class TimelineBuilder:
             is_error_root,
             is_open_root,
         )
+        if user_part is not None and user_part.extra_metadata.get("ui_hidden"):
+            asst_metadata["trigger_seed_part_id"] = user_part.id
         for ap in all_agent_parts:
             ap_extra = ap.extra_metadata
             # Refinement event parts carry per-attempt singular keys

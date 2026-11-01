@@ -30,7 +30,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
             }
         ]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         assert part_types == conversation_trace_service._TRACE_VIEW_PART_TYPES
         return [
             ConversationPartData(
@@ -106,7 +106,7 @@ async def test_conversation_trace_omits_snapshot_from_other_conversation(monkeyp
     async def _usage_events(_conversation_id):
         return [{"id": 1, "usage_event_key": "usage_1", "conversation_id": "conv_1", "call_id": "call_1"}]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return []
 
     async def _snapshots(_usage_event_keys):
@@ -157,7 +157,7 @@ async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal
             },
         ]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return []
 
     async def _snapshots(_usage_event_keys):
@@ -210,7 +210,7 @@ async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeyp
             },
         ]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return []
 
     def _snapshot(usage_event_key: str, provider_input: str) -> RequestSnapshot:
@@ -259,7 +259,7 @@ async def test_conversation_trace_uses_call_id_for_legacy_usage_event(monkeypatc
     async def _usage_events(_conversation_id):
         return [{"id": 1, "usage_event_key": None, "conversation_id": "conv_1", "call_id": "call_legacy"}]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return []
 
     async def _snapshots(_usage_event_keys):
@@ -333,7 +333,7 @@ async def test_conversation_trace_keeps_nested_phases_attached_to_their_call(mon
             completed_at=created_at,
         )
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return [
             _phase_part("p1", "call_1:phase:1", "call_1", "build_prompt_and_tools"),
             _phase_part("p2", "call_1:phase:2", "call_1:phase:1", "build_system_messages"),
@@ -359,7 +359,7 @@ async def test_conversation_trace_drops_phases_from_an_unrelated_call(monkeypatc
     async def _usage_events(_conversation_id):
         return [{"id": 1, "usage_event_key": "usage_1", "conversation_id": "conv_1", "call_id": "call_1"}]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return [
             ConversationPartData(
                 id="p1",

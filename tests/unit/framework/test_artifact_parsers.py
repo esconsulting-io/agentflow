@@ -250,17 +250,19 @@ def test_parse_declared_content_attributes_preserves_only_the_artifact_contract(
 
 def test_parse_xml_fields_with_attributes_preserves_raw_nested_text() -> None:
     """Field extraction should support attributed tags and preserve nested XML-like text."""
+    body = '    print("Café, Québec — 東京")  \n\nSummary with <cite>Source A</cite> and <mention>@team</mention>\n'
     xml_content = (
         '<report id="art_report_123">'
         '<title lang="en">Weekly Update</title>'
-        '<content format="markdown">Summary with <cite>Source A</cite> and <mention>@team</mention></content>'
+        f'<content format="markdown">{body}</content>'
         "</report>"
     )
 
     parsed = parse_artifact_xml("report", xml_content)
 
     assert parsed["title"] == "Weekly Update"
-    assert parsed["content"] == "Summary with <cite>Source A</cite> and <mention>@team</mention>"
+    assert parsed["content"] == body
+    assert parse_artifact_xml("report", xml_content, partial=True) == parsed
 
 
 def test_parse_xml_fields_keeps_numeric_and_boolean_like_values_as_strings() -> None:
@@ -407,8 +409,8 @@ def test_parse_draft_email_promotes_opening_tag_attrs_and_plain_text_body() -> N
 
 
 def test_coalesce_draft_email_content_allows_blank_recipient() -> None:
+    from framework.artifacts.authored_content import coalesce_draft_email_content
     from framework.artifacts.specs import normalize_artifact_content
-    from framework.streaming.artifact_parsers import coalesce_draft_email_content
 
     content = coalesce_draft_email_content(
         {
