@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from framework.database.migration_models import ArtifactModel, ScopedResourceBindingModel, SkillModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.plugins.contracts import ScopeRef
+from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.security.redaction import is_sensitive_key
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
@@ -27,6 +27,7 @@ from framework.services.catalog_ownership_activation import (
     CatalogOwnershipActivationUnavailable,
     require_catalog_owner_writes,
 )
+from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
 SCOPED_RESOURCE_BINDING_ACTIONS = frozenset({"add", "remove", "override"})
 SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
@@ -157,6 +158,15 @@ async def upsert_scoped_resource_binding_in_session(
         overlapping_ids = ", ".join(sorted(overlap))
         raise ValueError(f"external scope ids cannot be both included and excluded: {overlapping_ids}")
 
+    await validate_scope_writes_in_session(
+        session,
+        (
+            ScopeWriteRequest(
+                scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id),
+                related_scope_ids=tuple(included_external_scope_ids + excluded_external_scope_ids),
+            ),
+        ),
+    )
     insert_stmt = pg_insert(ScopedResourceBindingModel).values(
         provider=provider,
         scope_type=scope_type,

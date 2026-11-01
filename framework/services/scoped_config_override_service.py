@@ -16,7 +16,7 @@ from framework.budget.audit import audit_budget_change
 from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.extensions.budget_context import validate_scoped_budget_definition
-from framework.plugins.contracts import ScopeRef
+from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
@@ -26,6 +26,7 @@ from framework.services._scoped_storage_common import (
     normalize_required_string,
     normalize_scope_path,
 )
+from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
 
 class ScopedConfigConflictError(RuntimeError):
@@ -172,6 +173,10 @@ class ScopedConfigOverrideService:
 
         db = await self._database_provider()
         async with db.async_session_factory() as session:
+            await validate_scope_writes_in_session(
+                session,
+                (ScopeWriteRequest(scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)),),
+            )
             await self._lock(session, provider, scope_type, scope_id)
             old = await session.scalar(
                 sa.select(ScopedConfigOverrideModel.override_document).where(
@@ -237,6 +242,10 @@ class ScopedConfigOverrideService:
 
         db = await self._database_provider()
         async with db.async_session_factory() as session:
+            await validate_scope_writes_in_session(
+                session,
+                (ScopeWriteRequest(scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)),),
+            )
             await self._lock(session, provider, scope_type, scope_id)
             row = (
                 (

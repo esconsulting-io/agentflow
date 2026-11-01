@@ -1,0 +1,28 @@
+"""Invoke optional scope guards in the caller's reference-writing transaction."""
+
+from collections import defaultdict
+from collections.abc import Sequence
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.plugins.contracts import ScopeWriteRequest, TransactionalScopeWriteValidator
+from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+
+
+async def validate_scope_writes_in_session(session: AsyncSession, requests: Sequence[ScopeWriteRequest]) -> None:
+    """Validate a complete write batch without acquiring or committing a session.
+
+    Caller-owned multi-write transactions can guard their full reference set
+    before the first write. Providers own deterministic lock ordering and reuse
+    of locks within that transaction. No guard is required for other providers.
+    """
+    batches: dict[str, list[ScopeWriteRequest]] = defaultdict(list)
+    for request in requests:
+        batches[request.scope.provider].append(request)
+    for provider in sorted(batches):
+        try:
+            resolver = plugin_registry.get_scope_resolver(provider)
+        except PluginProviderNotFoundError:
+            continue
+        if isinstance(resolver, TransactionalScopeWriteValidator):
+            await resolver.validate_scope_writes_in_session(session=session, requests=tuple(batches[provider]))

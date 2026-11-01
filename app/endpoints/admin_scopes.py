@@ -1269,6 +1269,8 @@ async def put_scoped_config_override(
         )
     except AuthorityUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _override_response(override)
@@ -1308,6 +1310,8 @@ async def patch_scoped_budget_override(
         raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
     except ScopedConfigConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _override_response(override)
@@ -1458,6 +1462,8 @@ async def put_scoped_resource_binding(
         )
     except CatalogOwnershipError as exc:
         raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _binding_response(binding)
@@ -1541,6 +1547,8 @@ async def put_tenant_mapping(
             agentflow_tenant=request.agentflow_tenant,
             display_name=request.display_name,
         )
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _tenant_mapping_response(mapping)
@@ -1587,6 +1595,8 @@ async def resolve_tenant_mapping(
             agentflow_tenant=storage_mapping.agentflow_tenant,
             display_name=storage_mapping.display_name,
         )
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _tenant_mapping_response(persisted, source="provider", persisted=True)

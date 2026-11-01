@@ -15,6 +15,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config import settings as config_settings
 from framework.plugins.contracts import (
     AuthPrincipal,
+    PluginProviderUnavailableError,
     ScopeDirectoryError,
     ScopeDirectoryLoadingError,
     ScopeOption,
@@ -465,6 +466,57 @@ def _restore_override(key: object, previous: object) -> None:
 
 
 _MISSING = object()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method,route,service,operation,fields",
+    [
+        ("PUT", "overrides", "override_service", "upsert_override", {"override_document": {}}),
+        (
+            "PATCH",
+            "overrides/budget",
+            "override_service",
+            "patch_override_section",
+            {"fields": {"monthly_budget_usd": 10}, "expected_lock_version": 0},
+        ),
+        (
+            "PUT",
+            "resource-bindings",
+            "binding_service",
+            "upsert_binding",
+            {"resource_type": "tool", "resource_id": "search"},
+        ),
+        (
+            "PUT",
+            "tenant-mappings",
+            "tenant_mapping_service",
+            "upsert_mapping",
+            {"external_scope_type": "user", "external_scope_id": "avery", "agentflow_tenant": "tenant_a"},
+        ),
+        ("POST", "tenant-mappings/resolve", "tenant_mapping_service", "upsert_mapping", {"persist": True}),
+    ],
+)
+async def test_scope_write_guard_unavailability_is_a_safe_503(
+    scope_api_client: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    route: str,
+    service: str,
+    operation: str,
+    fields: dict[str, Any],
+) -> None:
+    monkeypatch.setattr(
+        getattr(scope_api_client, service),
+        operation,
+        AsyncMock(side_effect=PluginProviderUnavailableError("untrusted provider diagnostic")),
+    )
+    payload = {"provider_id": "teams", **fields}
+    if route != "tenant-mappings":
+        payload.update({"scope_type": "user", "scope_id": "avery"})
+    response = await scope_api_client.client.request(method, f"/api/v1/admin/scopes/{route}", json=payload)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Scope reference validation is temporarily unavailable."}
 
 
 @pytest.fixture
