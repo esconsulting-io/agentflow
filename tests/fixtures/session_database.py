@@ -48,6 +48,11 @@ class UnprovisionedDatabaseError(RuntimeError):
     """A test tried to open a database this pytest process did not create."""
 
 
+def record_provisioned_database(database: str) -> None:
+    """Admit a database this pytest process just created outside ``TenantProvisioner.create_database``."""
+    _provisioned_databases.add(database)
+
+
 def _require_provisioned(database: str | None) -> None:
     if database in _provisioned_databases or database == _MAINTENANCE_DATABASE:
         return

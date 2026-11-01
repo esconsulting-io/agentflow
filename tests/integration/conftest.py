@@ -23,6 +23,7 @@ from framework.database.connection import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.tenant_discovery import build_tenant_database_url
+from tests.fixtures.session_database import record_provisioned_database
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
 _OWNED_TENANT_PREFIX = "owned-test-"
@@ -147,6 +148,7 @@ async def _clone_tenant_database(provisioner: TenantProvisioner, *, template: st
                 psycopg_sql.Identifier(tenant), psycopg_sql.Identifier(template)
             )
         )
+        record_provisioned_database(tenant)
     finally:
         await connection.close()
 
