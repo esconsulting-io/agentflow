@@ -1983,10 +1983,7 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
         "framework.agents.tool_executor.ExecutionService.record_delegated_query",
         record_delegated_query,
     )
-    monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-        AsyncMock(return_value=None),
-    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
     monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
         AsyncMock(return_value=50_000),
@@ -2086,10 +2083,7 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
         "framework.agents.tool_executor.ExecutionService.record_delegated_query",
         record_delegated_query,
     )
-    monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-        AsyncMock(return_value=None),
-    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
     monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
         AsyncMock(return_value=60_000),

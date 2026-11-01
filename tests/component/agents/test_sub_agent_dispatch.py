@@ -419,6 +419,7 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
         "framework.agents.tool_executor.ExecutionService.record_delegated_query",
         record_query,
     )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
 
     tool_calls = [
         {

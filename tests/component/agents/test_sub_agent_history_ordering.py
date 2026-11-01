@@ -383,11 +383,7 @@ class TestInitialSeqPropagation:
                 "framework.agents.tool_executor.ExecutionService.record_delegated_query",
                 _record_delegated_query,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
                 "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
                 _reserve_block,
@@ -509,11 +505,7 @@ class TestInitialSeqPropagation:
                 "framework.agents.tool_executor.ExecutionService.record_delegated_query",
                 _record_delegated_query,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
                 "framework.agents.tool_executor.get_status",
                 new_callable=AsyncMock,
@@ -721,11 +713,7 @@ class TestInitialSeqPropagation:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
                 pass
@@ -844,11 +832,7 @@ class TestInitialSeqPropagation:
                 "framework.agents.tool_executor.ExecutionService.record_delegated_query",
                 _record_delegated_query,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
                 "framework.agents.tool_executor.get_status",
                 new_callable=AsyncMock,
@@ -1078,11 +1062,7 @@ class TestScopedHistoryCaching:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             # Two turns of the same run. Both contexts start at the same seq so
             # both sub-agent dispatches ask the shared cache helper for the same
@@ -1159,11 +1139,7 @@ class TestScopedHistoryCaching:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub2", "d1"), context=_ctx(50)):
                 pass
@@ -1232,11 +1208,7 @@ class TestScopedHistoryCaching:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             await asyncio.gather(_run(50, "r1"), _run(80, "r2"))
 
@@ -1284,11 +1256,7 @@ class TestScopedHistoryCaching:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
+            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSubEmpty", "e1"), context=_ctx()):
                 pass
