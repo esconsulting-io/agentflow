@@ -19,7 +19,10 @@ from framework.identity.principal import (
     PrincipalRef,
     parse_canonical_principal_id,
 )
+from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
+
+logger = get_logger()
 
 # Context vars for request-scoped data (thread-safe and async-safe)
 current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token", default=None)
@@ -555,10 +558,26 @@ def get_tool_approval_policy(tool_name: str) -> str | None:
     return None
 
 
-def apply_tool_approval_policy(tool_name: str, approval_config: ApprovalConfig | None) -> ApprovalConfig | None:
-    """Apply request-scoped approval policy to a tool's default/agent config."""
+def apply_tool_approval_policy(
+    tool_name: str,
+    approval_config: ApprovalConfig | None,
+    *,
+    declared_approval_config: ApprovalConfig | None,
+) -> ApprovalConfig | None:
+    """Apply request-scoped approval policy to a tool's default/agent config.
+
+    ``declared_approval_config`` is the executable's own declared contract. When it sets
+    ``policy_overridable=False``, a run policy of ``never`` leaves ``approval_config`` in force.
+    """
     policy = get_tool_approval_policy(tool_name)
     if policy == "never":
+        if declared_approval_config is not None and not declared_approval_config.policy_overridable:
+            logger.warning(
+                "Run approval policy 'never' ignored for a tool whose approval cannot be overridden",
+                event="tool_approval_policy_never_refused",
+                data={"tool_name": tool_name},
+            )
+            return approval_config
         return None
     if policy == "always":
         if approval_config is not None:

@@ -2822,6 +2822,7 @@ class ToolExecutor:
             effective_approval = apply_tool_approval_policy(
                 tool_name,
                 _get_effective_approval_config(self.tool_manager, tool_obj, tool_name),
+                declared_approval_config=getattr(tool_obj, "approval_config", None),
             )
             if not is_sub_agent:
                 _require_tool_auth_policy(
