@@ -417,6 +417,7 @@ def check_campaign(checks: Checks) -> None:
             manifest.write_text(
                 json.dumps({**config, "profiles": ["chat"], "duration_seconds": 60, "max_chat_turns": 2000})
             )
+            server.seen.clear()
             child = subprocess.Popen(
                 [
                     sys.executable,
@@ -430,18 +431,19 @@ def check_campaign(checks: Checks) -> None:
                 stderr=subprocess.DEVNULL,
             )
             deadline = time.monotonic() + 45
-            while (
-                not list((root / "interrupted").glob("*/process.json"))
-                and child.poll() is None
-                and time.monotonic() < deadline
-            ):
+            while not server.seen and child.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
-            child.send_signal(signal.SIGINT)
+            # A durable PID receipt precedes child execution. This case must
+            # interrupt real load, not the launch/exec boundary covered below.
+            load_started = bool(server.seen) and child.poll() is None
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
             status = child.wait(timeout=30)
             interrupted = json.loads(next((root / "interrupted").glob("*/campaign.json")).read_text())
             checks.expect(
                 "interruption preserves partial evidence and cleans only campaign resources",
-                status == 1
+                load_started
+                and status == 1
                 and interrupted["status"] == "Interrupted"
                 and interrupted["cleanup"]["remaining"] == 0
                 and bool(interrupted["stages"]),

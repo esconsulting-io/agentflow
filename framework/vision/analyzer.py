@@ -7,10 +7,14 @@ import mimetypes
 from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
-from framework.context.tool_context import get_tenant_id
+from framework.budget.context import BudgetContext, get_current_budget_context
+from framework.context.tool_context import get_auth_principal, get_tenant_id
+from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from framework.extensions.budget_context import resolve_budget_context
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.service_registry import ServiceRegistry
 from framework.vision.message_formatter import create_vision_message, is_ready_vision_file
 
@@ -23,6 +27,37 @@ _SEARCH_CAPTION_PROMPT = (
     "Write one concise sentence per image naming the key visible subjects, objects, "
     "text, and any chart/diagram content. Be factual and terse — no preamble, no markdown."
 )
+
+
+async def _image_usage_context() -> LLMUsageContext:
+    """Resolve ordinary library image spend without replacing trusted operation funding."""
+    principal = get_auth_principal()
+    tenant = get_tenant_id()
+    if principal is None or tenant is None or principal.tenant_name != tenant:
+        raise RuntimeError("Image analysis requires trusted tenant funding.")
+
+    context = get_current_budget_context()
+    if context is not None and not isinstance(context, BudgetContext):
+        raise RuntimeError("Image analysis requires trusted tenant funding.")
+    if context is None:
+        if (
+            principal.token_use in {RUNTIME_SESSION_TOKEN_USE, "internal_proxy"}
+            or principal.runtime_provider is not None
+            or principal.runtime_scope_path
+        ):
+            context = principal.runtime_budget_context
+            if not isinstance(context, BudgetContext):
+                raise RuntimeError("Image analysis requires trusted tenant funding.")
+        else:
+            try:
+                context = await resolve_budget_context(
+                    principal=to_plugin_auth_principal(principal), tenant_name=tenant, scope_path=None
+                )
+            except (TypeError, ValueError, ConnectionError, TimeoutError, OSError) as exc:
+                # These failures must reach ingestion's unavailable-original contract,
+                # not the image parser's optional metadata-only fallback.
+                raise RuntimeError("Image analysis funding is unavailable.") from exc
+    return LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=context)
 
 
 class VisionAnalyzer:
@@ -80,7 +115,7 @@ class VisionAnalyzer:
             img_base64 = base64.b64encode(image_bytes).decode("utf-8")
 
             file_content = {
-                "content": img_base64,
+                "vision_image": {"url": f"data:{mime_type};base64,{img_base64}"},
                 "metadata": {
                     "file_type": f".{mime_type.split('/')[-1]}",
                     "source": "vision_analyzer",
@@ -93,6 +128,10 @@ class VisionAnalyzer:
                 has_vision_model=True,
                 image_detail=detail_level,
             )
+            if not isinstance(vision_message_content, list) or not any(
+                part.get("type") == "image_url" for part in vision_message_content
+            ):
+                raise ValueError("Vision image content is unavailable.")
 
             response = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": vision_message_content}],
@@ -105,7 +144,7 @@ class VisionAnalyzer:
                 reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
                 tenant_id=get_tenant_id(),
                 require_vision_model=True,
-                context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+                context=await _image_usage_context(),
             )
 
             if response.choices and response.choices[0].message.content:
