@@ -1520,17 +1520,16 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert openrouter_model["category"] == "chat"
     assert discovered_model["catalog_source"] == "openrouter"
     assert discovered_model["cost_per_1k_tokens"] is None
-    assert discovered_model["available"] is True
+    # Dispatch sizes a receipt-settled model's hold from its published price, so without one it cannot run.
+    assert (discovered_model["available"], discovered_model["pricing_mode"]) == (False, "unavailable")
     unpriced_direct_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_direct_model["available"] is True
-    assert unpriced_direct_model["availability_reason"] is None
+    assert (unpriced_direct_model["available"], unpriced_direct_model["pricing_mode"]) == (False, "unavailable")
     unpriced_byo_model = next(
         model for model in body["byo_credential_models"] if model["id"] == "openai/example-unpriced"
     )
-    assert unpriced_byo_model["available"] is True
-    assert unpriced_byo_model["pricing_mode"] == "rate_card"
+    assert (unpriced_byo_model["available"], unpriced_byo_model["pricing_mode"]) == (False, "unavailable")
     for collection in ("agentflow_catalog_models", "byo_credential_models"):
         extension_option = next(model for model in body[collection] if model["id"] == registered_embedding_model)
         assert extension_option["category"] == "embedding"
@@ -1644,15 +1643,15 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
     assert response.status_code == 200
     body = response.json()
     catalog_models = {model["id"]: model for model in body["agentflow_catalog_models"]}
+    # Listed with the provider's access verdict, but not selectable: dispatch could not price them.
+    for model_id in ("xai/example-receipt-settled", "openai/example-unpriced"):
+        model = catalog_models[model_id]
+        assert (model["available"], model["pricing_mode"], model["provider_accessible"]) == (
+            False,
+            "unavailable",
+            True,
+        )
     assert catalog_models["xai/example-receipt-settled"]["cost_per_1k_tokens"] is None
-    assert catalog_models["xai/example-receipt-settled"]["available"] is True
-    assert catalog_models["xai/example-receipt-settled"]["availability_reason"] is None
-    assert catalog_models["xai/example-receipt-settled"]["provider_accessible"] is True
-    assert catalog_models["xai/example-receipt-settled"]["provider_access_reason"] is None
-    assert catalog_models["openai/example-unpriced"]["available"] is True
-    assert catalog_models["openai/example-unpriced"]["availability_reason"] is None
-    assert catalog_models["openai/example-unpriced"]["provider_accessible"] is True
-    assert catalog_models["openai/example-unpriced"]["provider_access_reason"] is None
     credential_model_ids = {model["id"] for model in body["byo_credential_models"]}
     assert "xai/example-receipt-settled" in credential_model_ids
     assert "openai/example-unpriced" in credential_model_ids
@@ -1728,9 +1727,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     assert platform[titan]["cost_per_1k_tokens_exact"]["input"] == "0.00002"
     assert byo[titan]["available"] is False
     for model_id in model_ids:
-        assert platform[model_id]["available"] is True
-        assert platform[model_id]["availability_reason"] is None
-        assert platform[model_id]["pricing_mode"] == "rate_card"
+        assert platform[model_id]["provider_accessible"] is True
         assert platform[model_id]["rate_card_id"] is None
         assert byo[model_id]["available"] is False
         assert byo[model_id]["availability_reason"] == "Credential does not include this model."

@@ -304,7 +304,7 @@ async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
     assert "temporarily unavailable" in failed.text
     assert recovered.status_code == 200
     assert recovered.json()[0]["id"] == profile_id
-    assert recovered.json()[0]["available"] is True
+    assert recovered.json()[0]["providerAccessible"] is True
 
 
 @pytest.mark.asyncio

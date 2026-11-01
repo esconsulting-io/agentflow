@@ -5,7 +5,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
 import json
@@ -25,6 +25,7 @@ from framework.billing.bedrock_billing_dimensions import (
     bedrock_pricing_model_id,
 )
 from framework.billing.code_pricing import code_catalog_rate_card
+from framework.billing.model_spec_pricing import published_catalog_rate_card
 from framework.billing.provider_billing_identity import (
     ProviderBillingIdentity,
     byo_billing_identity,
@@ -268,9 +269,8 @@ class ResolvedLiteLLMCredentials:
 @dataclass(frozen=True)
 class ResolvedModelPricing:
     priceable: bool
-    # Why an unpriceable model cannot be dispatched. Present whenever pricing
-    # resolution failed rather than returning "no card", so a control-plane
-    # blip surfaces as unavailable-with-reason instead of a vanished model.
+    # Why an unpriceable model cannot be dispatched; set whenever ``priceable``
+    # is false so every surface can show the same exact reason.
     unavailable_reason: str | None = None
     rate_card_id: str | None = None
     rate_card_source: str | None = None
@@ -340,10 +340,56 @@ def resolve_model_access_availability(
                 else _UNVERIFIED_PROVIDER_ACCESS_REASON,
                 "unavailable",
             )
-    # This wire field names the accounting method, not a successful lookup or
-    # authorization to spend. Financial preflight remains a dispatch concern.
+    # Enabling, listing and dispatching a model must agree: a model dispatch
+    # would refuse for want of a price is not available to select.
+    pricing = resolve_model_pricing(model_id)
+    if not pricing.priceable:
+        return ModelAccessAvailability(False, pricing.unavailable_reason, "unavailable")
+    # This wire field names the accounting method, not authorization to spend.
     return ModelAccessAvailability(
         True, None, "provider_receipt" if requires_exact_provider_cost_receipt(model_id) else "rate_card"
+    )
+
+
+_NO_REVIEWED_PRICE_REASON = "AgentFlow has no reviewed price for this model, so it cannot bill a request to it."
+_NO_PUBLISHED_ESTIMATE_PRICE_REASON = (
+    "The provider publishes no per-token price for this model, so AgentFlow cannot size the budget hold "
+    "it places before sending a request."
+)
+
+
+def resolve_model_pricing(model_id: str) -> ResolvedModelPricing:
+    """Return whether dispatch can price ``model_id``, using the schedule dispatch captures.
+
+    Rate-card models settle from the reviewed code (or extension) schedule.
+    Receipt-settled chat models (OpenRouter, xAI) settle from the provider's
+    receipt, but admission sizes their budget hold from the catalog's published
+    per-token prices before dispatch, so they need those prices too.
+    """
+    provider = get_model_provider(model_id, default="")
+    operation = _RATE_CARD_OPERATION_BY_MODEL_CATEGORY[get_model_category(model_id)]
+    receipt_settled = requires_exact_provider_cost_receipt(model_id)
+    if receipt_settled and operation != "chat_completion":
+        return ResolvedModelPricing(priceable=True)
+    reason = _NO_PUBLISHED_ESTIMATE_PRICE_REASON if receipt_settled else _NO_REVIEWED_PRICE_REASON
+    try:
+        card = (
+            published_catalog_rate_card(model=model_id, provider=provider, effective_at=datetime.now(UTC))
+            if receipt_settled
+            else code_catalog_rate_card(model=model_id, provider=provider, operation=operation)
+        )
+    except ProviderRateCardPricingError:
+        return ResolvedModelPricing(priceable=False, unavailable_reason=reason)
+    entries = TenantLLMService._rate_card_entries_for_model_operation(card, model_id)
+    if not entries:
+        return ResolvedModelPricing(priceable=False, unavailable_reason=reason)
+    return ResolvedModelPricing(
+        priceable=True,
+        rate_card_id=card.rate_card_id,
+        rate_card_source=card.source,
+        rate_card_source_version=card.source_version,
+        rate_card_effective_from=card.effective_from,
+        rate_card_entries=entries,
     )
 
 
@@ -883,10 +929,6 @@ class TenantLLMService:
             return entries if meters & {"input_tokens", "search_queries"} else ()
         return entries if _REQUIRED_RATE_CARD_METERS_BY_OPERATION[operation].issubset(meters) else ()
 
-    @classmethod
-    def _rate_card_covers_model_operation(cls, rate_card: ProviderRateCard, model_id: str) -> bool:
-        return bool(cls._rate_card_entries_for_model_operation(rate_card, model_id))
-
     async def resolve_model_pricing_details(
         self,
         tenant_id: str,
@@ -894,31 +936,9 @@ class TenantLLMService:
         *,
         credential_mode: Literal["platform", "byo"],
     ) -> dict[str, ResolvedModelPricing]:
-        """Resolve code prices in memory; credentials/access are independently validated."""
+        """Resolve prices in memory; credentials/access are independently validated."""
         del tenant_id, credential_mode
-        details = {}
-        for model_id in dict.fromkeys(model_ids):
-            if requires_exact_provider_cost_receipt(model_id):
-                details[model_id] = ResolvedModelPricing(priceable=True)
-                continue
-            try:
-                card = code_catalog_rate_card(
-                    model=model_id,
-                    provider=get_model_provider(model_id, default=""),
-                    operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY[get_model_category(model_id)],
-                )
-                entries = self._rate_card_entries_for_model_operation(card, model_id)
-                details[model_id] = ResolvedModelPricing(
-                    priceable=bool(entries),
-                    rate_card_id=card.rate_card_id,
-                    rate_card_source=card.source,
-                    rate_card_source_version=card.source_version,
-                    rate_card_effective_from=card.effective_from,
-                    rate_card_entries=entries,
-                )
-            except ProviderRateCardPricingError:
-                details[model_id] = ResolvedModelPricing(priceable=False)
-        return details
+        return {model_id: resolve_model_pricing(model_id) for model_id in dict.fromkeys(model_ids)}
 
     async def resolve_model_pricing_availability(
         self,
@@ -963,26 +983,17 @@ class TenantLLMService:
         model_ids: Sequence[str],
         retained_model_ids: set[str] | frozenset[str],
     ) -> None:
-        del billing_scope_id
-        new_direct_model_ids = [
-            model_id
-            for model_id in model_ids
-            if model_id not in retained_model_ids and not requires_exact_provider_cost_receipt(model_id)
-        ]
-        if not new_direct_model_ids:
-            return
-
-        for model_id in new_direct_model_ids:
-            try:
-                card = code_catalog_rate_card(
-                    model=model_id,
-                    provider=provider,
-                    operation=_RATE_CARD_OPERATION_BY_MODEL_CATEGORY[get_model_category(model_id)],
-                )
-                if not self._rate_card_covers_model_operation(card, model_id):
-                    raise ValueError(f"Unavailable BYO model id: {model_id!r}")
-            except ProviderRateCardPricingError as exc:
-                raise ValueError(f"Unavailable BYO model id: {model_id!r}") from exc
+        del provider, billing_scope_id
+        unavailable = next(
+            (
+                model_id
+                for model_id in model_ids
+                if model_id not in retained_model_ids and not resolve_model_pricing(model_id).priceable
+            ),
+            None,
+        )
+        if unavailable is not None:
+            raise ValueError(f"Unavailable BYO model id: {unavailable!r}")
 
     @staticmethod
     def _key_metadata(api_key: str) -> tuple[str, str]:
