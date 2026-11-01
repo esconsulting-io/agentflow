@@ -7,6 +7,7 @@ PostgreSQL; only the LLM is scripted, and it returns the same tool-call id in tw
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -20,14 +21,25 @@ import sqlalchemy as sa
 from app.endpoints import conversations, execution
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
+from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.tool_executor import ToolExecutor
+from framework.batch.job_store import get_status, parse_job_metadata
+from framework.batch.processor import process_tool_job
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
+from framework.models.executable import ExecutionContext
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.tools.runtime_context import ToolRuntimeSnapshot
+from framework.tools.tool import Tool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.principals import (
+    authenticated_principal_fixture,
+    canonical_test_user_id,
+    set_full_context_fixture,
+)
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -225,3 +237,107 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
         (call_id, "tool_request", None),
         (call_id, "tool_response", _link_result(conversation_id)),
     ]
+
+
+async def test_repeated_provider_call_id_runs_every_conversations_background_tool(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later conversation's non-blocking dispatch with a repeated provider call id is handed the earlier
+    conversation's background job (so none of its own rows are written), or when the two background jobs cannot run
+    side by side because their cancellation handles are keyed by the provider call id."""
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=os.environ["TENANT"],
+        user_id=canonical_test_user_id(f"background-call-id-reuse-{uuid4().hex}"),
+    )
+    running: list[str] = []
+    both_running = asyncio.Event()
+
+    async def background_label(label: str) -> dict[str, str]:
+        running.append(label)
+        if len(running) == 2:
+            both_running.set()
+        await asyncio.wait_for(both_running.wait(), timeout=10)
+        return {"label": label}
+
+    tool = Tool(
+        name="background_label",
+        description="Returns its label once both background jobs are running.",
+        func=background_label,
+        auth="service",
+        supports_async=True,
+    )
+    agent = Agent(name="BackgroundCallIdReuseAgent")
+    agent.register_tool(tool)
+    call_id = f"call_repeated_{uuid4().hex}"
+
+    dispatched: list[tuple[str, str, str]] = []
+    for index in range(2):
+        conversation = await ConversationService.create_conversation(title=f"Background call id reuse {index}")
+        label = f"conversation {index}"
+        context = ExecutionContext(
+            call_id=f"root_{uuid4().hex}",
+            stream=True,
+            verbose=True,
+            conversation_id=conversation.id,
+            message_id=f"message_{index}_{uuid4().hex}",
+            conversation_history=[],
+        )
+        executor = ToolExecutor(
+            tool_manager=agent.tool_manager, memory_manager=agent.memory_manager, agent_name=agent.name
+        )
+        tool_call = {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": tool.name, "arguments": json.dumps({"label": label, "blocking": False})},
+        }
+        async for _event in executor.execute(tool_calls=[tool_call], context=context, content=""):
+            pass
+        (task,) = context.get_custom_metrics()["background_tasks"]
+        dispatched.append((conversation.id, label, task["task_id"]))
+
+    async def run_background_job(task_id: str) -> None:
+        config = parse_job_metadata(await get_status(task_id))["config"]
+        await process_tool_job(
+            job_id=task_id,
+            tool_obj=tool,
+            raw_args=config["raw_args"],
+            tool_call_id=config["tool_call_id"],
+            tool_name=config["tool_name"],
+            conversation_id=config["conversation_id"],
+            message_id=config["message_id"],
+            parent_call_id=config["parent_call_id"],
+            root_call_id=config["root_call_id"],
+            runtime_snapshot=ToolRuntimeSnapshot.from_payload(config["tool_runtime"]),
+        )
+
+    await asyncio.gather(*(run_background_job(task_id) for task_id in dict.fromkeys(t for _, _, t in dispatched)))
+
+    observed = []
+    expected = []
+    for conversation_id, label, task_id in dispatched:
+        job = await get_status(task_id)
+        parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+        observed.append(
+            {
+                "job": (parse_job_metadata(job)["config"]["conversation_id"], job["status"]),
+                "rows": [
+                    (part.call_id, part.part_type, part.status, part.input_data, part.output_data)
+                    for part in parts
+                    if part.part_type in {"tool_request", "tool_response"}
+                ],
+            }
+        )
+        arguments = {"label": label, "blocking": False}
+        expected.append(
+            {
+                "job": (conversation_id, "completed"),
+                "rows": [
+                    (call_id, "tool_request", "completed", arguments, None),
+                    (call_id, "tool_response", "completed", None, {"label": label}),
+                ],
+            }
+        )
+    assert observed == expected

@@ -151,7 +151,9 @@ def cancellation_harness(monkeypatch):
     async def _update_execution_part_status(part_id: str, status: str) -> None:
         state["update_execution_status_calls"].append({"part_id": part_id, "status": status})
 
-    async def _mark_active_execution_children_cancelled(call_id: str, *, tenant=None, user_id=None) -> bool:
+    async def _mark_active_execution_children_cancelled(
+        conversation_id: str, call_id: str, *, tenant=None, user_id=None
+    ) -> bool:
         state["mark_children_calls"].append(call_id)
         state.setdefault("mark_children_owner_args", []).append((tenant, user_id))
         return bool(state["mark_children_confirmed"])
@@ -439,6 +441,7 @@ async def test_child_cancellation_retires_pending_approvals_for_the_root(monkeyp
     monkeypatch.setattr(cancellation_endpoints.ConversationService, "resolve_marker", _resolve_marker)
 
     await cancellation_endpoints._mark_active_execution_children_cancelled(
+        conversation_id,
         root_call_id,
         tenant="test-tenant",
         user_id=user_id,
@@ -469,6 +472,7 @@ async def test_child_cancellation_retires_pending_approvals_for_the_root(monkeyp
 
 async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellation_harness):
     cancellation_harness["cancel_all_calls_return"] = ["call-a", "call-b"]
+    cancellation_harness["parts_by_call_id"].update({"call-a": "conv-a", "call-b": "conv-b"})
     response = await api_client.post("/api/v1/cancel/all")
 
     assert response.status_code == 200
@@ -490,6 +494,7 @@ async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellat
 async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClient, cancellation_harness):
     call_id = "call-fully-cancelled"
     cancellation_harness["cancel_call_map"][call_id] = True
+    cancellation_harness["parts_by_call_id"][call_id] = "conv-fully-cancelled"
     cancellation_harness["is_call_active_map"][call_id] = [False]
 
     response = await api_client.post(f"/api/v1/cancel/{call_id}")
@@ -725,24 +730,12 @@ async def test_cancel_background_task_queued_conflict_includes_fresh_status(
     assert response.json()["detail"] == "Background task 'job-racing' could not be cancelled from state 'running'"
 
 
-async def test_cancel_background_task_running_requires_handle(api_client: AsyncClient, cancellation_harness):
-    cancellation_harness["job_responses"]["job-no-handle"] = {
-        "status": "running",
-        "metadata": {"config": {}},
-    }
-
-    response = await api_client.post("/api/v1/cancel/background-task/job-no-handle")
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == "Background task 'job-no-handle' is missing a cancellation handle"
-
-
 async def test_cancel_background_task_running_requests_cancellation(api_client: AsyncClient, cancellation_harness):
     cancellation_harness["job_responses"]["job-running"] = {
         "status": "running",
         "metadata": {"config": {"tool_call_id": "tool-call-running"}},
     }
-    cancellation_harness["cancel_call_map"]["tool-call-running"] = True
+    cancellation_harness["cancel_call_map"]["job-running"] = True
 
     response = await api_client.post("/api/v1/cancel/background-task/job-running")
 
@@ -750,7 +743,7 @@ async def test_cancel_background_task_running_requests_cancellation(api_client: 
     payload = response.json()
     assert payload["success"] is True
     assert payload["status"] == "cancellation_requested"
-    assert cancellation_harness["cancel_call_calls"] == ["tool-call-running"]
+    assert cancellation_harness["cancel_call_calls"] == ["job-running"]
 
 
 async def test_cancel_background_task_running_handles_already_cancelled(api_client: AsyncClient, cancellation_harness):
@@ -758,7 +751,7 @@ async def test_cancel_background_task_running_handles_already_cancelled(api_clie
         {"status": "running", "metadata": {"config": {"tool_call_id": "tool-call-3"}}},
         {"status": "cancelled"},
     ]
-    cancellation_harness["cancel_call_map"]["tool-call-3"] = False
+    cancellation_harness["cancel_call_map"]["job-already-cancelled"] = False
 
     response = await api_client.post("/api/v1/cancel/background-task/job-already-cancelled")
 
@@ -773,7 +766,7 @@ async def test_cancel_background_task_running_conflicts_when_completed(api_clien
         {"status": "running", "metadata": {"config": {"tool_call_id": "tool-call-4"}}},
         {"status": "completed"},
     ]
-    cancellation_harness["cancel_call_map"]["tool-call-4"] = False
+    cancellation_harness["cancel_call_map"]["job-completed"] = False
 
     response = await api_client.post("/api/v1/cancel/background-task/job-completed")
 

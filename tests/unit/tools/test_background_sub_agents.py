@@ -913,7 +913,7 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
     assert handler_name == "trigger_child_message_wake"
     assert wake_payload == {
         "user_id": canonical_test_user_id("user_1"),
-        "job_id": "sub_agent_sub_call_1",
+        "job_id": background_sub_agents.sub_agent_async_job_id("conv_1", "sub_call_1"),
         "conversation_id": "conv_1",
         "sub_agent_name": "ResearchAgent",
         "child_call_id": "sub_call_1",
@@ -990,7 +990,7 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
         requested_job_ids.append(task_id)
         # Only the job keyed on the sub-agent's exec id exists. A lookup keyed on
         # the message_parent tool call id (the pre-fix bug) returns None.
-        if task_id == background_sub_agents.sub_agent_async_job_id(_CHILD_EXEC_CALL_ID):
+        if task_id == background_sub_agents.sub_agent_async_job_id("conv_1", _CHILD_EXEC_CALL_ID):
             return _sub_agent_job(tool_call_id=_CHILD_EXEC_CALL_ID, agent_id=_PARENT_AGENT_ID)
         return None
 
@@ -1033,10 +1033,10 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
         clear_context()
 
     assert result["sent"] is True
-    assert result["task_id"] == background_sub_agents.sub_agent_async_job_id(_CHILD_EXEC_CALL_ID)
+    assert result["task_id"] == background_sub_agents.sub_agent_async_job_id("conv_1", _CHILD_EXEC_CALL_ID)
     # The job was resolved from parent_call_id, never from the tool call id.
-    assert background_sub_agents.sub_agent_async_job_id(_CHILD_EXEC_CALL_ID) in requested_job_ids
-    assert background_sub_agents.sub_agent_async_job_id(_MESSAGE_PARENT_TOOL_CALL_ID) not in requested_job_ids
+    assert background_sub_agents.sub_agent_async_job_id("conv_1", _CHILD_EXEC_CALL_ID) in requested_job_ids
+    assert background_sub_agents.sub_agent_async_job_id("conv_1", _MESSAGE_PARENT_TOOL_CALL_ID) not in requested_job_ids
     # Persisted + woken under the sub-agent's exec scope, not the tool call id.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id=_CHILD_EXEC_CALL_ID)
     assert len(child_parts) == 1
@@ -1107,7 +1107,7 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
     assert result["sent"] is True
     assert result["mode"] == "send_and_continue"
     assert result["parent_wake_enqueued"] is True
-    assert result["task_id"] == "sub_agent_sub_call_1"
+    assert result["task_id"] == background_sub_agents.sub_agent_async_job_id("conv_1", "sub_call_1")
     # Displayed message persists in the CHILD scope so it nests in the container.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
     assert len(child_parts) == 1
@@ -1442,7 +1442,7 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
     from framework.batch.processor import wake_parent_with_child_message
 
     await wake_parent_with_child_message(
-        job_id="sub_agent_sub_call_1",
+        job_id=background_sub_agents.sub_agent_async_job_id("conv_1", "sub_call_1"),
         conversation_id="conv_1",
         sub_agent_name="ResearchAgent",
         child_call_id="sub_call_1",
@@ -1454,7 +1454,10 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
     # Wake seed is root-scope (trigger_agent_follow_up writes parent_call_id=None,
     # ui_hidden=True) and uses a distinct id so it never collides with the
     # completion seed msg_bg_{job_id}.
-    assert seed_calls["seed_part_id"] == "msg_childmsg_sub_agent_sub_call_1_50"
+    assert (
+        seed_calls["seed_part_id"]
+        == f"msg_childmsg_{background_sub_agents.sub_agent_async_job_id('conv_1', 'sub_call_1')}_50"
+    )
     assert seed_calls["seed_part_id"] != "msg_bg_sub_agent_sub_call_1"
     assert seed_calls["trigger_type"] == "background_sub_agent_message"
     assert "ResearchAgent" in seed_calls["prompt"]
@@ -1485,7 +1488,7 @@ async def test_wake_parent_surfaces_a_failed_follow_up_for_durable_retry(monkeyp
 
     with pytest.raises(RuntimeError, match="parent model failed"):
         await wake_parent_with_child_message(
-            job_id="sub_agent_sub_call_1",
+            job_id=background_sub_agents.sub_agent_async_job_id("conv_1", "sub_call_1"),
             conversation_id="conv_1",
             sub_agent_name="ResearchAgent",
             child_call_id="sub_call_1",
@@ -1733,7 +1736,7 @@ async def test_stop_sub_agent_cancels_running_child(monkeypatch):
 
     assert result["stopped"] is True
     assert result["status"] == "cancellation_requested"
-    assert cancelled["call_id"] == "sub_call_1"
+    assert cancelled["call_id"] == "task_1"
     assert cancelled["tenant"] == "tenant_1"
     assert cancelled["user_id"] == canonical_test_user_id("user_1")
 
@@ -2246,7 +2249,7 @@ async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
     from framework.batch.processor import wake_parent_with_child_message
 
     await wake_parent_with_child_message(
-        job_id="sub_agent_sub_call_1",
+        job_id=background_sub_agents.sub_agent_async_job_id("conv_1", "sub_call_1"),
         conversation_id="conv_1",
         sub_agent_name="ResearchAgent",
         child_call_id="sub_call_1",
@@ -2258,7 +2261,7 @@ async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
     assert "message_sub_agent" in prompt
     assert "if the task still accepts messages" in prompt
     assert "claiming it remains blocked" in prompt
-    assert "sub_agent_sub_call_1" in prompt
+    assert background_sub_agents.sub_agent_async_job_id("conv_1", "sub_call_1") in prompt
 
 
 @pytest.mark.asyncio

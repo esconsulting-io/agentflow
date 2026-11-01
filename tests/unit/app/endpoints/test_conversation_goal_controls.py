@@ -261,7 +261,7 @@ async def test_goal_cancel_targets_only_hidden_goal_progress_runs(monkeypatch: p
 
     assert cancelled == [goal_root_call_id]
     cancel_call.assert_awaited_once_with(goal_root_call_id, tenant="syncly", user_id=USER_ID)
-    mark_children.assert_awaited_once_with(goal_root_call_id, tenant="syncly", user_id=USER_ID)
+    mark_children.assert_awaited_once_with(CONVERSATION_ID, goal_root_call_id, tenant="syncly", user_id=USER_ID)
 
 
 async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
