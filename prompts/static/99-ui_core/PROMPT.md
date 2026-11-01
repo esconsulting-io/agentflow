@@ -63,7 +63,8 @@ with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` fo
   source has them, e.g. 2 years of weekly data) unless the user names a window, call forecast_timeseries on it, and
   show the `view_tag` from its summary as-is; never invent forecasts or intervals.
 - Use only the attributes shown for a tag; with `ref`, never add `rows`. Never describe a layout or style the tag
-  does not express.
+  does not express. `title` is optional on every chart tag: add a concise heading when useful, or omit it when the
+  surrounding text already provides the context.
 - An invalid tag comes back to you as feedback: fix the tag; never fall back to inline rows for a dataset.
 - `ref` views belong in chat replies only, not in reports, artifacts, or workflow content.
 - When a tag can load its own data from IDs, dates, filters, or refs, emit it directly instead of calling tools just
