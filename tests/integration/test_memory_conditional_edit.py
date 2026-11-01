@@ -20,17 +20,19 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
     original_vector = [1.0] + [0.0] * 1535
     new_vector = [0.0, 1.0] + [0.0] * 1534
     expiry = datetime(2099, 1, 1)
-    original = await db.create_memory(
-        owner,
-        "agent",
-        "agent-a",
-        "archival",
-        "Original fact",
-        content_embedding=original_vector,
-        content_embedding_model=MEMORY_EMBEDDING_MODEL,
-        source_conversation_id="conv_evidence",
-        valid_until=expiry,
-    )
+    original = (
+        await db.create_memory(
+            owner,
+            "agent",
+            "agent-a",
+            "archival",
+            "Original fact",
+            content_embedding=original_vector,
+            content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            source_conversation_id="conv_evidence",
+            valid_until=expiry,
+        )
+    ).memory
     embedded = []
 
     async def embed(contents, *, model):
@@ -96,5 +98,5 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
             text("SELECT content_embedding::text FROM memories WHERE id = :id"), {"id": UUID(original.id)}
         )
     assert vector.startswith("[0,1,")
-    recalled = await db.recall_archival_memories(owner, "", agent_id="agent-a", limit=10)
-    assert [(row.id, row.content) for row in recalled] == [(original.id, saved.content)]
+    recalled = await db.recall_archival_memories(owner, "", agent_id="agent-a", limit=10, min_score=0.0)
+    assert [(match.id, match.content) for match in recalled.matches] == [(original.id, saved.content)]
