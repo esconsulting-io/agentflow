@@ -19,6 +19,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactDraftState,
     a2mdx_asset_references,
     component_data_contracts,
+    validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database.connection import get_async_session, get_current_tenant
@@ -61,7 +62,19 @@ def build_custom_artifact_mdx_teaching_prompt(
     """Teach the LLM to emit runtime data while the catalog owns presentation."""
     import json
 
-    example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
+    validate_custom_artifact_runtime_data(example_data, example_data, mdx_source=mdx_source)
+    example = dict(example_data)
+    # Compact independently so one component constraint does not retain unrelated large datasets.
+    for key, value in example_data.items():
+        if not isinstance(value, list) or len(value) < 2:
+            continue
+        candidate = {**example, key: value[:1]}
+        try:
+            validate_custom_artifact_runtime_data(example_data, candidate, mdx_source=mdx_source)
+        except ValueError:
+            continue
+        example = candidate
+    example_json = json.dumps(example, indent=2, ensure_ascii=False)
     contracts = component_data_contracts(mdx_source)
     asset_contract = (
         "Image, Audio, Video and caption file references must use real attachments uploaded or generated in the "
@@ -134,7 +147,16 @@ Each graph must satisfy this JSON Schema (topology references are additionally v
 {description}
 
 Use this artifact when the user needs the finished result described above. The catalog owns the A2MDX renderer.
-Emit exactly one raw `<{name}>` tag whose body is a single valid JSON object containing runtime data only.
+For a general request matching this template, when the user has not supplied a replacement dataset,
+call create_artifact(artifact_type="{name}", use_template=true) with content omitted.
+The server copies the complete saved example, including all rows and button wiring. Do not reconstruct it from this
+representative shape. Use this only when that supplied data matches the request; preserve its demo labels and dates.
+Do not generate a replacement dataset merely to satisfy required fields. Do not invent measurements, satellite
+URLs or placeholder values. This default creation is one tool call, not a large XML response.
+For changes afterward, use read_artifact and update_artifact on the saved ID.
+
+For different authored data, supply complete content to create_artifact or emit exactly one raw `<{name}>` tag
+whose body is a single valid JSON object containing runtime data only.
 Use exactly this envelope, replacing the example values with the requested data while keeping the same keys and JSON
 value types, except any component-owned row contracts below:
 
@@ -142,7 +164,7 @@ value types, except any component-owned row contracts below:
 {example_json}
 </{name}>
 
-Example arrays show sample rows, not a fixed row count. Runtime arrays may be empty or contain many rows.
+Example arrays show sample rows, not a fixed row count. Runtime arrays must satisfy the saved component contracts.
 Outside explicit component-owned contracts, every row must retain the first example row's keys and JSON value types.
 
 Do not wrap the tag or its JSON body in a Markdown fence or blockquote. Do not emit nested XML field tags,

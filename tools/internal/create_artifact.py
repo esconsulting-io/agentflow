@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from copy import deepcopy
 from typing import Annotated, Any
 
 from pydantic import Field, JsonValue
@@ -24,7 +25,10 @@ from framework.tools.draft import ToolDraftGenerationError
     label="Create Artifact",
     description=(
         "Create a new authored artifact in this conversation and return its real saved ID. "
-        "Load the assigned artifact spec first, then supply its exact type and complete content JSON. "
+        "Load the assigned artifact spec first. To instantiate its saved example unchanged, set use_template=true "
+        "and omit content; this copies the full saved data without regenerating template wiring. "
+        "Use this only when the supplied example matches the requested result; it may contain demo or dated data. "
+        "For new authored data, supply complete content JSON and leave use_template=false. "
         "Use this when you need the new ID for another tool in the same turn, such as save_as_file or an attachment. "
         'Present the returned artifact_ids with <artifact ref="art_xxx" />; do not also emit a new content tag. '
         "Match each ID to its own result preview, not parallel completion order. "
@@ -41,7 +45,8 @@ async def create_artifact(
     artifact_type: Annotated[
         str, Field(min_length=1, max_length=ARTIFACT_TYPE_MAX_LENGTH, pattern=ARTIFACT_TYPE_PATTERN.pattern)
     ],
-    content: dict[str, JsonValue],
+    content: dict[str, JsonValue] | None = None,
+    use_template: Annotated[bool, Field(strict=True)] = False,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -52,6 +57,12 @@ async def create_artifact(
     user_id = runtime.identity.user_id
     if not conversation_id or not message_id or not agent_id or not user_id:
         raise ToolError("create_artifact requires an agent conversation context.", tool_name="create_artifact")
+    if (use_template and content is not None) or (not use_template and content is None):
+        raise ToolError(
+            "Supply content or set use_template=true, but not both.",
+            tool_name="create_artifact",
+            error_type="ArtifactInputInvalid",
+        )
     db = await get_database()
     if not await db.verify_conversation_access(
         conversation_id, user_id, required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL
@@ -65,16 +76,26 @@ async def create_artifact(
     catalog = filter_runtime_resource_catalog(
         await list_artifacts(db=db, agent_id=agent_id, scope=scope), resource_type="artifact_type"
     )
+    spec = next((item for item in catalog if item.name == artifact_type), None)
     if (
         ArtifactService.is_internal_artifact_type(artifact_type)
         or not is_llm_authored_artifact_type(artifact_type)
-        or not any(spec.name == artifact_type for spec in catalog)
+        or spec is None
     ):
         raise ToolError(
             "Artifact type is not in this agent's assigned authored-artifact catalog.",
             tool_name="create_artifact",
             error_type="ArtifactNotCreatable",
         )
+    if use_template:
+        if spec.mdx_source is None or spec.example_data is None:
+            raise ToolError(
+                "This artifact type has no saved template data. Supply its authored content instead.",
+                tool_name="create_artifact",
+                error_type="ArtifactTemplateUnavailable",
+            )
+        content = deepcopy(spec.example_data)
+    assert content is not None
     try:
         prepared = await AuthoredArtifactContent(conversation_id).prepare(artifact_type, content)
         saved = await ArtifactService.create_artifact_with_context(
