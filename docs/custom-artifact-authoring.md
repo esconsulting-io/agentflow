@@ -55,14 +55,10 @@ The draft body has exactly these fields:
 }
 ```
 
-The source has one `@surface` directive, an optional `@data` JSON object, and
-one `@root` component tree:
+The source has one `@surface` directive and one `@root` component tree:
 
 ```text
 @surface account-snapshot catalog=basic
-
-@data
-{"name":"Acme"}
 
 @root
 <Column id="root">
@@ -81,11 +77,10 @@ before pagination, ignoring case, and returns to the first page when the query c
 the original dataset. Search state is local to the rendered instance and never changes the persisted artifact data.
 
 Interpolation paths are slash-prefixed and resolve to flat exact keys without
-the leading slash. For example, `{{/ticket_code}}` reads `"ticket_code"`. Inline
-`@data` keys may be mirrored in `example_data`; the representative
-`example_data` value is used for preview. Runtime data is passed directly to the
-same source; missing referenced keys surface as an unavailable preview. Map pins
-are data values; do not emit nested `Marker` tags.
+the leading slash. For example, `{{/ticket_code}}` reads `"ticket_code"`. The
+representative `example_data` value is used for preview. Runtime data is passed
+directly to the same source; missing referenced keys surface as an unavailable
+preview. Map pins are data values; do not emit nested `Marker` tags.
 
 `example_data` is representative preview data. Runtime artifact data must supply the same root keys; unknown or
 missing keys are rejected. Component-bound datasets follow their explicit schemas from the grammar, including valid

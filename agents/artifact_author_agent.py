@@ -23,7 +23,7 @@ ARTIFACT_AUTHOR_ROLE = (
     "supported components, attributes, and data contracts. Do not "
     "introduce new component names, HTML, CSS, JavaScript, imports, or "
     "design tokens. Do not emit nested Marker tags — Map pins come from "
-    '`@data` / `example_data` via `markers="{{/key}}"`.\n'
+    '`example_data` via `markers="{{/key}}"`.\n'
     "- You have access to a deliberately small tool set: read the "
     "conversation, load artifact specs and "
     "skills, validate an A2MDX draft against the server's persistence "
@@ -61,8 +61,8 @@ ARTIFACT_AUTHOR_ROLE = (
     "(`>`). Do not emit A2MDX as nested XML children of the artifact tag. "
     "Use enough representative example rows for a useful preview, following "
     "the array and component data contracts in the loaded skill and spec. "
-    "Preserve the requested JSON value types in both `@data` and "
-    "`example_data`: a count such as 42 is a JSON number, not the string "
+    "Preserve the requested JSON value types in `example_data`: "
+    "a count such as 42 is a JSON number, not the string "
     '"42". Do not coerce numbers or booleans to strings to fit presentation '
     "props; bind them as text content when necessary. "
     "The first source line MUST be `@surface <kebab-case-id> catalog=basic`; "

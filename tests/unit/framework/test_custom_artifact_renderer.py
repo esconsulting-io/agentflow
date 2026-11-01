@@ -76,16 +76,6 @@ def test_uploaded_image_rejects_ambiguous_or_unusable_sources_before_persistence
         validate_custom_artifact_component_data(source, data)
 
 
-def test_uploaded_image_requires_reference_in_persisted_content() -> None:
-    source = (
-        "@surface image catalog=basic\n@data\n"
-        '{"photo":{"file_id":"ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}}\n@root\n'
-        '<Image id="photo" file="{{/photo}}" alt="Photo" />'
-    )
-    with pytest.raises(ValueError, match="Image.file must bind data from example_data and runtime content"):
-        validate_custom_artifact_component_data(source, {})
-
-
 @pytest.mark.parametrize(
     ("attributes", "data", "message"),
     [
@@ -131,18 +121,6 @@ def test_audio_rejects_children_instead_of_silently_losing_authored_content(chil
                 "example_data": {},
             }
         )
-
-
-def test_audio_requires_reference_in_persisted_data_instead_of_source_only_defaults() -> None:
-    source = (
-        "@surface media catalog=basic\n@data\n"
-        '{"clip":{"file_id":"ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}}\n@root\n'
-        '<Audio id="clip" label="Recording" file="{{/clip}}" />'
-    )
-    with pytest.raises(ValueError, match="example_data and runtime content"):
-        CustomArtifactDefinition.model_validate({"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}})
-    with pytest.raises(ValueError, match="example_data and runtime content"):
-        validate_custom_artifact_component_data(source, {})
 
 
 _VIDEO_FILE = "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"
@@ -201,12 +179,7 @@ def test_video_rejects_ambiguous_or_malformed_caption_contracts(tracks: JsonValu
         validate_custom_artifact_component_data(_VIDEO_SOURCE, {"clip": {"file_id": _VIDEO_FILE}, "captions": tracks})
 
 
-def test_video_caption_refs_cannot_be_hidden_in_source_only_defaults_or_children() -> None:
-    source = _VIDEO_SOURCE.replace("@root", '@data\n{"captions": []}\n@root')
-    with pytest.raises(ValueError, match="Video.captions must bind data from example_data and runtime content"):
-        CustomArtifactDefinition.model_validate(
-            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"clip": {"file_id": _VIDEO_FILE}}}
-        )
+def test_video_cannot_hide_content_in_children() -> None:
     for child in ["Lost transcript", '<Text id="hidden">Lost transcript</Text>']:
         with pytest.raises(ValueError, match="Video cannot contain child components or text"):
             validate_custom_artifact_component_data(
@@ -653,6 +626,7 @@ def test_definition_allows_explicit_null_example_value() -> None:
         (_source().replace("Text", "Script"), "not in the basic catalog"),
         (_source().replace('id="health"', 'id="root"'), "duplicated"),
         (_source(interpolation="/missing"), "missing example data"),
+        (_source().replace("@root", "@root basic"), "@root must not declare arguments"),
     ],
 )
 def test_definition_rejects_malformed_or_unresolvable_source(source: str, message: str) -> None:
@@ -757,16 +731,13 @@ def test_later_example_rows_can_have_empty_nested_arrays_with_a_declared_item_sh
     validate_custom_artifact_runtime_data(example, {"health": "ready", "items": [{"tags": []}]})
 
 
-def test_definition_accepts_multi_item_inline_data() -> None:
-    source = _source().replace(
-        "@root\n",
-        '@data\n{"items":[{"label":"one"},{"label":"two"}]}\n\n@root\n',
-    )
+def test_definition_rejects_the_retired_inline_data_block() -> None:
+    source = _source().replace("@root\n", '@data\n{"health":"healthy"}\n\n@root\n')
 
-    definition = CustomArtifactDefinition.model_validate(
-        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
-    )
-    assert '"items":[{"label":"one"},{"label":"two"}]' in definition.mdx.source
+    with pytest.raises(ValidationError, match="exactly @surface then @root"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
+        )
 
 
 def test_runtime_data_requires_exact_recursive_shape_and_types() -> None:

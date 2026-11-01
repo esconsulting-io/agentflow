@@ -108,7 +108,6 @@ class _FormNodes:
 @dataclass(frozen=True, slots=True)
 class _MdxBlocks:
     surface_id: str
-    data: dict[str, JsonValue]
     root: str
     forms: dict[str, _FormNodes]
 
@@ -159,10 +158,12 @@ def _parse_a2mdx_blocks(source: str) -> _MdxBlocks:
         raise ValueError(f"A2MDX source cannot exceed {CUSTOM_ARTIFACT_MDX_MAX_BYTES} bytes")
     directives = list(_DIRECTIVE_RE.finditer(source))
     names = [match.group(1) for match in directives]
-    if names not in (["surface", "root"], ["surface", "data", "root"]):
-        raise ValueError("A2MDX directives must be exactly @surface, optional @data, then @root")
+    if names != ["surface", "root"]:
+        raise ValueError("A2MDX directives must be exactly @surface then @root")
     if directives[0].start() != 0:
         raise ValueError("A2MDX source must begin with @surface")
+    if directives[1].group(2).strip():
+        raise ValueError("@root must not declare arguments")
 
     surface_match = _SURFACE_ARGS_RE.fullmatch(directives[0].group(2))
     if surface_match is None:
@@ -180,22 +181,11 @@ def _parse_a2mdx_blocks(source: str) -> _MdxBlocks:
         body_end = directives[index + 1].start() if index + 1 < len(directives) else len(source)
         blocks[directive.group(1)] = source[body_start:body_end].strip("\n")
 
-    data: dict[str, JsonValue] = {}
-    if "data" in blocks:
-        try:
-            parsed_data = json.loads(blocks["data"])
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"@data block is not valid JSON: {exc}") from exc
-        if not isinstance(parsed_data, dict):
-            raise ValueError("@data block must be a JSON object")
-        data = parsed_data
-        _validate_json_value(data, path="@data")
-
     root = blocks["root"]
     if not root:
         raise ValueError("@root must contain one component tree")
     forms = _validate_component_tree(root)
-    return _MdxBlocks(surface_id, data, root, forms)
+    return _MdxBlocks(surface_id, root, forms)
 
 
 def _parse_attributes(raw: str) -> dict[str, str]:
@@ -332,16 +322,15 @@ def validate_custom_artifact_mdx_definition(
     if _json_size(example_data) > CUSTOM_ARTIFACT_DATA_MAX_BYTES:
         raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
     document = _parse_a2mdx_blocks(source)
-    merged_data = {**document.data, **example_data}
     for match in _TAG_RE.finditer(document.root):
         if match[1] or match[2] != "Map" or match[4]:
             continue
         closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
         if document.root[match.end() : closing.start()].strip():
             binding = _INTERPOLATION_RE.fullmatch(_parse_attributes(match[3])["markers"])
-            if binding and not merged_data.get(binding[1].strip()[1:]):
+            if binding and not example_data.get(binding[1].strip()[1:]):
                 raise ValueError("Map detail layout requires at least one representative example marker")
-    _validate_component_values(document.root, merged_data, content=example_data)
+    _validate_component_values(document.root, example_data, content=example_data)
 
 
 _ComponentPaths = dict[str, tuple[str | int, ...]]
@@ -414,7 +403,7 @@ def _validate_component_values(root: str, data: dict[str, JsonValue], *, content
 def validate_custom_artifact_component_data(source: str, content: dict[str, JsonValue]) -> None:
     """Validate the saved layout against a runtime payload, including component value types."""
     document = _parse_a2mdx_blocks(source)
-    _validate_component_values(document.root, {**document.data, **content}, content=content)
+    _validate_component_values(document.root, content, content=content)
 
 
 @dataclass(frozen=True)
@@ -428,9 +417,7 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
     """Collect attachment uses from an already validated component tree and payload."""
     document = _parse_a2mdx_blocks(source)
     references = []
-    for component, attributes, scope, paths, _scope_path in _component_contexts(
-        document.root, {**document.data, **content}, content
-    ):
+    for component, attributes, scope, paths, _scope_path in _component_contexts(document.root, content, content):
         if component not in {"Image", "Audio", "Video", "Document", "File"}:
             continue
         for attribute in ("file", "captions"):
@@ -465,7 +452,7 @@ def custom_artifact_maps(
 ) -> dict[str, tuple[str, list[dict[str, JsonValue]]]]:
     """Resolve map identities and markers using the saved A2MDX binding rules."""
     document = _parse_a2mdx_blocks(source)
-    data = {**document.data, **content}
+    data = content
     _validate_component_values(document.root, data, content=content)
     return {
         attributes["id"]: (
@@ -487,7 +474,7 @@ def custom_artifact_maps(
 def custom_artifact_visuals(source: str, content: dict[str, JsonValue]) -> dict[str, tuple[str, str]]:
     """Resolve declared visual identities using the same component scopes as rendering."""
     document = _parse_a2mdx_blocks(source)
-    data = {**document.data, **content}
+    data = content
     return {
         attributes["id"]: (
             "Image" if component == "Image" else "Chart",
@@ -507,7 +494,7 @@ def custom_artifact_component(
 ) -> tuple[dict[str, JsonValue], _ComponentPaths]:
     """Resolve one saved component in its exact data context for authorized user actions."""
     document = _parse_a2mdx_blocks(source)
-    data = {**document.data, **content}
+    data = content
     _validate_component_values(document.root, data, content=content)
     for component, attributes, scope, paths, path in _component_contexts(document.root, data, content):
         if component == component_name and attributes["id"] == component_id and path == context_path:
@@ -526,7 +513,7 @@ def custom_artifact_forms(
 ) -> dict[str, CustomArtifactForm]:
     """Resolve only forms actually declared by the validated saved definition."""
     document = _parse_a2mdx_blocks(source)
-    data = {**document.data, **content}
+    data = content
     _validate_component_values(document.root, data, content=content)
     return {
         attributes["id"]: CustomArtifactForm(
@@ -613,11 +600,6 @@ class CustomArtifactDraftState(BaseModel):
     saved_at: str | None = None
     saved_artifact_id: UUID | None = None
     assigned: StrictBool = False
-
-
-def extract_mdx_data_block(source: str) -> dict[str, JsonValue]:
-    """Return the validated inline ``@data`` object from an A2MDX document."""
-    return _parse_a2mdx_blocks(source).data
 
 
 def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
@@ -713,7 +695,6 @@ __all__ = [
     "CustomArtifactDefinition",
     "CustomArtifactDraftState",
     "CustomArtifactMdxDocument",
-    "extract_mdx_data_block",
     "validate_custom_artifact_mdx_definition",
     "validate_custom_artifact_runtime_data",
     "component_data_contracts",

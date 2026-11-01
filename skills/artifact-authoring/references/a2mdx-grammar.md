@@ -8,9 +8,6 @@ parses it once. Do not emit incremental surface updates, sub-document fragments,
 ```
 @surface <surfaceId> [catalog=<catalogId>]
 
-@data
-<JSON object>
-
 @root
 <Component tree (JSX-like)>
 ```
@@ -26,19 +23,13 @@ Required first. Declares the surface identifier and the catalog to render agains
 @surface concert-ticket catalog=basic
 ```
 
-## `@data`
+## Data
 
-Optional JSON object whose values are referenced from inside the component tree. Use it for values that change between
-artifact revisions (ticket codes, prices, refresh dates, etc.). Components may interpolate flat keys using the
-`{{/key}}` syntax inside text props:
+The source carries no data. `example_data` (the second top-level field of the artifact body) is the single seed for
+every value the tree interpolates. Components reference flat keys with the `{{/key}}` syntax inside props, and the
+runtime supplies the same keys when the artifact is emitted:
 
 ```
-@data
-{
-  "ticket_code": "NV-ECHO-8821",
-  "ticket_price": "$186.00"
-}
-
 @root
 <Column id="root">
   <Text id="code">{{/ticket_code}}</Text>
@@ -143,14 +134,6 @@ Do not invent new component names. Do not embed HTML, CSS, JavaScript, imports, 
 ### Map example
 
 ```
-@data
-{
-  "places": [
-    { "lat": 37.8, "lng": -122.4, "label": "San Francisco" },
-    { "lat": 40.7, "lng": -74.0, "label": "New York" }
-  ]
-}
-
 @root
 <Column id="root" gap="md">
   <Text id="heading" variant="h2">Tour stops</Text>
@@ -174,7 +157,7 @@ Corresponding `example_data`:
 {
   "mdx": {
     "catalog_id": "basic",
-    "source": "@surface concert-ticket catalog=basic\n\n@data\n{\"ticket_code\":\"NV-ECHO-8821\",\"ticket_price\":\"$186.00\"}\n\n@root\n<Column id=\"root\" gap=\"md\">\n  <Text id=\"heading\" variant=\"h1\">Your tickets are ready</Text>\n  <Text id=\"blurb\" variant=\"caption\">Iterative MDX rendered this surface one component id at a time.</Text>\n  <Ticket id=\"ticket\" code=\"{{/ticket_code}}\" artist=\"Nova & The Echoes\" venue=\"Red Rocks Amphitheatre · Morrison, CO\" date=\"Sat, Aug 22 2026\" time=\"Doors 6:30 · Show 8:00 PM\" section=\"3\" row=\"G\" seat=\"14-15\" price=\"{{/ticket_price}}\" />\n</Column>\n"
+    "source": "@surface concert-ticket catalog=basic\n\n@root\n<Column id=\"root\" gap=\"md\">\n  <Text id=\"heading\" variant=\"h1\">Your tickets are ready</Text>\n  <Text id=\"blurb\" variant=\"caption\">Iterative MDX rendered this surface one component id at a time.</Text>\n  <Ticket id=\"ticket\" code=\"{{/ticket_code}}\" artist=\"Nova & The Echoes\" venue=\"Red Rocks Amphitheatre · Morrison, CO\" date=\"Sat, Aug 22 2026\" time=\"Doors 6:30 · Show 8:00 PM\" section=\"3\" row=\"G\" seat=\"14-15\" price=\"{{/ticket_price}}\" />\n</Column>\n"
   },
   "example_data": {
     "ticket_code": "NV-ECHO-8821",
@@ -535,7 +518,7 @@ These are local view interactions. It does not edit the graph or external system
 ## Audio
 
 Use an existing attachment with a real canonical UUID, available to the conversation. The bound object must have
-exactly one key, `file_id`. Put it in `example_data` and every runtime payload, even if `@data` also declares it;
+exactly one key, `file_id`. Put it in `example_data` and every runtime payload;
 attachment access checks use persisted content. Do not invent an ID or use a remote URL or blob URL.
 
 ```a2mdx
@@ -577,7 +560,7 @@ hyphen-separated 2–8 character alphanumeric subtags (`en`, `en-US`, `ja`, `zh-
 rejected rather than normalized. At most eight tracks; file IDs and labels must be unique; at most one default.
 An empty array means no supplied captions. Omit the captions attribute entirely when no track data is needed.
 
-File and caption bindings must appear in example_data and runtime content, not only source @data. Video is a leaf;
+File and caption bindings must appear in example_data and runtime content. Video is a leaf;
 put supplied transcripts, descriptions and chapter notes in sibling Markdown/Accordion components. The player
 contains the full video aspect ratio within the artifact width and height limit, supports native playback,
 seeking, volume, fullscreen and caption selection, and never autoplays. Failed captions show retry without hiding

@@ -54,8 +54,8 @@ The first source line must declare a kebab-case surface id and the basic catalog
 
 Required JSON keys only:
 
-- `mdx`: an object with `source` (one complete A2MDX document — `@surface`, optional `@data`, `@root` with a JSX-like
-  component tree) and required `catalog_id: "basic"`.
+- `mdx`: an object with `source` (one complete A2MDX document — `@surface` then `@root` with a JSX-like component
+  tree) and required `catalog_id: "basic"`.
 - `example_data`: a JSON object whose flat keys match every `{{/key}}` reference in `mdx.source`. Omit keys for components
   whose values are written inline as text children. Use enough sample rows for a useful
   preview. Generic arrays require at least one item; all rows must match the first item's recursive keys and JSON types.
@@ -84,7 +84,7 @@ Only the `basic` catalog is supported. The valid component names are
 `List`, `BarChart`, `LineChart`, `DonutChart`, `Ticket`, `Map`, `Slot`, `Grid`, `Metric`, `Table`, `Link`, `Accordion`, `Threshold`, `Tabs`, `Tab`, `Steps`, `Step`, `Status`, `Progress`, `Timeline`, `Filter`, `ScatterChart`, `BubbleChart`, `HeatmapChart`, `Form`, `Input`, `Kanban`, `Calendar`, `Diagram`. Do not invent component names, do not
 emit nested `Marker` tags, do not emit HTML/CSS/JS, and do not import design tokens.
 
-For `Map`, put pins in `@data` (and mirror them in `example_data`) as an array of
+For `Map`, put pins in `example_data` as an array of
 `{ "lat": <latitude>, "lng": <longitude>, "label"?: "<display text>", "id"?: "<stable id>" }` objects, then
 reference the array with `markers="{{/key}}"`. Do not stuff marker JSON into the
 attribute and do not nest `<Marker>` children.
@@ -186,7 +186,7 @@ structured graph data, not Mermaid source, arbitrary HTML, or custom render code
 `Audio` is a native, authenticated recording player. Required nonempty `label` and `file="{{/recording}}"`;
 the bound value must be exactly `{"file_id":"<canonical attachment UUID>"}` in `example_data` and runtime content.
 Use a real uploaded/generated recording accessible in the conversation; never invent IDs or paste URLs.
-The file reference cannot live only in the source @data block because downloads authorize the persisted reference.
+The file reference must be present in `example_data` and runtime content because downloads authorize the persisted reference.
 Audio is a leaf. Put transcripts in a sibling Markdown or Accordion. Native controls support play/pause, seeking
 and volume. No autoplay, custom controls, arbitrary attributes, child text or child components.
 
@@ -204,7 +204,7 @@ available. Browser codec support applies; this component does not transcode, tra
 
 For an uploaded image use `<Image id="evidence" file="{{/photo}}" alt="{{/alt}}" />`, with
 `photo: {"file_id":"<canonical attachment UUID>"}` in example_data and runtime content. Choose exactly one of file
-or src. The file binding cannot exist only in source @data. Uploaded images require a string alt; use an empty
+or src. Uploaded images require a string alt; use an empty
 string only for decorative images. Reuse real conversation-accessible image attachments, never invent IDs.
 The same contain/cover fit applies. Image downloads and decode failures offer Retry using shared controls.
 

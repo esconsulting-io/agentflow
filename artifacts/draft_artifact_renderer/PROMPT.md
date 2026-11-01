@@ -26,9 +26,6 @@ A2MDX basics:
 ```
 @surface <kebab-case-id> catalog=basic
 
-@data
-{ "path": value }
-
 @root
 <Column id="root">
   <Text id="heading" variant="h1">Hello</Text>
@@ -43,7 +40,7 @@ The surface id is required and must be kebab-case; `@surface` without an id is i
 Do not emit HTML, CSS, JavaScript, nested Marker tags, or any other component names.
 Use Text variants h1/h2/h3 for semantic headings. Image requires exactly one of src or file; alt describes the image and fit defaults to
 contain (complete image). Use fit="cover" only for intentional cropping. Image cannot contain captions or children.
-For maps, put pins in `@data` / `example_data` as an array of `{lat,lng,label?}` and reference them with `markers="{{/key}}"`.
+For maps, put pins in `example_data` as an array of `{lat,lng,label?}` and reference them with `markers="{{/key}}"`.
 For a working row filter, use `Table searchable="true"`. Its shared search input filters the formatted visible
 columns across all rows before pagination, ignoring case. Search is local display state; it does not modify source data.
 
@@ -68,7 +65,7 @@ Steps or Form, or Tabs inside Steps. Use Accordion for secondary detail.
 `Audio` is a native, authenticated recording player. Required nonempty `label` and `file="{{/recording}}"`;
 the bound value must be exactly `{"file_id":"<canonical attachment UUID>"}` in `example_data` and runtime content.
 Use a real uploaded/generated recording accessible in the conversation; never invent IDs or paste URLs.
-The file reference cannot live only in the source @data block because downloads authorize the persisted reference.
+The file reference must be present in `example_data` and runtime content because downloads authorize the persisted reference.
 Audio is a leaf. Put transcripts in a sibling Markdown or Accordion. Native controls support play/pause, seeking
 and volume. No autoplay, custom controls, arbitrary attributes, child text or child components.
 

@@ -2,7 +2,6 @@
 
 import copy
 import hashlib
-import json
 
 import pytest
 
@@ -50,22 +49,22 @@ def test_call_works_without_map_and_preserves_structured_results():
         target(source, definitionHash="0" * 64).resolve(source, content, call=CALL)
 
 
-@pytest.mark.parametrize("attribute,inline_data", [("input", True), ("result", True), ("result", False)])
-def test_publishing_call_requires_input_and_result_in_persisted_data(attribute, inline_data):
+@pytest.mark.parametrize(
+    "attribute,message",
+    [
+        ("input", "A2MDX interpolation path is missing data: /query"),
+        ("result", "Button.result must bind data from example_data and runtime content"),
+    ],
+)
+def test_publishing_call_requires_input_and_result_in_persisted_data(attribute, message):
     missing = "query" if attribute == "input" else "answer"
     content = {"query": {"company": "Example"}, "answer": ""}
-    value = content.pop(missing)
-    data = "@data\n" + json.dumps({missing: value}) + "\n" if inline_data else ""
-    source = f"@surface example catalog=basic\n{data}@root\n{BUTTON}"
-    with pytest.raises(ValueError, match=f"Button.{attribute} must bind data from example_data and runtime content"):
+    content.pop(missing)
+    source = f"@surface example catalog=basic\n@root\n{BUTTON}"
+    with pytest.raises(ValueError, match=message):
         CustomArtifactDefinition.model_validate(
             {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": content}
         )
-    if inline_data:
-        with pytest.raises(
-            ValueError, match=f"Button.{attribute} must bind data from example_data and runtime content"
-        ):
-            target(source).resolve(source, content, call=CALL)
 
 
 def test_scoped_call_and_form_target_exact_location_and_result():
