@@ -96,11 +96,18 @@ from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_execut
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
-ToolRuntimeVisibility = Literal["always", "goal_mode"]
+ToolRuntimeVisibility = Literal["always", "goal_mode", "direct_only"]
 ToolResultCacheMode = Literal["never", "threshold", "always"]
 TOOL_RUNTIME_VISIBILITY_ALWAYS = "always"
 TOOL_RUNTIME_VISIBILITY_GOAL_MODE = "goal_mode"
-TOOL_RUNTIME_VISIBILITY_VALUES = frozenset({TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_GOAL_MODE})
+TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY = "direct_only"
+TOOL_RUNTIME_VISIBILITY_VALUES = frozenset(
+    {
+        TOOL_RUNTIME_VISIBILITY_ALWAYS,
+        TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
+        TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
+    }
+)
 TOOL_RESULT_CACHE_MODES = frozenset({"never", "threshold", "always"})
 RETIRED_TOOL_RUN_CONTEXT_PARAMS = frozenset(
     {

@@ -127,7 +127,7 @@ from framework.tools.result_serialization import (
 )
 from framework.tools.result_summarizers import cache_large_result, dataset_declaration
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.tools.tool import get_full_tool_result
+from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY, get_full_tool_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 from framework.utils.db_session import session_scope
@@ -1591,6 +1591,8 @@ class ToolExecutor:
         tool_obj = self.tool_manager.get_tool(tool_name)
         if tool_obj is None:
             raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
+        if getattr(tool_obj, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY:
+            raise ValueError(f"Tool '{tool_name}' is only available through direct tool execution")
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
             runtime_resource_decisions,

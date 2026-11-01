@@ -287,7 +287,7 @@ def tool(
         timeout: Per-tool execution timeout in seconds (overrides DEFAULT_EXECUTABLE_TIMEOUT).
         auth: Optional execution auth contract ("user", "service", or "internal").
         supports_async: Whether to expose the framework-owned blocking control for background execution.
-        runtime_visibility: Whether the tool is always visible or only visible in goal-mode runs.
+        runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
         requires_sub_agents: Whether the tool only acts on sub-agents the calling agent delegates to, so
             an agent with no sub-agents is never offered it.
         required_artifacts: Artifact types the tool produces. The tool is offered and callable only in runs

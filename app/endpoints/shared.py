@@ -802,7 +802,7 @@ class ToolInfo(BaseModel):
     timeline_source: str | None = None
     show_in_timeline: bool = True
     show_in_panel: bool = False
-    runtime_visibility: Literal["always", "goal_mode"] = "always"
+    runtime_visibility: Literal["always", "goal_mode", "direct_only"] = "always"
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
     execution_timeout: float | None = None
