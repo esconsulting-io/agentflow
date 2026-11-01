@@ -344,10 +344,12 @@ LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEF
 # or overlapping report completes. When set, a report still unfinished after
 # this many seconds is cancelled and returns 504 with Retry-After.
 USAGE_METRICS_DEADLINE_SECONDS = _optional_deadline_seconds_env("USAGE_METRICS_DEADLINE_SECONDS")
-# Opt-in: overlapping metrics reports for one tenant database share one gate of
-# four sessions in this process, so R dashboards take 4 connections instead of
-# 4R. Disabled by default: each report has its own four sessions, so a fast
-# report is not queued behind a slow one.
+# Opt-in for unmanaged pools: overlapping metrics reports for one tenant database
+# share one gate of four sessions in this process, so R dashboards take 4
+# connections instead of 4R. Disabled by default: each report has its own four
+# sessions, so a fast report is not queued behind a slow one. With
+# DB_TENANT_REGISTRY_ENABLED the gate is always shared, because bounded
+# admission waits would otherwise fail overlapping reports.
 USAGE_METRICS_SHARED_GATE = os.getenv("USAGE_METRICS_SHARED_GATE", "false").strip().lower() in {
     "1",
     "true",

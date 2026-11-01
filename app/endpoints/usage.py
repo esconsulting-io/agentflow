@@ -96,8 +96,9 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
 }
 _USAGE_METRICS_QUERY_CONCURRENCY = 4
 _USAGE_METRICS_QUERIES_PER_SESSION = 2
-# Opt-in (USAGE_METRICS_SHARED_GATE). Off keeps one gate per report: a report
-# never waits for another report's queries.
+# Opt-in (USAGE_METRICS_SHARED_GATE) for unmanaged pools. Off keeps one gate per
+# report there: a report never waits for another report's queries. Admission-
+# leased databases always share the gate (see _execute_usage_metric_query_batch).
 _USAGE_METRICS_SHARED_GATE: bool = USAGE_METRICS_SHARED_GATE
 # The database object owns one tenant pool in this process. Weak keys release
 # the shared reporting gate when the tenant registry evicts that database instance.
@@ -208,10 +209,16 @@ async def _execute_usage_metric_query_batch(
     specs: list[_UsageMetricQuerySpec],
 ) -> dict[str, Any]:
     # A per-request gate lets R concurrent dashboards take 4R connections, and
-    # is the default: behind a gate shared across requests a fast report waits
-    # for every slow report ahead of it, without bound when no deadline is set.
+    # is the default for unmanaged pools: behind a gate shared across requests a
+    # fast report waits for every slow report ahead of it, without bound when no
+    # deadline is set. Under the managed registry a session waits for admission
+    # for a bounded time and then fails, so 4R usage sessions against the tenant
+    # limit turn overlapping reports into DatabaseBusyError. There the gate is
+    # shared per database: usage holds at most four leases and overlapping
+    # reports wait on this semaphore instead of the bounded admission wait.
     # The shared gate is taken before any session is opened.
-    if _USAGE_METRICS_SHARED_GATE:
+    admission_leases = sessions_are_admission_leases(db)
+    if _USAGE_METRICS_SHARED_GATE or admission_leases:
         semaphore = _usage_metric_query_gates.get(db)
         if semaphore is None:
             semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
@@ -220,11 +227,9 @@ async def _execute_usage_metric_query_batch(
         semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
 
     pending = iter(specs)
-    if sessions_are_admission_leases(db):
-        # Managed registry: other sessions wait for admission for a bounded
-        # time and then fail, so a lease is held for one query, as before
-        # queries shared a session. Two queries per lease made overlapping
-        # reports fail on admission at half the query duration.
+    if admission_leases:
+        # A lease is held for one query, as before queries shared a session, so
+        # other tenant sessions waiting on bounded admission are not starved.
         bundle_size = 1
     else:
         bundle_size = min(_USAGE_METRICS_QUERIES_PER_SESSION, max(1, len(specs) // _USAGE_METRICS_QUERY_CONCURRENCY))
