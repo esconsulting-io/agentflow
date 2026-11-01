@@ -4350,6 +4350,61 @@ class PersistenceOutbox(Base):
     )
 
 
+class BudgetWarningDelivery(Base):
+    """Viewer-scoped budget warning projections attached to completed turns."""
+
+    __tablename__ = "budget_warning_deliveries"
+
+    id = Column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        server_default=sa.text("gen_random_uuid()"),
+    )
+    user_id = Column(Text, nullable=False)
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    assistant_part_id = Column(
+        String(255),
+        ForeignKey("conversation_parts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    root_call_id = Column(String(255), nullable=False)
+    scope = Column(Text, nullable=False)
+    period_start = Column(DateTime(timezone=True), nullable=False)
+    remaining_percent = Column(sa.Numeric(5, 1), nullable=False)
+    period_resets_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("scope IN ('user', 'tenant')", name="check_budget_warning_delivery_scope"),
+        CheckConstraint(
+            "remaining_percent > 0 AND remaining_percent <= 100",
+            name="check_budget_warning_remaining_percent",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "scope",
+            "period_start",
+            name="uq_budget_warning_delivery_user_scope_period",
+        ),
+        Index(
+            "idx_budget_warning_deliveries_viewer_conversation",
+            "user_id",
+            "conversation_id",
+            "assistant_part_id",
+        ),
+        Index(
+            "idx_budget_warning_deliveries_viewer_root_call",
+            "user_id",
+            "conversation_id",
+            "root_call_id",
+        ),
+    )
+
+
 class ScheduledJob(Base):
     """Canonical recurring job configuration for one tenant."""
 

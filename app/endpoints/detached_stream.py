@@ -22,6 +22,7 @@ from framework.memory.sleep_time import schedule_memory_creation
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.budget_warning_service import BudgetWarningPreflight, project_completed_turn
 from framework.utils import detached_run_state
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.request_dedup import RequestLockLease
@@ -409,6 +410,7 @@ async def _consume_detached_chat_stream(
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
     active_goal_target: Any | None = None,
+    budget_warning_preflight: BudgetWarningPreflight | None = None,
 ) -> None:
     """Consume an agent run independently from the browser's SSE connection.
 
@@ -416,6 +418,18 @@ async def _consume_detached_chat_stream(
     bare-``raise``s on failure, trusting the consumer to own all run/lock/relay/
     watchdog cleanup once consumption is entered.
     """
+
+    async def _project_budget_warning() -> dict[str, Any] | None:
+        if user_id is None:
+            return None
+        return await project_completed_turn(
+            tenant_id=tenant_name,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            preflight=budget_warning_preflight,
+        )
+
     await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=event_generator,
         sink=relay,
@@ -436,6 +450,7 @@ async def _consume_detached_chat_stream(
         finish_run_func=agent_chat_runtime.finish_conversation_run_best_effort,
         schedule_memory_func=schedule_memory_creation,
         record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
+        budget_warning_func=_project_budget_warning,
     )
 
 
@@ -594,9 +609,10 @@ async def _recover_duplicate_detached_stream(
     conversation_id: str,
     message_id: str,
     root_call_id: str,
+    user_id: str | None,
     lock_lease: RequestLockLease | None,
 ) -> bool:
-    existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+    existing_response = await _existing_chat_response_payload(conversation_id, message_id, user_id=user_id)
     if existing_response is None:
         return False
     try:

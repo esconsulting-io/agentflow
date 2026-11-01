@@ -2592,7 +2592,9 @@ async def test_chat_existing_conversation_runs_dedup_replay_query(monkeypatch):
     )
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    existing_response_mock.assert_awaited_once_with("conv-lock", "msg-lock")
+    existing_response_mock.assert_awaited_once_with(
+        "conv-lock", "msg-lock", user_id=canonical_test_user_id("test-user")
+    )
 
 
 @pytest.mark.asyncio
@@ -2707,8 +2709,8 @@ async def test_chat_duplicate_insert_replays_existing_response(monkeypatch):
 
     assert response is existing_response
     assert existing_response_mock.await_args_list == [
-        call("conv-lock", "msg-lock"),
-        call("conv-lock", "msg-lock"),
+        call("conv-lock", "msg-lock", user_id=canonical_test_user_id("test-user")),
+        call("conv-lock", "msg-lock", user_id=canonical_test_user_id("test-user")),
     ]
     _patch_common_chat_dependencies.last_auto_skip.assert_awaited_once_with(
         conversation_id="conv-lock",
@@ -2795,12 +2797,14 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     )
 
     assert response == {"stream": True}
-    assert existing_response_mock.await_args_list == [call("conv-lock", "msg-lock")]
+    assert existing_response_mock.await_args_list == [
+        call("conv-lock", "msg-lock", user_id=canonical_test_user_id("test-user"))
+    ]
     assert captured["kwargs"]["cancel_on_disconnect"] is False
     events = await _collect_until_event(captured["event_generator"], "stream_recovery")
     assert existing_response_mock.await_args_list == [
-        call("conv-lock", "msg-lock"),
-        call("conv-lock", "msg-lock"),
+        call("conv-lock", "msg-lock", user_id=canonical_test_user_id("test-user")),
+        call("conv-lock", "msg-lock", user_id=canonical_test_user_id("test-user")),
     ]
     # Existing conversation → the turn-serialization guard also acquires and
     # releases its conversation-scoped lease, so the per-turn request lock
@@ -2930,12 +2934,14 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         message_id="msg-lock",
         ttl_sec=exec_mod.DEFAULT_SSE_CONNECTION_TIMEOUT,
     )
-    assert existing_response_mock.await_args_list == [call("conv_test", "msg-lock")]
+    assert existing_response_mock.await_args_list == [
+        call("conv_test", "msg-lock", user_id=canonical_test_user_id("test-user"))
+    ]
     assert captured["kwargs"]["cancel_on_disconnect"] is False
     events = await _collect_until_event(captured["event_generator"], "stream_recovery")
     assert existing_response_mock.await_args_list == [
-        call("conv_test", "msg-lock"),
-        call("conv_test", "msg-lock"),
+        call("conv_test", "msg-lock", user_id=canonical_test_user_id("test-user")),
+        call("conv_test", "msg-lock", user_id=canonical_test_user_id("test-user")),
     ]
     # The first-message lock (per-user new-thread namespace) is released once the
     # duplicate-recovery stream takes over, freeing the retry slot. The turn guard

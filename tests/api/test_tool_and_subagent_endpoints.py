@@ -3364,7 +3364,12 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         user_parts.append(kwargs)
         return None
 
-    async def _mock_existing_chat_response(conversation_id: str, message_id: str):
+    async def _mock_existing_chat_response(
+        conversation_id: str,
+        message_id: str,
+        *,
+        user_id: str | None = None,
+    ):
         if not user_parts:
             return None
         return {

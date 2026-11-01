@@ -159,6 +159,11 @@ from framework.services.agent_chat_error_classifier import (
     enrich_error_info,
 )
 from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
+from framework.services.budget_warning_service import (
+    BudgetWarningPreflight,
+    capture_preflight,
+    project_completed_turn,
+)
 from framework.services.conversation_service import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     ConversationService,
@@ -934,6 +939,9 @@ async def _chat_response_payload(
     run_status: str,
     error_info: dict[str, Any] | None,
     origin_metadata: dict[str, Any] | None = None,
+    budget_warning_preflight: BudgetWarningPreflight | None = None,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     assistant_payload = await _agent_text_response_payload(conversation_id, root_call_id)
     artifacts_payload = await _presented_artifacts_payload(
@@ -951,6 +959,16 @@ async def _chat_response_payload(
         **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
     }
+    if run_status == "completed" and root_call_id is not None and tenant_id and user_id:
+        budget_warning = await project_completed_turn(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            preflight=budget_warning_preflight,
+        )
+        if budget_warning is not None:
+            response["budget_warning"] = budget_warning
     updated_context = _workflow_updated_context_from_events(
         events=events,
         origin_metadata=origin_metadata,
@@ -2853,7 +2871,11 @@ async def _chat_with_agent_impl(
         # relay path — deferring it would change the duplicate-response contract.
         if not is_new_conversation and not request.regenerate_after_user_part_id and not root_agent_switch_requested:
             step_at = time.perf_counter()
-            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            existing_response = await _existing_chat_response_payload(
+                conversation_id,
+                message_id,
+                user_id=current_user.user_id,
+            )
             stamp_preflight("dedup_replay_check", step_at)
             if existing_response is not None:
                 await _cancel_and_drain_tasks(chat_setup_tasks)
@@ -2981,6 +3003,10 @@ async def _chat_with_agent_impl(
                         preflight_started_at=preflight_started_at,
                         preflight_timings_ms=preflight_timings_ms,
                         eval_fixture_set=eval_fixture_set,
+                    )
+                    budget_warning_preflight = await capture_preflight(
+                        current_user.tenant_name,
+                        current_user.user_id,
                     )
                     user_message_persisted = True
                     await persist_applied_chat_configuration_changes_best_effort(
@@ -3119,6 +3145,7 @@ async def _chat_with_agent_impl(
                         active_goal_id=prepared_run.active_goal_id,
                         active_goal_version=prepared_run.active_goal_version,
                         active_goal_target=goal_review_target,
+                        budget_warning_preflight=budget_warning_preflight,
                     )
                 except BaseException as exc:
                     if consume_started:
@@ -3145,6 +3172,7 @@ async def _chat_with_agent_impl(
                             conversation_id=conversation_id,
                             message_id=message_id,
                             root_call_id=runtime_call_id,
+                            user_id=current_user.user_id,
                             lock_lease=background_lock_lease,
                         )
                         if recovered:
@@ -3203,6 +3231,10 @@ async def _chat_with_agent_impl(
                 preflight_timings_ms=preflight_timings_ms,
                 eval_fixture_set=eval_fixture_set,
             )
+            budget_warning_preflight = await capture_preflight(
+                current_user.tenant_name,
+                current_user.user_id,
+            )
             _persisted_conversation_id = conversation_id
             await persist_applied_chat_configuration_changes_best_effort(
                 request=request,
@@ -3220,7 +3252,13 @@ async def _chat_with_agent_impl(
                 and _is_duplicate_user_message_error(exc)
             )
             existing_response = (
-                await _existing_chat_response_payload(conversation_id, message_id) if replay_duplicate else None
+                await _existing_chat_response_payload(
+                    conversation_id,
+                    message_id,
+                    user_id=current_user.user_id,
+                )
+                if replay_duplicate
+                else None
             )
             await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
             if existing_response is None:
@@ -3324,10 +3362,17 @@ async def _chat_with_agent_impl(
                 run_status=final_status,
                 error_info=error_info,
                 origin_metadata=origin_metadata,
+                budget_warning_preflight=budget_warning_preflight,
+                tenant_id=current_user.tenant_name,
+                user_id=current_user.user_id,
             )
 
         async def _build_in_progress_response() -> dict[str, Any]:
-            response = await _existing_chat_response_payload(conversation_id, message_id)
+            response = await _existing_chat_response_payload(
+                conversation_id,
+                message_id,
+                user_id=current_user.user_id,
+            )
             if response is None:
                 raise RuntimeError(
                     f"Accepted chat turn is missing its persisted response "
