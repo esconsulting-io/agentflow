@@ -92,7 +92,7 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
 - `Ticket` — `code`, `eyebrow?`, `artist`, `venue`, `date`, `time`, `section`, `row`, `seat`, `price`.
 - `Map` — an interactive geographic map with optional literal `basemap="overview"|"light"|"streets"` (default overview), rendered from `markers="{{/key}}"`. The path must resolve
   to an array of `{lat,lng,label?,id?}` objects (`lat` = latitude, `lng` = longitude, `label` = display text).
-  Put that array in `@data` and mirror it in `example_data`. Do not nest `<Marker>` children or
+  Supply that array in `example_data` and in the runtime payload under the bound key. Do not nest `<Marker>` children or
   paste a full JSON array into the `markers` attribute.
 - `Slot` — placeholder for ids referenced by parent but not yet emitted.
 - `Diagram` — supplied graph with automatic layout, local pan/zoom, and node details. Required `label` and `graph`; optional literal `direction="LR"|"TB"`. See Diagram contract below for the graph schema and complete connected example.
@@ -458,7 +458,7 @@ Calendar row shapes are governed by the explicit event contract, so optional fie
 
 Map reuses the shared SGeoMap. Required markers, optional title and literal basemap="overview"|"light"|"streets" (default overview). Each marker requires
 finite numeric lat in [-90,90] and lng in [-180,180]. Optional label and id are nonempty strings; supplied ids must
-be unique. At most 200 markers. No other fields or child tags. Whole array bindings and literal quoted JSON work;
+be unique. At most 200 markers. Optional details is an object with up to 32 simple field names. Whole array bindings and literal quoted JSON work;
 prefer markers="{{/places}}" with representative markers in example_data. Optional fields may vary between
 markers: Map's explicit contract owns its bound rows while root keys/unrelated data remain strictly shaped.
 
@@ -472,6 +472,13 @@ Example data: `{"places":[{"id":"montreal","lat":45.5019,"lng":-73.5674,"label":
 The bundled Natural Earth overview and pins render locally. Light and Streets use the free OpenFreeMap service through MapLibre, with country, city and street detail and zoom up to 18; no key, account or paid fallback. Users can switch views without changing saved data. Street detail requires latitude within +/-85.0511287798066; polar datasets remain exact and offer World overview instead of moving or dropping points. Detailed maps depend on network/WebGL; on failure the exact location list and World overview remain available. Provider attribution stays visible. Users pan/zoom, Fit locations, select a pin or
 keyboard-accessible list row, and inspect exact coordinates. Labels are plain text. A Filter on label requires
 all filtered markers to supply string labels. Viewport wrapping across the date line does not rewrite source data.
+Prefer basemap="light" for polished geographic presentations with readable labels, including world coverage maps. The bundled overview is useful when offline rendering or polar coverage is required.
+
+Optional color_by="category" gives each supplied category a distinct marker outline and legend (at most eight nonempty categories). Optional size_by="value" sizes markers by finite, nonnegative numeric values. Choose one encoding; every marker must supply the corresponding field. Nearby and coincident locations group visually without dropping records; selecting a group offers its exact members. Supplied IDs keep selection stable across revisions; anonymous changed datasets clear selection.
+
+Optional regions="{{/countries}}" accepts country/value records using the supported three-letter country IDs in the artifact specification. Each country appears once; value is finite numeric data or null for missing data. Zero is a real value. Optional region_label names the measurement. Do not invent country measurements or substitute place IDs. The viewer provides the color scale, missing-data key, data table and visibility toggle. Country counts may change at runtime independently of the design example. For example: <Map id="coverage" title="Coverage" markers="{{/places}}" basemap="light" regions="{{/countries}}" region_label="Bookings" /> with {"places":[],"countries":[{"country":"CAN","value":0},{"country":"USA","value":120},{"country":"FRA","value":null}]}.
+
+Map controls provide PNG download of the current view, GeoJSON of the supplied locations, and JSON country data when present. Reuse these controls; do not author duplicate download buttons or map toolbars.
 Satellite imagery, geocoding, routing, and external place editing are not supported.
 
 ### Diagram contract
@@ -587,3 +594,24 @@ Word preserves supported formatting, spreadsheets show the first sheet, and PDF 
 File accepts every supported attachment extension, including media. Both download the original bytes using
 the server's original filename. Neither reads all referenced files automatically on render. Put descriptions
 and other authored content in sibling components. Preview and download do not change artifact content.
+
+### Custom map location details
+
+A Map may contain a detail layout. Clicking a pin or location row opens that layout beside the map when space allows, or below the map in narrow panels. The map remains visible. Map supplies the selected location heading and Close control; do not repeat the location name inside the detail layout. Selection keeps the current zoom. A built-in location search is available for two or more points. It matches supplied display labels and IDs using case-insensitive substring matching; it does not translate names or geocode new places. For example, a point with id `tokyo` and label `東京` matches either name. Search filters only the location list, so the map and its points remain visible when no locations match. Use this native search rather than wrapping Map in a Filter for location search; a generic Filter intentionally removes rows from its children. Lists with more than five points show a compact initial subset with Show all.
+
+Detail layouts reuse Column, Row, Grid, Card, Text, Markdown, Divider, Image, Metric, Link, Status and Progress. They do not accept forms, buttons, nested maps or arbitrary code. Each marker must supply a details object when the layout has children. Bind fields using {{/point.field}}; point bindings exist only inside Map. Every supplied marker is validated against the same layout. Markers must be bound to runtime content so attachment access remains authoritative. Use at least one representative marker when designing a detail layout. Runtime lists may be empty. Images use the existing Image file or src contract; file references remain authorized against the artifact's supplied content.
+
+```a2mdx
+@surface places catalog=basic
+@root
+<Map id="places" title="Places to explore" markers="{{/places}}" basemap="light">
+  <Column id="details">
+    <Image id="photo" file="{{/point.photo}}" alt="{{/point.photo_alt}}" fit="cover" />
+    <Text id="description">{{/point.description}}</Text>
+    <Metric id="price" label="Per night" value="{{/point.price}}" format="currency" currency="USD" />
+    <Link id="listing" label="View listing" href="{{/point.url}}" />
+  </Column>
+</Map>
+```
+
+Representative data: {"places":[{"id":"stay","label":"Sample stay","lat":45.5019,"lng":-73.5674,"details":{"photo":{"file_id":"ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"},"photo_alt":"Supplied listing photo","description":"Supplied description","price":180,"url":"https://example.com/stay"}}]}. Use only supplied photos, URLs, coordinates and facts. Do not invent listing data.

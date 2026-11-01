@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 import json
 import math
@@ -81,7 +82,6 @@ _LEAF_COMPONENTS = frozenset(
         "Image",
         "Input",
         "Kanban",
-        "Map",
         "Progress",
         "Status",
         "Timeline",
@@ -228,7 +228,7 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
             )
         ):
             raise ValueError(f"{stack[-1][0]} cannot contain child components or text")
-        if text and (not stack or stack[-1][0] in {"Tabs", "Tab", "Steps", "Step", "Filter", "Form"}):
+        if text and (not stack or stack[-1][0] in {"Tabs", "Tab", "Steps", "Step", "Filter", "Form", "Map"}):
             raise ValueError("A2MDX text must be inside a content component")
         cursor = match.end()
         closing, component, raw_attributes, self_closing = match.groups()
@@ -259,6 +259,21 @@ def _validate_component_tree(root: str) -> dict[str, _FormNodes]:
         parent = stack[-1][0] if stack else None
         if parent in _LEAF_COMPONENTS or (parent == "Button" and stack[-1][1].get("action") == "copy"):
             raise ValueError(f"{parent} cannot contain child components or text")
+        if any(item[0] == "Map" for item in stack) and component not in {
+            "Column",
+            "Row",
+            "Grid",
+            "Card",
+            "Text",
+            "Markdown",
+            "Divider",
+            "Image",
+            "Metric",
+            "Link",
+            "Status",
+            "Progress",
+        }:
+            raise ValueError(f"Map details do not support {component}")
         required_parent = {"Tab": "Tabs", "Step": "Steps"}.get(component)
         if required_parent is not None and parent != required_parent:
             raise ValueError(f"{component} must be a direct child of {required_parent}")
@@ -322,28 +337,77 @@ def validate_custom_artifact_mdx_definition(
         raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
     document = _parse_a2mdx_blocks(source)
     merged_data = {**document.data, **example_data}
-    interpolation_paths = {match.group(1).strip() for match in _INTERPOLATION_RE.finditer(source)}
-    missing_paths = sorted(path for path in interpolation_paths if _lookup_data_path(merged_data, path) is _MISSING)
-    if missing_paths:
-        raise ValueError(f"A2MDX interpolation paths are missing example data: {', '.join(missing_paths)}")
+    for match in _TAG_RE.finditer(document.root):
+        if match[1] or match[2] != "Map" or match[4]:
+            continue
+        closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
+        if document.root[match.end() : closing.start()].strip():
+            binding = _INTERPOLATION_RE.fullmatch(_parse_attributes(match[3])["markers"])
+            if binding and not merged_data.get(binding[1].strip()[1:]):
+                raise ValueError("Map detail layout requires at least one representative example marker")
     _validate_component_values(document.root, merged_data, content=example_data)
 
 
-def _validate_component_values(root: str, data: dict[str, JsonValue], *, content: dict[str, JsonValue]) -> None:
+_ComponentPaths = dict[str, tuple[str | int, ...]]
+_ComponentScope = tuple[dict[str, JsonValue], _ComponentPaths]
+
+
+def _component_contexts(
+    root: str, data: dict[str, JsonValue], content: dict[str, JsonValue]
+) -> Iterator[tuple[str, dict[str, str], dict[str, JsonValue], _ComponentPaths]]:
+    """Yield component bindings and canonical content paths, including each map detail instance."""
+    contexts: list[_ComponentScope] = [(data, {key: (key,) for key in content})]
+    stack: list[list[_ComponentScope]] = []
+    cursor = 0
     for match in _TAG_RE.finditer(root):
-        closing, component, raw_attributes, _self_closing = match.groups()
-        if not closing:
-            attributes = _parse_attributes(raw_attributes)
-            validate_component_values(component, attributes, data)
-            if component in {"Audio", "Video", "Image", "Document", "File"}:
-                for attribute in ("file", "captions"):
-                    if attribute not in attributes:
-                        continue
-                    binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
-                    if binding is None or binding[1].strip()[1:] not in content:
-                        raise ValueError(
-                            f"{component}.{attribute} must bind data from example_data and runtime content"
-                        )
+        text = root[cursor : match.start()]
+        for scope, _paths in contexts:
+            for binding in _INTERPOLATION_RE.finditer(text):
+                if _lookup_data_path(scope, binding[1].strip()) is _MISSING:
+                    raise ValueError(f"A2MDX interpolation paths are missing example data: {binding[1].strip()}")
+        cursor = match.end()
+        closing, component, raw_attributes, self_closing = match.groups()
+        if closing:
+            contexts = stack.pop()
+            continue
+        attributes = _parse_attributes(raw_attributes)
+        for scope, paths in contexts:
+            yield component, attributes, scope, paths
+        if self_closing:
+            continue
+        stack.append(contexts)
+        if component == "Map":
+            binding = _INTERPOLATION_RE.fullmatch(attributes["markers"])
+            # A template with no children retains the existing inline-marker contract.
+            closing_map = next(tag for tag in _TAG_RE.finditer(root, match.end()) if tag[1] and tag[2] == "Map")
+            tail = root[match.end() : closing_map.start()]
+            if not tail.strip():
+                continue
+            if binding is None or binding[1].strip()[1:] not in content:
+                raise ValueError("Map with details must bind markers from example_data and runtime content")
+            key = binding[1].strip()[1:]
+            markers = cast(list[dict[str, JsonValue]], content[key])
+            contexts = []
+            for index, marker in enumerate(markers):
+                details = marker.get("details")
+                if not isinstance(details, dict):
+                    raise ValueError("Map with detail components requires details on every marker")
+                scope = {**data, **{f"point.{field}": value for field, value in details.items()}}
+                paths: _ComponentPaths = {key: (key,) for key in content}
+                paths.update({f"point.{field}": (key, index, "details", field) for field in details})
+                contexts.append((scope, paths))
+
+
+def _validate_component_values(root: str, data: dict[str, JsonValue], *, content: dict[str, JsonValue]) -> None:
+    for component, attributes, scope, paths in _component_contexts(root, data, content):
+        validate_component_values(component, attributes, scope)
+        if component in {"Audio", "Video", "Image", "Document", "File"}:
+            for attribute in ("file", "captions"):
+                if attribute not in attributes:
+                    continue
+                binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+                if binding is None or binding[1].strip()[1:] not in paths:
+                    raise ValueError(f"{component}.{attribute} must bind data from example_data and runtime content")
 
 
 def validate_custom_artifact_component_data(source: str, content: dict[str, JsonValue]) -> None:
@@ -363,11 +427,11 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
     """Collect attachment uses from an already validated component tree and payload."""
     document = _parse_a2mdx_blocks(source)
     references = []
-    for match in _TAG_RE.finditer(document.root):
-        closing, component, raw_attributes, _self_closing = match.groups()
-        if closing or component not in {"Image", "Audio", "Video", "Document", "File"}:
+    for component, attributes, scope, paths in _component_contexts(
+        document.root, {**document.data, **content}, content
+    ):
+        if component not in {"Image", "Audio", "Video", "Document", "File"}:
             continue
-        attributes = _parse_attributes(raw_attributes)
         for attribute in ("file", "captions"):
             if attribute not in attributes:
                 continue
@@ -375,18 +439,22 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
             assert binding is not None  # Component validation owns the binding contract.
             key = binding[1].strip()[1:]
             if attribute == "file":
-                value = cast(dict[str, str], content[key])
+                value = cast(dict[str, str], scope[key])
                 references.append(
                     A2mdxAssetReference(
                         cast(Literal["Image", "Audio", "Video", "Document", "File"], component),
                         value["file_id"],
-                        (key, "file_id"),
+                        (*paths[key], "file_id"),
                     )
                 )
             else:
-                for index, track in enumerate(cast(list[dict[str, JsonValue]], content[key])):
+                for index, track in enumerate(cast(list[dict[str, JsonValue]], scope[key])):
                     references.append(
-                        A2mdxAssetReference("Caption", cast(str, track["file_id"]), (key, index, "file_id"))
+                        A2mdxAssetReference(
+                            "Caption",
+                            cast(str, track["file_id"]),
+                            (*paths[key], index, "file_id"),
+                        )
                     )
     return references
 
@@ -483,9 +551,12 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
         }.get(component)
         if closing or attribute is None:
             continue
-        binding = _INTERPOLATION_RE.fullmatch(_parse_attributes(raw_attributes).get(attribute, ""))
-        if binding and binding[1].strip().startswith("/"):
-            contracts.setdefault(component, set()).add(binding[1].strip()[1:])
+        attributes = _parse_attributes(raw_attributes)
+        for attribute_name in ("markers", "regions") if component == "Map" else (attribute,):
+            binding = _INTERPOLATION_RE.fullmatch(attributes.get(attribute_name, ""))
+            if binding and binding[1].strip().startswith("/"):
+                owner = "Map.regions" if component == "Map" and attribute_name == "regions" else component
+                contracts.setdefault(owner, set()).add(binding[1].strip()[1:])
     return contracts
 
 

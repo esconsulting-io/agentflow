@@ -66,7 +66,7 @@ def test_map_rejects_duplicate_ids_unbounded_data_and_unrendered_children() -> N
     for points, error in [([{**POINT, "id": "one"}] * 2, "ids must be unique"), ([POINT] * 201, "more than 200")]:
         with pytest.raises(ValueError, match=error):
             validate_custom_artifact_component_data(SOURCE, {"places": points})
-    with pytest.raises(ValueError, match="cannot contain child"):
+    with pytest.raises(ValueError, match="requires details on every marker"):
         validate_custom_artifact_component_data(
             SOURCE.replace(" />", '><Text id="lost">Lost</Text></Map>'), {"places": [POINT]}
         )
@@ -88,3 +88,115 @@ def test_map_rejects_unknown_or_dynamic_basemaps(basemap: str) -> None:
         validate_custom_artifact_component_data(
             SOURCE.replace(" />", f' basemap="{basemap}" />'), {"places": [POINT], "style": "light"}
         )
+
+
+def test_map_details_validate_every_point_and_collect_nested_authorized_images() -> None:
+    from framework.artifacts.custom_renderer import a2mdx_asset_references, validate_custom_artifact_runtime_data
+
+    source = SOURCE.replace(
+        " />",
+        '><Column id="detail"><Image id="photo" file="{{/point.photo}}" alt="{{/point.alt}}" />'
+        '<Text id="summary">{{/point.description}}</Text>'
+        '<Link id="more" label="Details" href="{{/point.url}}" /></Column></Map>',
+    )
+    file_id = "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"
+    details = {
+        "photo": {"file_id": file_id},
+        "alt": "Café, Québec",
+        "description": "Supplied description",
+        "url": "https://example.com/place",
+    }
+    content = {
+        "places": [{**POINT, "details": details}, {**POINT, "details": {**details, "description": "Second location"}}]
+    }
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": content}
+    )
+    validate_custom_artifact_runtime_data(definition.example_data, content, mdx_source=source)
+    references = a2mdx_asset_references(source, content)
+    assert [(ref.file_id, ref.path) for ref in references] == [
+        (file_id, ("places", index, "details", "photo", "file_id")) for index in range(2)
+    ]
+    validate_custom_artifact_runtime_data(definition.example_data, {"places": []}, mdx_source=source)
+    for invalid, message in [
+        ({**details, "photo": {"file_id": "invalid"}}, "canonical UUID"),
+        ({**details, "url": "javascript:alert(1)"}, "HTTPS"),
+        ({key: value for key, value in details.items() if key != "description"}, "missing example data"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_component_data(
+                source, {"places": [{**POINT, "details": details}, {**POINT, "details": invalid}]}
+            )
+
+
+def test_map_details_cannot_run_actions_or_escape_their_data_scope() -> None:
+    with pytest.raises(ValueError, match="Map details do not support Form"):
+        validate_custom_artifact_component_data(
+            SOURCE.replace(
+                " />", '><Form id="form" title="Send"><Input id="input" type="text" label="Name" /></Form></Map>'
+            ),
+            {"places": [POINT]},
+        )
+    with pytest.raises(ValueError, match="missing example data"):
+        validate_custom_artifact_component_data(
+            '@surface scoped\n@root\n<Text id="outside">{{/point.description}}</Text>',
+            {"places": [{**POINT, "details": {"description": "Private point detail"}}]},
+        )
+
+
+def test_map_country_values_preserve_zero_missing_and_runtime_row_changes() -> None:
+    from framework.artifacts.custom_renderer import validate_custom_artifact_runtime_data
+
+    source = SOURCE.replace(" />", ' regions="{{/countries}}" region_label="Bookings" />')
+    example = {"places": [], "countries": [{"country": "CAN", "value": 0}, {"country": "FRA", "value": None}]}
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
+    )
+    revised = {"places": [], "countries": [{"country": "JPN", "value": 42}, {"country": "USA", "value": -5}]}
+    validate_custom_artifact_runtime_data(definition.example_data, revised, mdx_source=source)
+    assert definition.example_data == example
+    validate_custom_artifact_runtime_data(definition.example_data, {"places": [], "countries": []}, mdx_source=source)
+
+
+@pytest.mark.parametrize(
+    ("regions", "message"),
+    [
+        ([{"country": "can", "value": 0}], "not supported"),
+        ([{"country": "ZZZ", "value": 0}], "not supported"),
+        ([{"country": "CAN", "value": "0"}], "finite number"),
+        ([{"country": "CAN", "value": True}], "finite number"),
+        ([{"country": "CAN", "value": float("inf")}], "finite number"),
+        ([{"country": "CAN"}], "exactly country and value"),
+        ([{"country": "CAN", "value": 0}] * 2, "IDs must be unique"),
+    ],
+)
+def test_map_rejects_country_data_that_cannot_be_rendered(regions: list, message: str) -> None:
+    source = SOURCE.replace(" />", ' regions="{{/countries}}" />')
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(source, {"places": [], "countries": regions})
+
+
+@pytest.mark.parametrize(
+    ("attributes", "point", "message"),
+    [
+        ('color_by="category"', POINT, "category"),
+        ('size_by="value"', POINT, "finite number"),
+        ('size_by="value"', {**POINT, "value": -1}, "nonnegative"),
+        ('color_by="category" size_by="value"', POINT, "not both"),
+        ('color_by="label"', POINT, "must be category"),
+        ('size_by="lat"', POINT, "must be value"),
+    ],
+)
+def test_map_rejects_ambiguous_or_missing_point_encoding(attributes: str, point: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_custom_artifact_component_data(SOURCE.replace(" />", f" {attributes} />"), {"places": [point]})
+
+
+def test_map_detail_templates_require_a_representative_example_and_do_not_drop_text() -> None:
+    template = SOURCE.replace(" />", '><Text id="description">{{/point.description}}</Text></Map>')
+    with pytest.raises(ValueError, match="representative example"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": template, "catalog_id": "basic"}, "example_data": {"places": []}}
+        )
+    with pytest.raises(ValueError, match="text must be inside"):
+        validate_custom_artifact_component_data(SOURCE.replace(" />", ">Invisible text</Map>"), {"places": [POINT]})
