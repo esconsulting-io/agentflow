@@ -105,6 +105,11 @@ class ArtifactContentValidationError(ValueError):
         self.errors = errors
         super().__init__(f"Content for artifact type '{type_name}' does not match its declared schema.")
 
+    @property
+    def feedback(self) -> str:
+        """Bounded field-level feedback for the authoring agent or an explicit edit failure."""
+        return "\n".join(f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in self.errors[:8])
+
 
 def get_event_actions(type_name: str) -> frozenset[str]:
     """Event-only action names for a given artifact type (empty if none)."""

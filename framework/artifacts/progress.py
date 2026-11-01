@@ -103,7 +103,7 @@ def artifact_progress_update(
 ) -> ProgressPhrase | None:
     """Return a clamped progress update from an artifact's default metadata."""
     resolved = _resolve_artifact_default(artifact_type, artifact_default)
-    if not artifact_uses_progress_stream(artifact_default=resolved):
+    if resolved is None or not artifact_uses_progress_stream(artifact_default=resolved):
         return None
     safe_index = max(0, min(index, len(resolved.progress_updates) - 1))
     return resolved.progress_updates[safe_index]
@@ -379,3 +379,19 @@ def artifact_result_delta_payload(
         created_at=iso_or_none(getattr(artifact, "created_at", None)),
         updated_at=iso_or_none(getattr(artifact, "updated_at", None)),
     ).model_dump(exclude_none=True)
+
+
+def terminal_artifact_state(artifact_type: str, stream_status: str) -> dict[str, Any]:
+    """Build the persisted ``state`` patch for an artifact's terminal status.
+
+    Pure function of ``artifact_type`` + ``stream_status`` (no middleware
+    instance state), so the reflection-reject supersede path can reuse the
+    exact patch the streaming finalize/rescue paths write.
+    """
+    state: dict[str, Any] = {"stream_status": stream_status}
+    if stream_status in {"complete", "error", "cancelled"} and artifact_uses_progress_stream(
+        artifact_type,
+        artifact_default=get_artifact_default(artifact_type),
+    ):
+        state.update({"status_label": None, "progress_phase": None})
+    return state

@@ -60,6 +60,7 @@ class ChatTurnResult:
     # the normal agent trace.
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
+    generation_feedback: str | None = None
 
 
 @dataclasses.dataclass
@@ -81,6 +82,7 @@ class ChatTurnPayload:
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
+    generation_feedback: str | None = None
 
 
 @dataclasses.dataclass
@@ -182,6 +184,7 @@ class TurnState:
     completed: bool = False
     reflection_attempts: int = 0
     response_guardrail_attempts: int = 0
+    generation_repair_attempts: int = 0
     # Transient empty-LLM-response retries. Tracked separately from ``turn``
     # so a model that returns nothing (no content, no tool calls) does not
     # burn the user's ``max_turns`` budget for zero progress. Reset to 0 on
@@ -212,8 +215,18 @@ class TurnState:
     last_assistant_content_streamed: bool = True
     turn_budget_warning_injected: bool = False
 
-    def refund_empty_response_turn(self) -> None:
+    def refund_unproductive_turn(self) -> None:
         self.turn = max(self.turn - 1, 0)
+
+    @property
+    def generation_repairs_remaining(self) -> int:
+        return max(2 - self.generation_repair_attempts, 0)
+
+    def grant_generation_repair(self) -> bool:
+        if not self.generation_repairs_remaining:
+            return False
+        self.generation_repair_attempts += 1
+        return True
 
 
 class TurnOutcome(enum.Enum):

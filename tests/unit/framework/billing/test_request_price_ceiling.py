@@ -11,6 +11,62 @@ from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_s
 pytestmark = pytest.mark.unit
 
 
+def _tts_snapshot():
+    return replace(
+        _price_snapshot(),
+        provider="xai",
+        model_name="xai/tts",
+        operation="tts",
+        rates=(
+            AttemptPriceRate(
+                meter="input_characters",
+                unit="character",
+                unit_size=Decimal(1000000),
+                unit_price=Decimal(15),
+                rate_entry_id="tts-input",
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "text,expected", [("Hello.", "0.00009"), ("Café — 東京 👩‍💻", "0.00042"), ("e\u0301", "0.000045")]
+)
+def test_xai_tts_admission_bounds_unicode_input_using_captured_character_price(text, expected):
+    from framework.billing.request_price_ceiling import price_request_reservation
+
+    snapshot = _tts_snapshot()
+    reservation = price_request_reservation(snapshot, context_window=None, request_params={"text": text})
+    assert reservation.ceiling_usd == Decimal(expected)
+    assert reservation.conservative is True
+    assert reservation.rates == snapshot.rates
+
+
+@pytest.mark.parametrize("text", [None, "", ["hello"], "\ud800"])
+def test_xai_tts_admission_rejects_missing_or_invalid_text(text):
+    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    with pytest.raises(AuthorityUnavailable, match="TTS admission requires"):
+        price_request_reservation(_tts_snapshot(), context_window=None, request_params={"text": text})
+
+
+def test_xai_tts_admission_rejects_unsupported_providers_and_billable_meters():
+    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    snapshot = _tts_snapshot()
+    with pytest.raises(AuthorityUnavailable, match="no certified admission bound"):
+        price_request_reservation(
+            replace(snapshot, provider="other"), context_window=None, request_params={"text": "a"}
+        )
+    unsupported = replace(snapshot.rates[0], meter="output_seconds", unit="second")
+    with pytest.raises(AuthorityUnavailable, match="unsupported billable meter"):
+        price_request_reservation(
+            replace(snapshot, rates=(*snapshot.rates, unsupported)), context_window=None, request_params={"text": "a"}
+        )
+
+
 @pytest.mark.parametrize(
     "query,documents,expected",
     [

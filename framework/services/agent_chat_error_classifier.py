@@ -72,6 +72,9 @@ _MODEL_PRICING_USER_MESSAGES = {
         "record unpriced spend. Retry, or choose another model if it keeps happening."
     ),
 }
+GENERATED_CONTENT_FAILURE_USER_MESSAGE = (
+    "I couldn't create a valid result after trying to correct it. Please try again."
+)
 TOOL_FAILURE_USER_MESSAGE = "The tool couldn't complete the request. Please try again."
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 # Every reasoning rejection the resolver and the dispatch-time clamp raise. The
@@ -302,7 +305,7 @@ def _category_from_error(
         return "validation_error"
     if error_type == "ResponseFormatValidationError":
         return "response_format"
-    if error_type == "GeneratedContentValidationError":
+    if error_type in {"GeneratedContentValidationError", "ArtifactPresentationContractError"}:
         return "generation_failed"
     if error_type == "ToolDraftValidationUnavailableError":
         return "tool_unavailable"
@@ -410,8 +413,10 @@ def classify_agent_chat_error(
     elif effective_error_type == "ToolDraftValidationUnavailableError":
         result["user_message"] = "The tool validation service is unavailable. Please try again later."
         result["retryable"] = True
+    elif effective_error_type == "ArtifactPresentationContractError":
+        result["user_message"] = "I couldn't display a valid artifact. Please try again."
     elif category == "generation_failed":
-        result["user_message"] = "I couldn't create a valid result after trying to correct it. Please try again."
+        result["user_message"] = GENERATED_CONTENT_FAILURE_USER_MESSAGE
     elif effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
     elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
