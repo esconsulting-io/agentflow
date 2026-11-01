@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from framework.context.entity_resolvers import entity_resolver
+from framework.context.entity_resolvers import build_unresolved_ref, entity_resolver
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type
 from framework.mentions.models import MentionDefinition
-from framework.mentions.providers import MentionProviderError, hydrate_mention_context
+from framework.mentions.providers import hydrate_mention_context
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
@@ -50,22 +51,25 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
         ref_id = _exact_ref_string(ref.get("ref_id"))
         if not ref_id:
             return None
-        try:
-            async with sem:
-                return await hydrate_mention_context(
-                    definition,
-                    ref_id=ref_id,
-                    ref=ref,
-                )
-        except MentionProviderError as exc:
-            logger.warning(f"Dynamic mention provider failed for {definition.key}: {exc}")
-            return None
+        async with sem:
+            return await hydrate_mention_context(
+                definition,
+                ref_id=ref_id,
+                ref=ref,
+            )
 
     results = await asyncio.gather(*(_resolve_one(ref) for ref in valid_refs), return_exceptions=True)
     resolved: list[dict[str, Any]] = []
-    for result in results:
+    for ref, result in zip(valid_refs, results, strict=True):
         if isinstance(result, dict):
             resolved.append(result)
         elif isinstance(result, Exception):
-            logger.warning(f"Dynamic mention resolver failed (non-fatal): {result}")
+            # A provider failure is reported as such, never as a missing entity.
+            safe_error = redact_text(str(result))
+            logger.warning(
+                f"Dynamic mention provider failed for {ref['ref_type']}: {safe_error}",
+                event="mention_provider.hydrate_failed",
+                data={"system": "dynamic", "mention_type": ref["ref_type"], "error": safe_error},
+            )
+            resolved.append(build_unresolved_ref(ref))
     return resolved

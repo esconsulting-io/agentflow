@@ -61,6 +61,9 @@ async def list_knowledge_bases(
             is_tenant_admin=include_private,
         )
 
+    scope_clause = " AND kb.id::text = ANY(CAST(:scope_ids AS text[]))" if scope is not None else ""
+    scope_params = {"scope_ids": scope} if scope is not None else {}
+
     async with session_scope(db, session) as scoped_session:
         if agent_id:
             result = await scoped_session.execute(
@@ -71,10 +74,10 @@ async def list_knowledge_bases(
                     "JOIN agent_knowledge_bases ak ON kb.id = ak.knowledge_base_id "
                     "WHERE ak.agent_id = :agent_id AND ak.is_active = true "
                     "AND kb.is_active = true AND kb.available = true "
-                    f"{access_clause} "
+                    f"{access_clause}{scope_clause} "
                     "ORDER BY kb.name"
                 ),
-                {"agent_id": agent_id, **access_params},
+                {"agent_id": agent_id, **access_params, **scope_params},
             )
         else:
             result = await scoped_session.execute(
@@ -82,10 +85,10 @@ async def list_knowledge_bases(
                     "SELECT kb.id::text, kb.name, kb.description, kb.available, "
                     "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
                     "FROM knowledge_bases kb "
-                    f"WHERE kb.is_active = true AND kb.available = true {access_clause} "
+                    f"WHERE kb.is_active = true AND kb.available = true {access_clause}{scope_clause} "
                     "ORDER BY kb.name"
                 ),
-                access_params,
+                {**access_params, **scope_params},
             )
         rows = result.all()
 
@@ -103,9 +106,6 @@ async def list_knowledge_bases(
         )
         for r in rows
     ]
-    if scope is not None:
-        allowed = set(scope)
-        catalog = [kb for kb in catalog if kb.id in allowed]
     return catalog
 
 

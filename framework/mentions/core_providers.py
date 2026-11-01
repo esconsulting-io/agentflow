@@ -3,9 +3,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.attachments import get_attachment_metadata, search_attachment_files
+from framework.attachments import search_attachment_files
+from framework.attachments.ingestion import get_attachment_metadata_by_ids
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_context
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -18,7 +19,8 @@ from framework.mentions.models import (
     MentionSearchContext,
 )
 from framework.mentions.providers import MentionSearchProvider
-from framework.services.access_control_service import require_conversation_access
+from framework.services.access_control_service import get_accessible_conversation_ids
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
 
@@ -58,29 +60,22 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
     description = "Search AgentFlow knowledge bases visible to the current agent and caller."
 
     async def hydrate(
-        self,
-        definition: MentionDefinition,
-        *,
-        ref_id: str,
-        ref: dict[str, Any] | None = None,
+        self, definition: MentionDefinition, *, ref_id: str, ref: dict[str, Any] | None = None
     ) -> MentionHydrationResult | None:
         _ = ref
         return (await self.hydrate_many(definition, ref_ids=[ref_id])).get(ref_id)
 
     async def hydrate_many(
-        self,
-        definition: MentionDefinition,
-        *,
-        ref_ids: list[str],
+        self, definition: MentionDefinition, ref_ids: list[str]
     ) -> dict[str, MentionHydrationResult | None]:
         """Resolve KB identities with one catalog read and one scope projection."""
-        _ = definition
         unique_ref_ids = list(dict.fromkeys(ref_ids))
         requested_ids = set(unique_ref_ids)
         db = await get_database()
         knowledge_bases = await list_knowledge_bases(
             db=db,
             agent_id=None,
+            scope=list(dict.fromkeys(ref_ids)),
             user_id=None,
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
@@ -104,7 +99,11 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             ):
                 results[ref_id] = None
                 continue
-            results[ref_id] = MentionHydrationResult(id=ref_id, name=match.name)
+            results[ref_id] = MentionHydrationResult(
+                id=ref_id,
+                name=match.name,
+                fields=_ref_metadata(definition, description=match.description),
+            )
         return results
 
     async def search(
@@ -217,70 +216,64 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         return options
 
     async def hydrate(
-        self,
-        definition: MentionDefinition,
-        *,
-        ref_id: str,
-        ref: dict[str, Any] | None = None,
+        self, definition: MentionDefinition, *, ref_id: str, ref: dict[str, Any] | None = None
     ) -> MentionHydrationResult | None:
-        """Resolve a file id to the name it has now.
-
-        Visibility is re-checked here rather than trusted from whenever the
-        mention was written: a file the caller can no longer open must read as
-        gone, not render its name back to them.
-        """
         _ = ref
-        tenant_id, user_id = get_tenant_context()
-        attachment = await get_attachment_metadata(ref_id, tenant=tenant_id)
-        if attachment is None:
-            return None
+        return (await self.hydrate_many(definition, [ref_id])).get(ref_id)
 
-        visible = await self._filter_visible_attachments([attachment], SimpleNamespace(user_id=user_id))
-        if not visible:
-            return None
-
-        name = _text(attachment.get("original_name"))
-        if not name:
-            return None
-        return MentionHydrationResult(
-            id=ref_id,
-            name=name,
-            fields=_ref_metadata(
-                definition,
-                file_type=attachment.get("file_type"),
-                file_size=attachment.get("file_size"),
-                conversation_id=attachment.get("conversation_id"),
-                uploaded_at=attachment.get("uploaded_at"),
-            ),
-        )
+    async def hydrate_many(
+        self, definition: MentionDefinition, ref_ids: list[str]
+    ) -> dict[str, MentionHydrationResult]:
+        _tenant_id, user_id = get_tenant_context()
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            metadata = await get_attachment_metadata_by_ids(list(dict.fromkeys(ref_ids)), session=session)
+            visible = await self._filter_visible_attachments(
+                list(metadata.values()), SimpleNamespace(user_id=user_id), session=session
+            )
+        return {
+            attachment["file_id"]: MentionHydrationResult(
+                id=attachment["file_id"],
+                name=_text(attachment["original_name"]),
+                fields=_ref_metadata(
+                    definition,
+                    file_type=attachment.get("file_type"),
+                    file_size=attachment.get("file_size"),
+                    conversation_id=attachment.get("conversation_id"),
+                    uploaded_at=attachment.get("uploaded_at"),
+                ),
+            )
+            for attachment in visible
+            if _text(attachment.get("original_name"))
+        }
 
     async def _filter_visible_attachments(
-        self,
-        attachments: list[dict[str, Any]],
-        current_user: Any,
+        self, attachments: list[dict[str, Any]], current_user: Any, *, session: AsyncSession | None = None
     ) -> list[dict[str, Any]]:
         if get_is_tenant_admin():
             return attachments
-
         user_id = _exact_id(getattr(current_user, "user_id", None))
         if user_id is None:
             return []
-
-        visible: list[dict[str, Any]] = []
-        for attachment in attachments:
-            conversation_id = _exact_id(attachment.get("conversation_id"))
-            if conversation_id:
-                try:
-                    await require_conversation_access(conversation_id, user_id)
-                except HTTPException as exc:
-                    if exc.status_code in {403, 404}:
-                        continue
-                    raise
-                visible.append(attachment)
-                continue
-            if _exact_id(attachment.get("uploaded_by_user_id")) == user_id:
-                visible.append(attachment)
-        return visible
+        conversation_ids = sorted(
+            {
+                conversation_id
+                for attachment in attachments
+                if (conversation_id := _exact_id(attachment.get("conversation_id"))) is not None
+            }
+        )
+        db = await get_database()
+        async with session_scope(db, session) as scoped:
+            visible_conversations = await get_accessible_conversation_ids(conversation_ids, user_id, session=scoped)
+        return [
+            attachment
+            for attachment in attachments
+            if (
+                _exact_id(attachment.get("conversation_id")) in visible_conversations
+                if attachment.get("conversation_id")
+                else _exact_id(attachment.get("uploaded_by_user_id")) == user_id
+            )
+        ]
 
 
 def get_core_mention_providers() -> list[MentionSearchProvider]:

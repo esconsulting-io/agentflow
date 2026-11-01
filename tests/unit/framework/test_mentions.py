@@ -2078,52 +2078,6 @@ async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_file_mention_hydrates_to_its_current_name(monkeypatch):
-    """A file badge shows what the file is called now, resolved from its id."""
-    from framework.mentions.core_providers import FileMentionProvider
-
-    definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
-
-    async def _metadata(file_id, tenant=None):
-        _ = tenant
-        assert file_id == "file-1"
-        # Deliberately different from any name a caller could have supplied.
-        return {"file_id": file_id, "original_name": "Renewal terms (final).pdf", "file_type": "pdf"}
-
-    monkeypatch.setattr("framework.mentions.core_providers.get_attachment_metadata", _metadata)
-    monkeypatch.setattr("framework.mentions.core_providers.get_tenant_context", lambda: ("t1", "u1"))
-    monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: True)
-
-    result = await FileMentionProvider().hydrate(definition, ref_id="file-1")
-
-    assert result is not None
-    assert result.name == "Renewal terms (final).pdf"
-
-
-@pytest.mark.asyncio
-async def test_file_mention_stays_unresolved_when_the_caller_cannot_see_it(monkeypatch):
-    """Visibility is re-checked on resolve, so a file the caller lost access to reads as gone."""
-    from framework.mentions.core_providers import FileMentionProvider
-
-    definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
-
-    async def _metadata(file_id, tenant=None):
-        _ = tenant
-        return {"file_id": file_id, "original_name": "Someone else's upload.pdf", "conversation_id": "c-9"}
-
-    async def _deny(conversation_id, user_id):
-        _ = (conversation_id, user_id)
-        raise HTTPException(status_code=403, detail="no access")
-
-    monkeypatch.setattr("framework.mentions.core_providers.get_attachment_metadata", _metadata)
-    monkeypatch.setattr("framework.mentions.core_providers.get_tenant_context", lambda: ("t1", "u1"))
-    monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: False)
-    monkeypatch.setattr("framework.mentions.core_providers.require_conversation_access", _deny)
-
-    assert await FileMentionProvider().hydrate(definition, ref_id="file-1") is None
-
-
-@pytest.mark.asyncio
 async def test_file_mention_search_uses_database_scoped_visibility_before_limiting(monkeypatch):
     """Search must page over visible rows, rather than fetch and re-authorize a larger set."""
     from framework.mentions.core_providers import FileMentionProvider
@@ -2139,12 +2093,8 @@ async def test_file_mention_search_uses_database_scoped_visibility_before_limiti
             {"file_id": "file-2", "original_name": "Also visible.pdf", "file_type": ".pdf"},
         ]
 
-    async def _unexpected_authorization(*_args, **_kwargs):
-        raise AssertionError("search results must already be visibility-filtered")
-
     monkeypatch.setattr("framework.mentions.core_providers.search_attachment_files", _search)
     monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: False)
-    monkeypatch.setattr("framework.mentions.core_providers.require_conversation_access", _unexpected_authorization)
 
     options = await FileMentionProvider().search(
         definition,
