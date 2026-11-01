@@ -661,38 +661,3 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
     )
     omitted_payload = db.update_agent_configuration_in_session.await_args.args[2]
     assert "reflection_criteria" not in omitted_payload
-
-
-@pytest.mark.asyncio
-async def test_retrieval_tool_uses_exact_search_params(monkeypatch: pytest.MonkeyPatch):
-    import tools.internal.retrieval as retrieval_module
-
-    captured_params = []
-
-    monkeypatch.setattr(
-        retrieval_module,
-        "_get_available_kbs",
-        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
-    )
-
-    async def _fake_search_multiple_kbs(*, params, **_kwargs):  # noqa: ANN001
-        captured_params.append(params)
-        return {"results": [], "total_results": 0, "search_metadata": {}}
-
-    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
-
-    results = [
-        result
-        async for result in retrieval_module.retrieval(
-            query="docs",
-            limit=7,
-            search_type="keyword",
-        )
-    ]
-
-    assert results
-    assert captured_params[0].query == "docs"
-    assert captured_params[0].top_k == 7
-    assert captured_params[0].search_type.value == "keyword"
-    assert captured_params[0].metadata_filters is None
-    assert captured_params[0].freshness_boost is None

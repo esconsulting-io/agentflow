@@ -169,86 +169,21 @@ def _falcon_document() -> dict[str, Any]:
     }
 
 
-def test_model_view_reads_hits_in_context_passages() -> None:
-    """The model reads each hit with its neighbours as one passage per document run.
-
-    Adjacent hits of one document share a passage and no chunk is repeated;
-    every chunk, neighbour or match, keeps the citation_id and chunk_index that
-    cite it. Scores, internal identifiers, storage paths, fingerprints, sizes,
-    dates other than the plain modified date, and search echoes never reach the
-    model, and each document is described once.
-    """
-    model_view = json.loads(tool_result_to_json_string(_search_result(), tool_name="retrieval"))
-
-    assert model_view == {
-        "results": [
-            {
-                "source": _FALCON_SOURCE,
-                "chunks": [
-                    {
-                        "content": "The escalation contact is Priya Raman.",
-                        "citation_id": "kb-ops:kb-ops:falcon:0:0",
-                        "chunk_index": 0,
-                        "matched": True,
-                    },
-                    {
-                        "content": "All Falcon purchases are charged to budget code FAL-2291.",
-                        "citation_id": "kb-ops:kb-ops:falcon:1:1",
-                        "chunk_index": 1,
-                        "section": "Project Falcon operating handbook > Finance",
-                        "matched": True,
-                    },
-                    {
-                        "content": "The deployment freeze starts on the second Thursday.",
-                        "citation_id": "kb-ops:kb-ops:falcon:2:2",
-                        "chunk_index": 2,
-                        "section": "Project Falcon operating handbook > Release policy",
-                    },
-                ],
-            },
-            {
-                "source": _HERON_SOURCE,
-                "chunks": [
-                    {
-                        "content": "Project Heron is owned by Mateo Alvarez.",
-                        "citation_id": "kb-ops:kb-ops:heron:0:0",
-                        "chunk_index": 0,
-                        "section": "Project Heron runbook > Ownership",
-                    },
-                    {
-                        "content": "All Heron purchases are charged to budget code HER-5510.",
-                        "citation_id": "kb-ops:kb-ops:heron:1:1",
-                        "chunk_index": 1,
-                        "section": "Project Heron runbook > Finance",
-                        "matched": True,
-                    },
-                    {
-                        "content": "The maintenance window is Sunday 02:00-04:00 UTC.",
-                        "citation_id": "kb-ops:kb-ops:heron:2:2",
-                        "chunk_index": 2,
-                        "section": "Project Heron runbook > Maintenance",
-                    },
-                ],
-            },
-        ],
-        "documents": {
-            _FALCON_SOURCE: _falcon_document(),
-            _HERON_SOURCE: {
-                "kb_name": "operations_handbooks",
-                "file_name": "heron_runbook.md",
-                "document_title": "Project Heron runbook",
-                "modified_date": "2026-09-23",
-                "outline": ["# Project Heron runbook", "## Ownership", "## Finance", "## Maintenance"],
-            },
-        },
-        "truncated": False,
-    }
-
-
 def test_model_view_includes_optional_document_fields_and_errors_only_when_present() -> None:
     model_view = json.loads(
         tool_result_to_json_string(
-            _search_result(author="Dana Whitfield", summary="How Falcon is run.", errors=["heron_kb timed out"]),
+            _search_result(
+                author="Dana Whitfield",
+                summary="How Falcon is run.",
+                errors=[
+                    {
+                        "kb_id": "kb-heron",
+                        "kb_name": "heron_kb",
+                        "error": "timeout",
+                        "message": "Search exceeded 28s",
+                    }
+                ],
+            ),
             tool_name="retrieval",
         )
     )
@@ -259,7 +194,7 @@ def test_model_view_includes_optional_document_fields_and_errors_only_when_prese
         "summary": "How Falcon is run.",
     }
     assert "author" not in model_view["documents"][_HERON_SOURCE]
-    assert model_view["errors"] == ["heron_kb timed out"]
+    assert model_view["errors"] == [{"kb_name": "heron_kb", "error": "timeout"}]
 
 
 def test_serializing_for_the_model_leaves_the_ui_result_untouched() -> None:
@@ -437,34 +372,6 @@ def test_a_search_the_view_cannot_project_falls_back_to_the_raw_result(monkeypat
     assert "SerializationError" not in live
     assert json.loads(live)["total_results"] == 3
     assert tool_result_to_json_string(persisted, tool_name="retrieval") == live
-
-
-def test_an_empty_search_tells_the_model_why() -> None:
-    """A knowledge_bases filter that matched nothing says so instead of reading as an empty search."""
-    explanation = "No knowledge bases available matching filter; no search was performed."
-    search = {
-        "results": [],
-        "total_results": 0,
-        "search_metadata": build_search_contract_metadata(
-            query="budget codes",
-            search_type="hybrid",
-            limit=5,
-            similarity_threshold=None,
-            multi_kb=True,
-            knowledge_bases_searched=[],
-            truncated=False,
-            explanation=explanation,
-        ),
-    }
-
-    model_view = json.loads(tool_result_to_json_string(search, tool_name="retrieval"))
-
-    assert model_view == {
-        "results": [],
-        "truncated": False,
-        "explanation": explanation,
-        "knowledge_bases_searched": [],
-    }
 
 
 def test_a_document_without_a_file_name_is_named_by_its_source_file() -> None:

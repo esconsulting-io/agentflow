@@ -163,6 +163,7 @@ class _OrderedFakeKB:
     def __init__(self, name: str, ordered_docs: list[Document]) -> None:
         self.id = f"id_{name}"
         self.name = name
+        self.source_type = "file"
         self._initialized = True
         self._ordered_docs = ordered_docs
 

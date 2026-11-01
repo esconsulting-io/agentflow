@@ -100,10 +100,11 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     ),
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
     # small set of context and validation tools: read the conversation, load
-    # artifact specs and skills, validate A2MDX drafts, search reference
-    # material, and recall memory. It MUST NOT receive tools that can render
-    # or write artifacts (no html_canvas / motion_html_canvas / write_file /
-    # save_as_file / etc.).
+    # artifact specs and skills, validate A2MDX drafts, search the web/wiki for
+    # reference material, and recall memory. Knowledge-base tools come from
+    # KB-capability convergence once a KB is assigned to it. It MUST NOT
+    # receive tools that can render or write artifacts (no html_canvas /
+    # motion_html_canvas / write_file / save_as_file / etc.).
     "ArtifactAuthorAgent": frozenset(
         {
             "get_cached_result",
@@ -113,14 +114,15 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "load_wiki",
             "read_conversation",
             "recall_memory",
-            "retrieval",
             "search_web",
             "validate_artifact",
         }
     ),
     # The council is an internal tool implementation, not a normal delegated
-    # worker. Keep its catalog exactly aligned with its read-only prompt.
-    "ModelCouncilAgent": frozenset({"get_url_context", "retrieval", "search_web"}),
+    # worker. Keep its catalog exactly aligned with its read-only prompt;
+    # knowledge-base tools come from KB-capability convergence once a KB is
+    # assigned to it.
+    "ModelCouncilAgent": frozenset({"get_url_context", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",

@@ -619,7 +619,10 @@ class LiteLLMEmbedder(BaseEmbedder):
         return kwargs
 
     def _query_embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
+        from framework.knowledge.search_config import get_performance_constant
+
         kwargs = self._embedding_kwargs(resolved_model, inputs)
+        kwargs["max_retries"] = int(get_performance_constant("query_embedding_max_retries", 2))
 
         if self._check_input_type_support(resolved_model):
             if "cohere" in resolved_model.lower():

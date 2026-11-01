@@ -173,6 +173,19 @@ async def seed(
     }
 
 
+async def refresh_reporting() -> None:
+    """Run the normal reporting worker before measuring the worker-free API."""
+    from framework.billing.usage_summary import handle_usage_summary_daily
+    from framework.database.connection import close_database, tenant_context
+
+    tenant = os.environ["TENANT"]
+    try:
+        async with tenant_context(tenant):
+            await handle_usage_summary_daily(tenant, {})
+    finally:
+        await close_database()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
@@ -182,7 +195,13 @@ def main() -> int:
     parser.add_argument("--tenant", help="snc-tenant header for local dev-bypass servers")
     parser.add_argument("--api-only", action="store_true", help="No database access: conversations stay empty")
     parser.add_argument("--manifest", type=Path, help="Write the dataset manifest here")
+    parser.add_argument("--refresh-reporting", action="store_true", help="Refresh local reporting coverage only")
     args = parser.parse_args()
+    if args.refresh_reporting:
+        if args.api_only:
+            parser.error("--refresh-reporting requires the disposable local database")
+        asyncio.run(refresh_reporting())
+        return 0
     headers = {}
     if os.getenv("AUTH_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['AUTH_TOKEN']}"
