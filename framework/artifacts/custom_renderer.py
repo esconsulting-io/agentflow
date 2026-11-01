@@ -59,12 +59,17 @@ _KNOWN_COMPONENTS = frozenset(
         "Status",
         "Progress",
         "Timeline",
+        "Kanban",
+        "Calendar",
+        "Diagram",
         "Filter",
         "Form",
         "Input",
     }
 )
-_LEAF_COMPONENTS = frozenset({"Image", "Input", "Progress", "Status", "Timeline"})
+_LEAF_COMPONENTS = frozenset(
+    {"Calendar", "Diagram", "Image", "Input", "Kanban", "Map", "Progress", "Status", "Timeline"}
+)
 _MAX_COMPONENTS = 128
 _MAX_COMPONENT_DEPTH = 32
 _MISSING = object()
@@ -375,7 +380,11 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
     for match in _TAG_RE.finditer(_parse_a2mdx_blocks(mdx_source).root):
         closing, component, raw_attributes, _ = match.groups()
         attribute = {
+            "Calendar": "rows",
             "Timeline": "rows",
+            "Kanban": "rows",
+            "Map": "markers",
+            "Diagram": "graph",
         }.get(component)
         if closing or attribute is None:
             continue

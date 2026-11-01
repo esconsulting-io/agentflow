@@ -8,6 +8,7 @@ import uuid
 from pydantic import ValidationError
 from sqlalchemy import select, update
 
+from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
     CUSTOM_ARTIFACT_DRAFT_TYPE,
@@ -49,13 +50,49 @@ def build_custom_artifact_mdx_teaching_prompt(
 
     example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
     contracts = component_data_contracts(mdx_source)
+    calendar_keys = contracts.get("Calendar", set())
     row_contract = ""
+    if calendar_keys:
+        row_contract = f"""
+Calendar row contract overrides the representative row shape for root data keys:
+{json.dumps(sorted(calendar_keys))}.
+Each event requires unique nonempty string id/title/start/end. Optional fields: boolean all_day, nonempty string
+description/location. Timed start/end require valid ISO timestamps with seconds and an explicit Z or numeric
+timezone offset, at most millisecond precision. all_day=true requires YYYY-MM-DD civil dates with exclusive end.
+End must be after start. Maximum 200 events. Optional fields may differ across events; timed and all-day records
+may share one array. Do not invent or add other event fields. Root keys and unrelated data retain their example shape.
+"""
     if timeline_keys := contracts.get("Timeline"):
         row_contract += f"""
 Timeline row contract overrides the representative row shape for root data keys: {json.dumps(sorted(timeline_keys))}.
 Each row requires unique nonempty string id and nonempty string title. Optional nonempty strings: date, description,
 status. Optional tone requires status and must be neutral, positive, warning, critical, or info. Maximum 100 rows.
 Optional fields may differ across rows; no other fields. Preserve array order and date text exactly as supplied.
+"""
+    if kanban_keys := contracts.get("Kanban"):
+        row_contract += f"""
+Kanban card contract overrides the representative row shape for root data keys: {json.dumps(sorted(kanban_keys))}.
+Each card requires unique nonempty string id, nonempty string title, and column matching an exact declared column id.
+Optional nonempty strings: description, owner, priority, due. Maximum 200 cards. Optional fields may differ across
+cards; no other fields. Preserve supplied order and wording; do not infer priority or parse due text into dates.
+"""
+    if map_keys := contracts.get("Map"):
+        row_contract += f"""
+Map marker contract overrides the representative row shape for root data keys: {json.dumps(sorted(map_keys))}.
+Each marker requires finite numeric lat (-90..90) and lng (-180..180). Optional nonempty string label and id;
+provided ids must be unique. Maximum 200 locations. Optional fields may differ across markers. No other fields.
+Map supports literal basemap="overview"|"light"|"streets" (default overview). Overview is bundled locally;
+Light/Streets use free OpenFreeMap for detailed zoomable maps. No geocoding, routing, API key or paid fallback.
+Polar coordinates remain exact and require World overview; detailed maps need network/WebGL.
+"""
+    if diagram_keys := contracts.get("Diagram"):
+        row_contract += f"""
+Diagram graph contract overrides the representative example shape for root data keys:
+{json.dumps(sorted(diagram_keys))}. Graphs may have different node/edge counts and optional fields from the example,
+including an empty graph. Node ids must be unique; edge ids must be unique. Every edge source/target must reference
+a supplied node id. Preserve supplied ids, labels, descriptions, tones, direction and order; do not invent connections.
+Each graph must satisfy this JSON Schema (topology references are additionally validated):
+{json.dumps(DiagramGraph.model_json_schema(), ensure_ascii=False)}
 """
     return f"""# {label}
 

@@ -113,8 +113,9 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     spec = SimpleNamespace(
-        mdx_source='@surface custom catalog=basic\n@root\n<Text id="root">{{/title}}</Text>',
-        example_data={"title": "Example", "score": 1},
+        name="archived_custom_artifact",
+        mdx_source='@surface custom catalog=basic\n@root\n<Link id="root" label="{{/title}}" href="{{/url}}" />',
+        example_data={"title": "Example", "url": "https://example.com"},
         render_spec=None,
     )
     catalog_lookup = AsyncMock(return_value=spec)
@@ -124,9 +125,9 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
     valid = await artifact_service_module._validate_content_for_persistence(
         db,
         "archived_custom_artifact",
-        {"title": "Current", "score": 2},
+        {"title": "Current", "url": "/agent/c"},
     )
-    assert valid == {"title": "Current", "score": 2}
+    assert valid == {"title": "Current", "url": "/agent/c"}
 
     with pytest.raises(ArtifactContentValidationError) as exc:
         await artifact_service_module._validate_content_for_persistence(
@@ -135,6 +136,14 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
             {"title": "Current"},
         )
     assert "keys must match" in exc.value.errors[0]["msg"]
+
+    with pytest.raises(ArtifactContentValidationError) as exc:
+        await artifact_service_module._validate_content_for_persistence(
+            db,
+            "archived_custom_artifact",
+            {"title": "Current", "url": "javascript:alert(1)"},
+        )
+    assert "Link.href must be HTTPS or a same-origin absolute path" in exc.value.errors[0]["msg"]
 
     catalog_lookup.assert_awaited_with(
         db,

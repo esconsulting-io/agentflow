@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime
 import json
 import math
 import re
 from urllib.parse import urlsplit
 
 from pydantic import JsonValue
+
+from framework.artifacts.a2mdx_diagram import DiagramGraph
 
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 _FORMATS = {"text", "number", "currency", "percent"}
@@ -36,6 +39,10 @@ _ATTRIBUTES = {
     "Status": {"id", "label", "tone"},
     "Progress": {"id", "label", "value", "tone"},
     "Timeline": {"id", "label", "rows"},
+    "Kanban": {"id", "label", "columns", "rows"},
+    "Calendar": {"id", "label", "rows", "view", "date"},
+    "Diagram": {"id", "label", "graph", "direction"},
+    "Map": {"id", "title", "markers", "basemap"},
 }
 
 
@@ -307,6 +314,139 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
             _tone(row["tone"], "Timeline row")
 
 
+def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if attributes.get("basemap", "overview") not in {"overview", "light", "streets"}:
+        raise ValueError("Map.basemap must be overview, light, or streets")
+    if "title" in attributes:
+        _string(_resolve(attributes["title"], data), "Map.title")
+    markers = _array(
+        _resolve(attributes["markers"], data),
+        "Map.markers",
+        data_binding=_BINDING.fullmatch(attributes["markers"]) is not None,
+    )
+    if len(markers) > 200:
+        raise ValueError("Map.markers cannot contain more than 200 locations")
+    identities: set[str] = set()
+    for marker in markers:
+        if not isinstance(marker, dict) or not {"lat", "lng"} <= marker.keys():
+            raise ValueError("Map markers require lat and lng")
+        if marker.keys() - {"lat", "lng", "label", "id"}:
+            raise ValueError("Map marker contains unsupported fields")
+        latitude = _number(marker["lat"], "Map marker lat")
+        longitude = _number(marker["lng"], "Map marker lng")
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            raise ValueError("Map coordinates require lat between -90 and 90 and lng between -180 and 180")
+        if "label" in marker:
+            _string(marker["label"], "Map marker label")
+        if "id" in marker:
+            identity = _string(marker["id"], "Map marker id")
+            if identity in identities:
+                raise ValueError("Map marker ids must be unique")
+            identities.add(identity)
+
+
+def _validate_calendar(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _string(_resolve(attributes["label"], data), "Calendar.label")
+    if attributes.get("view", "month") not in {"month", "week", "day", "agenda"}:
+        raise ValueError("Calendar.view must be month, week, day, or agenda")
+    if "date" in attributes:
+        _calendar_date(_resolve(attributes["date"], data))
+    rows = _array(
+        _resolve(attributes["rows"], data),
+        "Calendar.rows",
+        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+    )
+    if len(rows) > 200:
+        raise ValueError("Calendar.rows cannot contain more than 200 events")
+    identities: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not {"id", "title", "start", "end"} <= row.keys():
+            raise ValueError("Calendar events require id, title, start, and end")
+        if row.keys() - {"id", "title", "start", "end", "all_day", "description", "location"}:
+            raise ValueError("Calendar event contains unsupported fields")
+        identity = _string(row["id"], "Calendar event id")
+        if identity in identities:
+            raise ValueError("Calendar event identities must be unique")
+        identities.add(identity)
+        _string(row["title"], "Calendar event title")
+        for key in ("description", "location"):
+            if key in row:
+                _string(row[key], f"Calendar event {key}")
+        all_day = row.get("all_day", False)
+        if not isinstance(all_day, bool):
+            raise ValueError("Calendar event all_day must be a boolean")
+        if all_day:
+            start, end = (_calendar_date(row[key]) for key in ("start", "end"))
+        else:
+            start, end = (_calendar_timestamp(row[key]) for key in ("start", "end"))
+        if end <= start:
+            raise ValueError("Calendar event end must be after start; all-day end is exclusive")
+
+
+def _calendar_date(value: JsonValue) -> date:
+    if not isinstance(value, str) or re.fullmatch(r"[1-9]\d{3}-\d{2}-\d{2}", value) is None:
+        raise ValueError("Calendar date must be YYYY-MM-DD")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("Calendar date must be a valid calendar date") from exc
+
+
+def _calendar_timestamp(value: JsonValue) -> datetime:
+    if (
+        not isinstance(value, str)
+        or re.fullmatch(
+            r"[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)",
+            value,
+        )
+        is None
+    ):
+        raise ValueError("Calendar timed events require ISO timestamps with explicit timezone offsets")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("Calendar timed events require valid ISO timestamps") from exc
+
+
+def _validate_kanban(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _string(_resolve(attributes["label"], data), "Kanban.label")
+    if "{{" in attributes["columns"]:
+        raise ValueError("Kanban.columns must be literal JSON")
+    columns = _array(attributes["columns"], "Kanban.columns")
+    if not 1 <= len(columns) <= 8:
+        raise ValueError("Kanban.columns requires between 1 and 8 columns")
+    column_ids: set[str] = set()
+    for column in columns:
+        if not isinstance(column, dict) or set(column) != {"id", "title"}:
+            raise ValueError("Kanban columns require exactly id and title")
+        identity = _string(column["id"], "Kanban column id")
+        _string(column["title"], "Kanban column title")
+        if identity in column_ids:
+            raise ValueError("Kanban column identities must be unique")
+        column_ids.add(identity)
+    rows = _array(
+        _resolve(attributes["rows"], data),
+        "Kanban.rows",
+        data_binding=_BINDING.fullmatch(attributes["rows"]) is not None,
+    )
+    if len(rows) > 200:
+        raise ValueError("Kanban.rows cannot contain more than 200 cards")
+    ids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not {"id", "title", "column"} <= row.keys():
+            raise ValueError("Kanban cards require id, title, and column")
+        if set(row) - {"id", "title", "column", "description", "owner", "priority", "due"}:
+            raise ValueError("Kanban card contains unsupported fields")
+        for key, value in row.items():
+            _string(value, f"Kanban card {key}")
+        identity = _string(row["id"], "Kanban card id")
+        if identity in ids:
+            raise ValueError("Kanban card identities must be unique")
+        ids.add(identity)
+        if _string(row["column"], "Kanban card column") not in column_ids:
+            raise ValueError("Kanban card column must match a declared column")
+
+
 def _record_rows(value: JsonValue, name: str) -> list[dict[str, JsonValue]]:
     rows = _array(value, f"{name}.rows")
     if len(rows) > 2000:
@@ -449,6 +589,10 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
         "Status": {"label"},
         "Progress": {"label", "value"},
         "Timeline": {"label", "rows"},
+        "Kanban": {"label", "columns", "rows"},
+        "Calendar": {"label", "rows"},
+        "Diagram": {"label", "graph"},
+        "Map": {"markers"},
     }.get(name, set())
     missing = required - attributes.keys()
     if missing:
@@ -541,6 +685,17 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
                 raise ValueError("Progress.value must be a ratio between 0 and 1")
     elif name == "Timeline":
         _validate_timeline(attributes, data)
+    elif name == "Kanban":
+        _validate_kanban(attributes, data)
+    elif name == "Calendar":
+        _validate_calendar(attributes, data)
+    elif name == "Diagram":
+        _string(_resolve(attributes["label"], data), "Diagram.label")
+        if attributes.get("direction", "LR") not in {"LR", "TB"}:
+            raise ValueError("Diagram.direction must be LR or TB")
+        DiagramGraph.model_validate(_resolve(attributes["graph"], data))
+    elif name == "Map":
+        _validate_map(attributes, data)
     elif name in {"BarChart", "LineChart", "ScatterChart", "HeatmapChart"} and "series" in attributes:
         if attributes.get("stacked", "false") not in {"true", "false"}:
             raise ValueError("BarChart.stacked must be true or false")
