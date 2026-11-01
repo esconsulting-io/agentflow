@@ -751,7 +751,24 @@ def _format_search_web_output_for_judge(result: object, *, max_chars: int) -> st
     hit_lines: list[str] = []
     if isinstance(result, dict):
         results = result.get("results")
-        if isinstance(results, list):
+        sources = result.get("sources")
+        if isinstance(sources, list):
+            for source in sources[:8]:
+                if not isinstance(source, dict) or not isinstance(source.get("citation"), dict):
+                    continue
+                citation = source["citation"]
+                line = f"  - [{source.get('index')}] {citation.get('title') or '(untitled)'}: {citation.get('url')}"
+                if source.get("date"):
+                    line += f" (date: {source['date']})"
+                if citation.get("description"):
+                    line += f" — {_truncate_for_judge(str(citation['description']).strip(), max_chars=180)}"
+                hit_lines.append(line)
+            synthesis = result.get("synthesis")
+            if isinstance(synthesis, str) and synthesis.strip():
+                parts.append(
+                    f"Synthesis preview: {_truncate_for_judge(synthesis.strip(), max_chars=max(200, max_chars // 3))}"
+                )
+        elif isinstance(results, list):
             for item in results[:8]:
                 if not isinstance(item, dict):
                     continue
