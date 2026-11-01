@@ -19,6 +19,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactDraftState,
     a2mdx_asset_references,
     component_data_contracts,
+    enum_bound_data_keys,
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
@@ -75,6 +76,18 @@ def build_custom_artifact_mdx_teaching_prompt(
             continue
         example = candidate
     example_json = json.dumps(example, indent=2, ensure_ascii=False)
+    constrained = enum_bound_data_keys(mdx_source)
+    constraints = ""
+    if constrained:
+        allowed = "\n".join(
+            f"- `{key}` must be exactly one of: {', '.join(values)}" for key, values in sorted(constrained.items())
+        )
+        constraints = (
+            "\nThese keys drive how the renderer presents the artifact and accept only a fixed set of values:\n\n"
+            f"{allowed}\n\n"
+            "Choose each of them to match the meaning of the value it accompanies in the data you are emitting.\n"
+            "Never copy the example's choice when your content means something else.\n"
+        )
     contracts = component_data_contracts(mdx_source)
     asset_contract = (
         "Image, Audio, Video and caption file references must use real attachments uploaded or generated in the "
@@ -166,7 +179,7 @@ value types, except any component-owned row contracts below:
 <{name}>
 {example_json}
 </{name}>
-
+{constraints}
 Example arrays show sample rows, not a fixed row count. Runtime arrays must satisfy the saved component contracts.
 Outside explicit component-owned contracts, every row must retain the first example row's keys and JSON value types.
 

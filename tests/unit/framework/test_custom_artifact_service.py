@@ -14,6 +14,14 @@ from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, dumps_
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
+_SCORECARD_SOURCE = (
+    "@surface renewal-scorecard catalog=basic\n\n"
+    "@root\n"
+    '<Card id="scorecard">\n'
+    '  <Text id="risk_value" tone="{{/risk_tone}}">{{/risk_level}}</Text>\n'
+    "</Card>"
+)
+
 
 def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     name = "custom_artifact_831d888503f64b859eadf184b64a7e81"
@@ -189,6 +197,47 @@ async def test_finalize_reports_invalid_authoring_details_without_touching_the_d
     assert conversation.origin_metadata["custom_artifact_authoring"] == context
     assert session.added == []
     assert session.executed == []
+
+
+def test_teaching_prompt_constrains_every_enum_bound_key_and_stays_silent_otherwise() -> None:
+    source = (
+        "@surface renewal-scorecard catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root">\n'
+        '  <Text id="heading" variant="{{/heading_variant}}">{{/account_name}}</Text>\n'
+        '  <Text id="risk" tone="{{/risk_tone}}">{{/risk_level}}</Text>\n'
+        "</Column>"
+    )
+
+    prompt = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
+        name="custom_artifact_abc",
+        label="Renewal scorecard",
+        description="Summarize renewal risk for one account.",
+        mdx_source=source,
+        example_data={
+            "account_name": "Acme Corp.",
+            "heading_variant": "h2",
+            "risk_level": "Medium",
+            "risk_tone": "warning",
+        },
+    )
+
+    assert "# Renewal scorecard" in prompt
+    assert "Summarize renewal risk for one account." in prompt
+    assert "- `heading_variant` must be exactly one of: h1, h2, h3, caption, body, eyebrow, monospace" in prompt
+    assert "- `risk_tone` must be exactly one of: neutral, positive, warning, critical, info" in prompt
+    assert "Never copy the example's choice when your content means something else." in prompt
+    assert "account_name` must be exactly one of" not in prompt
+
+    unconstrained = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
+        name="custom_artifact_abc",
+        label="Renewal scorecard",
+        description="Summarize renewal risk for one account.",
+        mdx_source=_SCORECARD_SOURCE.replace(' tone="{{/risk_tone}}"', ""),
+        example_data={"risk_level": "Medium"},
+    )
+
+    assert "must be exactly one of" not in unconstrained
 
 
 def test_custom_artifact_authoring_context_defaults_to_available() -> None:

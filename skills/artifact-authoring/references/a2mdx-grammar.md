@@ -64,7 +64,9 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
 - `Row` — horizontal flex container. `align`, `justify`.
 - `Card` — bordered container. `title?`, `description?`.
 - `Text` — semantic heading for `h1`, `h2`, or `h3`; otherwise a paragraph. `variant="h1"|"h2"|"h3"|"caption"|"body"|"eyebrow"|"monospace"` (default `body`),
-  `tone="neutral"|"positive"|"warning"|"critical"|"info"`. Inline content goes inside the tag.
+  `tone="neutral"|"positive"|"warning"|"critical"|"info"`. Inline content goes inside the tag. When the tone depends
+  on the data, bind it to its own key named after the value it colors (`risk_level` -> `risk_tone`) so the runtime
+  model can see which value the tone has to agree with.
 - `Markdown` — sanitized Markdown rendered as a formatted content block.
 - `Divider` — horizontal rule.
 - `Image` — exactly one of nonempty string `src` or `file="{{/photo}}"` binding an object with exactly a canonical `file_id`. File references must be persisted in example_data and runtime content and require string `alt`. URL images accept optional string `alt` (empty for decorative images), and `fit="contain"|"cover"` (default `contain`). These attributes can bind to data. Contain keeps the complete image visible within the height limit; use cover only for deliberate cropping. Sources support HTTPS, same-origin paths, or raster data URLs (PNG/JPEG/GIF/WebP); protocol-relative and SVG data URLs are unsupported. Image is a leaf: put captions in a separate Text component. A failed load shows an image-unavailable message with Retry; changing the source also retries the image.

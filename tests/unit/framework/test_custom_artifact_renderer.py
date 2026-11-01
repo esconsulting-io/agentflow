@@ -10,6 +10,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftContent,
+    enum_bound_data_keys,
     validate_custom_artifact_component_data,
     validate_custom_artifact_runtime_data,
 )
@@ -1132,3 +1133,49 @@ def test_annotated_heatmap_accepts_ratios_but_rejects_ambiguous_formats() -> Non
             validate_custom_artifact_component_data(
                 source.replace(old, new), {"rows": [{"label": "Apr", "share": 0.25}]}
             )
+
+
+def test_definition_rejects_one_key_bound_to_conflicting_attribute_enums() -> None:
+    source = (
+        "@surface account-snapshot catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root" gap="{{/health}}">\n'
+        '  <Text id="health" tone="{{/health}}">ok</Text>\n'
+        "</Column>"
+    )
+
+    with pytest.raises(ValidationError, match="bound to attributes with no common allowed values"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "warning"}}
+        )
+
+
+def test_definition_accepts_one_key_bound_to_the_same_attribute_twice() -> None:
+    source = (
+        "@surface account-snapshot catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root">\n'
+        '  <Text id="first" tone="{{/health}}">ok</Text>\n'
+        '  <Text id="second" tone="{{/health}}">ok</Text>\n'
+        "</Column>"
+    )
+
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "warning"}}
+    )
+
+    assert enum_bound_data_keys(definition.mdx.source) == {
+        "health": ("neutral", "positive", "warning", "critical", "info")
+    }
+
+
+def test_shared_enum_binding_uses_the_intersection_of_allowed_values() -> None:
+    source = (
+        "@surface centered catalog=basic\n@root\n"
+        '<Row id="row" align="{{/alignment}}" justify="{{/alignment}}">'
+        '<Text id="text">Centered</Text></Row>'
+    )
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"alignment": "center"}}
+    )
+    assert enum_bound_data_keys(definition.mdx.source) == {"alignment": ("start", "center", "end")}
