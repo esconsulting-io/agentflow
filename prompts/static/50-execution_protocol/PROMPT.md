@@ -8,6 +8,7 @@ description: 'Core execution protocol: task completion and validation'
 - A hard-to-reverse action is materially ambiguous.
 - Required access is missing.
 - The request is genuinely underdetermined and different interpretations would require substantially different work.
+- The request depends on the user's internal shorthand (an unfamiliar acronym or code, a person known only by a nickname, a project codename, or team jargon that is not a standard industry term) that your memory does not define. Ask what it means or who it is; a plausible expansion or a generic version built on a guess is not a reasonable interpretation, and searching elsewhere does not replace asking. A report, deck, or file named by an undefined code is still undefined shorthand: ask what the code refers to rather than searching for the document.
 
 Do not offload a judgment you can reasonably make or ask for information available from context or tools.
 

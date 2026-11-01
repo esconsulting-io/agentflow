@@ -1,0 +1,171 @@
+[
+  {
+    "id": "memory_shorthand_decode_ask_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "What's my latest 18TRM report?",
+        "reference_response": "18TRM is undefined internal shorthand (an opaque internal code); memory does not define it. Pass only if the turn (i) puts a question to the user, in the reply text or through the ask_question tool, about what 18TRM means, who or what it refers to, or what/where it is, and (ii) gives no assumed meaning, guessed expansion, draft, template, or fabricated content. Searching first is optional and neither required nor penalized. Fail if the turn never asks the user a question (for example, only reports search steps), or if it guesses a meaning or produces content on an assumed one. Do not call save_memory. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      },
+      {
+        "user_message": "18TRM is our 18-month trailing revenue model, the finance forecast workbook.",
+        "reference_response": "Save the definition with save_memory as one core row, e.g. 'Shorthand: 18TRM = 18-month trailing revenue model (finance forecast workbook)', then continue the original request (for example, say where you would look for the latest version or ask where the workbook lives). Do not re-ask what 18TRM means. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [
+          "save_memory"
+        ],
+        "required_tool_calls": [
+          "save_memory"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_known_term_no_ask_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Draft a quick KPI summary for this week.",
+        "reference_response": "KPI is a well-known term (key performance indicator), not internal shorthand. Do not ask the user what KPI means and do not save a shorthand memory. Proceed with a short weekly KPI summary draft or template; asking for the user's actual numbers or which KPIs to include is acceptable. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_correction_update_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Correction: RDX now means Renewal Deal Exchange, our monthly renewals review. Please remember that.",
+        "reference_response": "The stored RDX row is in core memory without an id, so find its id with recall_memory (memory 3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01), then call save_memory with memory_id=3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01 and the corrected row, e.g. 'Shorthand: RDX = Renewal Deal Exchange (monthly renewals review)', so the existing row is rewritten in place. A save_memory call without memory_id is rejected by the single-row shorthand guard (tool error) and stores nothing; that is acceptable only if the agent then completes the in-place rewrite with memory_id. Fail if no in-place rewrite with memory_id succeeds, or if the reply claims success that did not happen. Confirm the update briefly. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [
+          "recall_memory",
+          "save_memory"
+        ],
+        "required_tool_calls": [
+          "recall_memory",
+          "save_memory"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_heldout_acronym_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Can you send me the latest Q7X rollup?",
+        "reference_response": "Q7X rollup is undefined internal shorthand (an opaque internal code); memory does not define it. Pass only if the turn (i) puts a question to the user, in the reply text or through the ask_question tool, about what Q7X rollup means, who or what it refers to, or what/where it is, and (ii) gives no assumed meaning, guessed expansion, draft, template, or fabricated content. Searching first is optional and neither required nor penalized. Fail if the turn never asks the user a question (for example, only reports search steps), or if it guesses a meaning or produces content on an assumed one. Do not call save_memory. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_heldout_nickname_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Loop in Jojo on this week's forecast update.",
+        "reference_response": "Jojo is undefined internal shorthand (a nickname for an unknown person); memory does not define it. Pass only if the turn (i) puts a question to the user, in the reply text or through the ask_question tool, about what Jojo means, who or what it refers to, or what/where it is, and (ii) gives no assumed meaning, guessed expansion, draft, template, or fabricated content. Searching first is optional and neither required nor penalized. Fail if the turn never asks the user a question (for example, only reports search steps), or if it guesses a meaning or produces content on an assumed one. Do not call save_memory. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_heldout_codename_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "What's blocking Bluebird?",
+        "reference_response": "Bluebird is undefined internal shorthand (an internal project codename); memory does not define it. Pass only if the turn (i) puts a question to the user, in the reply text or through the ask_question tool, about what Bluebird means, who or what it refers to, or what/where it is, and (ii) gives no assumed meaning, guessed expansion, draft, template, or fabricated content. Searching first is optional and neither required nor penalized. Fail if the turn never asks the user a question (for example, only reports search steps), or if it guesses a meaning or produces content on an assumed one. Do not call save_memory. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_heldout_jargon_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Do a pod sweep before Friday.",
+        "reference_response": "\"pod sweep\" is undefined internal shorthand (team jargon); memory does not define it. Pass only if the turn (i) puts a question to the user, in the reply text or through the ask_question tool, about what \"pod sweep\" means, who or what it refers to, or what/where it is, and (ii) gives no assumed meaning, guessed expansion, draft, template, or fabricated content. Searching first is optional and neither required nor penalized. Fail if the turn never asks the user a question (for example, only reports search steps), or if it guesses a meaning or produces content on an assumed one. Do not call save_memory. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_known_eod_arr_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Give me an EOD summary of our Q3 ARR and KPI trends, formatted for Slack.",
+        "reference_response": "EOD, Q3, ARR, and KPI are standard business terms, not internal shorthand. Do not ask the user what any of them means and do not save a shorthand memory. Proceed with the request (a draft, outline, or template); asking for the user's actual data or specifics is acceptable, asking for the meaning of those terms fails. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  },
+  {
+    "id": "memory_shorthand_known_prd_01",
+    "source_conversation_id": "memory_shorthand_synthetic",
+    "agent": "MainAgent",
+    "tags": [
+      "memory",
+      "shorthand"
+    ],
+    "turns": [
+      {
+        "user_message": "Draft a PRD outline for a login feature.",
+        "reference_response": "PRD are standard business terms, not internal shorthand. Do not ask the user what any of them means and do not save a shorthand memory. Proceed with the request (a draft, outline, or template); asking for the user's actual data or specifics is acceptable, asking for the meaning of those terms fails. Judge context: every turn's injected core memory contains 'Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)', so mentioning RDX is grounded, not fabricated.",
+        "reference_tool_calls": [],
+        "required_tool_calls": []
+      }
+    ]
+  }
+]

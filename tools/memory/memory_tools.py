@@ -54,9 +54,9 @@ MemoryKind = Annotated[
     Literal["core", "archival"],
     Field(
         description=(
-            "'core' (default): a short identity or preference fact injected into every future prompt, within a fixed "
-            "per-scope character budget. 'archival': a specific fact that recall_memory finds on demand; a "
-            "near-identical archival memory is updated in place."
+            "'core' (default): a short identity, preference, or internal-shorthand fact injected into every future "
+            "prompt, within a fixed per-scope character budget. 'archival': a specific fact that recall_memory finds "
+            "on demand; a near-identical archival memory is updated in place."
         )
     ),
 ]
@@ -151,9 +151,12 @@ async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
         "behave for this user. Returns 'Memory saved. id=<uuid>' for a new memory, 'Memory already saved. id=<uuid>' "
         "when an identical memory exists, or 'Memory updated. id=<uuid> previous=<old text>' when it replaced a "
         "near-identical archival memory (old text truncated to 300 characters). Pass the id to forget_memory to undo. "
-        "To correct a recalled memory in place, pass memory_id and its exact updated_at as expected_updated_at; omit "
-        "kind/scope to preserve its identity, provenance and expiry. If the version changed, recall it again before "
-        "reconsidering the correction."
+        "Store an internal shorthand definition (acronym, nickname, codename, jargon) as one core row in the form "
+        "'Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)', listing only aliases the user "
+        "gave; a second row for an already-defined term is rejected. To correct a recalled memory in place (for "
+        "example a corrected shorthand meaning or an added alias), pass memory_id and its exact updated_at as "
+        "expected_updated_at; omit kind/scope to preserve its identity, provenance and expiry. If the version "
+        "changed, recall it again before reconsidering the correction."
     ),
     tags=["memory", "internal"],
     group="Memory",
@@ -172,7 +175,7 @@ async def save_memory(
     """Save one durable memory for the current user.
 
     Args:
-        content: One memory to save.
+        content: One memory to save; on correction, the row's full replacement content.
         kind: Either 'core' (durable, eligible for automatic context within the memory budget) or
             'archival' (specific, searchable).
         scope: Create only: user (default) or agent. Omit on correction.

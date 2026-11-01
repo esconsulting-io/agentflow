@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
+import uuid
 
 from framework.context.tool_context import get_agent_id, get_memory_policy, get_user_id
 from framework.database.base import MemoryData
+from framework.evals.context import active_prompt_fixture_set
+from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
 from framework.prompts.block_registry import PromptBlockEmpty
 
@@ -19,12 +23,39 @@ AGENT_MEMORY_OVERFLOW_NOTICE = (
 )
 
 
+_FIXTURE_MEMORY_TIMESTAMP = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _fixture_core_memories(fixture_set: str, user_id: str) -> list[MemoryData]:
+    """Fixture worlds own their memory state: render their injected core rows instead of tenant rows."""
+    contents = get_fixture_initial_state_value(fixture_set, "injected_core_memories")
+    if contents is None:
+        return []
+    if not isinstance(contents, list) or not all(isinstance(content, str) and content for content in contents):
+        raise ValueError(f"Fixture set {fixture_set!r} injected_core_memories must be a list of non-empty strings")
+    return [
+        MemoryData(
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"agentflow-fixture-memory:{fixture_set}:{content}")),
+            owner_user_id=user_id,
+            scope="user",
+            kind="core",
+            content=content,
+            created_at=_FIXTURE_MEMORY_TIMESTAMP,
+            updated_at=_FIXTURE_MEMORY_TIMESTAMP,
+        )
+        for content in contents
+    ]
+
+
 async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryData]]:
     from framework.memory.memory_service import list_core_memories
 
     user_id = get_user_id()
     if not user_id:
         raise PromptBlockEmpty()
+    fixture_set = active_prompt_fixture_set()
+    if fixture_set is not None:
+        return _fixture_core_memories(fixture_set, user_id), []
     try:
         current_personal_scope_partition()
     except PersonalScopePartitionRequired as exc:

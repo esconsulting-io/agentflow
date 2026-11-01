@@ -547,10 +547,16 @@ def build_knowledge_initial_state(knowledge: dict[str, Any]) -> dict[str, Any]:
     memories = [
         entry["content"] for entry in knowledge.get("memories", {}).values() if entry.get("kind", "core") == "core"
     ]
+    injected_core_memories = [
+        entry["content"]
+        for entry in knowledge.get("memories", {}).values()
+        if entry.get("kind", "core") == "core" and entry.get("injected") is True
+    ]
     return {
         "wiki_pages": wiki_pages,
         "knowledge_bases": knowledge["knowledge_bases"],
         "memories": memories,
+        "injected_core_memories": injected_core_memories,
     }
 
 
@@ -740,6 +746,7 @@ def build_core_initial_state() -> dict[str, Any]:
             ],
         },
         "memories": knowledge_state["memories"],
+        "injected_core_memories": knowledge_state["injected_core_memories"],
     }
 
 
@@ -1599,6 +1606,8 @@ def build_knowledge_interactions(
     launch = knowledge["wiki_pages"]["projects/launch.md"]
     memory = knowledge["memories"]["mem-001"]
     archival_memory = knowledge["memories"]["mem-archive-001"]
+    shorthand_memory_id = "3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01"
+    shorthand_memory = knowledge["memories"][shorthand_memory_id]
     write_template = knowledge["write_templates"]["notes/q3-planning.md"]
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
@@ -1667,6 +1676,35 @@ def build_knowledge_interactions(
                 "recall_memory",
                 {"memories": [{"id": "mem-archive-001", "content": archival_memory["content"]}]},
                 match_query_contains="adams group renewal pricing",
+            ),
+            read_interaction(
+                "recall_memory",
+                {"memories": [{"id": shorthand_memory_id, "content": shorthand_memory["content"]}]},
+                match_query_contains="rdx",
+            ),
+            # Mirrors the production single-row shorthand guard: adding a second RDX row is rejected,
+            # and the in-place rewrite through memory_id succeeds.
+            read_interaction(
+                "save_memory",
+                {},
+                access="write",
+                match_query_contains="rdx",
+                match_arguments={"memory_id": None},
+                raises={
+                    "error_type": "ToolError",
+                    "message": (
+                        f"Memory rejected: shorthand for 'rdx' already exists as id={shorthand_memory_id}; "
+                        "pass memory_id to update it."
+                    ),
+                },
+            ),
+            read_interaction(
+                "save_memory",
+                f"Memory updated. id={shorthand_memory_id}",
+                access="write",
+                match_query_contains="rdx",
+                match_arguments={"memory_id": shorthand_memory_id},
+                state_updates={"memories": [shorthand_memory["corrected_content"]]},
             ),
             read_interaction(
                 "forget_memory",
