@@ -1,6 +1,6 @@
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from framework.artifacts import StateAction, artifact
 from framework.artifacts.message_attachments import MessageAttachmentContent
@@ -8,6 +8,14 @@ from framework.artifacts.message_attachments import MessageAttachmentContent
 # Bound previews so a malformed stream or quoted reply cannot replay an
 # unbounded body into every subsequent prompt.
 _MAX_BODY_PREVIEW_CHARS = 16 * 1024
+
+SynclyEmailId = Annotated[
+    str,
+    Field(
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        description="Syncly email_id (UUID) of the email this draft replies to.",
+    ),
+]
 
 
 class DraftEmailContent(BaseModel):
@@ -19,6 +27,14 @@ class DraftEmailContent(BaseModel):
     cc: str | list[str] | None = None
     bcc: str | list[str] | None = None
     attachments: list[MessageAttachmentContent] | None = None
+    reply_to_email_id: SynclyEmailId | None = None
+    reply_all: StrictBool = False
+
+    @model_validator(mode="after")
+    def _reply_all_requires_target(self) -> "DraftEmailContent":
+        if self.reply_all and self.reply_to_email_id is None:
+            raise ValueError("reply_all requires reply_to_email_id")
+        return self
 
 
 @artifact(
@@ -37,17 +53,21 @@ class DraftEmailContent(BaseModel):
         "recipient and message context, and infer the sender's natural sign-off "
         "using canonical Name from <current_user> when reliable. Never emit a signature placeholder "
         "such as [Your Name]. In an interactive flow, ask for the user's standard "
-        "signature when it is needed but cannot be inferred."
+        "signature when it is needed but cannot be inferred. For a reply, set reply_to_email_id "
+        "so the draft stays in its thread."
     ),
     agent="MainAgent",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Email Draft:**
     `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
-    Required: to, subject, body. Optional: cc, bcc, and attachments. Use grounded
-    email addresses from the
-    request, provided context, or enabled tools; if the recipient is ambiguous,
-    ask instead of guessing.
+    Required: to, subject, body. Optional: cc, bcc, attachments, reply_to_email_id,
+    and reply_all. Use grounded email addresses from the request, provided context,
+    or enabled tools; if the recipient is ambiguous, ask instead of guessing.
+
+    For a reply, set `<reply_to_email_id>` to the Syncly `email_id` being answered
+    so saving or sending keeps the thread; add `<reply_all>true</reply_all>` for
+    reply-all and still list every recipient in to/cc.
 
     For the sender sign-off, use reliable identity context from `<current_user>`
     and explicit user guidance. Never emit a placeholder such as `[Your Name]`.
@@ -61,7 +81,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     to_raw = content.get("to")
     to = to_raw or "?"
     body_preview = body if isinstance(body, str) else ""
-    return {
+    summary = {
         "title": subject,
         "subtitle": f"To {to_raw}" if to_raw else None,
         "to": to,
@@ -70,3 +90,8 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "subject": subject,
         "body_preview": body_preview[:_MAX_BODY_PREVIEW_CHARS],
     }
+    reply_to_email_id = content.get("reply_to_email_id")
+    if reply_to_email_id:
+        summary["reply_to_email_id"] = reply_to_email_id
+        summary["reply_all"] = content.get("reply_all") is True
+    return summary

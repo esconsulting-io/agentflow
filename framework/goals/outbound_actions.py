@@ -55,9 +55,26 @@ def reject_reserved_goal_autonomy_metadata(metadata: Mapping[str, object]) -> No
         raise ValueError("autonomy can only be set by the user from the goal panel")
 
 
+def _draft_email_reply_target_step(tool_args: Mapping[str, object]) -> str:
+    """Name the reply target a blocked send_email must carry into its draft_email."""
+    reply_to_email_id = tool_args.get("reply_to_email_id")
+    if reply_to_email_id is None:
+        return ""
+    if not isinstance(reply_to_email_id, str):
+        raise TypeError("send_email reply_to_email_id must be a string")
+    reply_all = tool_args.get("reply_all", False)
+    if not isinstance(reply_all, bool):
+        raise TypeError("send_email reply_all must be a boolean")
+    return (
+        f" This send was a reply: set the draft_email content reply_to_email_id to {reply_to_email_id!r} "
+        f"and reply_all to {str(reply_all).lower()} so the draft stays in its thread."
+    )
+
+
 def enforce_unattended_goal_outbound_policy(
     *,
     tool_name: str,
+    tool_args: Mapping[str, object],
     goal_mode_active: bool,
     goal_unattended: bool,
     goal_autonomy_value: GoalAutonomy | None,
@@ -73,12 +90,13 @@ def enforce_unattended_goal_outbound_policy(
 
     artifact_step = _ARTIFACT_REPLACEMENTS.get(tool_name)
     if artifact_step is not None:
+        reply_target_step = _draft_email_reply_target_step(tool_args) if tool_name == "send_email" else ""
         raise ToolError(
             (
                 f"This goal is supervised: direct {tool_name} is blocked in unattended goal work. "
                 f"{artifact_step}, then call wait_for_artifact_response with its artifact_id. "
                 "Present that same artifact_id in the response. The user reviews, edits, and sends it from the "
-                "review UI."
+                f"review UI.{reply_target_step}"
             ),
             tool_name=tool_name,
             is_retryable=False,
