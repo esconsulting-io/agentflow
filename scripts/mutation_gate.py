@@ -727,6 +727,17 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_frozen",
         ),
     ),
+    Mutation(
+        "M54-attachment-excerpt-whole-text-normalization",
+        "framework/attachments/ingestion.py",
+        '    normalized = _normalize_excerpt_prefix(str(text or ""))\n',
+        '    normalized = " ".join(str(text or "").split())\n',
+        "Every upload normalizes its whole parsed preview to keep a 280-character hover excerpt, allocating "
+        "about eleven times the preview's size in memory for ordinary text.",
+        (
+            "tests/unit/framework/test_attachment_ingestion_contracts.py::test_build_attachment_excerpt_walks_only_the_prefix_it_can_use",
+        ),
+    ),
 )
 
 

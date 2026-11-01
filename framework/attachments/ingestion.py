@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
+import re
 from typing import Any
 import uuid
 
@@ -52,10 +53,39 @@ logger = get_logger()
 ATTACHMENT_EXCERPT_MAX_CHARS = 280
 ATTACHMENT_CLEANUP_BATCH_SIZE = 100
 
+# A run of the characters ``str.split()`` separates on the complement of. For
+# ``str`` patterns ``\s`` is exactly ``str.isspace()``, so collapsing these
+# runs is the same normalization ``" ".join(text.split())`` performs.
+_EXCERPT_WORD = re.compile(r"\S+")
+
+
+def _normalize_excerpt_prefix(text: str) -> str:
+    """Collapse whitespace in only as much of ``text`` as the excerpt can use.
+
+    The excerpt reads at most ``ATTACHMENT_EXCERPT_MAX_CHARS`` normalized
+    characters plus whether any follow. Normalizing all of ``text`` builds one
+    string per word, which for a large parsed preview costs about eleven times
+    its size in memory. Walk words lazily instead, copy no more of each than
+    the budget still needs, and stop one character past the bound. The result
+    is a prefix of the full normalization, so the excerpt is unchanged.
+    """
+    words: list[str] = []
+    used = 0
+    for match in _EXCERPT_WORD.finditer(text):
+        if used > ATTACHMENT_EXCERPT_MAX_CHARS:
+            break
+        if words:
+            used += 1  # the space that joins this word to the previous one
+        start = match.start()
+        word = text[start : min(match.end(), start + ATTACHMENT_EXCERPT_MAX_CHARS + 1)]
+        words.append(word)
+        used += len(word)
+    return " ".join(words)
+
 
 def build_attachment_excerpt(text: str) -> tuple[str, bool]:
     """Return normalized hover-card text within the public response bound."""
-    normalized = " ".join(str(text or "").split())
+    normalized = _normalize_excerpt_prefix(str(text or ""))
     if len(normalized) <= ATTACHMENT_EXCERPT_MAX_CHARS:
         return normalized, False
 
