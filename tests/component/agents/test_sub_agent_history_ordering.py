@@ -24,7 +24,7 @@ from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
+from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
 from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
@@ -639,14 +639,21 @@ class TestInitialSeqPropagation:
             ),
             patch("framework.agents.tool_executor.create_job", create_job_mock),
             patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            pytest.raises(ToolExecutionPersistenceError) as raised,
         ):
-            events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+            events = []
+            async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+                events.append(event)
 
         assert DispatchCapturingSub.run_count == 0
         create_job_mock.assert_not_awaited()
-        error_events = [event for event in events if event.type == EventType.ERROR]
-        assert error_events
-        assert error_events[0].content["error_type"] == "SubAgentSetupPersistenceError"
+        assert (raised.value.tool_call_id, raised.value.operation) == (
+            "call_setup_failure_sub_agent",
+            "ExecutionService.record_delegated_query",
+        )
+        assert [event.content["error_type"] for event in events if event.type == EventType.ERROR] == [
+            "SubAgentSetupPersistenceError"
+        ]
 
     @pytest.mark.asyncio
     async def test_parallel_sub_agent_calls_share_parent_batch_history_cutoff(self):

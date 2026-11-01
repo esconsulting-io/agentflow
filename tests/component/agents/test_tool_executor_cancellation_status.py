@@ -8,11 +8,11 @@ import pytest
 
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
+from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.tools.result_serialization import completed_without_output_tool_result
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -229,7 +229,7 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled(background
 
     enqueue_mock.assert_awaited_once()
     payload = _outbox_payload(enqueue_mock)
-    assert payload["part_id"] == "tool_call_1"
+    assert payload["part_id"] == build_execution_part_id("conv_1", "tool_call_1")
     assert payload["status"] == "cancelled"
     # No seq in the payload: the terminal response seq is reserved at apply
     # time so a stale local seq can never collide with the conversation-seq index.
@@ -266,7 +266,7 @@ async def test_tool_executor_rejects_tools_outside_selected_scope():
 
 
 @pytest.mark.asyncio
-async def test_tool_completion_persistence_failure_replaces_llm_visible_result():
+async def test_tool_completion_persistence_failure_fails_the_turn():
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
         memory_manager=_FakeMemoryManager(),
@@ -296,16 +296,18 @@ async def test_tool_completion_persistence_failure_replaces_llm_visible_result()
             new=AsyncMock(side_effect=RuntimeError("database write failed")),
         ),
     ):
-        events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+        events = []
+        with pytest.raises(ToolExecutionPersistenceError) as raised:
+            async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
+                events.append(event)
 
-    assert any(
-        event.type == EventType.ERROR and event.content.get("error_type") == "ToolPersistenceError" for event in events
+    assert (raised.value.tool_call_id, raised.value.operation) == (
+        "tool_call_persist",
+        "ExecutionService.complete_execution_part",
     )
-    tool_messages = [msg for msg in context.conversation_history if msg.get("role") == MessageRole.TOOL]
-    assert len(tool_messages) == 1
-    tool_payload = json.loads(tool_messages[0]["content"])
-    assert tool_payload["error_type"] == "ToolPersistenceError"
-    assert "could not be durably recorded" in tool_payload["error_message"]
+    assert [(event.call_id, event.content.get("error_type")) for event in events if event.type == EventType.ERROR] == [
+        ("tool_call_persist", "ToolPersistenceError")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -856,7 +858,7 @@ async def test_blocking_tool_preserves_cancelled_persisted_status():
         await asyncio.sleep(0)
 
     payload = _outbox_payload(enqueue_mock)
-    assert payload["part_id"] == "tool_call_3"
+    assert payload["part_id"] == build_execution_part_id("conv_3", "tool_call_3")
     assert payload["status"] == "cancelled"
     _assert_user_stopped_result(payload["output_data"])
 
@@ -919,7 +921,7 @@ async def test_blocking_tool_is_interrupted_when_root_token_is_cancelled_mid_cal
     assert cancelled_events
 
     payload = _outbox_payload(enqueue_mock)
-    assert payload["part_id"] == "tool_call_mid_cancel"
+    assert payload["part_id"] == build_execution_part_id("conv_mid_cancel", "tool_call_mid_cancel")
     assert payload["status"] == "cancelled"
     _assert_user_stopped_result(payload["output_data"])
 

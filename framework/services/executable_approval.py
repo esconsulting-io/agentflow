@@ -35,6 +35,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     execution_status_for_terminal_outcome,
     validate_terminal_outcome,
     validate_terminal_outcome_status,
@@ -221,7 +222,7 @@ def _approval_pending_event(
 async def _restamp_execution_start_after_approval(
     *,
     context: ExecutionContext,
-    part_id: str,
+    call_id: str,
     approval_requested_at: datetime,
 ) -> None:
     """Move the gated execution row's start from dispatch to approval resolution.
@@ -239,14 +240,14 @@ async def _restamp_execution_start_after_approval(
         return
     try:
         await ExecutionService.begin_approved_execution_part(
-            part_id,
+            build_execution_part_id(context.conversation_id, call_id),
             started_at=utc_now_naive(),
             approval_requested_at=approval_requested_at,
         )
     except Exception as e:  # noqa: BLE001 — a trace-row correction must never break an approval gate
         logger.warning(
-            f"Failed to restamp execution start after approval (part_id={part_id!r}): {e}",
-            data={"call_id": part_id, "conversation_id": context.conversation_id},
+            f"Failed to restamp execution start after approval (call_id={call_id!r}): {e}",
+            data={"call_id": call_id, "conversation_id": context.conversation_id},
         )
 
 
@@ -415,7 +416,7 @@ async def handle_executable_approval_workflow(
     # bill the approver's think-time to the executable.
     await _restamp_execution_start_after_approval(
         context=context,
-        part_id=event_call_id,
+        call_id=event_call_id,
         approval_requested_at=approval_requested_at,
     )
 

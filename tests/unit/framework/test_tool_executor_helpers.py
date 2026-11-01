@@ -70,6 +70,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
     response_part_type_for_kind,
 )
 from framework.tools import result_serialization
@@ -2432,7 +2433,7 @@ async def test_repeated_identical_failed_tool_call_persists_synthetic_result(mon
     assert start_execution_part_mock.await_count == 2
     assert enqueue_outbox_mock.await_count == 2
     repeated_payload = enqueue_outbox_mock.await_args_list[1].args[1]
-    assert repeated_payload["part_id"] == "call_2"
+    assert repeated_payload["part_id"] == build_execution_part_id("conv_repeat_failure_persisted", "call_2")
     assert repeated_payload["status"] == "failed"
     assert repeated_payload["output_data"]["error_type"] == "RepeatedFailedToolCall"
 
@@ -2805,6 +2806,8 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
 
     monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
     monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    monkeypatch.setattr("framework.agents.tool_executor.ExecutionService.start_execution_part", AsyncMock())
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
     from tools.internal.cached_result import get_cached_result
 
     executor = _CapturingToolExecutor(

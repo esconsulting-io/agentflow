@@ -25,6 +25,7 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionMetrics
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
+    build_execution_part_id,
     build_execution_response_part_id,
     is_execution_request_part_type,
     is_pending_status,
@@ -254,7 +255,7 @@ class ExecutionService:
             raise ValueError(f"Execution start requires a pending status, got {status!r}")
         return await _create_conversation_part_with_seq_recovery(
             ConversationPartData(
-                id=call_id,
+                id=build_execution_part_id(conversation_id, call_id),
                 conversation_id=conversation_id,
                 part_type=part_type,
                 seq=seq,
@@ -723,10 +724,12 @@ class ExecutionService:
             "show_in_panel": False,
         }
 
+        request_part_id = build_execution_part_id(conversation_id, call_id)
+        response_part_id = build_execution_response_part_id(request_part_id)
         db = await get_database()
         trace_payloads = [
             TracePhasePayloadWrite(
-                part_id=call_id,
+                part_id=request_part_id,
                 payload={"input_data": request_input},
                 # ``agent_lab_trace_phase_payloads.created_at`` is a timestamptz
                 # column; ``started``/``completed`` stay naive for the
@@ -734,7 +737,7 @@ class ExecutionService:
                 created_at=as_utc_aware(started),
             ),
             TracePhasePayloadWrite(
-                part_id=build_execution_response_part_id(call_id),
+                part_id=response_part_id,
                 payload={"output_data": response_output, "error_info": response_error},
                 created_at=as_utc_aware(completed),
             ),
@@ -757,7 +760,7 @@ class ExecutionService:
         async with db.async_session_factory() as session:
             try:
                 existing_request = await db.update_conversation_part(
-                    call_id,
+                    request_part_id,
                     request_updates,
                     bump_conversation_activity=False,
                     bump_replay_version=False,
@@ -767,7 +770,7 @@ class ExecutionService:
                 if existing_request is None:
                     request_part = await _create_conversation_part_with_seq_recovery(
                         ConversationPartData(
-                            id=call_id,
+                            id=request_part_id,
                             conversation_id=conversation_id,
                             part_type=TRACE_PHASE_REQUEST_PART_TYPE,
                             seq=request_seq,
@@ -790,7 +793,6 @@ class ExecutionService:
                 else:
                     persisted_request_seq = existing_request.seq
 
-                response_part_id = build_execution_response_part_id(call_id)
                 if response_seq_value <= persisted_request_seq:
                     response_seq_value = persisted_request_seq + 1
                 existing_response = await db.update_conversation_part(

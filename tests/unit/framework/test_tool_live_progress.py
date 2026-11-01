@@ -12,6 +12,7 @@ from framework.artifacts.progress import (
 )
 from framework.exceptions import FrameworkError
 from framework.models.executable import Event, EventType
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.tools.progress import (
     TOOL_PROGRESS_CONTENT_TYPE,
@@ -25,6 +26,8 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+_PART_ID = build_execution_part_id("conv_1", "tool_call_1")
 
 
 @pytest.mark.parametrize(
@@ -57,7 +60,7 @@ async def test_persist_live_stream_delta_pins_update_payload_and_warning_label(
 
     assert updated is True
     assert update_progress.await_args_list[0].args == (
-        "tool_call_1",
+        _PART_ID,
         {"type": content_type, "phase": "running", "status": "Working"},
     )
 
@@ -112,7 +115,7 @@ async def test_tool_progress_async_generator_persists_without_panel(monkeypatch:
 
     assert update_progress.await_count == 1
     assert update_progress.await_args_list[0].args == (
-        "tool_call_1",
+        _PART_ID,
         {"type": "tool_progress", "phase": "running", "status": "Working", "items": ["first"]},
     )
     progress_event = next(event for event in events if event.type == EventType.DELTA)
@@ -153,7 +156,7 @@ async def test_tool_result_delta_async_generator_persists_without_progress_class
 
     assert update_progress.await_count == 1
     assert update_progress.await_args_list[0].args == (
-        "tool_call_1",
+        _PART_ID,
         {"type": "tool_result_delta", "result_type": "partial_text", "text": "hello"},
     )
     delta_event = next(event for event in events if event.metadata.content_type == TOOL_RESULT_DELTA_CONTENT_TYPE)
@@ -346,7 +349,7 @@ async def test_artifact_live_deltas_from_tool_persist(
 
     assert update_progress.await_count == 2
     assert update_progress.await_args_list[0].args == (
-        "tool_call_1",
+        _PART_ID,
         {
             "type": "artifact_progress",
             "artifact_id": "art_1",
@@ -356,7 +359,7 @@ async def test_artifact_live_deltas_from_tool_persist(
         },
     )
     assert update_progress.await_args_list[1].args == (
-        "tool_call_1",
+        _PART_ID,
         {
             "type": "artifact_result_delta",
             "artifact_id": "art_1",

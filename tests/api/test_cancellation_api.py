@@ -18,6 +18,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
+from framework.services.execution_contract import build_execution_part_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store
 
@@ -693,7 +694,7 @@ async def test_cancel_background_task_surfaces_access_errors(api_client: AsyncCl
 async def test_cancel_background_task_queued_updates_execution_status(api_client: AsyncClient, cancellation_harness):
     cancellation_harness["job_responses"]["job-queued"] = {
         "status": "queued",
-        "metadata": {"config": {"tool_call_id": "tool-call-1"}},
+        "metadata": {"config": {"tool_call_id": "tool-call-1", "conversation_id": "conv-queued"}},
     }
 
     response = await api_client.post("/api/v1/cancel/background-task/job-queued")
@@ -704,7 +705,9 @@ async def test_cancel_background_task_queued_updates_execution_status(api_client
     assert payload["task_id"] == "job-queued"
     assert payload["status"] == "cancelled"
     assert cancellation_harness["mark_cancelled_calls"] == ["job-queued"]
-    assert cancellation_harness["update_execution_status_calls"] == [{"part_id": "tool-call-1", "status": "cancelled"}]
+    assert cancellation_harness["update_execution_status_calls"] == [
+        {"part_id": build_execution_part_id("conv-queued", "tool-call-1"), "status": "cancelled"}
+    ]
 
 
 async def test_cancel_background_task_queued_conflict_includes_fresh_status(

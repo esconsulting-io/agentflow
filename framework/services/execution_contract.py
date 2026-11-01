@@ -6,6 +6,7 @@ string contract explicit without introducing a second trajectory/event store.
 """
 
 from collections.abc import Mapping
+import hashlib
 from typing import Any
 
 EXECUTION_RESPONSE_PART_ID_SUFFIX = "__response"
@@ -67,11 +68,27 @@ def execution_status_for_terminal_outcome(outcome: str | None) -> str | None:
     return "completed"
 
 
-def build_execution_response_part_id(call_id: str) -> str:
-    """Return the deterministic response-row id for an execution call id."""
+def build_execution_part_id(conversation_id: str, call_id: str) -> str:
+    """Return the request-row id of one execution call in one conversation.
+
+    ``call_id`` is the provider's tool-call id for tools and sub-agents, and providers only keep those unique within
+    a conversation (scripted providers and several open-weight models repeat them across conversations). The row id
+    is therefore derived from both, while ``call_id`` keeps the provider value for parent/root linkage and display.
+    Migration ``0275_conversation_scoped_execution_part_ids`` computes the same digest in SQL.
+    """
+    if not conversation_id:
+        raise ValueError("conversation_id is required")
     if not call_id:
         raise ValueError("call_id is required")
-    return f"{call_id}{EXECUTION_RESPONSE_PART_ID_SUFFIX}"
+    digest = hashlib.sha256(f"{conversation_id}\n{call_id}".encode()).hexdigest()
+    return f"xp_{digest[:32]}"
+
+
+def build_execution_response_part_id(request_part_id: str) -> str:
+    """Return the deterministic response-row id for an execution request-row id."""
+    if not request_part_id:
+        raise ValueError("request_part_id is required")
+    return f"{request_part_id}{EXECUTION_RESPONSE_PART_ID_SUFFIX}"
 
 
 def request_part_type_for_kind(kind: str) -> str:
@@ -208,6 +225,7 @@ __all__ = [
     "TERMINAL_OUTCOME_QUESTION_TIMEOUT",
     "TERMINAL_OUTCOME_USER_STOPPED",
     "TERMINAL_OUTCOMES",
+    "build_execution_part_id",
     "build_execution_response_part_id",
     "execution_kind_for_part_type",
     "is_execution_request_part_type",

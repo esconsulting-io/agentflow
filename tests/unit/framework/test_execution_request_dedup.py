@@ -30,6 +30,7 @@ from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event
 from framework.models.memory_policy import MemoryPolicy
+from framework.services.execution_contract import build_execution_part_id
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
@@ -4566,7 +4567,7 @@ async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
-                "part_id": "tool-approval",
+                "part_id": build_execution_part_id("conv-approval", "tool-approval"),
                 "output_data": {
                     "cancelled": True,
                     "status": "cancelled",

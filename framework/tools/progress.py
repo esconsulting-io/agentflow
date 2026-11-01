@@ -112,11 +112,14 @@ async def persist_live_stream_delta(
         return False
 
     try:
+        from framework.services.execution_contract import build_execution_part_id
         from framework.services.execution_service import ExecutionService
 
         normalized = dict(output_data)
         normalized["type"] = content_type
-        updated = await ExecutionService.update_execution_part_progress(call_id, normalized)
+        updated = await ExecutionService.update_execution_part_progress(
+            build_execution_part_id(conversation_id, call_id), normalized
+        )
         return updated is not None
     except Exception as exc:  # noqa: BLE001 - live streams should never fail tool execution
         logger.warning(
