@@ -492,6 +492,7 @@ async def test_core_mention_batches_bound_catalog_metadata_and_grant_reads(seede
                     for entity in result.entities
                     if entity["system"] == "knowledge_base"
                 )
-                assert len(statements) == 5, statements
+                # One more read than the PR counted: main's runtime KB-scope projection for the hydrated ids.
+                assert len(statements) == 6, statements
         finally:
             clear_context()
