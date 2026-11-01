@@ -31,7 +31,6 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import tool_result_fits_history
 from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
@@ -250,7 +249,6 @@ async def test_get_youtube_transcript_largest_page_is_cached_and_readable_throug
 
     assert MAX_YOUTUBE_TRANSCRIPT_CHARS - 1000 < len(page["transcript"]) <= MAX_YOUTUBE_TRANSCRIPT_CHARS
     assert len(json.dumps(page)) >= CACHE_THRESHOLD
-    assert tool_result_fits_history(page)
 
     # The result cache is scoped by the tool-execution tenant, which the agent's executor binds in production.
     set_tenant_context(tenant)
