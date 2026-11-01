@@ -14,6 +14,7 @@ from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import ExecutionType, RetryStrategy
@@ -838,7 +839,9 @@ class TestGlobalToolRegistry:
         context = ExecutionContext(call_id="approval_call", root_call_id="approval_call", user_id="user-approval")
         events = []
 
-        runtime = build_tool_runtime_context(call_id=context.call_id)
+        runtime = build_tool_runtime_context(
+            call_id=context.call_id, request_context=RuntimeContext(interactive_client=True)
+        )
 
         async for event in instance._handle_approval_workflow({}, context, runtime):
             events.append(event)
