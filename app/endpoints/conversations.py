@@ -46,6 +46,7 @@ from app.endpoints.shared import (
     ConversationAccessPolicy,
     _validate_context_refs,
     _validate_json_object,
+    _validate_origin_metadata,
     _validate_origin_string,
     conversation_access_policy_to_grants,
     get_agent_by_id,
@@ -363,7 +364,11 @@ class ConversationCreateRequest(BaseModel):
     @field_validator("metadata", "origin_metadata")
     @classmethod
     def validate_metadata(cls, v: dict[str, Any] | None, info):
-        value = _validate_json_object(v, info.field_name, ORIGIN_METADATA_MAX_BYTES)
+        value = (
+            _validate_origin_metadata(v)
+            if info.field_name == "origin_metadata"
+            else _validate_json_object(v, info.field_name, ORIGIN_METADATA_MAX_BYTES)
+        )
         if info.field_name == "metadata":
             validate_goal_metadata_update(value)
         if contains_agent_lab_metadata(value):

@@ -40,6 +40,15 @@ class CustomArtifactDraftInvalidError(ValueError):
     pass
 
 
+class CustomArtifactDraftAuthoringDetailsError(CustomArtifactDraftInvalidError):
+    def __init__(self, context: object) -> None:
+        super().__init__("Review the artifact name and description before saving.")
+        details = context if isinstance(context, dict) else {}
+        self.authoring_context = {
+            field: details[field] if isinstance(details.get(field), str) else None for field in ("label", "description")
+        }
+
+
 def build_custom_artifact_mdx_teaching_prompt(
     *,
     name: str,
@@ -149,7 +158,11 @@ A self-closing `<artifact ref="art_existing_id" />` only presents saved content;
 
 
 async def finalize_custom_artifact_draft(
-    draft_id: str, *, user_id: str, creation_scope_path: tuple[ScopeRef, ...] = ()
+    draft_id: str,
+    *,
+    user_id: str,
+    authoring_context: CustomArtifactAuthoringContext | None = None,
+    creation_scope_path: tuple[ScopeRef, ...] = (),
 ) -> uuid.UUID:
     """Create a catalog row and mark its draft saved in one transaction."""
     async with get_async_session() as session, session.begin():
@@ -195,8 +208,16 @@ async def finalize_custom_artifact_draft(
         if not isinstance(metadata, dict) or metadata.get("surface") != _AUTHORING_SURFACE:
             raise CustomArtifactDraftInvalidError("Artifact draft was not created from Artifacts settings.")
 
+        context_value = (
+            authoring_context.model_dump(mode="json")
+            if authoring_context is not None
+            else metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY)
+        )
         try:
-            context = CustomArtifactAuthoringContext.model_validate(metadata.get(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY))
+            context = CustomArtifactAuthoringContext.model_validate(context_value)
+        except ValidationError as exc:
+            raise CustomArtifactDraftAuthoringDetailsError(context_value) from exc
+        try:
             definition = CustomArtifactDefinition.model_validate(draft.content)
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
@@ -224,10 +245,6 @@ async def finalize_custom_artifact_draft(
             example_data=dict(definition.example_data),
             mdx_source=definition.mdx.source,
         )
-        render_spec = None
-        example_content = None
-        mdx_source = definition.mdx.source
-        example_data = dict(definition.example_data)
         session.add(
             ArtifactModel(
                 id=catalog_id,
@@ -243,10 +260,10 @@ async def finalize_custom_artifact_draft(
                 review_resolves_on=[],
                 supports_streaming=False,
                 display_mode="panel",
-                render_spec=render_spec,
-                example_content=example_content,
-                mdx_source=mdx_source,
-                example_data=example_data,
+                render_spec=None,
+                example_content=None,
+                mdx_source=definition.mdx.source,
+                example_data=dict(definition.example_data),
                 created_by_user_id=user_id,
                 owner_scope=creation_scope_path[-1].model_dump() if creation_scope_path else None,
                 available=True,
@@ -291,6 +308,11 @@ async def finalize_custom_artifact_draft(
             "saved_artifact_id": str(catalog_id),
         }
         draft.updated_at = now
+        if authoring_context is not None:
+            conversation.origin_metadata = {
+                **metadata,
+                CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY: context.model_dump(mode="json"),
+            }
         conversation.updated_at = utc_now_naive()
         conversation.replay_version += 1
 
@@ -305,6 +327,7 @@ async def finalize_custom_artifact_draft(
 
 
 __all__ = [
+    "CustomArtifactDraftAuthoringDetailsError",
     "CustomArtifactDraftInvalidError",
     "CustomArtifactDraftNotFoundError",
     "build_custom_artifact_mdx_teaching_prompt",
