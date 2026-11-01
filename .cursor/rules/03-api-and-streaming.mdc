@@ -224,12 +224,18 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   snippets.
 - `recall_memory` / `search_past_conversations` / `read_conversation` rely on per-`(agent, user)` filtering at the
   service layer. Their bundled assignments are declared by the consuming agents in `agents/tool_defaults.py`.
-  `search_past_conversations` returns a single plain string (no `{"context": ...}` wrapper) and rejects
-  empty/whitespace queries with `ToolError`. `read_conversation` is the paginated drill-in companion: it
-  validates both `conversation.user_id == get_user_id()` and `conversation.agent_id == get_agent_id()` and
-  surfaces the same opaque `ToolError("Conversation not found")` on either mismatch so existence is not
-  leaked across agents or users, emits inclusive `from_seq` slices (negative `from_seq` raises), caps output
-  at ~12K chars, and terminates each response with `[next_seq: N]` or `[end_of_conversation]`.
+  The three conversation readers return plain strings rendered by `tools/conversations/_render.py`: every
+  non-empty body starts with `RECALL_RECORDS_PREFACE` and records render as `[seq:N | Role] text` (JSON args and
+  results; untrusted results tagged with their `content_trust`; user lines carry the send time). Search ranks
+  all-terms anchors first but any term matches; the matched record is tagged `| match` and shown whole or as a
+  `ts_headline` excerpt with `[record: Y chars; read_conversation from_seq=N]`. Cut window lines end with
+  `[truncated: X of Y chars; read_conversation from_seq=N]`; left-out groups/sections are announced with
+  `[omitted: …]` / `[more_matches_omitted: …]`. Failures are typed: `CONVERSATION_NOT_FOUND`, `MISSING_CONTEXT`,
+  `MEMORY_DISABLED`, and retryable `CONVERSATION_RECALL_FAILED` (never the empty-result sentinel).
+  `read_conversation` returns the same opaque `CONVERSATION_NOT_FOUND` for unknown ids and other agents' or users'
+  conversations, reads the root thread (or only the current delegated thread), honours Memory-off for past conversations, renders whole records in
+  ~12K-char pages, and ends each page with `[end_of_conversation]`, `[next_seq: N]`, or
+  `[next_seq: N, part_offset: M]` when a record longer than a page continues.
 
 ## Chat History Compaction & Budgets
 - `config.HISTORY_KEEP_MESSAGES` (default `5`) drives both proactive compaction and reactive

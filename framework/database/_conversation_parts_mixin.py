@@ -7,7 +7,7 @@ from inspect import isawaitable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import Select, and_, bindparam, case, func, select, text
+from sqlalchemy import Select, and_, bindparam, case, func, or_, select, text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -959,6 +959,7 @@ class _ConversationPartsMixin:
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
         newest_first: bool = False,
+        root_scope_only: bool = False,
     ) -> Select[tuple[ConversationPart]]:
         stmt = select(ConversationPart).where(
             ConversationPart.conversation_id == conversation_id,
@@ -979,6 +980,23 @@ class _ConversationPartsMixin:
             stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
         if extra_metadata_contains is not None:
             stmt = stmt.where(ConversationPart.extra_metadata.contains(extra_metadata_contains))
+        if root_scope_only:
+            root_call_ids = (
+                select(ConversationPart.call_id)
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.parent_call_id.is_(None),
+                    ConversationPart.call_id.is_not(None),
+                )
+                .scalar_subquery()
+            )
+            stmt = stmt.where(
+                or_(
+                    ConversationPart.parent_call_id.is_(None),
+                    ConversationPart.parent_call_id == ConversationPart.root_call_id,
+                    ConversationPart.parent_call_id.in_(root_call_ids),
+                )
+            )
         if parent_call_id != "__unset__":
             if parent_call_id is None:
                 stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
@@ -1018,6 +1036,7 @@ class _ConversationPartsMixin:
         *,
         hydrate_trace_payloads: bool = True,
         newest_first: bool = False,
+        root_scope_only: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq (descending when ``newest_first``).
 
@@ -1043,6 +1062,9 @@ class _ConversationPartsMixin:
                 cares about runtime execution state regardless of UI
                 visibility — replaced rows still in ``running`` /
                 ``processing`` need their cancel tokens flipped.
+            root_scope_only: If true, return only root parts and the direct
+                children of root executions — the scope the root history
+                rebuilder replays — excluding nested sub-agent internals.
         """
         try:
             async with self.async_session_factory() as session:
@@ -1058,6 +1080,7 @@ class _ConversationPartsMixin:
                     extra_metadata_contains=extra_metadata_contains,
                     include_replaced=include_replaced,
                     newest_first=newest_first,
+                    root_scope_only=root_scope_only,
                 )
                 if omit_summarized_tool_output:
                     # The cached summary renders in place of these outputs, which can hold every
@@ -1149,18 +1172,25 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get first conversation part contents: {e}")
             raise
 
-    async def get_conversation_parts_around_seq(
+    async def get_conversation_parts_around_seqs(
         self,
         conversation_id: str,
-        anchor_seq: int,
+        anchor_seqs: Collection[int],
         *,
         radius: int,
         parent_call_id: str | None = None,
     ) -> list[ConversationPartData]:
-        """Load one bounded current-recall window around an FTS anchor."""
+        """Load the visible message parts within ``radius`` positions of any anchor, in one statement.
+
+        Positions count visible user/assistant/tool parts in seq order, so a
+        hidden or non-message part never shrinks a window. Overlapping windows
+        share rows; the result is ordered by seq.
+        """
         if radius < 0:
             raise ValueError("radius must be non-negative")
-        conditions = (
+        if not anchor_seqs:
+            return []
+        conditions = [
             ConversationPart.conversation_id == conversation_id,
             active_parts_filter(),
             *visible_message_flag_predicates(),
@@ -1172,39 +1202,43 @@ class _ConversationPartsMixin:
                     *EXECUTION_RESPONSE_PART_TYPES,
                 }
             ),
-        )
+        ]
         if parent_call_id is not None:
-            conditions = (*conditions, ConversationPart.parent_call_id == parent_call_id)
+            conditions.append(ConversationPart.parent_call_id == parent_call_id)
+        order = (ConversationPart.seq, ConversationPart.started_at, ConversationPart.id)
+        visible = (
+            select(
+                ConversationPart.id.label("part_id"),
+                ConversationPart.seq.label("seq"),
+                func.row_number().over(order_by=order).label("position"),
+            )
+            .where(*conditions)
+            .cte("visible_parts")
+        )
+        anchors = select(visible.c.position).where(visible.c.seq.in_(sorted(set(anchor_seqs)))).cte("anchor_positions")
+        near_anchor = (
+            select(anchors.c.position).where(func.abs(anchors.c.position - visible.c.position) <= radius).exists()
+        )
+        statement = (
+            select(ConversationPart)
+            .join(visible, visible.c.part_id == ConversationPart.id)
+            .where(near_anchor)
+            .order_by(*order)
+        )
         try:
             async with self.async_session_factory() as session:
-                before_stmt = (
-                    select(ConversationPart)
-                    .where(*conditions, ConversationPart.seq <= anchor_seq)
-                    .order_by(
-                        ConversationPart.seq.desc(),
-                        ConversationPart.started_at.desc(),
-                        ConversationPart.id.desc(),
-                    )
-                    .limit(radius + 1)
-                )
-                after_stmt = (
-                    select(ConversationPart)
-                    .where(*conditions, ConversationPart.seq > anchor_seq)
-                    .order_by(
-                        ConversationPart.seq,
-                        ConversationPart.started_at,
-                        ConversationPart.id,
-                    )
-                    .limit(radius)
-                )
-                before = list((await session.execute(before_stmt)).scalars().all())
-                after = list((await session.execute(after_stmt)).scalars().all())
-                parts = [*reversed(before), *after]
+                parts = (await session.execute(statement)).scalars().all()
                 part_data = [self._conversation_part_to_data(part) for part in parts]
                 return await self._hydrate_trace_phase_payloads(session, part_data)
         except SQLAlchemyError as e:
             logger.error(
-                f"Failed to get bounded conversation window around seq {anchor_seq} for {conversation_id}: {e}"
+                "Failed to load bounded conversation windows",
+                event="conversation_recall.window_query_failed",
+                data={
+                    "conversation_id": conversation_id,
+                    "anchor_count": len(anchor_seqs),
+                    "error_type": type(e).__name__,
+                },
             )
             raise
 

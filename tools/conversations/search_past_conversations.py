@@ -7,12 +7,11 @@ from __future__ import annotations
 from typing import Annotated
 
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
-from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsService
@@ -20,32 +19,74 @@ from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.validation import require_iso_datetime_tz
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
+    log_recall_failure,
     render_conversation_recall,
 )
-
-logger = get_logger()
 
 _SEARCH_LIMIT = 6
 _MAX_MATCHES = 3
 _MAX_QUERY_CHARS = 500
-_EMPTY_CONTEXT = "No relevant prior conversation context found."
+_EMPTY_CONTEXT = (
+    "No matching past conversations. The current conversation is not searched here; "
+    "use search_current_conversation for it."
+)
+_TOOL_NAME = "search_past_conversations"
+_MORE_MATCHES_OMITTED = "[more_matches_omitted: narrow the query or add start_datetime/end_datetime]"
 
-ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUERY_CHARS)]
+
+def _recall_failed(cause: BaseException | None) -> ToolError:
+    if cause is not None:
+        log_recall_failure(
+            "search_past_conversations.failed",
+            "search_past_conversations could not load matching conversations",
+            error=cause,
+            tool_name=_TOOL_NAME,
+        )
+    return ToolError(
+        "Matching past conversations were found but could not be reconstructed. Retry the search.",
+        tool_name=_TOOL_NAME,
+        is_retryable=True,
+        error_type="CONVERSATION_RECALL_FAILED",
+    )
+
+
+ConversationSearchQuery = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=_MAX_QUERY_CHARS,
+        pattern=r"\S",
+        description=(
+            "Distinctive keywords expected in the past messages. Any word can match; conversations with all words "
+            "rank first. 1-500 characters. Example: 'Acme renewal discount'."
+        ),
+    ),
+]
+ConversationBound = Annotated[
+    str | None,
+    Field(
+        max_length=40,
+        description=(
+            "ISO 8601 datetime with UTC offset, e.g. '2026-09-01T00:00:00Z'. Only conversations started at/after "
+            "(start) or before (end) this moment are searched."
+        ),
+    ),
+]
 
 
 @tool(
     label="Search Past Conversations",
     description=(
-        "Search this agent's past conversations with the current user and return "
-        "one reconstructed context block with user messages, assistant responses, "
-        "and tool usage. Matching is keyword-based via Postgres full-text search "
-        "(not semantic), so pass the concrete terms you expect to appear in those "
-        "past turns. Use start_datetime/end_datetime for time-scoped requests; resolve "
-        "relative dates against the current datetime and pass ISO 8601 values with timezone. "
-        "An empty/whitespace query is rejected with a ToolError — call "
-        "`recall_memory` with an empty query if you want the default view-all memory result. "
-        "Each message line is prefixed with [seq:N | Role] so you can pass the "
-        "[next_seq: N] marker from `read_conversation` to drill in further."
+        "Keyword-search this agent's PAST conversations with the current user; the current conversation is "
+        "excluded (use search_current_conversation for it). Matching is Postgres full-text on word stems, not "
+        "semantic: any term can match and conversations containing all terms rank first, so pass 2-5 distinctive "
+        "terms (names, codenames, numbers), not common words. Returns up to 3 sections, each headed "
+        '`[Conversation] id="..." title="..."` with about 5 records either side of the best match as '
+        "`[seq:N | Role]` lines (the match line tagged `| match`, showing the record or, for a long record, an "
+        "excerpt around the hit), plus `[more_matches_omitted]` when more conversations matched; otherwise "
+        "'No matching past conversations.'. For time-scoped requests pass start_datetime/end_datetime as ISO 8601 "
+        "with a UTC offset. To read more of a match call read_conversation(target_conversation_id=<id>, "
+        "from_seq=<seq>). For durable user facts or preferences use recall_memory."
     ),
     tags=["memory", "search", "conversations"],
     group="Agent Capabilities",
@@ -54,47 +95,19 @@ ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUE
 )
 async def search_past_conversations(
     query: ConversationSearchQuery,
-    start_datetime: str | None = None,
-    end_datetime: str | None = None,
+    start_datetime: ConversationBound = None,
+    end_datetime: ConversationBound = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> str:
-    """
-    Search conversation history and return one context string for prompt injection.
-
-    Args:
-        query: Keyword search text describing prior topics or decisions to recall.
-            Must be non-empty after whitespace stripping — an empty query raises
-            a ToolError. Matching uses Postgres FTS, not semantic similarity.
-
-    Returns:
-        Reconstructed conversation context string, or the empty-context
-        sentinel when nothing matches.
-    """
-    if not isinstance(query, str) or not query.strip():
+    user_id = runtime.identity.user_id
+    agent_id = runtime.identity.agent_id
+    if not user_id or not agent_id:
         raise ToolError(
-            "query is required",
-            tool_name="search_past_conversations",
-            details={"query": query},
-        )
-    if len(query) > _MAX_QUERY_CHARS:
-        raise ToolError(
-            f"query cannot exceed {_MAX_QUERY_CHARS} characters",
-            tool_name="search_past_conversations",
-            details={"query_length": len(query)},
-        )
-
-    user_id = get_user_id()
-    if not user_id:
-        raise ToolError(
-            "search_past_conversations requires user_id context",
-            tool_name="search_past_conversations",
-        )
-    agent_id = get_agent_id()
-    if not agent_id:
-        raise ToolError(
-            "search_past_conversations requires agent_id context",
-            tool_name="search_past_conversations",
+            "search_past_conversations requires user and agent context.",
+            tool_name=_TOOL_NAME,
+            is_retryable=False,
+            error_type="MISSING_CONTEXT",
         )
 
     started_after = (
@@ -127,20 +140,32 @@ async def search_past_conversations(
             error_type="VALIDATION_ERROR",
         )
 
-    settings = await SettingsService().get_settings(user_id)
+    try:
+        settings = await SettingsService().get_settings(user_id)
+    except SQLAlchemyError as e:
+        raise _recall_failed(e) from e
     if not settings["capabilities"]["memoryEnabled"]:
-        raise ToolError("Memory is turned off in settings.", tool_name="search_past_conversations")
+        raise ToolError(
+            "Memory is turned off in the user's settings, so past conversations can't be searched. "
+            "Tell the user they can turn Memory on in Settings.",
+            tool_name=_TOOL_NAME,
+            is_retryable=False,
+            error_type="MEMORY_DISABLED",
+        )
 
-    matches = await ConversationService.search_conversations_for_recall(
-        query,
-        user_id=user_id,
-        agent_id=agent_id,
-        limit=_SEARCH_LIMIT,
-        exclude_origin_type=NON_INTERACTIVE_ORIGIN_TYPE_FILTER,
-        exclude_conversation_id=runtime.conversation.conversation_id,
-        started_after=started_after,
-        started_before=started_before,
-    )
+    try:
+        matches = await ConversationService.search_conversations_for_recall(
+            query,
+            user_id=user_id,
+            agent_id=agent_id,
+            limit=_SEARCH_LIMIT,
+            exclude_origin_type=NON_INTERACTIVE_ORIGIN_TYPE_FILTER,
+            exclude_conversation_id=runtime.conversation.conversation_id,
+            started_after=started_after,
+            started_before=started_before,
+        )
+    except SQLAlchemyError as e:
+        raise _recall_failed(e) from e
     if not matches:
         return _EMPTY_CONTEXT
 
@@ -148,5 +173,8 @@ async def search_past_conversations(
         matches,
         max_total_chars=MAX_CONTEXT_CHARS,
         max_matches=_MAX_MATCHES,
+        omitted_marker=_MORE_MATCHES_OMITTED,
     )
-    return body or _EMPTY_CONTEXT
+    if not body:
+        raise _recall_failed(None)
+    return body

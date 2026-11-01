@@ -32,6 +32,11 @@ from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, 
 
 logger = get_logger()
 
+# ``ts_headline`` options for the match-centred excerpt shown on a recall
+# anchor: up to two fragments of 20-60 words around the hit, matched words
+# wrapped in « ».
+_SNIPPET_HEADLINE_OPTIONS = 'MaxFragments=2, MaxWords=60, MinWords=20, FragmentDelimiter=" … ", StartSel=«, StopSel=»'
+
 
 class _ConversationSearchMixin:
     async def search_conversations(
@@ -162,7 +167,8 @@ class _ConversationSearchMixin:
 
         Past search returns one best anchor per conversation. Exact
         current-conversation search may return multiple anchors for separated
-        matching turns. Results are ordered by part-level ``ts_rank``.
+        matching turns. The tsquery ORs the query terms, so any term can match;
+        anchors containing every term rank first, then by part-level ``ts_rank``.
 
         Past-conversation callers enforce per-agent scope with ``agent_id``.
         Current-conversation callers instead pass the exact ``conversation_id``;
@@ -229,6 +235,7 @@ class _ConversationSearchMixin:
                             conversation=self._conversation_to_data(conv),
                             anchor_seq=int(row["anchor_seq"]),
                             score=float(row["score"]),
+                            snippet=str(row["snippet"]),
                         )
                     )
                     if len(matches) >= limit:
@@ -256,7 +263,10 @@ class _ConversationSearchMixin:
         started_before: datetime | None = None,
         scope_partition_key: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return ranked (conversation_id, anchor_seq, score) rows.
+        """Return ranked (conversation_id, anchor_seq, score, snippet) rows.
+
+        ``snippet`` is a ``ts_headline`` excerpt around the hit, computed only
+        for the at most ``limit`` returned rows.
 
         Past-conversation search returns the best part per conversation.
         Exact current-conversation search returns several part-level anchors
@@ -277,8 +287,12 @@ class _ConversationSearchMixin:
         ``0.0`` so ``ts_rank`` always clears it.
 
         For past search, ``DISTINCT ON`` requires the leading ORDER BY column
-        to match the distinct key, so the score-ordered LIMIT is applied via a
-        wrapping SELECT.
+        to match the distinct key, so the rank-ordered LIMIT (all-terms matches
+        first, then ``ts_rank``) is applied via a wrapping SELECT.
+
+        Unpublished reflection candidates (``pending_reflection``) never anchor
+        a match: every reader filters them out, so an anchor on one could not
+        be rendered.
         """
         excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
         current_part_types = sorted(
@@ -292,8 +306,9 @@ class _ConversationSearchMixin:
         if conversation_id is None:
             part_scope_sql = visible_root_message_sql("cp")
             search_vector_sql = "cp.content_tsvector"
+            document_join_sql = ""
             distinct_sql = "DISTINCT ON (cp.conversation_id)"
-            inner_order_sql = "cp.conversation_id, score DESC, cp.seq ASC"
+            inner_order_sql = "cp.conversation_id, all_terms DESC, score DESC, cp.seq ASC"
         else:
             part_scope_sql = (
                 "cp.replaced_at IS NULL\n"
@@ -301,23 +316,41 @@ class _ConversationSearchMixin:
                 f"{visible_message_flag_sql('cp')}\n"
                 "AND (CAST(:parent_call_id AS TEXT) IS NULL OR cp.parent_call_id = :parent_call_id)"
             )
-            search_vector_sql = (
-                "to_tsvector('english', concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text))"
+            # Tool args/results have no stored vector; compute it once per row.
+            search_vector_sql = "doc.vector"
+            document_join_sql = (
+                "CROSS JOIN LATERAL (SELECT to_tsvector('english', "
+                "concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text)) AS vector) doc"
             )
             distinct_sql = ""
-            inner_order_sql = "score DESC, cp.seq ASC"
+            inner_order_sql = "all_terms DESC, score DESC, cp.seq ASC"
         result = await session.execute(
             text(
                 f"""
-                SELECT conversation_id, anchor_seq, score
+                SELECT
+                    top.conversation_id,
+                    top.anchor_seq,
+                    top.score,
+                    ts_headline(
+                        'english',
+                        concat_ws(' ', p.content, p.input_data::text, p.output_data::text),
+                        {FTS_QUERY_TSQUERY_SQL},
+                        :headline_options
+                    ) AS snippet
+                FROM (
+                SELECT conversation_id, part_id, anchor_seq, score, all_terms
                 FROM (
                     SELECT {distinct_sql}
                         cp.conversation_id,
+                        cp.id AS part_id,
                         cp.seq AS anchor_seq,
-                        ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) AS score
+                        ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) AS score,
+                        ({search_vector_sql} @@ plainto_tsquery('english', :query)) AS all_terms
                     FROM conversation_parts cp
                     JOIN conversations c ON c.id = cp.conversation_id
+                    {document_join_sql}
                     WHERE {part_scope_sql}
+                      AND (cp.status IS NULL OR cp.status != 'pending_reflection')
                       AND {search_vector_sql} @@ {FTS_QUERY_TSQUERY_SQL}
                       AND ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
                       AND c.is_active = TRUE
@@ -357,8 +390,11 @@ class _ConversationSearchMixin:
                       )
                     ORDER BY {inner_order_sql}
                 ) ranked
-                ORDER BY score DESC
+                ORDER BY all_terms DESC, score DESC, anchor_seq ASC
                 LIMIT :limit
+                ) top
+                JOIN conversation_parts p ON p.id = top.part_id
+                ORDER BY top.all_terms DESC, top.score DESC, top.anchor_seq ASC
                 """
             ),
             {
@@ -375,6 +411,7 @@ class _ConversationSearchMixin:
                 "excluded_origin_types": excluded_origin_types or None,
                 "limit": limit,
                 "scope_partition_key": scope_partition_key,
+                "headline_options": _SNIPPET_HEADLINE_OPTIONS,
             },
         )
         return [dict(r) for r in result.mappings().all()]

@@ -1777,6 +1777,7 @@ class ConversationService:
         *,
         hydrate_trace_payloads: bool = True,
         newest_first: bool = False,
+        root_scope_only: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
@@ -1809,6 +1810,7 @@ class ConversationService:
             omit_summarized_tool_output=omit_summarized_tool_output,
             hydrate_trace_payloads=hydrate_trace_payloads,
             newest_first=newest_first,
+            root_scope_only=root_scope_only,
         )
 
     @staticmethod
@@ -1837,18 +1839,18 @@ class ConversationService:
         )
 
     @staticmethod
-    async def get_conversation_parts_around_seq(
+    async def get_conversation_parts_around_seqs(
         conversation_id: str,
-        anchor_seq: int,
+        anchor_seqs: Collection[int],
         *,
         radius: int,
         parent_call_id: str | None = None,
     ) -> list[ConversationPartData]:
-        """Load a bounded all-scope or exact-execution window for current recall."""
+        """Load bounded all-scope or exact-execution windows around current-recall anchors in one query."""
         db = await get_database()
-        return await db.get_conversation_parts_around_seq(
+        return await db.get_conversation_parts_around_seqs(
             conversation_id,
-            anchor_seq,
+            anchor_seqs,
             radius=radius,
             parent_call_id=parent_call_id,
         )

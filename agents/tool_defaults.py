@@ -91,7 +91,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
-    # small set of context and validation tools: read the conversation, load
+    # small set of context and validation tools: search and read conversations, load
     # artifact specs and skills, validate A2MDX drafts, search the web/wiki for
     # reference material, and recall memory. Knowledge-base tools come from
     # KB-capability convergence once a KB is assigned to it. It MUST NOT
@@ -107,6 +107,8 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "read_artifact",
             "interact_artifact",
             "recall_memory",
+            "search_current_conversation",
+            "search_past_conversations",
             "search_web",
             "validate_artifact",
         }

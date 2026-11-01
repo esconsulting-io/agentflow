@@ -453,12 +453,14 @@ class ConversationRecallMatch(BaseModel):
     consumed by ``tools/conversations/search_past_conversations.py``. The
     ``anchor_seq`` is the ``conversation_parts.seq`` of the highest-scoring
     part within the conversation — the tool reconstructs a ±5 message window
-    around that anchor for the agent.
+    around that anchor for the agent. ``snippet`` is the match-centred
+    ``ts_headline`` excerpt of that part, shown in place of a long anchor record.
     """
 
     conversation: ConversationData
     anchor_seq: int
     score: float
+    snippet: str
 
 
 class ConversationRunData(BaseModel):
