@@ -1456,8 +1456,9 @@ def get_supported_model_ids() -> list[str]:
 
 
 def get_supported_embedding_model_ids() -> tuple[str, ...]:
-    """Return the exact embedding model IDs supported by knowledge bases."""
-    return tuple(_EMBEDDING_MODEL_SPECS)
+    """Keep curated order and append embedding IDs from late extension registrations."""
+    extension_ids = [model for model in _extension_model_specs() if get_model_category(model) == "embedding"]
+    return tuple(dict.fromkeys([*_EMBEDDING_MODEL_SPECS, *sort_model_ids_for_display(extension_ids)]))
 
 
 def get_catalog_model_ids() -> list[str]:
@@ -1473,7 +1474,12 @@ def get_known_model_ids() -> list[str]:
 def get_model_category(model: str) -> ModelCategory:
     """Return the runtime and display category for an exact model ID."""
     normalized = model.split("/", 1)[-1].lower()
-    if "embedding" in normalized or normalized.startswith("embed-") or "-embed-" in normalized:
+    if (
+        "embedding" in normalized
+        or normalized.startswith("embed-")
+        or "-embed-" in normalized
+        or ".embed-" in normalized
+    ):
         return "embedding"
     if "rerank" in normalized:
         return "rerank"

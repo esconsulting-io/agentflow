@@ -105,10 +105,10 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
-    SUPPORTED_EMBEDDING_MODEL_IDS,
     TenantModelPolicyError,
     TenantProviderConfigurationSnapshot,
     get_supported_byo_model_ids,
+    get_supported_embedding_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
@@ -1311,6 +1311,7 @@ async def _model_options_for_tenant(
     refresh_bedrock: bool = False,
     category: Literal["rerank"] | None = None,
 ) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
+    supported_embedding_model_ids = get_supported_embedding_model_ids()
     service = get_tenant_llm_service()
     if category == "rerank":
         # A rerank picker needs only its operation's credential probe. Unrelated
@@ -1371,19 +1372,19 @@ async def _model_options_for_tenant(
         model_id
         for model_id in credential_candidates
         if (
-            model_id in SUPPORTED_EMBEDDING_MODEL_IDS
+            model_id in supported_embedding_model_ids
             or model_id in SUPPORTED_RERANK_MODEL_IDS
             or is_model_catalog_candidate(model_id)
             or is_catalog_model(model_id)
             or model_id in discovered_model_ids
         )
-        and (get_model_category(model_id) != "embedding" or model_id in SUPPORTED_EMBEDDING_MODEL_IDS)
+        and (get_model_category(model_id) != "embedding" or model_id in supported_embedding_model_ids)
         and (get_model_category(model_id) != "chat" or supports_tools(model_id))
     }
     agentflow_catalog_models = [
         _model_option_from_id(model_id)
         for model_id in dict.fromkeys(
-            [*get_model_access_catalog_ids(), *SUPPORTED_EMBEDDING_MODEL_IDS, *sorted(SUPPORTED_RERANK_MODEL_IDS)]
+            [*get_model_access_catalog_ids(), *supported_embedding_model_ids, *sorted(SUPPORTED_RERANK_MODEL_IDS)]
         )
     ]
     byo_credential_models = [

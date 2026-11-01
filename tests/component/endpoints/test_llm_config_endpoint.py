@@ -400,7 +400,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
@@ -428,7 +428,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "allowed_models": [],
         "enabled_models": ["openai/gpt-5.4-mini"],
         "available_chat_models": ["openai/gpt-5.4-mini"],
-        "enabled_embedding_models": llm.sort_model_ids_for_display(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+        "enabled_embedding_models": llm.sort_model_ids_for_display(llm.get_supported_embedding_model_ids()),
         "helper_models": _HELPER_MODELS,
         "default_reflection_model": None,
         "resolved_reflection_model": "openai/gpt-5.4-mini",
@@ -460,7 +460,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({model_id}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda candidate: candidate == model_id,
@@ -562,7 +562,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
                 allowed_models=frozenset(),
                 default_reflection_model=static_model,
                 enabled_models=frozenset({current_model, static_model, removed_model}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id in {current_model, static_model, removed_model},
@@ -1068,7 +1068,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"xai"}),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "anthropic/claude-haiku-4-5-20251001",
@@ -1114,7 +1114,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"openrouter"}),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda _model_id: False,
@@ -1295,7 +1295,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
-                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
+                enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
@@ -1367,7 +1367,31 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
     external_service.invalidate_tenant_cache.assert_not_called()
 
 
-def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metadata(monkeypatch):
+@pytest.fixture
+def registered_embedding_model():
+    from framework.extensions import register_extension_platform_model_policy
+    from framework.extensions.contributions import extension_contribution_registry
+
+    snapshot = extension_contribution_registry.snapshot()
+    model_id = "openai/extension-embedding-v1"
+    register_extension_platform_model_policy(
+        "embedding-options-fixture",
+        model_specs={
+            model_id: ModelSpec(
+                name="Extension embedding", provider="openai", context_window=8192, released_at="2026-01-01"
+            )
+        },
+        platform_model_replacements={},
+    )
+    try:
+        yield model_id
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+
+def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metadata(
+    monkeypatch, registered_embedding_model
+):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1507,13 +1531,22 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     )
     assert unpriced_byo_model["available"] is True
     assert unpriced_byo_model["pricing_mode"] == "rate_card"
+    for collection in ("agentflow_catalog_models", "byo_credential_models"):
+        extension_option = next(model for model in body[collection] if model["id"] == registered_embedding_model)
+        assert extension_option["category"] == "embedding"
+        assert extension_option["provider"] == "openai"
+        assert extension_option["context_window"] == 8192
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
     assert set(actual_agentflow_ids) == (
-        expected_model_access_ids | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+        expected_model_access_ids | set(llm.get_supported_embedding_model_ids()) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
     )
     assert actual_agentflow_ids == list(
         dict.fromkeys(
-            [*expected_model_access_order, *llm.SUPPORTED_EMBEDDING_MODEL_IDS, *sorted(llm.SUPPORTED_RERANK_MODEL_IDS)]
+            [
+                *expected_model_access_order,
+                *llm.get_supported_embedding_model_ids(),
+                *sorted(llm.SUPPORTED_RERANK_MODEL_IDS),
+            ]
         )
     )
     no_tools_model = next(
@@ -1560,7 +1593,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert bedrock_model["cost_per_1k_tokens_exact"]["input"] == "0.003"
     assert bedrock_model["cost_per_1k_tokens_exact"]["cache_write"] == "0.00375"
     embedding_models = [model for model in body["byo_credential_models"] if model["category"] == "embedding"]
-    assert {model["id"] for model in embedding_models} == set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    assert {model["id"] for model in embedding_models} == set(llm.get_supported_embedding_model_ids())
     assert {model["provider"] for model in embedding_models} == {"openai", "bedrock", "openrouter"}
     assert "use_cases" not in body
     assert "use_case_options" not in body
@@ -1686,7 +1719,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     platform = {model["id"]: model for model in body["agentflow_catalog_models"]}
     byo = {model["id"]: model for model in body["byo_credential_models"]}
     expected_platform_ids = (
-        set(model_ids) | set(llm.SUPPORTED_EMBEDDING_MODEL_IDS) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+        set(model_ids) | set(llm.get_supported_embedding_model_ids()) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
     )
     assert set(platform) == expected_platform_ids
     assert set(byo) == set(model_ids) | {titan}

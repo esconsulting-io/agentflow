@@ -62,6 +62,7 @@ from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
     get_default_enabled_model_ids,
     get_extension_model_pricing_provenance,
+    get_model_category,
     get_model_spec,
     get_supported_model_ids,
     is_supported_model,
@@ -76,6 +77,12 @@ from framework.plugins import (
     plugin_registry,
 )
 from framework.registry import tool_registry
+from framework.services.tenant_llm_service import (
+    TenantLLMService,
+    TenantModelPolicy,
+    get_supported_byo_model_ids,
+    get_supported_embedding_model_ids,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -1027,6 +1034,46 @@ def test_extension_model_pricing_requires_every_dispatch_rate_bucket(missing_buc
             platform_model_replacements={},
             production_model_pricing={model_id: _pricing_source()},
         )
+
+
+@pytest.mark.asyncio
+async def test_extension_embedding_model_registration_updates_runtime_eligibility() -> None:
+    embedding_model_id = "bedrock/us.vendor.embed-v1:0"
+    embedding_spec = ModelSpec(
+        name="Vendor Embed v1",
+        context_window=128_000,
+        provider="bedrock",
+        description="Extension-owned embedding inference profile",
+        released_at="2026-01-01",
+    )
+
+    curated_ids = get_supported_embedding_model_ids()
+    assert embedding_model_id not in curated_ids
+
+    register_extension_platform_model_policy(
+        "customer-embeddings",
+        model_specs={embedding_model_id: embedding_spec},
+        platform_model_replacements={},
+    )
+
+    assert get_model_category(embedding_model_id) == "embedding"
+    assert get_supported_embedding_model_ids()[: len(curated_ids)] == curated_ids
+    assert embedding_model_id in get_supported_embedding_model_ids()
+    assert embedding_model_id in get_supported_byo_model_ids()
+    assert TenantLLMService._validate_enabled_embedding_model_ids([embedding_model_id]) == [embedding_model_id]
+
+    resolved = await TenantLLMService().resolve_model(
+        "tenant-a",
+        embedding_model_id,
+        effective_policy=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset(),
+            allowed_models=frozenset(),
+            enabled_embedding_models=frozenset({embedding_model_id}),
+        ),
+    )
+
+    assert resolved.model == embedding_model_id
 
 
 def test_extension_platform_model_policy_rejects_duplicate_ownership_after_composition() -> None:
