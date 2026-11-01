@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr
 from pydantic.alias_generators import to_camel
 
 from framework.artifacts.custom_renderer import custom_artifact_forms
@@ -21,6 +21,7 @@ class CustomFormSubmission(BaseModel):
     definition_hash: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
     # Echo the API's updated_at exactly: this is an opaque revision token.
     expected_updated_at: StrictStr = Field(min_length=1, max_length=128)
+    context_path: list[StrictStr | StrictInt] = Field(default_factory=list, max_length=32)
     values: dict[str, JsonValue] = Field(max_length=20)
 
 
@@ -37,7 +38,7 @@ def prepare_form_submission(
     submission = CustomFormSubmission.model_validate(summary)
     if hashlib.sha256(source.encode("utf-8")).hexdigest() != submission.definition_hash:
         raise ArtifactContentConflict("This form changed. Reload it before submitting.")
-    form = custom_artifact_forms(source, content).get(submission.form_id)
+    form = custom_artifact_forms(source, content, tuple(submission.context_path)).get(submission.form_id)
     if form is None:
         raise ValueError("This artifact does not declare the submitted form")
     form.validate_values(submission.values)
@@ -48,7 +49,7 @@ def prepare_form_submission(
         if item.kind == "select" and isinstance(value, str) and value:
             response["display_value"] = item.options[value]
         responses.append(response)
-    return PreparedFormSubmission(
-        expected_updated_at=submission.expected_updated_at,
-        summary={"form_id": form.id, "title": form.title, "responses": responses},
-    )
+    prepared_summary: dict[str, JsonValue] = {"form_id": form.id, "title": form.title, "responses": responses}
+    if submission.context_path:
+        prepared_summary["context_path"] = list(submission.context_path)
+    return PreparedFormSubmission(expected_updated_at=submission.expected_updated_at, summary=prepared_summary)

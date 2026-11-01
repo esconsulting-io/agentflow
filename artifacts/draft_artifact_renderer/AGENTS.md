@@ -143,7 +143,8 @@ on legacy rows. New authoring always emits MDX.
 
 `Button action="copy"` is a local-only clipboard control with required nonempty label and exact string value.
 It is a leaf, preserves whitespace/Unicode, and does not submit forms, call tools or mutate saved artifact content.
-Buttons without an action retain their disabled display-only behavior. Other action names are invalid.
+Buttons can instead declare call/input/result for a published authenticated API operation; see docs/artifact-calls.md.
+Without an action or call they remain disabled. Other action names are invalid.
 
 
 `Audio` is a native, authenticated recording player. Required nonempty `label` and `file="{{/recording}}"`;
