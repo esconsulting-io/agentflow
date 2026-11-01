@@ -203,18 +203,25 @@ def normalize_artifact_state(type_name: str, state: dict) -> dict:
         raise ArtifactStateValidationError(type_name, exc.errors()) from exc
 
 
-def normalize_artifact_content(type_name: str, content: dict) -> dict:
+PREVIOUS_CONTENT_CONTEXT_KEY = "previous_content"
+
+
+def normalize_artifact_content(type_name: str, content: dict, *, previous: dict | None = None) -> dict:
     """Validate and normalize artifact content through its declared schema.
 
     Unknown artifact types, or types without a content schema, pass through unchanged.
     This mirrors ``normalize_artifact_state`` so persistence paths can enforce
     the contracts that manifests already publish.
+
+    ``previous`` is the saved content this content replaces (``None`` for new content). Schemas
+    read it from the validation context under ``PREVIOUS_CONTENT_CONTEXT_KEY`` so parts a save
+    leaves unchanged keep the contract they were saved under.
     """
     schema = get_content_schema(type_name)
     if schema is None:
         return content
     try:
-        return schema.model_validate(content).model_dump(mode="json")
+        return schema.model_validate(content, context={PREVIOUS_CONTENT_CONTEXT_KEY: previous}).model_dump(mode="json")
     except ValidationError as exc:
         raise ArtifactContentValidationError(type_name, exc.errors()) from exc
 
@@ -841,6 +848,7 @@ __all__ = [
     "get_event_schema",
     "get_state_schema",
     "is_tool_backed_artifact_type",
+    "PREVIOUS_CONTENT_CONTEXT_KEY",
     "normalize_artifact_content",
     "normalize_artifact_state",
 ]

@@ -23,6 +23,7 @@ import json
 import re
 from typing import Any
 
+from framework.artifacts.content_edits import editable_artifact_content
 from framework.context.entity_resolvers import entity_resolver
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
@@ -68,7 +69,12 @@ def _artifact_title(artifact: ArtifactData) -> str:
 
 
 def _render_body(artifact: ArtifactData) -> str:
-    content = artifact.content if isinstance(artifact.content, dict) else {}
+    # The same view read_artifact gives the agent: report chart rows are elided to stubs.
+    content = (
+        editable_artifact_content(artifact.artifact_type, artifact.content)
+        if isinstance(artifact.content, dict)
+        else {}
+    )
     body = content.get("content")
     if isinstance(body, str) and body.strip():
         rendered = body.strip()

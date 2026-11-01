@@ -81,15 +81,19 @@ Keep sections focused. Use headings (`##`, `###`) to create clear hierarchy. Pre
 
 **Images** — Reference images by URL using standard markdown: `![description](url)`
 
-**Charts** — Embed interactive charts using a fenced code block with language `chart`:
+**Charts** — Embed charts as a fenced code block with language `chart` holding one JSON object: the chat chart tag
+written as JSON (`type`: `line`, `bar`, `donut`, `scatter`, `bubble` or `heatmap`, plus that tag's attributes as JSON
+values). Bind tool data with `"ref"` (the saved report keeps a snapshot of its rows) or write small `"rows"` yourself:
 
 ````
 ```chart
-{"type": "bar", "series": [{"name": "Revenue", "data": [44, 55, 67]}], "categories": ["Q1", "Q2", "Q3"]}
+{"type": "bar", "ref": "cr_0123456789ab", "title": "Revenue by region", "label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "value_format": "currency", "currency": "USD"}
 ```
 ````
 
-Supported chart types: `bar`, `line`, `area`, `pie`, `donut`, `radar`. The `series` and `categories` fields follow ApexCharts format.
+For an area chart use `line` (it renders with a shaded area) and for a pie use `donut`. Radar charts are not
+available for new reports; use a grouped bar (`group_key`) instead. For a forecast, use the `report_chart` from the
+forecast_timeseries summary. Load the report spec for the full contract.
 
 Use charts when they make a pattern clearer than a table would. Do not add charts just for decoration.
 

@@ -7,6 +7,7 @@ of real services for testing purposes.
 
 import asyncio
 import json
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -390,9 +391,8 @@ class MockLLMService:
 
         # Stream content if available
         if content:
-            words = content.split()
-            for i, word in enumerate(words):
-                chunk_content = word + (" " if i < len(words) - 1 else "")
+            # Word-sized chunks that keep the text's own whitespace, so streamed Markdown keeps its lines.
+            for chunk_content in re.findall(r"\s*\S+\s*", content) or [content]:
                 chunk = SimpleNamespace(
                     choices=[
                         SimpleNamespace(

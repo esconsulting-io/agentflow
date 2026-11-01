@@ -495,6 +495,8 @@ async def cache_large_result(
     if isinstance(summary, dict) and isinstance(summary.get("view_tag"), str):
         # A summary may offer a ready-to-use view tag; it can only name its own cache id once stored.
         summary = {**summary, "view_tag": summary["view_tag"].replace(CACHE_ID_TOKEN, cache_ref.cache_id)}
+    if isinstance(summary, dict) and isinstance(summary.get("report_chart"), dict):
+        summary = {**summary, "report_chart": {**summary["report_chart"], "ref": cache_ref.cache_id}}
     return {
         "cache_id": cache_ref.cache_id,
         "tool_name": tool_name,

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from decimal import Decimal
 import html
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -22,8 +23,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from bs4 import BeautifulSoup
+from docx import Document
+from docx.oxml.ns import qn
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from PIL import Image
+import pymupdf
 import pytest
 import sqlalchemy as sa
 import tiktoken
@@ -39,7 +45,10 @@ from app.endpoints import (  # noqa: F401 - internal_evals registers the interna
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.artifacts.report_charts import ReportChartError, validate_report_charts
+from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_database, tenant_context
 from framework.identity.principal import PrincipalRef
@@ -48,6 +57,13 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import resolve_dataset
+from framework.services.docx_export import markdown_to_docx, render_report_docx
+from framework.services.markdown_render import (
+    CHART_PLACEHOLDER_TEXT,
+    extract_chart_file_id,
+    render_markdown_to_html,
+)
+from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
@@ -1485,7 +1501,7 @@ async def test_weekly_forecast_end_to_end_with_bands_and_a_note(harness):
         notes.append(summary["note"])
         # The summary hands the agent a ready-to-use view tag bound to its own cache id; shown as-is.
         assert summary["view_tag"].startswith(f'<line_chart ref="{latest_cache_id(messages)}"')
-        assert summary["view_instructions"] == "Show this as-is, adjusting only title and formatting."
+        assert summary["report_chart"]["ref"] == latest_cache_id(messages)
         tags.append(summary["view_tag"])
         return f"Forecast: {notes[-1]}\n{tags[-1]}", None
 
@@ -2076,6 +2092,575 @@ async def test_profile_extremes_skip_partial_periods_so_peaks_and_dips_need_no_r
     assert len(orders["top"]) == len(orders["bottom"]) == 3
 
 
+# ---------------------------------------------------------------------------
+# Report charts: the shared chart spec as JSON, with ref snapshots on save
+# ---------------------------------------------------------------------------
+
+REPORT_FEEDBACK = "artifact failed validation and could not be finalized"
+
+
+def report_xml(title: str, *charts: dict[str, Any]) -> str:
+    blocks = "\n\n".join("```chart\n" + json.dumps(chart) + "\n```" for chart in charts)
+    return f"Here is the report.\n<report><title>{title}</title><content>Summary.\n\n{blocks}\n</content></report>"
+
+
+def saved_charts(markdown: str) -> list[dict[str, Any]]:
+    specs, _html = render_markdown_to_html(markdown)
+    return [spec for spec in specs if spec is not None]
+
+
+async def only_report(conversation_id: str) -> Any:
+    (report,) = [
+        a
+        for a in await ArtifactService.get_artifacts_by_conversation(conversation_id)
+        if a.artifact_type == "report" and a.state.get("stream_status") == "complete"
+    ]
+    return report
+
+
+async def test_report_binds_a_forecast_by_ref_and_saves_a_row_snapshot_outside_model_history(harness):
+    conversation_id = await harness.new_conversation()
+    summaries: list[dict[str, Any]] = []
+
+    def report(messages):
+        summary = json.loads(tool_messages(messages)[-1])["summary"]
+        summaries.append(summary)
+        return report_xml("Revenue outlook", {**summary["report_chart"], "title": "Weekly revenue forecast"}), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a report with a forecast of weekly revenue.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        report,
+    )
+    (summary,) = summaries
+    forecast_id = summary["report_chart"]["ref"]
+    dataset = await harness.dataset(conversation_id, forecast_id)
+    (chart,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert "ref" not in chart
+    assert chart["rows"] == dataset["rows"]
+    assert chart["source"]["cache_id"] == forecast_id and chart["source"]["tool_name"] == "forecast_timeseries"
+    assert chart["note"] == summary["note"]
+    assert [band["lower"] for band in chart["bands"]] == ["lo80", "lo95"]
+    assert chart["value_format"] == "currency" and chart["currency"] == "USD"
+
+    # The snapshot lives only in the artifact: the next model call sees the marker, never the rows.
+    histories: list[str] = []
+
+    def answer(messages):
+        histories.append(json.dumps(messages, default=str))
+        return "Glad it helps.", None
+
+    await harness.turn(conversation_id, "Thanks!", answer)
+    actuals = [row for row in dataset["rows"] if row["actual"] is not None]
+    assert_no_rows_leak(histories[0], actuals, numeric_key="actual")
+
+    # A later @mention of the report hands downstream agents the same elided view.
+    report_id = (await only_report(conversation_id)).id
+    (mention,) = await resolve_agentflow_output_entities(
+        [{"ref_type": ARTIFACT_REF_TYPE, "ref_id": f"{conversation_id}::{report_id}"}]
+    )
+    assert f"rows snapshotted from {forecast_id}; not shown" in mention["content"]
+    assert_no_rows_leak(mention["content"], actuals, numeric_key="actual")
+
+
+async def test_report_charts_keep_annotations_currency_and_inline_categories(harness):
+    conversation_id = await harness.new_conversation()
+    annotations = [
+        {"type": "event", "at": "2025-06", "label": "Checkout outage"},
+        {"type": "target", "value": 240000, "label": "Monthly goal"},
+    ]
+    inline = {
+        "type": "bar",
+        "title": "Deals by team",
+        "rows": [{"team": "North", "deals": 12}, {"team": "South", "deals": 8}],
+        "label_key": "team",
+        "series": [{"key": "deals", "label": "Deals"}],
+        "annotations": [{"type": "event", "at": "South", "label": "New rep"}],
+    }
+
+    def report(messages):
+        monthly = {
+            "type": "line",
+            "ref": latest_cache_id(messages),
+            "title": "Monthly revenue",
+            "label_key": "period",
+            "series": [{"key": "revenue", "label": "Revenue"}],
+            "value_format": "currency",
+            "currency": "USD",
+            "annotations": annotations,
+        }
+        return report_xml("2025 review", monthly, inline), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a 2025 review with the outage and our goal marked.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        report,
+    )
+    monthly, categories = saved_charts((await only_report(conversation_id)).content["content"])
+    assert monthly["annotations"] == annotations and monthly["currency"] == "USD"
+    assert [row["period"] for row in monthly["rows"]] == [f"2025-{month:02d}" for month in range(1, 13)]
+    assert categories == inline
+    assert not any(REPORT_FEEDBACK in json.dumps(request) for request in harness.llm.requests)
+
+
+@pytest.mark.parametrize(
+    ("grain", "start", "end", "broken", "expected"),
+    [
+        (
+            "month",
+            "2025-01-01",
+            "2025-12-31",
+            {"series": [{"key": "profit", "label": "Profit"}]},
+            "Unknown field 'profit'",
+        ),
+        ("hour", "2025-01-01", "2025-03-31", {}, "Reports have no density mode"),
+        (
+            "month",
+            "2025-01-01",
+            "2025-12-31",
+            {"annotations": [{"type": "event", "at": "2026-02", "label": "Launch"}]},
+            "is outside the data's range",
+        ),
+    ],
+    ids=["unknown_field", "over_row_limit", "annotation_out_of_range"],
+)
+async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
+    harness, grain, start, end, broken, expected
+):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def chart(cache_id: str, **overrides: Any) -> dict[str, Any]:
+        return {
+            "type": "line",
+            "ref": cache_id,
+            "label_key": "period",
+            "series": [{"key": "revenue", "label": "Revenue"}],
+            **overrides,
+        }
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return None, tool_call("get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"})
+
+    await harness.turn(
+        conversation_id,
+        "Write a revenue report.",
+        fetch("get_sales_timeseries", grain=grain, start=start, end=end),
+        emit(lambda cache_id: report_xml("Revenue", chart(cache_id, **broken))),
+        repair,
+        emit(lambda cache_id: report_xml("Revenue", chart(cache_id))),
+    )
+    assert expected in feedback[0] and "Chart 1:" in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert len(saved["rows"]) == 12 and "ref" not in saved
+
+
+@pytest.mark.parametrize(
+    ("retired", "expected"),
+    [
+        ("area", "type 'area' is not a chart type: use \"line\", which draws a shaded area"),
+        ("pie", "type 'pie' is not a chart type: use \"donut\""),
+        ("radar", "type 'radar' is not a chart type: radar isn't supported; use a grouped \"bar\""),
+    ],
+)
+async def test_retired_chart_types_in_the_shared_spec_name_their_replacement(harness, retired, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    block = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "rows": rows}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return report_xml("Regions", {"type": "bar", **block}), None
+
+    await harness.turn(
+        conversation_id,
+        f"Write a report with a {retired} chart of revenue by region.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        emit(lambda _cache_id: report_xml("Regions", {"type": retired, **block})),
+        repair,
+    )
+    assert expected in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert saved["type"] == "bar"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("rows", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
+        ("ref", 'needs "type": one of line, bar, donut, scatter, bubble, heatmap'),
+        ("legacy", "legacy ['bar'] charts have no shared equivalent"),
+    ],
+)
+async def test_non_string_report_chart_types_are_fed_back(harness, source, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    shared = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}]}
+    legacy = {"series": [{"name": "Revenue", "data": [3, 2]}], "categories": ["North", "South"]}
+
+    def broken(cache_id: str) -> dict[str, Any]:
+        if source == "rows":
+            return {"type": ["bar"], **shared, "rows": rows}
+        if source == "ref":
+            return {"type": {"kind": "bar"}, **shared, "label_key": "period", "ref": cache_id}
+        return {"type": ["bar"], **legacy}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return report_xml("Regions", {"type": "bar", **shared, "rows": rows}), None
+
+    await harness.turn(
+        conversation_id,
+        "Write a report with a chart of revenue by region.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: report_xml("Regions", broken(cache_id))),
+        repair,
+    )
+    assert "Chart 1:" in feedback[0] and expected in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert saved["type"] == "bar"
+
+
+async def test_report_ref_to_a_pre_deploy_preview_source_is_fed_back_as_a_re_run(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Fetch monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        lambda _messages: ("Fetched.", None),
+    )
+    stale = latest_cache_id(harness.llm.requests[-1])
+    await persist_as_pre_deploy_preview(conversation_id, stale)
+    feedback: list[str] = []
+    chart = {"type": "line", "label_key": "period", "series": [{"key": "revenue", "label": "Revenue"}]}
+
+    def repair(messages):
+        feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
+        return None, tool_call("get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"})
+
+    await harness.turn(
+        conversation_id,
+        "Write a revenue report from that.",
+        lambda _messages: (report_xml("Revenue", {**chart, "ref": stale}), None),
+        repair,
+        emit(lambda cache_id: report_xml("Revenue", {**chart, "ref": cache_id})),
+    )
+    assert "Chart 1:" in feedback[0] and "Re-run get_sales_timeseries" in feedback[0]
+    (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert len(saved["rows"]) == 12 and saved["source"]["cache_id"] != stale
+
+
+async def test_legacy_report_charts_stay_readable_and_agent_saves_convert_them(harness):
+    conversation_id = await harness.new_conversation()
+    legacy = {
+        "type": "bar",
+        "series": [{"name": "Revenue", "data": [44, 55, 67]}, {"name": "Cost", "data": [30, 31, 40]}],
+        "categories": ["Q1", "Q2", "Q3"],
+        "options": {"chart": {"stacked": True}},
+    }
+    # An existing saved report written in the legacy shape is still accepted as saved (e.g. a browser re-save).
+    existing = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Old", "content": "```chart\n" + json.dumps(legacy) + "\n```"},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+    )
+    assert saved_charts(existing.content["content"]) == [legacy]
+    await ArtifactService.delete_artifact(existing.id)
+
+    await harness.turn(
+        conversation_id,
+        "Write a quarterly report.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31"),
+        emit(lambda _cache_id: report_xml("Quarterly", legacy)),
+    )
+    (converted,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert converted == {
+        "type": "bar",
+        "rows": [
+            {"label": "Q1", "Revenue": 44, "Cost": 30},
+            {"label": "Q2", "Revenue": 55, "Cost": 31},
+            {"label": "Q3", "Revenue": 67, "Cost": 40},
+        ],
+        "label_key": "label",
+        "series": [{"key": "Revenue", "label": "Revenue"}, {"key": "Cost", "label": "Cost"}],
+        "stacked": True,
+    }
+
+
+async def test_saved_report_charts_from_older_rules_stay_editable_and_accept_png_stamps(harness):
+    conversation_id = await harness.new_conversation()
+    conversation = await ConversationService.get_conversation(conversation_id)
+    assert conversation is not None and conversation.owner_user_id is not None
+    # Saved under the earlier report contract: no type (it defaulted to bar), a root key the shared spec does
+    # not accept, and series 1,000x apart, which the chat validators now split into separate charts.
+    old_chart = {
+        "rows": [{"q": "Q1", "deals": 12, "revenue": 12000}, {"q": "Q2", "deals": 15, "revenue": 15500}],
+        "series": [{"key": "deals", "label": "Deals"}, {"key": "revenue", "label": "Revenue"}],
+        "label_key": "q",
+        "colors": ["#2563eb", "#16a34a"],
+    }
+    with pytest.raises(ReportChartError):
+        validate_report_charts("```chart\n" + json.dumps(old_chart) + "\n```", saved_markdown=None)
+    body = "Summary.\n\n```chart\n" + json.dumps(old_chart) + "\n```\n"
+    saved = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Pipeline", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+        validate_content=False,
+    )
+
+    # A user edit elsewhere in the document saves; the untouched chart is not re-judged.
+    edited_body = body.replace("Summary.", "Summary, reviewed by finance.")
+    edited = await ArtifactService.update_artifact_content_for_user(
+        saved.id,
+        {**saved.content, "content": edited_body},
+        RealTestDataFactory.create_unique_id("msg"),
+        conversation.owner_user_id,
+    )
+    assert edited is not None and edited.content["content"] == edited_body
+
+    # The browser's PNG write-back stamps the same block and saves.
+    stamped_chart = {**old_chart, "_rendered_png_file_id": "chart-pipeline-png", "_rendered_png_spec_hash": "9f8e7d6c"}
+    stamped_body = edited_body.replace(json.dumps(old_chart), json.dumps(stamped_chart))
+    stamped = await ArtifactService.update_artifact_content(
+        saved.id, {**edited.content, "content": stamped_body}, RealTestDataFactory.create_unique_id("msg")
+    )
+    assert stamped is not None
+    specs, _html = render_markdown_to_html(stamped.content["content"])
+    assert [extract_chart_file_id(spec) for spec in specs if spec is not None] == ["chart-pipeline-png"]
+
+    # Changing the chart itself holds it to the current contract.
+    changed_body = stamped_body.replace('"label_key": "q"', '"label_key": "quarter"')
+    with pytest.raises(ArtifactContentValidationError) as rejected:
+        await ArtifactService.update_artifact_content_state_with_context(
+            saved.id, {**stamped.content, "content": changed_body}, {}, RealTestDataFactory.create_unique_id("msg")
+        )
+    assert "Chart 1" in rejected.value.feedback
+    current = await ArtifactService.get_artifact(saved.id)
+    assert current is not None and current.content["content"] == stamped_body
+
+
+async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_png(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Write a forecast report.",
+        fetch("get_sales_timeseries", grain="week", start="2024-01-01", end="2025-12-31"),
+        forecast_of(date_key="period", value_key="revenue", horizon=12),
+        lambda messages: (
+            report_xml("Outlook", json.loads(tool_messages(messages)[-1])["summary"]["report_chart"]),
+            None,
+        ),
+    )
+    report = await only_report(conversation_id)
+    (chart,) = saved_charts(report.content["content"])
+    # The browser renders each chart (bands, annotations, currency) to a PNG and writes its file id back.
+    rendered = {**chart, "_rendered_png_file_id": "chart-forecast-png", "_rendered_png_spec_hash": "1a2b3c4d"}
+    markdown = "Summary.\n\n```chart\n" + json.dumps(rendered) + "\n```\n"
+    updated = await ArtifactService.update_artifact_content(
+        report.id, {**report.content, "content": markdown}, RealTestDataFactory.create_unique_id("msg")
+    )
+    assert updated is not None
+    specs, _html = render_markdown_to_html(updated.content["content"])
+    assert [extract_chart_file_id(spec) for spec in specs if spec is not None] == ["chart-forecast-png"]
+    docx_bytes = await markdown_to_docx(
+        updated.content["content"], title="Outlook", tenant=os.environ["TENANT"], conversation_id=conversation_id
+    )
+    text = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(docx_bytes)).paragraphs)
+    # The PNG was never uploaded here, so the export places the chart's visible placeholder at its position.
+    assert CHART_PLACEHOLDER_TEXT in text and "Summary." in text
+
+    # With the browser's PNG in hand (S3 serves it in production), the PDF embeds it at the chart's position.
+    pdf_specs, pdf_soup = prepare_report_pdf(updated.content["content"])
+    pdf = pymupdf.open(
+        stream=render_report_pdf(
+            pdf_specs, pdf_soup, title="Outlook", image_bytes_by_id={"chart-forecast-png": _chart_png(1456, 770)}
+        ),
+        filetype="pdf",
+    )
+    assert sum(len(page.get_image_info()) for page in pdf) == 1
+
+
+def _chart_png(width: int, height: int) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (37, 99, 235)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+async def test_consecutive_report_charts_export_as_separate_blocks_within_the_page_width():
+    images = {"chart-a": _chart_png(1456, 770), "chart-b": _chart_png(1456, 650)}
+    fences = "".join(
+        "```chart\n"
+        + json.dumps(
+            {
+                "type": "bar",
+                "rows": [{"region": "North", "revenue": 1}],
+                "label_key": "region",
+                "series": [{"key": "revenue", "label": "Revenue"}],
+                "_rendered_png_file_id": file_id,
+            }
+        )
+        + "\n```\n"
+        for file_id in images
+    )
+    markdown = "Two charts in a row.\n\n" + fences + "\nAfter.\n"
+    validate_report_charts(markdown, saved_markdown=None)
+
+    specs, soup = prepare_report_pdf(markdown)
+    pdf = pymupdf.open(stream=render_report_pdf(specs, soup, title="Layout", image_bytes_by_id=images), filetype="pdf")
+    page = pdf[0]
+    content_left, content_right = 54, page.rect.width - 54
+    first, second = (pymupdf.Rect(info["bbox"]) for info in page.get_image_info())
+    for box, (pixel_width, pixel_height) in ((first, (1456, 770)), (second, (1456, 650))):
+        assert content_left - 1 <= box.x0 and box.x1 <= content_right + 1
+        assert box.width > 0.95 * (content_right - content_left)
+        assert abs(box.height / box.width - pixel_height / pixel_width) < 0.01
+    assert second.y0 >= first.y1, "each chart is its own block, stacked rather than side by side"
+
+    specs, html_text = render_markdown_to_html(markdown)
+    document = Document(
+        io.BytesIO(
+            render_report_docx(specs, BeautifulSoup(html_text, "html.parser"), title="Layout", image_bytes_by_id=images)
+        )
+    )
+    section = document.sections[-1]
+    assert section.page_width is not None and section.left_margin is not None and section.right_margin is not None
+    usable = section.page_width - section.left_margin - section.right_margin
+    pictures = [p for p in document.paragraphs if p._element.findall(".//" + qn("w:drawing"))]
+    assert len(pictures) == 2
+    for paragraph in pictures:
+        assert len(paragraph._element.findall(".//" + qn("w:drawing"))) == 1
+    assert [shape.width for shape in document.inline_shapes] == [usable, usable]
+
+
+def read_artifact_call(artifact_id: str) -> Script:
+    return lambda _messages: (None, tool_call("read_artifact", {"artifact_id": artifact_id, "limit": 8192}))
+
+
+def read_document(messages: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    result = json.loads(tool_messages(messages)[-1])
+    return json.loads(result["content_fragment"]), result["content_hash"]
+
+
+def text_patch(artifact_id: str, content_hash: str, old: str, new: str) -> list[Any]:
+    return tool_call(
+        "update_artifact",
+        {
+            "artifact_id": artifact_id,
+            "expected_content_hash": content_hash,
+            "patch": {"format": "text", "operations": [{"path": "/content", "old_text": old, "new_text": new}]},
+        },
+    )
+
+
+async def test_read_artifact_elides_chart_rows_and_patches_keep_or_rebind_them(harness):
+    conversation_id = await harness.new_conversation()
+    chart = {
+        "type": "line",
+        "title": "Monthly revenue",
+        "label_key": "period",
+        "series": [{"key": "revenue", "label": "Revenue"}],
+    }
+    await harness.turn(
+        conversation_id,
+        "Write a 2025 revenue report.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: report_xml("Revenue", {**chart, "ref": cache_id})),
+    )
+    report = await only_report(conversation_id)
+    (saved,) = saved_charts(report.content["content"])
+    # The browser stamps the PNG it rendered; those stamps are renderer metadata, not the agent's to see.
+    stamps = {"_rendered_png_file_id": "chart-monthly-png", "_rendered_png_spec_hash": "5e6f7a8b"}
+    saved = {**saved, **stamps}
+    await ArtifactService.update_artifact_content(
+        report.id,
+        {**report.content, "content": "Summary.\n\n```chart\n" + json.dumps(saved) + "\n```\n"},
+        RealTestDataFactory.create_unique_id("msg"),
+    )
+    monthly_id = saved["source"]["cache_id"]
+    outcomes: list[str] = []
+
+    def retitle(messages):
+        document, content_hash = read_document(messages)
+        body = document["content"]
+        # The agent reads every field but the rows, which stay a stub naming their source.
+        assert f'"rows": "<12 rows snapshotted from {monthly_id}; not shown #' in body
+        assert str(saved["rows"][3]["revenue"]) not in body and '"partial_periods"' in body
+        assert "_rendered_png" not in body
+        return None, text_patch(report.id, content_hash, '"title": "Monthly revenue"', '"title": "Revenue by month"')
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Done.", None
+
+    await harness.turn(conversation_id, "Rename the chart.", read_artifact_call(report.id), retitle, record)
+    assert '"saved": true' in outcomes[-1]
+    (retitled,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert retitled["title"] == "Revenue by month"
+    assert retitled["rows"] == saved["rows"] and retitled["source"] == saved["source"]
+    assert {key: retitled[key] for key in stamps} == stamps
+
+    def edit_rows(messages):
+        document, content_hash = read_document(messages)
+        stub = re.search(r'"rows": "(<[^"]*>)"', document["content"]).group(1)
+        return None, text_patch(report.id, content_hash, stub, "<12 rows, but I changed them>")
+
+    await harness.turn(conversation_id, "Change the March value.", read_artifact_call(report.id), edit_rows, record)
+    assert "is not a saved rows stub" in outcomes[-1]
+
+    rebound_ids: list[str] = []
+
+    def rebind_patch(messages):
+        rebound_ids.append(CACHE_ID.findall(tool_messages(messages)[-2])[-1])
+        document, content_hash = read_document(messages)
+        stub_field = re.search(r'"rows": "<[^"]*>"', document["content"]).group(0)
+        return None, text_patch(report.id, content_hash, stub_field, f'"ref": "{rebound_ids[0]}"')
+
+    await harness.turn(
+        conversation_id,
+        "Show 2024 instead.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2024-12-31"),
+        read_artifact_call(report.id),
+        rebind_patch,
+        record,
+    )
+    assert '"saved": true' in outcomes[-1]
+    (rebound,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert "ref" not in rebound and rebound["source"]["cache_id"] == rebound_ids[0]
+    assert [row["period"] for row in rebound["rows"]] == [f"2024-{month:02d}" for month in range(1, 13)]
+    assert rebound["title"] == "Revenue by month"
+
+
+async def test_report_snapshot_keeps_partial_periods_for_dashing(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Write a weekly revenue report for 2025.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: report_xml(
+                "Weekly",
+                {
+                    "type": "line",
+                    "ref": cache_id,
+                    "label_key": "period",
+                    "series": [{"key": "revenue", "label": "Revenue"}],
+                },
+            )
+        ),
+    )
+    (chart,) = saved_charts((await only_report(conversation_id)).content["content"])
+    assert chart["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
+
+
 async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness):
     conversation_id = await harness.new_conversation()
     await harness.turn(
@@ -2383,3 +2968,73 @@ async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(har
     assert "Chart annotation target 160 is far outside the data (100 to 100)" in feedback[0]
     assert "by half the value, at least 0.5, when every value is equal" in feedback[0]
     assert tag(140) in await agent_text(conversation_id)
+
+
+async def test_charts_over_identical_rows_keep_their_own_png_stamps_through_an_agent_edit(harness):
+    conversation_id = await harness.new_conversation()
+    rows = [{"region": "North", "revenue": 3}, {"region": "South", "revenue": 2}]
+    shared = {"label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "rows": rows}
+    line = {"type": "line", **shared, "_rendered_png_file_id": "line-png", "_rendered_png_spec_hash": "1111aaaa"}
+    bar = {"type": "bar", **shared, "_rendered_png_file_id": "bar-png", "_rendered_png_spec_hash": "2222bbbb"}
+    body = "Summary.\n\n" + "\n\n".join("```chart\n" + json.dumps(chart) + "\n```" for chart in (line, bar)) + "\n"
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Regions", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+    )
+    outcomes: list[str] = []
+
+    def revise(messages):
+        document, content_hash = read_document(messages)
+        assert "_rendered_png" not in document["content"]
+        return None, text_patch(report.id, content_hash, "Summary.", "Summary, revised.")
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Done.", None
+
+    await harness.turn(conversation_id, "Revise the summary.", read_artifact_call(report.id), revise, record)
+    assert '"saved": true' in outcomes[-1]
+    saved = await ArtifactService.get_artifact(report.id)
+    assert saved is not None and saved.content["content"].startswith("Summary, revised.")
+    specs, _html = render_markdown_to_html(saved.content["content"])
+    assert [(spec["type"], extract_chart_file_id(spec)) for spec in specs if spec is not None] == [
+        ("line", "line-png"),
+        ("bar", "bar-png"),
+    ]
+
+
+async def test_a_new_chart_fence_that_is_not_one_json_object_is_rejected_on_save(harness):
+    conversation_id = await harness.new_conversation()
+    conversation = await ConversationService.get_conversation(conversation_id)
+    assert conversation is not None and conversation.owner_user_id is not None
+    # Saved before chart fences were required to parse: it stays editable while unchanged.
+    body = 'Summary.\n\n```chart\n{"type": "bar", "rows": [\n```\n'
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Draft", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+        validate_content=False,
+    )
+    edited_body = body.replace("Summary.", "Summary, reviewed.")
+    edited = await ArtifactService.update_artifact_content_for_user(
+        report.id,
+        {**report.content, "content": edited_body},
+        RealTestDataFactory.create_unique_id("msg"),
+        conversation.owner_user_id,
+    )
+    assert edited is not None and edited.content["content"] == edited_body
+    for added, expected in (
+        ("{not json", "Chart 2: must be one JSON object"),
+        ("[1, 2]", "Chart 2: must be one JSON object"),
+    ):
+        with pytest.raises(ArtifactContentValidationError) as rejected:
+            await ArtifactService.update_artifact_content_for_user(
+                report.id,
+                {**edited.content, "content": edited_body + "\n```chart\n" + added + "\n```\n"},
+                RealTestDataFactory.create_unique_id("msg"),
+                conversation.owner_user_id,
+            )
+        assert expected in rejected.value.feedback

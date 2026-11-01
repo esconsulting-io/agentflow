@@ -23,14 +23,14 @@ def store(monkeypatch):
     rows = {}
 
     async def create(*, artifact_type, content, **kwargs):
-        validated = _normalize_content_for_persistence(artifact_type, content)
+        validated = _normalize_content_for_persistence(artifact_type, content, previous=None)
         row = SimpleNamespace(id="art_canvas", artifact_type=artifact_type, content=validated, **kwargs)
         rows[row.id] = row
         return row
 
     async def update(*, artifact_id, content, state, **kwargs):
         row = rows[artifact_id]
-        validated = _normalize_content_for_persistence(row.artifact_type, content)
+        validated = _normalize_content_for_persistence(row.artifact_type, content, previous=row.content)
         row.content = validated
         row.state.update(state)
         return row

@@ -28,6 +28,7 @@ from framework.artifacts.forecast_views import (
     FORECAST_COLUMN,
     GROUP_COLUMN,
     band_columns,
+    forecast_report_chart,
     forecast_view_tag,
 )
 from framework.decorators import tool
@@ -485,10 +486,13 @@ def _summarize_forecast(result: dict[str, Any]) -> dict[str, Any]:
         "note": result["note"],
     }
     by_name = {column["name"]: column for column in result["columns"]}
-    summary["view_tag"] = forecast_view_tag(
-        result["levels"], grouped=GROUP_COLUMN in by_name, currency=by_name[FORECAST_COLUMN].get("currency")
+    grouped = GROUP_COLUMN in by_name
+    currency = by_name[FORECAST_COLUMN].get("currency")
+    summary["view_tag"] = forecast_view_tag(result["levels"], grouped=grouped, currency=currency)
+    summary["report_chart"] = forecast_report_chart(result["levels"], grouped=grouped, currency=currency)
+    summary["view_instructions"] = (
+        "Show view_tag as-is in chat, or report_chart as a report chart block; adjust only title and formatting."
     )
-    summary["view_instructions"] = "Show this as-is, adjusting only title and formatting."
     return summary
 
 

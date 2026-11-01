@@ -61,6 +61,14 @@ to a spike or dip you weren't told about.
 
 `<line_chart ref="cr_…" label_key="period" series='[{"key":"revenue","label":"Revenue"}]' annotations='[{"type":"event","at":"2025-06-03","label":"Checkout outage","detail":"Reported by the ops tool"},{"type":"range","from":"2025-11-24","to":"2025-12-01","label":"Holiday promo"},{"type":"target","value":60000,"label":"Weekly goal"}]' />`
 
+## Charts in reports
+
+A report's ```` ```chart ```` block is the same chart as one JSON object: `type` (`line`, `bar`, `donut`, `scatter`,
+`bubble`, `heatmap`; an area chart is `line`, a pie is `donut`, and radar is unavailable, so use a grouped bar),
+optional `title`, and the tag's attributes as JSON values, with `"ref"` or `"rows"`. The saved report snapshots a
+ref's rows, so the 2,000-row limit applies to every report chart: aggregate long series in the tool first.
+A forecast uses the `report_chart` from its summary; annotations follow the rules above.
+
 ## Tables and metrics
 
 - `sortable` defaults to `true`, `searchable` to `false`; `caption` is a short note. `row_key` names a column of

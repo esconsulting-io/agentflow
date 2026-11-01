@@ -110,6 +110,15 @@ def render_markdown_to_html(md_text: str) -> tuple[list[dict[str, Any] | None], 
     return chart_specs, html
 
 
+def chart_fences(md_text: str) -> list[Token]:
+    """The document-level ``chart`` fences, in order, exactly as ``render_markdown_to_html`` extracts them."""
+    return [
+        token
+        for token in _MARKDOWN.parse(md_text, {})
+        if token.type == "fence" and token.level == 0 and token.info.strip() == "chart"
+    ]
+
+
 def render_markdown_to_text(md_text: str) -> str:
     """Extract visible preview text using the document's Markdown grammar."""
     _, html = render_markdown_to_html(md_text)

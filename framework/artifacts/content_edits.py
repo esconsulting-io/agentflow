@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, TypeAda
 
 from framework.artifacts.defaults import artifact_read_only_content_keys, is_llm_authored_artifact_type
 from framework.artifacts.json_contract import canonical_json_bytes
+from framework.artifacts.report_charts import elide_chart_rows, restore_chart_rows
 from framework.utils.text_edits import replace_unique_text
 
 ContentPath = Annotated[str, Field(strict=True, max_length=1024, pattern=r"^(?:/(?:[^~/]|~[01])*)*$")]
@@ -107,4 +108,20 @@ def apply_artifact_content_patch(content: dict[str, JsonValue], patch: ArtifactC
 def editable_artifact_content(artifact_type: str, content: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """Expose only the document the agent may edit; the owner retains managed fields."""
     managed = artifact_read_only_content_keys(artifact_type) if is_llm_authored_artifact_type(artifact_type) else ()
-    return {key: value for key, value in content.items() if key not in managed}
+    editable = {key: value for key, value in content.items() if key not in managed}
+    body = editable.get("content")
+    if artifact_type == "report" and isinstance(body, str):
+        # Chart rows stay in the saved document, out of the agent's context.
+        editable["content"] = elide_chart_rows(body)
+    return editable
+
+
+def edited_artifact_content(
+    artifact_type: str, saved: dict[str, JsonValue], edited: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    """Map the agent's edit of the editable view back onto saved content (restoring elided chart rows)."""
+    saved_body = saved.get("content")
+    edited_body = edited.get("content")
+    if artifact_type == "report" and isinstance(saved_body, str) and isinstance(edited_body, str):
+        return {**edited, "content": restore_chart_rows(saved_body, edited_body)}
+    return edited

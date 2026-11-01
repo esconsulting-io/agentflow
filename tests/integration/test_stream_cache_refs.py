@@ -237,7 +237,7 @@ async def test_report_chart_blocks_accept_horizontal_only_on_bar_charts(conversa
     numeric = [{"x": 1, "deals": 12}, {"x": 2, "deals": 8}]
     for spec, message in (
         ({"type": "scatter", "rows": numeric, "series": series, "label_key": "x", "horizontal": True}, "horizontal"),
-        ({"type": "bar", "rows": rows, "series": series, "horizontal": "yes"}, "horizontal must be a boolean"),
+        ({"type": "bar", "rows": rows, "series": series, "horizontal": "yes"}, "horizontal must be true or false"),
     ):
         with pytest.raises(ArtifactContentValidationError) as rejected:
             await ArtifactService.create_artifact_with_context(

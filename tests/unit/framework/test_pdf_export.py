@@ -22,16 +22,39 @@ import io
 import logging
 import re
 
+from PIL import Image
 from pypdf import PdfReader
 import pytest
 
+from framework.services.markdown_render import CHART_PLACEHOLDER_TEXT
 from framework.services.pdf_export import (
     _block_external_pdf_resources,
     _detect_image_mime,
     markdown_to_pdf,
+    prepare_report_pdf,
+    render_report_pdf,
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("damage", ["header_only", "truncated_checksum"])
+async def test_corrupt_chart_image_keeps_pdf_text_and_visible_placeholder(damage: str) -> None:
+    image = io.BytesIO()
+    Image.new("RGB", (32, 16), (37, 99, 235)).save(image, format="PNG")
+    png = image.getvalue()
+    broken = png[:8] if damage == "header_only" else png[:-10]
+    specs, soup = prepare_report_pdf(
+        'Report survives.\n\n```chart\n{"type":"bar","_rendered_png_file_id":"chart-corrupt"}\n```\n'
+    )
+
+    data = render_report_pdf(specs, soup, title="Report", image_bytes_by_id={"chart-corrupt": broken})
+
+    pdf = PdfReader(io.BytesIO(data))
+    text = "".join(page.extract_text() for page in pdf.pages)
+    assert "Report survives." in text
+    assert CHART_PLACEHOLDER_TEXT in text.replace("\n", " ")
+    assert sum(len(page.images) for page in pdf.pages) == 0
 
 
 async def test_pdf_code_preserves_line_breaks_indentation_and_repeated_spaces() -> None:

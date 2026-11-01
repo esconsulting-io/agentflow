@@ -41,10 +41,27 @@ def required_bands(levels: list[int]) -> list[dict[str, str]]:
     ]
 
 
+def forecast_report_chart(
+    levels: list[int], *, grouped: bool, currency: str | None, cache_id: str = CACHE_ID_TOKEN
+) -> dict[str, Any]:
+    """The forecast view as a report ``chart`` block: the same fields as the chat tag, as JSON values."""
+    return {
+        "type": "line",
+        "ref": cache_id,
+        "title": "Forecast",
+        "label_key": DATE_COLUMN,
+        **({"group_key": GROUP_COLUMN} if grouped else {}),
+        **({"value_format": "currency", "currency": currency} if currency else {}),
+        "series": required_series(),
+        "bands": required_bands(levels),
+    }
+
+
 def forecast_view_tag(levels: list[int], *, grouped: bool, currency: str | None, cache_id: str = CACHE_ID_TOKEN) -> str:
     """A ready-to-use line_chart tag for a forecast dataset (one forecast per group when grouped)."""
-    series = json.dumps(required_series(), separators=(",", ":"))
-    bands = json.dumps(required_bands(levels), separators=(",", ":"))
+    chart = forecast_report_chart(levels, grouped=grouped, currency=currency, cache_id=cache_id)
+    series = json.dumps(chart["series"], separators=(",", ":"))
+    bands = json.dumps(chart["bands"], separators=(",", ":"))
     group = f' group_key="{GROUP_COLUMN}"' if grouped else ""
     money = f' value_format="currency" currency="{currency}"' if currency else ""
     return (
@@ -100,6 +117,7 @@ __all__ = [
     "FORECAST_COLUMN",
     "GROUP_COLUMN",
     "band_columns",
+    "forecast_report_chart",
     "forecast_view_issue",
     "forecast_view_tag",
     "required_bands",
