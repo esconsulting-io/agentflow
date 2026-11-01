@@ -36,7 +36,6 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
 from app.asgi import app
@@ -71,34 +70,13 @@ from tests.utils.known_usage_costs import (
     install_known_price_model,
 )
 
-
-def _github_actions_database_tenant() -> str:
-    if os.getenv("GITHUB_ACTIONS") != "true":
-        return ""
-    database_url = os.getenv("DATABASE_URL", "")
-    if not database_url:
-        return ""
-    return make_url(database_url).database or ""
-
-
-TENANT = os.getenv("TENANT") or _github_actions_database_tenant()
+TENANT = os.getenv("TENANT", "")
 OTHER_TENANT = "other-tenant"
 _CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
-_ALLOW_SYNCLY_USAGE_SUMMARY_TESTS = (
-    os.getenv("ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY") == "1" or os.getenv("GITHUB_ACTIONS") == "true"
-)
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
-    pytest.mark.skipif(
-        not TENANT,
-        reason="Explicit disposable TENANT required because usage source tables are cleared",
-    ),
-    pytest.mark.skipif(
-        TENANT.lower() == "syncly" and not _ALLOW_SYNCLY_USAGE_SUMMARY_TESTS,
-        reason="Refusing to clear usage tables in TENANT=syncly without ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY=1",
-    ),
 ]
 
 SUMMARY_TOTALS_INTERNAL_FIELDS = ("provider_event_cost_usd",)

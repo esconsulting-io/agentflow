@@ -802,7 +802,7 @@ class TestSnapshotReaper:
             )
             await session.commit()
 
-        result = await handle_llm_request_snapshot_reaper("syncly", {"retention_days": 30})
+        result = await handle_llm_request_snapshot_reaper(os.environ["TENANT"], {"retention_days": 30})
         assert result == {"deleted_snapshots": 2, "deleted_blobs": 3}
 
         rows = await _fetch_snapshots()

@@ -9,11 +9,10 @@ CI_TEST_SHARD="${CI_TEST_SHARD:-all}"
 if [[ "${CI_TEST_SHARD}" == "all" || "${CI_TEST_SHARD}" == "serial" ]]; then
   missing_prerequisites=()
   [[ -n "${DATABASE_URL:-}" ]] || missing_prerequisites+=(DATABASE_URL)
-  [[ -n "${TENANT:-}" ]] || missing_prerequisites+=(TENANT)
   [[ -n "${REDIS_URL:-}" ]] || missing_prerequisites+=(REDIS_URL)
   if (( ${#missing_prerequisites[@]} > 0 )); then
-    echo "Blocking CI shard '${CI_TEST_SHARD}' requires PostgreSQL tenant and Redis services." >&2
-    echo "Missing: ${missing_prerequisites[*]}. Start the local services and export a disposable tenant identity." >&2
+    echo "Blocking CI shard '${CI_TEST_SHARD}' requires PostgreSQL and Redis services." >&2
+    echo "Missing: ${missing_prerequisites[*]}. DATABASE_URL locates the server; the test session creates its own database." >&2
     exit 2
   fi
 fi

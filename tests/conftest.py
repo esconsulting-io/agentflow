@@ -497,6 +497,12 @@ def pytest_configure(config):
     global _ARTIFACT_DEFAULTS_BASELINE
     import copy
 
+    from tests.fixtures.session_database import install_connection_guard, provision_session_database
+
+    # Before collection: test modules read DATABASE_URL/TENANT at import time.
+    install_connection_guard()
+    provision_session_database(config)
+
     from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
     load_artifact_defaults()
@@ -525,6 +531,12 @@ def pytest_runtest_teardown(item, nextitem):  # noqa: ARG001
     # Ensure complete cleanup between tests
     if TestServiceFactory is not None:
         TestServiceFactory.cleanup_test_environment()
+
+
+def pytest_unconfigure(config):  # noqa: ARG001
+    from tests.fixtures.session_database import drop_session_database
+
+    drop_session_database()
 
 
 # Test session management
