@@ -210,10 +210,10 @@ async def test_update_settings_dev_fallback_handles_database_errors(monkeypatch)
 
     current = await SettingsService().update_settings(
         "user-1",
-        _patch({"appearance": {"chatBackgroundCss": "solid"}}),
+        _patch({"appearance": {"chatBackgroundCss": "#0b1f3a"}}),
     )
 
-    assert current["appearance"]["chatBackgroundCss"] == "solid"
+    assert current["appearance"]["chatBackgroundCss"] == "#0b1f3a"
 
 
 @pytest.mark.asyncio

@@ -150,6 +150,9 @@ def _noninteractive_prompt_tool_error(
     )
 
 
+PreApprovalCheck = Callable[[dict[str, Any], ToolRuntimeContext], Awaitable[None]]
+
+
 RESERVED_TOOL_CONTEXT_PARAM_NAMES: frozenset[str] = frozenset(
     {
         "conversation_id",
@@ -413,6 +416,8 @@ class Tool(Executable):
         max_retry_time: float | None = None,
         # Approval configuration
         approval_config: Optional["ApprovalConfig"] = None,
+        # Deterministic checks that must pass before an approval is requested (and again when the call runs)
+        pre_approval_check: "PreApprovalCheck | None" = None,
         # Source label for timeline/sidebar derivation
         timeline_source: str | None = None,
         # Catalog lifecycle owner
@@ -479,6 +484,8 @@ class Tool(Executable):
             retry_on_exceptions: Specific exceptions that trigger retries
             max_retry_time: Maximum total time to spend retrying
             approval_config: Configuration for user approval requirements
+            pre_approval_check: Async check called with the call's typed arguments and runtime after validation and
+                before any approval is requested; raising from it fails the call without an approval request.
             timeline_source: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
                 Used by the conversation timeline builder to derive sources from tool outputs.
             source: Catalog lifecycle owner (system, mcp_server, toolkit, or custom).
@@ -533,7 +540,7 @@ class Tool(Executable):
 
         # Approval configuration
         self.approval_config = approval_config
-        self.pre_approval_check: Callable[[dict[str, Any], ToolRuntimeContext], Awaitable[None]] | None = None
+        self.pre_approval_check = pre_approval_check
 
         # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
         self.timeline_source = timeline_source
@@ -1618,6 +1625,15 @@ class Tool(Executable):
         except Exception:  # noqa: BLE001 - telemetry must never break tool execution
             pass
 
+    def _declared_call_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
+        """Rebuild the function's declared parameter types from the validated plain-data record.
+
+        Only a signature-derived schema declares the function's own types; provided JSON schemas keep plain data.
+        """
+        if self._args_schema_from_signature and self.args_schema is not None:
+            return typed_call_arguments(validated_args, self.args_schema)
+        return dict(validated_args)
+
     async def _execute_function_directly(
         self,
         validated_args: dict[str, Any],
@@ -1651,10 +1667,7 @@ class Tool(Executable):
 
         # The function receives its declared types; ``validated_args`` stays the plain-data record the caller
         # reports as the call's inputs on failure, so runtime objects are injected only into the call's own copy.
-        if self._args_schema_from_signature and self.args_schema is not None:
-            call_args = typed_call_arguments(validated_args, self.args_schema)
-        else:
-            call_args = dict(validated_args)
+        call_args = self._declared_call_arguments(validated_args)
         if self.strict_runtime_contract:
             if self._runtime_param_name is not None:
                 call_args[self._runtime_param_name] = runtime
@@ -1820,6 +1833,7 @@ class Tool(Executable):
             approval_config=effective_config,
             context=context,
             agent_name=None,
+            interactive=runtime.client.interactive,
             display_metadata=self.get_display_metadata(),
             validate_modified_arguments=_validate_modified_arguments,
             on_approved=on_approved,
@@ -2147,7 +2161,7 @@ class Tool(Executable):
             pre_approval_check = self.pre_approval_check
             if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
                 with tool_runtime_scope(runtime):
-                    await pre_approval_check(validated_args, runtime)
+                    await pre_approval_check(self._declared_call_arguments(validated_args), runtime)
 
             # 2. Handle approval if required (per-agent override takes priority)
             approval_terminal_payload = None

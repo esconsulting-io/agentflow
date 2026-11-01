@@ -11,7 +11,7 @@ import pytest
 from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS, GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS
 from framework.batch import processor
 from framework.batch.job_store import RetryProcessingOutcome
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import build_internal_proxy_principal, clear_context
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
@@ -1039,11 +1039,13 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
             )
 
     get_approval_manager.cache_clear()
+    user_id = canonical_test_user_id("auth0|approval-user")
     set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id=canonical_test_user_id("auth0|approval-user"),
+        user_id=user_id,
         agent_id="agent-parent",
+        auth_principal=build_internal_proxy_principal(tenant_id="tenant-a", user_id=user_id),
     )
     try:
         sub_agent = FakeSubAgent()

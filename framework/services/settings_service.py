@@ -4,7 +4,7 @@ Settings service for application and user settings.
 
 from typing import Any, Final
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
@@ -15,6 +15,7 @@ from framework.personalization import (
     validate_personalization_update,
 )
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache, invalidate_user_prompt_block_cache
+from framework.services.chat_background_css import validate_chat_background_css
 from framework.services.tenant_config_service import get_tenant_chat_settings, update_tenant_chat_settings
 
 logger = get_logger()
@@ -51,6 +52,11 @@ class PersonalizationSettingsPatch(_SettingsSectionPatch):
 
 class AppearanceSettingsPatch(_SettingsSectionPatch):
     chat_background_css: str = Field(default="", alias="chatBackgroundCss")
+
+    @field_validator("chat_background_css")
+    @classmethod
+    def validate_chat_background(cls, value: str) -> str:
+        return validate_chat_background_css(value)
 
 
 class CapabilitiesSettingsPatch(_SettingsSectionPatch):

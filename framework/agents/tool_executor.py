@@ -3266,6 +3266,7 @@ class ToolExecutor:
                 approval_config=effective_approval,
                 context=context,
                 agent_name=self.agent_name,
+                interactive=ToolRuntimeSnapshot.from_request_context(batch.request_context).client.interactive,
                 display_metadata=display_metadata,
                 validate_modified_arguments=lambda updated: _validate_sub_agent_modified_arguments(
                     tool_obj,

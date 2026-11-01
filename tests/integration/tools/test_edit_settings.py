@@ -1,0 +1,382 @@
+"""Integration contract: ``edit_settings`` checks before it asks, fails fast when nobody can approve, and keeps the
+chat background to colours and gradients.
+
+Every tool case runs through ``Tool.run`` with an explicit ``ToolRuntimeContext`` on its own freshly provisioned,
+migrated and bootstrapped tenant database, with the production settings, agent and approval code. Approval decisions
+go through the process ``ApprovalManager``, exactly as the approval endpoint does. The HTTP cases call the real
+settings router against the same tenant database.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+import os
+import time
+from typing import Any
+import uuid
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import pytest_asyncio
+
+from app.endpoints import settings as settings_endpoint
+from app.middleware.auth0_middleware import get_current_user
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.budget.providers import tenant_budget_context
+from framework.context.tool_context import build_internal_proxy_principal, clear_context
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_context import RuntimeContext
+from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+from framework.models.executable import Event, EventType
+from framework.services.approval_manager import get_approval_manager
+from framework.services.conversation_service import ConversationService
+from framework.services.settings_service import get_settings_service
+from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from tests.fixtures.principals import (
+    authenticated_principal_fixture,
+    canonical_test_user_id,
+    set_full_context_fixture,
+)
+from tests.utils.real_data_factory import RealTestDataFactory
+from tools.settings.edit_settings import edit_settings
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+_TENANT_PREFIX = "processing-test-edit-settings-"
+_GRADIENT = "linear-gradient(135deg, #eff6ff 0%, rgba(219, 234, 254, 0.8) 30%, hsl(190 90% 94%) 100%)"
+_REMOTE_BACKGROUNDS = [
+    "url(https://attacker.example/pixel.png)",
+    'image-set("https://attacker.example/pixel.png" 1x)',
+    "\\75rl(https://attacker.example/pixel.png)",
+    "linear-gradient(red, blue), url(https://attacker.example/pixel.png)",
+    "@import url(https://attacker.example/x.css)",
+]
+_APPROVAL_EVENT_TYPES = {
+    EventType.APPROVAL_REQUIRED,
+    EventType.APPROVAL_APPROVED,
+    EventType.APPROVAL_DENIED,
+    EventType.APPROVAL_TIMEOUT,
+}
+
+
+@dataclass(frozen=True)
+class Tenant:
+    name: str
+    user_id: str
+    main_agent_id: str
+
+    def runtime(self, conversation_id: str, *, interactive: bool = True) -> ToolRuntimeContext:
+        return build_tool_runtime_context(
+            call_id=RealTestDataFactory.create_unique_id("edit-settings-call"),
+            message_id=RealTestDataFactory.create_unique_id("edit-settings-message"),
+            tenant_id=self.name,
+            user_id=self.user_id,
+            agent_id=self.main_agent_id,
+            conversation_id=conversation_id,
+            request_context=RuntimeContext(
+                interactive_client=interactive, budget_context=tenant_budget_context(self.name)
+            ),
+        )
+
+    def bind(self, *, is_tenant_admin: bool = False, background_job: bool = False) -> None:
+        set_full_context_fixture(
+            bearer_token=None,
+            tenant_id=self.name,
+            user_id=self.user_id,
+            agent_id=self.main_agent_id,
+            is_tenant_admin=is_tenant_admin,
+            auth_principal=(
+                build_internal_proxy_principal(tenant_id=self.name, user_id=self.user_id) if background_job else None
+            ),
+        )
+
+    async def run(
+        self,
+        arguments: dict[str, Any],
+        runtime: ToolRuntimeContext,
+        *,
+        is_tenant_admin: bool = False,
+        background_job: bool = False,
+        approval: ApprovalStatus | None = None,
+        while_waiting: Callable[[], Awaitable[None]] | None = None,
+    ) -> list[Event]:
+        """Run edit_settings through ``Tool.run``; ``approval`` plays the user deciding the approval card."""
+        async with tenant_context(self.name):
+            self.bind(is_tenant_admin=is_tenant_admin, background_job=background_job)
+            try:
+                events: list[Event] = []
+                async for event in edit_settings.get().run(arguments, runtime=runtime):
+                    events.append(event)
+                    if event.type == EventType.APPROVAL_REQUIRED:
+                        assert approval is not None, "edit_settings asked for approval; pass approval="
+                        if while_waiting is not None:
+                            await while_waiting()
+                        outcome = await get_approval_manager().respond_to_approval(
+                            request_id=event.content["id"], status=approval, approver_id=self.user_id
+                        )
+                        assert outcome == ApprovalDecisionOutcome.APPLIED
+                return events
+            finally:
+                clear_context()
+
+    async def create_conversation(self) -> str:
+        async with tenant_context(self.name):
+            set_full_context_fixture(bearer_token=None, tenant_id=self.name, user_id=self.user_id)
+            try:
+                conversation = await ConversationService.create_conversation(
+                    owner_user_id=self.user_id, agent_id=self.main_agent_id, title="Edit settings"
+                )
+                return conversation.id
+            finally:
+                clear_context()
+
+    async def stored_settings(self) -> dict[str, Any]:
+        async with tenant_context(self.name):
+            return await (await get_settings_service()).get_settings(self.user_id)
+
+    async def agent_verbosity(self) -> str | None:
+        async with tenant_context(self.name):
+            agent = await (await get_database()).get_agent(self.main_agent_id)
+        assert agent is not None
+        return agent.verbosity
+
+
+def _approval_events(events: list[Event]) -> list[EventType]:
+    return [event.type for event in events if event.type in _APPROVAL_EVENT_TYPES]
+
+
+def _result(events: list[Event]) -> Any:
+    errors = [tool_result_to_jsonable(event.content) for event in events if event.type == EventType.ERROR]
+    assert errors == []
+    [end] = [event for event in events if event.type == EventType.END]
+    result = tool_result_to_jsonable(end.content)
+    return result["result"] if isinstance(result, dict) and "result" in result else result
+
+
+def _error(events: list[Event]) -> dict[str, Any]:
+    assert [event for event in events if event.type == EventType.END] == []
+    [error] = [event.content for event in events if event.type == EventType.ERROR]
+    return tool_result_to_jsonable(error)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def tenant() -> AsyncIterator[Tenant]:
+    """A disposable tenant database for one test: provisioned, migrated, bootstrapped, then dropped."""
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail("edit_settings integration tests require DATABASE_URL for a disposable tenant database")
+    provisioner = TenantProvisioner()
+    name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    if not await provisioner.create_database(name):
+        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    try:
+        await provisioner.run_migrations(name)
+        async with tenant_context(name):
+            db = await get_database()
+            result = await bootstrap_tenant(db)
+            assert result.errors == []
+            main_agent = await db.get_agent_by_name("MainAgent")
+            assert main_agent is not None
+        yield Tenant(
+            name=name,
+            user_id=canonical_test_user_id(RealTestDataFactory.create_unique_id("edit-settings-user")),
+            main_agent_id=main_agent.id,
+        )
+    finally:
+        clear_context()
+        entry = _tenant_database_registry.detach_for_testing(name)
+        if entry is not None:
+            await entry.close()
+        await provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
+
+
+async def test_non_admin_agent_edit_fails_without_an_approval_request(tenant: Tenant) -> None:
+    """Fails when the admin check runs only after the user has been asked to approve."""
+    conversation_id = await tenant.create_conversation()
+    before = await tenant.agent_verbosity()
+
+    events = await tenant.run(
+        {"scope": "agent", "changes": [{"path": "response.verbosity", "value": "low"}]},
+        tenant.runtime(conversation_id),
+        is_tenant_admin=False,
+    )
+
+    assert _approval_events(events) == []
+    error = _error(events)
+    assert error["error_type"] == "PERMISSION_DENIED"
+    assert error["retryable"] is False
+    assert await tenant.agent_verbosity() == before
+
+
+async def test_unknown_target_agent_fails_without_an_approval_request(tenant: Tenant) -> None:
+    """Fails when the target-agent check runs only after approval."""
+    conversation_id = await tenant.create_conversation()
+
+    events = await tenant.run(
+        {
+            "scope": "agent",
+            "agent_id": str(uuid.uuid4()),
+            "changes": [{"path": "response.verbosity", "value": "low"}],
+        },
+        tenant.runtime(conversation_id),
+        is_tenant_admin=True,
+    )
+
+    assert _approval_events(events) == []
+    error = _error(events)
+    assert error["error_type"] == "AGENT_NOT_FOUND"
+    assert error["retryable"] is False
+
+
+async def test_invalid_value_fails_without_an_approval_request(tenant: Tenant) -> None:
+    """Fails when an out-of-range value reaches the approval card."""
+    conversation_id = await tenant.create_conversation()
+
+    events = await tenant.run(
+        {"scope": "user", "changes": [{"path": "autocomplete.triggerThreshold", "value": -5}]},
+        tenant.runtime(conversation_id),
+    )
+
+    assert _approval_events(events) == []
+    error = _error(events)
+    assert error["retryable"] is False
+    assert "triggerThreshold" in error["error_message"]
+    assert (await tenant.stored_settings())["autocomplete"]["triggerThreshold"] != -5
+
+
+async def test_admin_agent_edit_succeeds_after_approval_and_persists(tenant: Tenant) -> None:
+    """Fails when a checked, approved agent change does not reach the stored agent."""
+    conversation_id = await tenant.create_conversation()
+    assert await tenant.agent_verbosity() != "low"
+
+    events = await tenant.run(
+        {"scope": "agent", "changes": [{"path": "response.verbosity", "value": "low"}]},
+        tenant.runtime(conversation_id),
+        is_tenant_admin=True,
+        approval=ApprovalStatus.APPROVED,
+    )
+
+    assert _approval_events(events) == [EventType.APPROVAL_REQUIRED, EventType.APPROVAL_APPROVED]
+    result = _result(events)
+    assert result["scope"] == "agent"
+    assert result["agent_id"] == tenant.main_agent_id
+    assert result["values"] == [{"path": "response.verbosity", "value": "low"}]
+    assert await tenant.agent_verbosity() == "low"
+
+
+async def test_permission_revoked_while_waiting_is_rechecked_at_execution(tenant: Tenant) -> None:
+    """Fails when the approved call trusts the pre-approval check instead of re-checking at execution."""
+    conversation_id = await tenant.create_conversation()
+    before = await tenant.agent_verbosity()
+    assert before != "low"
+
+    async def revoke_admin() -> None:
+        tenant.bind(is_tenant_admin=False)
+
+    events = await tenant.run(
+        {"scope": "agent", "changes": [{"path": "response.verbosity", "value": "low"}]},
+        tenant.runtime(conversation_id),
+        is_tenant_admin=True,
+        approval=ApprovalStatus.APPROVED,
+        while_waiting=revoke_admin,
+    )
+
+    assert _approval_events(events) == [EventType.APPROVAL_REQUIRED, EventType.APPROVAL_APPROVED]
+    assert _error(events)["error_type"] == "PERMISSION_DENIED"
+    assert await tenant.agent_verbosity() == before
+
+
+async def test_headless_call_fails_fast_without_an_approval_request(tenant: Tenant) -> None:
+    """Fails when a run nobody can approve registers an approval and waits for it."""
+    conversation_id = await tenant.create_conversation()
+
+    started = time.monotonic()
+    events = await tenant.run(
+        {"scope": "user", "changes": [{"path": "personalization.role", "value": "Headless"}]},
+        tenant.runtime(conversation_id, interactive=False),
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5.0
+    assert _approval_events(events) == []
+    error = _error(events)
+    assert error["error_type"] == "APPROVAL_REQUIRES_INTERACTIVE_USER"
+    assert error["retryable"] is False
+    async with tenant_context(tenant.name):
+        assert await get_approval_manager().get_pending_approvals(approver_id=tenant.user_id) == []
+    assert (await tenant.stored_settings())["personalization"]["role"] != "Headless"
+
+
+async def test_background_job_for_a_delegated_user_still_requests_approval(tenant: Tenant) -> None:
+    """Fails when the headless fail-fast also cuts off background jobs whose approvals reach their user."""
+    conversation_id = await tenant.create_conversation()
+
+    events = await tenant.run(
+        {"scope": "user", "changes": [{"path": "personalization.role", "value": "Background"}]},
+        tenant.runtime(conversation_id, interactive=False),
+        background_job=True,
+        approval=ApprovalStatus.DENIED,
+    )
+
+    assert _approval_events(events) == [EventType.APPROVAL_REQUIRED, EventType.APPROVAL_DENIED]
+    assert (await tenant.stored_settings())["personalization"]["role"] != "Background"
+
+
+@pytest.mark.parametrize("background", _REMOTE_BACKGROUNDS)
+async def test_remote_background_is_rejected_before_approval(tenant: Tenant, background: str) -> None:
+    """Fails when edit_settings accepts a chat background that would load remote content."""
+    conversation_id = await tenant.create_conversation()
+
+    events = await tenant.run(
+        {"scope": "user", "changes": [{"path": "appearance.chatBackgroundCss", "value": background}]},
+        tenant.runtime(conversation_id),
+    )
+
+    assert _approval_events(events) == []
+    assert "chatBackgroundCss must be a CSS colour" in _error(events)["error_message"]
+    assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == ""
+
+
+async def test_gradient_background_is_applied_after_approval(tenant: Tenant) -> None:
+    """Fails when the background allowlist rejects a colour-only gradient."""
+    conversation_id = await tenant.create_conversation()
+
+    events = await tenant.run(
+        {"scope": "user", "changes": [{"path": "appearance.chatBackgroundCss", "value": _GRADIENT}]},
+        tenant.runtime(conversation_id),
+        approval=ApprovalStatus.APPROVED,
+    )
+
+    assert _result(events)["values"] == [{"path": "appearance.chatBackgroundCss", "value": _GRADIENT}]
+    assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == _GRADIENT
+
+
+async def test_settings_patch_applies_the_same_background_allowlist(tenant: Tenant) -> None:
+    """Fails when the HTTP settings PATCH stores a background that edit_settings would reject."""
+    principal = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
+    app = FastAPI()
+    app.include_router(settings_endpoint.router)
+    app.dependency_overrides[get_current_user] = lambda: principal
+
+    async with (
+        tenant_context(tenant.name),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client,
+    ):
+        for background in _REMOTE_BACKGROUNDS:
+            rejected = await client.patch(
+                "/settings", json={"settings": {"appearance": {"chatBackgroundCss": background}}}
+            )
+            assert rejected.status_code == 422, (background, rejected.text)
+            assert "chatBackgroundCss must be a CSS colour" in rejected.text
+        accepted = await client.patch("/settings", json={"settings": {"appearance": {"chatBackgroundCss": _GRADIENT}}})
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["settings"]["appearance"]["chatBackgroundCss"] == _GRADIENT
+
+    assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == _GRADIENT
