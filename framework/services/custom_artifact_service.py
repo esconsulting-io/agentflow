@@ -116,8 +116,11 @@ Map marker contract overrides the representative row shape for root data keys: {
 Each marker requires finite numeric lat (-90..90) and lng (-180..180). Optional nonempty string label and id;
 provided ids must be unique. Maximum 200 locations. Optional category is a nonempty string (at most 8 categories);
 optional value is finite numeric and nonnegative. color_by="category" requires category on every marker;
-size_by="value" requires value on every marker. Use one encoding only. Optional details is an object with at most
-32 simple field names. When Map has child detail components, every marker must supply all details fields used
+color_by="value" uses a sequential spectrum and requires value on every marker. value_label and category_label
+name these encodings; supplying both fields enables a Color by dropdown. State the value unit, source, time period
+and geographic scope in accompanying content. size_by="value" requires value on every marker. Use one encoding only.
+Optional details is an object with at most 32 simple field names. When Map has child detail components,
+every marker must supply all details fields used
 by the saved layout. Preserve those exact fields, attachment references and types. Other fields are unsupported.
 Selection, grouping overlapping points, the location list, PNG and GeoJSON downloads are native; do not simulate them.
 Map supports literal basemap="overview"|"light"|"streets" (default overview). Overview is bundled locally;
