@@ -22,6 +22,7 @@ from framework.attachments.ingestion import (
     link_attachment_to_part,
     save_attachment_metadata,
     search_attachment_files,
+    search_attachment_page,
     update_attachment_metadata,
 )
 from framework.attachments.parsers import PARSER_REGISTRY, FileParser
@@ -68,6 +69,7 @@ __all__ = [
     "save_attachment_metadata",
     "update_attachment_metadata",
     "search_attachment_files",
+    "search_attachment_page",
     "delete_attachment",
     "link_attachment_to_part",
     "resolve_file_attachments",

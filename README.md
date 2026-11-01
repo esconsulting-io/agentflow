@@ -163,7 +163,7 @@ above the per-file cap to allow multipart overhead; the API defaults to
 104 MiB. Upload requests include parsing time, so clients must allow enough
 time for both transfer and processing. Storage acceptance does not imply
 that an entire file fits in model context: inline text remains bounded at
-50,000 tokens per file, with paginated `read_file` access to the original.
+50,000 tokens per file, with paginated `read_attachment` access to the original.
 Image vision processing retains its separate 20 MiB limit.
 
 ## Architecture

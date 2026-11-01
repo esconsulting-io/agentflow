@@ -56,7 +56,7 @@ from framework.tools.runtime_context import (
     build_tool_runtime_context,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.basic.file_operations import edit_file, write_file
+from tools.basic.attachment_tools import edit_file, write_file
 from tools.internal.ask_question import ask_question
 from tools.settings.edit_settings import edit_settings
 

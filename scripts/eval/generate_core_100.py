@@ -453,7 +453,7 @@ def _kb_list_reference() -> str:
     label = "knowledge base is" if count == 1 else "knowledge bases are"
     return (
         f"{count} {label} available: {formatted}. Pass if all knowledge base names and descriptions "
-        "are correct and grounded in the supplied knowledge-base catalog."
+        "are correct; the catalog is in the agent's <available_knowledge_bases> context, so no tool call is needed."
     )
 
 

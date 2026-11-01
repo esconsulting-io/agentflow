@@ -254,7 +254,6 @@ def test_llm_budget_cap_of_infinity_fails_startup(setting_name):
 @pytest.mark.parametrize(
     ("setting_name", "invalid_value"),
     [
-        ("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS", "0"),
         ("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES", str(257 * 1024 * 1024)),
     ],
 )

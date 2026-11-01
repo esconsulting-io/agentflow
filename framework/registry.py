@@ -33,6 +33,7 @@ from framework.services.agent_tool_assignment_service import get_active_agent_to
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
+from framework.tools.retired import RETIRED_TOOLS
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
 
 logger = get_logger()
@@ -667,7 +668,7 @@ class GlobalToolRegistry:
     def is_evictable(self, tool_name: str, tenant_id: str | None = None) -> bool:
         """Whether the named tool or sub-agent's response payload is evictable.
 
-        Resolves three sources in order:
+        Resolves four sources in order:
         1. ``@tool``-decorator tools registered in ``_tools_by_name``.
         2. ``@sub_agent``-decorator sub-agents tracked in
            ``_sub_agent_evictability`` (kept separate from ``_tools_by_name`` so
@@ -676,6 +677,8 @@ class GlobalToolRegistry:
            cached on ``TenantToolState._user_tools``. The tenant lookup is
            sync-only — it inspects the in-memory state, never triggers a DB
            load.
+        4. ``RETIRED_TOOLS``: a retired tool keeps its flag so payloads stored
+           before retirement stay evictable.
 
         Callers that omit ``tenant_id`` get a global-only check (used by tests
         and any legacy call site without a tenant). Real callers (the hydration
@@ -688,15 +691,14 @@ class GlobalToolRegistry:
             if self._sub_agent_evictability.get(tool_name, False):
                 return True
 
-        if tenant_id is None:
-            return False
+        if tenant_id is not None:
+            with self._tenant_lock:
+                state = self._tenant_states.get(tenant_id)
+            user_tool = state.get_user_tool(tool_name) if state is not None else None
+            if user_tool is not None:
+                return bool(user_tool.evictable)
 
-        with self._tenant_lock:
-            state = self._tenant_states.get(tenant_id)
-        if state is None:
-            return False
-        user_tool = state.get_user_tool(tool_name)
-        return user_tool is not None and bool(user_tool.evictable)
+        return tool_name in RETIRED_TOOLS
 
     def _code_tool_snapshot(self) -> dict[str, Tool]:
         """Return copied code-tool definitions for tenant-aware resolution."""

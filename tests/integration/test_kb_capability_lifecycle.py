@@ -137,7 +137,7 @@ def _tenant_context():
 @pytest.fixture(autouse=True)
 async def _fresh_db_instance(_tenant_context):
     await close_database()
-    for module in ("tools.internal.retrieval", "tools.basic.file_operations"):
+    for module in ("tools.internal.retrieval", "tools.basic.attachment_tools", "tools.knowledge.read_kb_document"):
         importlib.import_module(module)
     await tool_registry.ensure_system_tools_synced_to_db(await get_database())
     yield
@@ -209,7 +209,6 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert rows["retrieval"].is_active is True
     assert rows["retrieval"].assignment_source == "system_default"
     assert rows["retrieval"].config == {"decorator": "default"}
-    assert "list_knowledge_bases" not in rows
     assert "read_kb_document" not in rows
 
     # A later explicit user disable remains authoritative across another KB
@@ -241,7 +240,6 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert rows["retrieval"].assignment_source == "user"
     assert rows["retrieval"].is_active is False
-    assert "list_knowledge_bases" not in rows
     assert "read_kb_document" not in rows
 
 

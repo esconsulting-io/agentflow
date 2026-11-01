@@ -264,7 +264,7 @@ async def test_readable_file_resolves_with_its_reader(seeded: Seeded) -> None:
         "file_type: md\n"
         "file_size: 2048\n"
         f"uploaded_at: {uploaded_at.isoformat()}\n"
-        "read_with: read_file, passing this file's id\n"
+        "read_with: read_attachment, passing this file's id\n"
         "</resolved_mention>"
     )
 

@@ -15,15 +15,16 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import tool
+from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME
 from framework.context.entity_resolvers import resolve_entities
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type
 from framework.mentions.models import MentionDefinition
 from framework.prompts.context_aggregation import CONNECTED_SOURCE_PROVENANCE, render_resolved_mention
 from framework.prompts.system_context import data_provenance_disclosure
-from tools.basic.file_operations import ATTACHMENT_READER_TOOL_NAME, KB_DOCUMENT_READER_TOOL_NAME
 
 logger = get_logger()
 

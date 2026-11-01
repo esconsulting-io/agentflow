@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -660,6 +662,58 @@ async def test_kbs_that_all_fail_to_load_are_a_retryable_error_not_an_empty_sear
         True,
         f"The knowledge bases could not be loaded ({seeded.kb_d_name}); try again later.",
     )
+
+
+@contextmanager
+def _framework_log_records() -> Iterator[list[logging.LogRecord]]:
+    """Collect what the framework logger emits; it does not propagate to the root logger that caplog watches."""
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Collect(level=logging.INFO)
+    framework_logger = logging.getLogger("agent_framework")
+    framework_logger.addHandler(handler)
+    try:
+        yield records
+    finally:
+        framework_logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("refusal", ["not_available", "all_failed_to_load", "no_kb_scope"])
+async def test_every_refused_search_is_logged_with_its_error_type(seeded: Seeded, refusal: str) -> None:
+    """Fails when a retrieval refusal reaches the model without a structured log event naming its error type."""
+    unknown_kb_id = str(uuid.uuid4())
+    arguments, agent_id, event, expected_data = {
+        "not_available": (
+            {"query": _WARRANTY_QUERY, "knowledge_bases": [unknown_kb_id]},
+            seeded.agent_x,
+            "retrieval.kbs_not_available",
+            {"error_type": "KNOWLEDGE_BASE_NOT_AVAILABLE", "unresolved_kb_ids": [unknown_kb_id]},
+        ),
+        "all_failed_to_load": (
+            {"query": _WARRANTY_QUERY, "knowledge_bases": [seeded.kb_d_id]},
+            seeded.agent_y,
+            "retrieval.all_kbs_failed_to_load",
+            {"error_type": "RETRIEVAL_EXECUTION_ERROR", "failed_kb_ids": [seeded.kb_d_id], "kb_filter_count": 1},
+        ),
+        "no_kb_scope": (
+            {"query": _WARRANTY_QUERY},
+            None,
+            "retrieval.no_kb_scope",
+            {"error_type": "RETRIEVAL_EXECUTION_ERROR"},
+        ),
+    }[refusal]
+
+    with _framework_log_records() as records:
+        error = _error(await _run(seeded, arguments, agent_id=agent_id))
+
+    [logged] = [record for record in records if getattr(record, "event", None) == event]
+    assert logged.levelno >= logging.WARNING
+    assert getattr(logged, "data", None) == expected_data
+    assert error["error_type"] == expected_data["error_type"]
 
 
 async def test_a_kb_that_fails_to_load_is_listed_beside_the_results_of_the_others(seeded: Seeded) -> None:

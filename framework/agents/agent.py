@@ -2025,7 +2025,7 @@ class Agent(PromptMixin, Executable):
             # Attachment bodies are optional inline context, while their UUID
             # and title manifest is not. Defer whole document bodies from the
             # latest request until the exact outbound payload fits, preserving
-            # explicit read_file retrieval for every attachment. This is the
+            # explicit read_attachment retrieval for every attachment. This is the
             # only attachment-specific fallback; non-attachment context still
             # follows the normal history compaction/error contract below.
             deferred_attachment_count = 0
@@ -4151,7 +4151,7 @@ class Agent(PromptMixin, Executable):
             management runs first and can reject a single oversized recent
             message before that guard gets a chance to defer its optional
             attachment bodies. Defer only the bodies here; every document tag
-            keeps its UUID/title manifest for explicit ``read_file`` access.
+            keeps its UUID/title manifest for explicit ``read_attachment`` access.
             """
             max_message_tokens = self.memory_manager.config.max_history_tokens_for(current_model)
             deferred_count = 0

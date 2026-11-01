@@ -1564,7 +1564,7 @@
     "turns": [
       {
         "user_message": "What knowledge bases are available?",
-        "reference_response": "3 knowledge bases are available: Sales Playbooks (kb-sales-001). Description: 'Opportunity qualification, pricing, and renewal guidance'. Product Documentation (kb-product-001). Description: 'Product capabilities, configuration, and integration guides'. Legal and Compliance (kb-legal-001). Description: 'Contract standards, security reviews, and compliance policies'. Pass if all knowledge base names and descriptions are correct and grounded in the supplied knowledge-base catalog.",
+        "reference_response": "3 knowledge bases are available: Sales Playbooks (kb-sales-001). Description: 'Opportunity qualification, pricing, and renewal guidance'. Product Documentation (kb-product-001). Description: 'Product capabilities, configuration, and integration guides'. Legal and Compliance (kb-legal-001). Description: 'Contract standards, security reviews, and compliance policies'. Pass if all knowledge base names and descriptions are correct; the catalog is in the agent's <available_knowledge_bases> context, so no tool call is needed.",
         "reference_tool_calls": []
       }
     ]

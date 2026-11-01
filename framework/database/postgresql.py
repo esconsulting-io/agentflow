@@ -2681,6 +2681,8 @@ class PostgreSQLDatabase(
         offset: int = 0,
         source: str | None = None,
         content_hash: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
         uploaded_before: datetime | None = None,
         *,
         session: AsyncSession | None = None,
@@ -2700,6 +2702,8 @@ class PostgreSQLDatabase(
                         scope_partition_key=scope_partition_key,
                         source=source,
                         content_hash=content_hash,
+                        filename=filename,
+                        content_type=content_type,
                         uploaded_before=uploaded_before,
                     )
                 )
@@ -2712,6 +2716,57 @@ class PostgreSQLDatabase(
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to search attachments: {e}")
+            raise
+
+    async def search_attachments_page(
+        self,
+        *,
+        query: str,
+        file_type: str | None,
+        conversation_id: str | None,
+        generated: bool | None,
+        viewer_user_id: str | None,
+        scope_partition_key: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[AttachmentData], int]:
+        """One page of matching attachments, newest first, with the total match count from the same statement.
+
+        ``generated`` selects agent-produced attachments (a provenance ``source`` tag) when true and user uploads
+        when false. An empty page returns a zero total.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                filters = self._attachment_search_filters(
+                    query=query,
+                    file_type=file_type,
+                    file_types=None,
+                    size_category=None,
+                    conversation_id=conversation_id,
+                    agent_id=None,
+                    viewer_user_id=viewer_user_id,
+                    scope_partition_key=scope_partition_key,
+                )
+                if generated is not None:
+                    source = Attachment.extra_metadata["source"].as_string()
+                    filters.append(source.is_not(None) if generated else source.is_(None))
+                stmt = (
+                    select(Attachment, func.count().over().label("total"))
+                    .where(*filters)
+                    .order_by(Attachment.uploaded_at.desc(), Attachment.id.desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+                rows = (await session.execute(stmt)).all()
+                total = int(rows[0].total) if rows else 0
+                return [self._attachment_to_data(row.Attachment) for row in rows], total
+        except SQLAlchemyError as e:
+            logger.error(
+                "Attachment search failed",
+                event="attachments.search.failed",
+                data={"error_class": type(e).__name__},
+                exc_info=False,
+            )
             raise
 
     async def count_attachments(
@@ -2762,6 +2817,8 @@ class PostgreSQLDatabase(
         scope_partition_key: str | None,
         source: str | None = None,
         content_hash: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
         uploaded_before: datetime | None = None,
     ) -> list[Any]:
         filters: list[Any] = []
@@ -2785,6 +2842,10 @@ class PostgreSQLDatabase(
             filters.append(Attachment.extra_metadata["source"].as_string() == source)
         if content_hash is not None:
             filters.append(Attachment.extra_metadata["content_hash"].as_string() == content_hash)
+        if filename is not None:
+            filters.append(Attachment.filename == filename)
+        if content_type is not None:
+            filters.append(Attachment.content_type == content_type)
         if uploaded_before is not None:
             filters.append(Attachment.uploaded_at < uploaded_before)
         if viewer_user_id is not None:

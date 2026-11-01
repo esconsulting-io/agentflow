@@ -42,7 +42,7 @@ def test_pack_document_serialized_tag_stays_within_per_file_token_cap(source_tex
     assert match is not None
     assert litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=match.group(0)) <= MAX_ATTACHMENT_CONTEXT_TOKENS
     assert f'id="{file_id}"' in match.group(0)
-    assert "read_file" in match.group(0)
+    assert "read_attachment" in match.group(0)
 
 
 def test_pack_kb_only_context_includes_expected_tags_and_content():
@@ -103,7 +103,7 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
     assert "KB content here" in packed.llm_input
     assert "Use retrieval" not in packed.llm_input
     assert "read_kb_document" not in packed.llm_input
-    assert "Use read_file" not in packed.llm_input
+    assert "Use read_attachment" not in packed.llm_input
 
 
 def test_pack_files_only_includes_uploaded_documents_block():
@@ -365,7 +365,7 @@ def test_pack_large_document_stays_within_the_per_file_token_bound():
     assert 'status="partial"' in packed.llm_input
     assert "50,000 tokens for this turn" in packed.llm_input
     assert f'id="{file_id}"' in packed.llm_input
-    assert "read_file" in packed.llm_input
+    assert "read_attachment" in packed.llm_input
 
 
 def test_pack_parser_truncation_marks_short_preview_as_partial():
@@ -439,7 +439,7 @@ def test_turn_input_artifact_round_trips_structured_parts():
     assert 'id="file-1"' in persisted[0]["text"]
     assert 'file="notes.txt"' in persisted[0]["text"]
     assert "private attachment body" not in persisted[0]["text"]
-    assert "read_file" in persisted[0]["text"]
+    assert "read_attachment" in persisted[0]["text"]
 
 
 def test_turn_input_artifact_keeps_attachment_manifest_without_payload():
@@ -457,7 +457,7 @@ def test_turn_input_artifact_keeps_attachment_manifest_without_payload():
     assert 'id="file-1"' in persisted
     assert 'file="notes.txt"' in persisted
     assert "private attachment body" not in persisted
-    assert "read_file" in persisted
+    assert "read_attachment" in persisted
 
     legacy_persisted = extract_turn_input_content({"kind": "text", "content": content})
     assert isinstance(legacy_persisted, str)
@@ -520,7 +520,7 @@ def test_defer_next_attachment_preserves_the_uuid_and_title_manifest():
     assert 'id="file-2"' in deferred
     assert 'file="two.txt"' in deferred
     assert 'status="deferred"' in deferred
-    assert "read_file" in deferred
+    assert "read_attachment" in deferred
 
 
 def test_defer_next_attachment_skips_unavailable_markers():

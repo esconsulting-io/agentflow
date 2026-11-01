@@ -1318,7 +1318,7 @@ async def test_rebuild_decays_stale_user_turn_enrichment_payloads(monkeypatch):
     assert "recall_memory" in stale_text
     assert "search_past_conversations" in stale_text
     assert "retrieval" in stale_text
-    assert "read_file" in stale_text
+    assert "read_attachment" in stale_text
     assert "runtime_context" not in stale_text
     assert "kb_ids=kb-acme" in stale_text
     assert "file_id=file-acme" in stale_text

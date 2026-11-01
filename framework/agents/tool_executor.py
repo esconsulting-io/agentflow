@@ -130,6 +130,7 @@ from framework.tools.result_serialization import (
     validate_retrieval_source,
 )
 from framework.tools.result_summarizers import cache_large_result, dataset_declaration
+from framework.tools.retired import retired_tool_error
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY, get_full_tool_result
 from framework.utils.async_tasks import fire_and_forget
@@ -1623,6 +1624,10 @@ class ToolExecutor:
         tool_name: str,
         raw_args: Any,
     ) -> tuple[Any, tuple[str, str] | None, dict[str, Any] | None]:
+        # A retired name replays from stored history; answer it before the scope check so the model is told the
+        # replacement call instead of "not available".
+        if self.tool_manager.get_tool(tool_name) is None and (retired_error := retired_tool_error(tool_name)):
+            raise retired_error
         if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
             raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
 
@@ -2258,17 +2263,6 @@ class ToolExecutor:
                         active_model = batch.params.model or context.active_model
                         is_success = result["success"]
                         is_kb_document_result = tool_name == "read_kb_document" and is_success
-                        if tool_name == "read_file" and is_success:
-                            arguments = tool_call["function"]["arguments"]
-                            if not isinstance(arguments, str):
-                                raise RuntimeError("Executed tool call arguments must be a JSON string")
-                            parsed_arguments = json.loads(arguments)
-                            if not isinstance(parsed_arguments, dict):
-                                raise RuntimeError("Executed tool call arguments must decode to an object")
-                            path = parsed_arguments.get("path")
-                            if not isinstance(path, str):
-                                raise RuntimeError("Executed read_file path must be a string")
-                            is_kb_document_result = path.startswith("kb://")
                         if is_kb_document_result and isinstance(history_result, str) and active_model:
                             try:
                                 request_messages = list(context.conversation_history)

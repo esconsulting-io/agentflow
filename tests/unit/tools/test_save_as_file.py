@@ -96,6 +96,8 @@ class _MemoryAttachmentDB:
         limit: int = 100,
         source: str | None = None,
         content_hash: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
         uploaded_before: datetime | None = None,  # noqa: ARG002 - matches real signature
     ) -> list[Any]:
         matches = [
@@ -104,6 +106,8 @@ class _MemoryAttachmentDB:
             if (conversation_id is None or row.conversation_id == conversation_id)
             and (source is None or (row.metadata or {}).get("source") == source)
             and (content_hash is None or (row.metadata or {}).get("content_hash") == content_hash)
+            and (filename is None or row.filename == filename)
+            and (content_type is None or row.content_type == content_type)
         ]
         return matches[:limit]
 

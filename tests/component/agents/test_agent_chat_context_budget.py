@@ -333,7 +333,7 @@ async def test_context_guard_defers_attachment_body_but_keeps_uuid_manifest() ->
     assert 'id="file-1"' in request_content
     assert 'file="report.txt"' in request_content
     assert 'status="deferred"' in request_content
-    assert "read_file" in request_content
+    assert "read_attachment" in request_content
     request_tool_content = next(
         message["content"] for message in request.await_args.kwargs["messages"] if message.get("role") == "tool"
     )

@@ -2531,19 +2531,16 @@
       "is_default": true
     },
     {
-      "tool": "read_file",
+      "tool": "read_attachment",
       "arguments": {},
-      "result": "Knowledge base pages are accessed with load_wiki, not read_file.",
+      "result": "Knowledge base pages are wiki pages, not attachments; read them with load_wiki.",
       "access": "read",
       "is_default": true
     },
     {
-      "tool": "list_directory",
+      "tool": "search_attachments",
       "arguments": {},
-      "result": {
-        "entries": [],
-        "message": "Use load_wiki with action=list for knowledge base directories."
-      },
+      "result": "No attachments match. Knowledge base pages are wiki pages; list them with load_wiki action=list.",
       "access": "read",
       "is_default": true
     },

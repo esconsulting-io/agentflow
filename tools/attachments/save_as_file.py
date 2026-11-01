@@ -114,6 +114,7 @@ def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
         "The returned {file_id, name} drops straight into <draft_email attachments=[...]>. "
         "To let the user download the file in chat, present the exact returned artifact_ids reference with "
         '<artifact ref="art_xxx" />. Do not print the file metadata as JSON.'
+        " To author a new text file, use write_file."
     ),
     tags=["attachment", "export"],
     group="Agent Capabilities",

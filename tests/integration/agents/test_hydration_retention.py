@@ -32,13 +32,14 @@ from framework.utils.datetime_utils import utc_now_naive
 
 # These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.
-import tools.basic.file_operations  # noqa: F401
+import tools.basic.attachment_tools  # noqa: F401
 import tools.conversations.read_conversation  # noqa: F401
 import tools.conversations.search_current_conversation  # noqa: F401
 import tools.conversations.search_past_conversations  # noqa: F401
 import tools.internal.cached_result  # noqa: F401
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
+import tools.knowledge.read_kb_document  # noqa: F401
 import tools.research.deep_research  # noqa: F401
 import tools.research.search_web  # noqa: F401
 import tools.research.url_context  # noqa: F401
@@ -52,8 +53,11 @@ EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "get_url_context",
     "get_youtube_transcript",
     "load_skill",
-    "read_file",
+    "read_attachment",
     "read_conversation",
+    # Retired: payloads stored before retirement stay evictable.
+    "read_file",
+    "read_kb_document",
     "retrieval",
     "search_current_conversation",
     "search_past_conversations",

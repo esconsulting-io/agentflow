@@ -44,7 +44,7 @@ def _summary_lines(fields: dict[str, Any]) -> str:
 def _knowledge_base_entity(
     ref: dict[str, Any], hydrated: MentionHydrationResult, *, searchable: bool
 ) -> dict[str, Any]:
-    from tools.basic.file_operations import KB_DOCUMENT_READER_TOOL_NAME
+    from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
 
     if searchable:
         follow_up = {
@@ -66,7 +66,7 @@ def _knowledge_base_entity(
 
 
 def _file_entity(ref: dict[str, Any], hydrated: MentionHydrationResult) -> dict[str, Any]:
-    from tools.basic.file_operations import ATTACHMENT_READER_TOOL_NAME
+    from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME
 
     fields = {key: hydrated.fields.get(key) for key in _FILE_FIELDS}
     content = _summary_lines({**fields, "read_with": f"{ATTACHMENT_READER_TOOL_NAME}, passing this file's id"})
