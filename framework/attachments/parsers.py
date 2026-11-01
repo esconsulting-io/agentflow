@@ -12,10 +12,12 @@ from typing import Any, Protocol, runtime_checkable
 
 from bs4 import BeautifulSoup
 
+from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.utils.timeout_utils import run_with_timeout
 from framework.vision.analyzer import VisionAnalyzer
+from framework.vision.image_utils import ImageMetadata, inspect_image_file, inspect_image_file_async
 from framework.vision.types import MAX_IMAGE_SIZE
 
 logger = get_logger()
@@ -469,21 +471,25 @@ class ImageParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         file_name = Path(file_path).name
-        parsed_data = self.parse_metadata_only(file_path, file_name)
+        try:
+            file_size = Path(file_path).stat().st_size
+            image_metadata = await inspect_image_file_async(
+                file_path,
+                max_file_size=MAX_ATTACHMENT_FILE_SIZE_BYTES,
+            )
+        except (OSError, TimeoutError, ValueError):
+            return self._invalid_image_result(file_name)
 
+        parsed_data = self._metadata_result(file_name, image_metadata)
         # The attachment policy allows 100 MiB originals, while the vision
         # provider accepts at most 20 MB. Keep larger images stored and
         # readable as metadata-only attachments instead of sending them to the
         # provider or base64-encoding them into a request.
-        from framework.vision.image_utils import validate_image_file
+        if file_size > MAX_IMAGE_SIZE:
+            return parsed_data
 
         # Only attempt vision analysis if VisionAnalyzer is properly configured
         try:
-            if Path(file_path).stat().st_size > MAX_IMAGE_SIZE:
-                return parsed_data
-            if not validate_image_file(file_path):
-                return parsed_data
-
             analysis_prompt = (
                 "Analyze this image and provide a detailed description, "
                 "including any text, objects, or scenes you can identify."
@@ -510,25 +516,34 @@ class ImageParser:
     def parse_metadata_only(self, file_path: str, file_name: str) -> dict[str, Any]:
         """Extract only metadata for an image file."""
         try:
-            from PIL import Image
+            return self._metadata_result(
+                file_name,
+                inspect_image_file(file_path, max_file_size=MAX_ATTACHMENT_FILE_SIZE_BYTES),
+            )
+        except (OSError, ValueError):
+            return self._invalid_image_result(file_name)
 
-            with Image.open(file_path) as img:
-                width, height = img.size
-                format_name = img.format or "unknown"
-                summary = f"Image: {file_name} ({width}x{height}, {format_name})"
-                return {
-                    "text": summary,
-                    "structured": {
-                        "width": width,
-                        "height": height,
-                        "format": format_name,
-                    },
-                    "summary": summary,
-                }
-        except (OSError, ValueError) as e:
-            logger.warning(f"Could not read image metadata for {file_name}: {e}")
-            summary = f"Image: {file_name}"
-            return {"text": summary, "structured": {}, "summary": summary}
+    @staticmethod
+    def _metadata_result(file_name: str, metadata: ImageMetadata) -> dict[str, Any]:
+        summary = f"Image: {file_name} ({metadata.width}x{metadata.height}, {metadata.format})"
+        return {
+            "text": summary,
+            "structured": {
+                "width": metadata.width,
+                "height": metadata.height,
+                "format": metadata.format,
+            },
+            "summary": summary,
+        }
+
+    @staticmethod
+    def _invalid_image_result(file_name: str) -> dict[str, Any]:
+        logger.warning(f"Could not safely decode image attachment {file_name}")
+        return {
+            "text": f"Error reading image file: {file_name}",
+            "structured": None,
+            "summary": "Error reading image file",
+        }
 
 
 class MediaParser:

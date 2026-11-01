@@ -43,7 +43,7 @@ from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
     get_image_mime_type,
-    validate_image_file,
+    validate_image_file_async,
 )
 from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 
@@ -126,11 +126,11 @@ def _is_vision_attachment_metadata(metadata: dict[str, Any]) -> bool:
     return file_type in VISION_FILE_TYPES
 
 
-def _build_vision_image_payload(file_path: str, metadata: dict[str, Any]) -> dict[str, str] | None:
+async def _build_vision_image_payload(file_path: str, metadata: dict[str, Any]) -> dict[str, str] | None:
     """Build a transient vision image payload while the downloaded file still exists."""
     if not _is_vision_attachment_metadata(metadata):
         return None
-    if not validate_image_file(file_path):
+    if not await validate_image_file_async(file_path):
         logger.warning(
             f"Attachment {metadata.get('file_id') or '<unknown>'} cannot be prepared for vision from {file_path}"
         )
@@ -910,7 +910,9 @@ async def get_attachment_content(
                 parser = TextParser() if source_text else get_parser(temp_file_path)
                 content = await _parse_attachment(parser, temp_file_path, full=full)
                 vision_image = (
-                    _build_vision_image_payload(temp_file_path, resolved_metadata) if include_vision_image else None
+                    await _build_vision_image_payload(temp_file_path, resolved_metadata)
+                    if include_vision_image
+                    else None
                 )
             finally:
                 # Always clean up temp file, even if parsing fails
