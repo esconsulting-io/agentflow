@@ -1197,6 +1197,10 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
         }
 
     _use_real_authority(monkeypatch, relationship_snapshot=only_slack_remains)
+    # The in-memory delegator carries a DB id but no catalog: it has no artifact assignments,
+    # and its tool rows are completed through the outbox, which has no database here.
+    monkeypatch.setattr("framework.agents.agent.resolve_runtime_artifact_types", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
 
     async def no_guardrails(**_kwargs):
         return GuardrailExecutionPlan()
