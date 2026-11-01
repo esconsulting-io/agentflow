@@ -86,6 +86,7 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     from framework.database.base import ArtifactData
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import EventType
+    from framework.tools.result_bounding import tool_result_budget_tokens
     from framework.tools.runtime_context import build_tool_runtime_context
     from tools.internal import interact_artifact as module
     from tools.internal.read_artifact import read_artifact
@@ -151,7 +152,8 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
         tenant_id=view_storage,
         user_id="user-a",
         request_context=RuntimeContext(artifact_viewer_id=str(credential.viewer_id), interactive_client=True),
-        result_budget_chars=60_000,
+        result_model="anthropic/claude-sonnet-4-5",
+        result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),
     )
     page = await read_artifact(artifact.id, runtime=runtime)
     assert [item["component_id"] for item in page["view_components"]] == ["offices", "customers"]

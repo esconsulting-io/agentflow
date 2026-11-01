@@ -175,7 +175,6 @@ from framework.streaming.artifact_middleware import (
     supersede_streamed_artifacts,
 )
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
-from framework.tools.result_bounding import fit_tool_messages_to_model
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
@@ -1813,7 +1812,7 @@ class Agent(PromptMixin, Executable):
         requested_model = target_model
         effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
         working_messages = await _finalize_llm_messages(working_messages)
-        working_messages = fit_tool_messages_to_model(working_messages, model=effective_model)
+        working_messages = await self.memory_manager.fit_tool_messages_to_model(working_messages, model=effective_model)
 
         chain = response_chain or ResponseChainManager(
             context=context,
@@ -1933,7 +1932,9 @@ class Agent(PromptMixin, Executable):
                 root_call_id=context.root_call_id,
             )
             context.conversation_history = recovered_history
-            working_messages = await _finalize_llm_messages(recovered_history)
+            working_messages = await self.memory_manager.fit_tool_messages_to_model(
+                await _finalize_llm_messages(recovered_history), model=effective_model
+            )
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 
@@ -1966,7 +1967,9 @@ class Agent(PromptMixin, Executable):
                 trigger_reason="outbound_context_guard",
             )
             context.conversation_history = compacted_history
-            working_messages = await _finalize_llm_messages(compacted_history)
+            working_messages = await self.memory_manager.fit_tool_messages_to_model(
+                await _finalize_llm_messages(compacted_history), model=effective_model
+            )
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 

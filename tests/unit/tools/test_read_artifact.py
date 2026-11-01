@@ -14,12 +14,13 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal.read_artifact import read_artifact
 
 
-def _runtime(conversation_id="conv_qa", result_budget_chars=60_000):
+def _runtime(conversation_id="conv_qa", result_budget_tokens=60_000):
     return build_tool_runtime_context(
         call_id="call_read",
         conversation_id=conversation_id,
         user_id="reader",
-        result_budget_chars=result_budget_chars,
+        result_model="anthropic/claude-sonnet-4-5",
+        result_budget_tokens=result_budget_tokens,
     )
 
 
@@ -145,9 +146,9 @@ async def test_page_that_exceeds_the_model_result_budget_is_rejected_instead_of_
     artifact, _ = saved_artifact
     artifact.content["html"] = "x" * 3000
     with pytest.raises(ToolError) as error:
-        await read_artifact(artifact.id, limit=1024, runtime=_runtime(result_budget_chars=1000))
+        await read_artifact(artifact.id, limit=1024, runtime=_runtime(result_budget_tokens=150))
     assert error.value.error_type == "ArtifactPageTooLarge"
-    page = await read_artifact(artifact.id, limit=128, runtime=_runtime(result_budget_chars=1000))
+    page = await read_artifact(artifact.id, limit=128, runtime=_runtime(result_budget_tokens=150))
     assert page["next_offset"] == 128
     assert json.loads(tool_result_to_json_string(page)) == page
 
@@ -173,7 +174,11 @@ async def test_missing_or_revoked_reader_cannot_load_artifact(saved_artifact, mo
     database = AsyncMock(return_value=SimpleNamespace(verify_conversation_access=verify))
     monkeypatch.setattr("tools.internal.read_artifact.get_database", database)
     runtime = build_tool_runtime_context(
-        call_id="call_denied", conversation_id="conv_qa", user_id=user_id, result_budget_chars=60_000
+        call_id="call_denied",
+        conversation_id="conv_qa",
+        user_id=user_id,
+        result_model="anthropic/claude-sonnet-4-5",
+        result_budget_tokens=60_000,
     )
     with pytest.raises(ToolError) as error:
         await read_artifact(artifact.id, runtime=runtime)

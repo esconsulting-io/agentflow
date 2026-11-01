@@ -13,7 +13,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import AppliesWhen
-from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, dumps_tool_message
+from framework.tools.result_bounding import dumps_tool_message
 from framework.tools.runtime_context import ToolRuntimeContext, require_runtime_user_id
 from framework.wiki import (
     MAX_WIKI_PAGE_CHARS,
@@ -83,6 +83,9 @@ _MAX_TOOL_ERROR_INPUT_CHARS = 256
 _FIND_PAGE_HINT = "Use load_wiki(action='list' or action='search') to find the path."
 
 logger = get_logger()
+
+# One `load_wiki` read page, as the model receives it; larger pages must request a smaller max_chars.
+WIKI_READ_RESULT_MAX_CHARS = 8_000
 
 
 def _safe_tool_inputs(inputs: dict[str, object]) -> dict[str, object]:
@@ -303,7 +306,7 @@ async def load_wiki(
             result = _format_page(
                 page.path, page.content, page.updated_at, offset=read_offset, max_chars=read_max_chars
             )
-            if len(dumps_tool_message(result)) > MIN_TOOL_RESULT_BUDGET_CHARS:
+            if len(dumps_tool_message(result)) > WIKI_READ_RESULT_MAX_CHARS:
                 _raise_wiki_error(
                     "load_wiki",
                     "VALIDATION_ERROR",

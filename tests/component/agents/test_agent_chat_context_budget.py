@@ -9,6 +9,7 @@ refuse to locally compact history a provider still owns.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -22,6 +23,7 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
     ChainedContextCompactionUnsupported,
     ConversationMemoryManager,
+    HistoryBudgetExceeded,
     MemoryConfig,
     OutboundContextBudgetExceeded,
 )
@@ -33,6 +35,8 @@ from framework.llm.litellm_service import (
 )
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
+from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
 
@@ -228,6 +232,112 @@ def _install_checkpoint_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
     monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
     return store
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["anthropic/claude-haiku-4-5-20251001"])
+@pytest.mark.parametrize(
+    ("mode", "result_count", "expected_error"),
+    [
+        ("automatic", 2, None),
+        ("outbound", 2, None),
+        ("recovery", 2, None),
+        ("outbound", 4, OutboundContextBudgetExceeded),
+        ("outbound", 5, HistoryBudgetExceeded),
+    ],
+)
+async def test_parallel_tool_results_survive_compaction(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    mode: str,
+    result_count: int,
+    expected_error: type[Exception] | None,
+) -> None:
+    """A recoverable parallel tool turn must reach the next LLM request intact.
+
+    Two individually permitted 45k-token results exceed Haiku's 80k recent-tail
+    target. Four exceed the final request budget; five exceed the model window.
+    Neither terminal case may dispatch an over-budget request.
+    """
+    store = _install_checkpoint_store(monkeypatch)
+    service = LiteLLMService(enable_cost_tracking=False)
+    summarizer = _FakeSummarizerService()
+    agent = Agent(
+        name=RealTestDataFactory.create_unique_id("ParallelResultAgent"),
+        llm_service=service,
+        llm_config={"model": model, "temperature": 1.0, "max_tokens": 20},
+        enable_reflection=False,
+        max_turns=1,
+    )
+    manager = agent.memory_manager = ConversationMemoryManager(MemoryConfig(), llm_service=summarizer)
+    call_ids = [RealTestDataFactory.create_unique_id("call") for _ in range(result_count)]
+    tool_calls = [
+        {"id": call_id, "type": "function", "function": {"name": "lookup", "arguments": "{}"}} for call_id in call_ids
+    ]
+    results = [
+        {"role": "tool", "name": "lookup", "tool_call_id": call_id, "content": f"evidence-{index}" + " row" * 45_000}
+        for index, call_id in enumerate(call_ids)
+    ]
+    for result in results:
+        assert len(result["content"]) < STORED_RESULT_MAX_CHARS
+        assert 40_000 < await manager.count_history_tokens([result], model=model) < tool_result_budget_tokens(model)
+    history = [
+        {"role": "user", "content": "Earlier context" + " past" * 100_000},
+        {"role": "assistant", "content": "I will remember that context."},
+        {"role": "user", "content": "Compare the evidence from these lookups."},
+        {"role": "assistant", "content": "", "tool_calls": tool_calls},
+        *results,
+    ]
+    for seq, message in enumerate(history, start=1):
+        message[SEQ_KEY] = seq
+    original = deepcopy(history)
+    context = ExecutionContext(call_id=RealTestDataFactory.create_unique_id("root"))
+    context.conversation_id = RealTestDataFactory.create_unique_id("conv")
+    context.conversation_history = history
+    assert await manager.count_history_tokens(history, model=model) > manager.config.compaction_limit_for(model)[1]
+    assert await manager.count_history_tokens(history[-result_count - 1 :], model=model) > (
+        manager.config.max_history_tokens_for(model)
+    )
+
+    async def continue_chat() -> None:
+        if mode == "automatic":
+            context.conversation_history = await manager.manage_conversation_history(
+                history, conversation_id=context.conversation_id, active_model=model
+            )
+        elif mode == "recovery":
+            context.conversation_history = await manager.reactive_recovery(history, model=model)
+        async for _event, _payload in agent.chat(
+            messages=list(context.conversation_history),
+            context=context,
+            params=LLMCallOverrides(model=model, max_tokens=20),
+            system_messages=[{"role": "system", "content": "Compare the lookup evidence."}],
+        ):
+            pass
+
+    with patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request:
+        if expected_error is not None:
+            with pytest.raises(expected_error):
+                await continue_chat()
+            request.assert_not_awaited()
+        else:
+            await continue_chat()
+            request.assert_awaited_once()
+            sent = request.await_args.kwargs["messages"]
+            assert [message for message in sent if message.get("role") == "tool"] == [
+                {key: value for key, value in result.items() if key != SEQ_KEY} for result in results
+            ]
+            assert next(message["tool_calls"] for message in sent if message.get("tool_calls")) == tool_calls
+            assert all(
+                message is results[index] for index, message in enumerate(context.conversation_history[-result_count:])
+            )
+            assert (
+                await manager.count_outbound_context_tokens(sent, tools=None, model=model) + 20
+                <= (manager.config.compaction_limit_for(model)[1])
+            )
+            if mode != "recovery":
+                assert store[context.conversation_id]["covered_until_seq"] < history[-result_count - 1][SEQ_KEY]
+            assert all("evidence-" not in prompt for prompt in summarizer.prompts)
+    assert history == original
 
 
 @pytest.mark.asyncio

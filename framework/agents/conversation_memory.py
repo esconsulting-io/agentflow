@@ -298,8 +298,6 @@ def _per_message_token_counts(
       bookkeeping; the tiktoken computation stays outside the lock so
       concurrent tokenization is not serialized.
     """
-    from framework.tools.result_bounding import fit_tool_message_to_model
-
     counts: list[int] = []
     for msg in messages:
         key = _token_count_memo_key(msg, model)
@@ -309,9 +307,7 @@ def _per_message_token_counts(
                 memo.move_to_end(key)
                 counts.append(cached)
                 continue
-        # Count what the model receives. Fitting depends only on the message and the
-        # model, both already in the memo key, so the key stays the source message.
-        tokens = _count_message_tokens([fit_tool_message_to_model(msg, model=model)], model)
+        tokens = _count_message_tokens([msg], model)
         counts.append(tokens)
         with memo_lock:
             while len(memo) >= memo_max_entries:
@@ -331,6 +327,7 @@ async def fit_recent_tail_to_budget(
 ) -> list[dict[str, Any]]:
     """Shrink the recent tail until token count fits ``max_tokens``.
 
+    Returns an original suffix without rewriting or reordering its messages.
     Drops the OLDEST message in the tail one at a time, then keeps dropping if
     the new head is a ``tool`` message — orphaning a tool result without its
     preceding assistant turn would yield an invalid LLM request.
@@ -609,6 +606,19 @@ class ConversationMemoryManager:
         )
         return sum(counts) - base * (len(messages) - 1)
 
+    async def fit_tool_messages_to_model(self, messages: list[dict[str, Any]], *, model: str) -> list[dict[str, Any]]:
+        """Fit in one worker hop, warming the same memo used by the final outbound guard."""
+        from framework.tools.result_bounding import fit_tool_messages_to_model
+
+        if not any(message.get("role") == "tool" and isinstance(message.get("content"), str) for message in messages):
+            return messages
+        return await asyncio.to_thread(
+            fit_tool_messages_to_model,
+            messages,
+            model=model,
+            count_tokens=lambda message: self._history_tokens([message], model),
+        )
+
     async def count_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
         """Count ``messages`` as LiteLLM would in one call, reusing the memo.
 
@@ -673,7 +683,10 @@ class ConversationMemoryManager:
         trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Prepare LLM-ready history from full conversation history.
+        Select retained history using the receiving model's fitted previews for sizing.
+
+        Returned messages keep their original content and sequence metadata; final
+        request preparation owns the model-specific tool previews.
 
         Args:
             history: Full message history. Each message may carry its source
@@ -835,18 +848,12 @@ class ConversationMemoryManager:
         # was requested). Direct callers that omit ``active_model`` use the
         # default summarizer model for this local trigger; message count is not
         # a compaction gate in Phase A.
+        sizing_history: list[dict[str, Any]] | None = None
         if not recovery_mode and not force_refresh_summary and not summarize_even_if_under_limit:
             trigger_model = active_model or DEFAULT_AGENT_LLM_MODEL
             _context_window, trigger_tokens = self.config.compaction_limit_for(trigger_model)
-            projected_token_counts = await asyncio.to_thread(
-                _per_message_token_counts,
-                history,
-                trigger_model,
-                self._token_count_memo,
-                self.MAX_TOKEN_MEMO_ENTRIES,
-                self._token_memo_lock,
-            )
-            projected_tokens = sum(projected_token_counts)
+            sizing_history = await self.fit_tool_messages_to_model(history, model=trigger_model)
+            projected_tokens = await self.count_history_tokens(sizing_history, model=trigger_model)
             if projected_tokens <= trigger_tokens:
                 return history
 
@@ -950,20 +957,51 @@ class ConversationMemoryManager:
                     result=fit_result,
                     parent_call_id=trace_parent_call_id,
                 ):
+                    # Size the same previews the receiving model sees. The selection
+                    # still returns the original suffix, keeping saved content and seqs intact.
+                    sizing_recent = (
+                        sizing_history[-len(recent_msgs) :]
+                        if sizing_history is not None
+                        else await self.fit_tool_messages_to_model(recent_msgs, model=active_model)
+                    )
                     fitted = await fit_recent_tail_to_budget(
-                        recent_msgs,
+                        sizing_recent,
                         max_tokens=max_history_tokens,
                         model=active_model,
                         token_memo=self._token_count_memo,
                         token_memo_max_entries=self.MAX_TOKEN_MEMO_ENTRIES,
                         token_memo_lock=self._token_memo_lock,
                     )
+                    if not fitted:
+                        # The latest unanswered tool turn is indivisible. Parallel
+                        # results can each fit their 25% allowance but jointly exceed
+                        # the recent-tail target. Keep that turn if the window has
+                        # room after prefix/summary reserves; the outbound guard
+                        # still enforces tool-schema and output-token reserves.
+                        tool_turn_start = len(sizing_recent) - 1
+                        while (
+                            tool_turn_start > 0 and normalize_role(sizing_recent[tool_turn_start].get("role")) == "tool"
+                        ):
+                            tool_turn_start -= 1
+                        tool_turn = sizing_recent[tool_turn_start:]
+                        if (
+                            normalize_role(tool_turn[0].get("role")) == "assistant"
+                            and tool_turn[0].get("tool_calls")
+                            and normalize_role(tool_turn[-1].get("role")) == "tool"
+                        ):
+                            tool_turn_tokens = await self.count_history_tokens(tool_turn, model=active_model)
+                            available_tokens = (
+                                self.config.context_window_for(active_model) - prefix_tokens - summary_reserve
+                            )
+                            if tool_turn_tokens <= available_tokens:
+                                fitted = tool_turn
+                                fit_result["retained_tool_turn_tokens"] = tool_turn_tokens
                     fit_result["retained_message_count"] = len(fitted)
                     fit_result["dropped_message_count"] = len(recent_msgs) - len(fitted)
-                if fitted is not recent_msgs:
-                    dropped = len(recent_msgs) - len(fitted)
+                dropped = len(recent_msgs) - len(fitted)
+                if dropped:
                     target_covered_count += dropped
-                    recent_msgs = fitted
+                    recent_msgs = recent_msgs[dropped:]
                 if not recent_msgs:
                     # Tail collapsed to empty (every surviving message was an
                     # orphaned tool row). Surface as terminal so the operator
@@ -983,7 +1021,7 @@ class ConversationMemoryManager:
                         result=tail_result,
                         parent_call_id=trace_parent_call_id,
                     ):
-                        tokens = await self.count_history_tokens(recent_msgs, model=active_model)
+                        tokens = await self.count_history_tokens(fitted, model=active_model)
                         tail_result["token_count"] = tokens
                     if tokens > max_history_tokens:
                         raise HistoryBudgetExceeded(

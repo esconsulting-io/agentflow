@@ -16,7 +16,7 @@ from framework.artifacts.view_controls import artifact_view_targets, view_capabi
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
-from framework.tools.result_bounding import dumps_tool_message
+from framework.tools.result_bounding import ToolResultBudgetUnavailable, count_tool_message_tokens, dumps_tool_message
 
 ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT_ID_PATTERN.pattern)]
 _CONTENT_HASH_PATTERN = re.compile(r"^[a-f0-9]{64}$")
@@ -73,8 +73,9 @@ async def read_artifact(
         raise ToolError("Invalid content_hash.", tool_name="read_artifact")
     if offset > 0 and content_hash is None:
         raise ToolError("content_hash is required for subsequent pages.", tool_name="read_artifact")
-    budget_chars = runtime.execution.result_budget_chars
-    if budget_chars is None:
+    model = runtime.execution.result_model
+    budget_tokens = runtime.execution.result_budget_tokens
+    if model is None or budget_tokens is None:
         raise ToolError(
             "read_artifact requires an agent run with a resolved model tool-result budget.",
             tool_name="read_artifact",
@@ -132,7 +133,17 @@ async def read_artifact(
     }
     if offset == 0 and runtime.client.artifact_viewer_id:
         result.update(view_capabilities(await artifact_view_targets(artifact, runtime)))
-    if len(dumps_tool_message(result)) > budget_chars:
+    page_message = {
+        "role": "tool",
+        "name": "read_artifact",
+        "tool_call_id": runtime.execution.call_id,
+        "content": dumps_tool_message(result),
+    }
+    try:
+        page_tokens = count_tool_message_tokens(page_message, model=model)
+    except ToolResultBudgetUnavailable as exc:
+        raise ToolError(str(exc), tool_name="read_artifact", error_type="ContextBudgetUnavailable") from exc
+    if page_tokens > budget_tokens:
         raise ToolError(
             "Artifact page exceeds the model tool-result budget. Request a smaller limit.",
             tool_name="read_artifact",

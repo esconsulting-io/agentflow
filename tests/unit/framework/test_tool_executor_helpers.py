@@ -75,7 +75,7 @@ from framework.services.execution_contract import (
 )
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
-from framework.tools.result_bounding import RESULT_PAGE_OVERHEAD_CHARS, STORED_RESULT_MAX_CHARS, retrieval_hint
+from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, retrieval_hint
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     sub_agent_result_for_parent,
@@ -2800,6 +2800,8 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
     )
     ctx = _make_context(call_id="agent_call", root_call_id="agent_call", conversation_id="conv_1", verbose=True)
 
+    ctx.active_model = "anthropic/claude-sonnet-4-5"
+
     async for _ in executor.execute(
         tool_calls=[
             _tool_call(
@@ -2901,7 +2903,10 @@ async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monke
         from tools.internal.cached_result import get_cached_result
 
         runtime = build_tool_runtime_context(
-            call_id="hydrate_test", conversation_id="conv_1", result_budget_chars=RESULT_PAGE_OVERHEAD_CHARS + 2_000
+            call_id="hydrate_test",
+            conversation_id="conv_1",
+            result_model="anthropic/claude-sonnet-4-5",
+            result_budget_tokens=256,
         )
         first = await get_cached_result("call_subagent", runtime=runtime)
         pages = [first]

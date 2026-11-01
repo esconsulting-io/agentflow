@@ -495,7 +495,7 @@ async def test_load_wiki_pages_exact_text_and_rejects_a_changed_page(tenant: Ten
 
     import tools.wiki.wiki_tools as wiki_tools_module
 
-    monkeypatch.setattr(wiki_tools_module, "MIN_TOOL_RESULT_BUDGET_CHARS", 256)
+    monkeypatch.setattr(wiki_tools_module, "WIKI_READ_RESULT_MAX_CHARS", 256)
     await tenant.seed_page("notes/wide.md", "東京" * 500)
     too_wide = tool_error(await tenant.run(load_wiki, {"action": "read", "path": "notes/wide.md", "max_chars": 500}))
     assert error_summary(too_wide) == (

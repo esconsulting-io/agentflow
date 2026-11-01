@@ -23,7 +23,8 @@ def _runtime(conversation_id: str = "conv_current", history: list[dict[str, Any]
         call_id="call_cached_result_test",
         conversation_id=conversation_id,
         conversation_history=history,
-        result_budget_chars=60_000,
+        result_model="anthropic/claude-sonnet-4-5",
+        result_budget_tokens=20_000,
     )
 
 
@@ -789,3 +790,77 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
     assert result == {"rows": [1]}
     assert waits["count"] == 1
     assert lookups["count"] == 3
+
+
+@pytest.mark.parametrize("notes", ["你好🙂" * 4_000, "x" * 600_000], ids=["request-fit", "history-and-request-fit"])
+@pytest.mark.asyncio
+async def test_shortened_authored_summary_pages_its_own_saved_view(notes, monkeypatch):
+    import json
+
+    from framework.agents.history_rebuilder import format_tool_response_content
+    from framework.models.enums import CACHED_TOOL_RESULT_KEY
+    from framework.tools import result_bounding
+    from framework.tools.result_serialization import tool_result_to_json_string
+
+    model = "openai/gpt-4o"
+    monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 4_000)
+    original = {"meetings": [{"notes": notes}]}
+    summary = {"cache_id": "cr_0123456789ab", "summary": {"total": 1, "preview": original["meetings"]}}
+    part = SimpleNamespace(
+        status="completed",
+        part_type="tool_response",
+        call_id="call_meetings",
+        tool_name="meetings",
+        output_data=original,
+        extra_metadata={CACHED_TOOL_RESULT_KEY: summary},
+    )
+
+    async def response(_conversation_id, _call_id):
+        return part
+
+    monkeypatch.setattr(cached_result_module.ConversationService, "get_execution_response_by_call_id", response)
+    live = tool_result_to_json_string(
+        summary,
+        tool_name="meetings",
+        tool_call_id="call_meetings",
+        retrieval_source="tool_response",
+        retrieval_view="summary",
+    )
+    assert live == format_tool_response_content(part)
+    [fitted] = result_bounding.fit_tool_messages_to_model(
+        [
+            {
+                "role": "tool",
+                "tool_call_id": "call_meetings",
+                "name": "meetings",
+                "content": live,
+                CACHED_TOOL_RESULT_KEY: summary,
+            }
+        ],
+        model=model,
+    )
+    hint = json.loads(fitted["content"])["retrieval"]
+    assert hint["cache_id"] == "call_meetings" and hint["view"] == "summary"
+    runtime = build_tool_runtime_context(
+        call_id="call_hydrate",
+        conversation_id="conv_current",
+        result_model=model,
+        result_budget_tokens=1_000,
+    )
+    recovered = []
+    start = 0
+    while start is not None:
+        page = await get_cached_result(
+            hint["cache_id"],
+            view=hint["view"],
+            path="summary.preview[0].notes",
+            start_char=start,
+            runtime=runtime,
+        )
+        assert page["view"] == "summary"
+        recovered.append(page["text"])
+        start = page["next_start_char"]
+    assert "".join(recovered) == notes
+    original_page = await get_cached_result("call_meetings", path="meetings[0].notes", runtime=runtime)
+    assert original_page["text"] == notes[: len(original_page["text"])]
+    assert part.output_data == original

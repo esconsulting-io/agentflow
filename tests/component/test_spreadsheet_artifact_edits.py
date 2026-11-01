@@ -19,6 +19,7 @@ from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.services import artifact_service as service
 from framework.services.artifact_service import ArtifactService
+from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal.read_artifact import read_artifact
 from tools.internal.update_artifact import update_artifact
@@ -133,7 +134,8 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         message_id="part_sheet",
         agent_id="MainAgent",
         user_id="writer",
-        result_budget_chars=60_000,
+        result_model="anthropic/claude-sonnet-4-5",
+        result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),
     )
     page = await read_artifact(current.id, runtime=runtime)
     assert "calculation" not in json.loads(page["content_fragment"])

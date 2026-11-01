@@ -25,7 +25,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.models.enums import MessageRole
 from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_bounding import tool_result_budget_chars
+from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive
@@ -494,7 +494,8 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                     call_id="hydrate-retained",
                     conversation_id=conversation_id,
                     conversation_history=history,
-                    result_budget_chars=tool_result_budget_chars("anthropic/claude-sonnet-4-5"),
+                    result_model="anthropic/claude-sonnet-4-5",
+                    result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),
                 ),
             )
             == full_output

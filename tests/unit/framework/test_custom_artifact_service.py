@@ -10,7 +10,7 @@ import pytest
 from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext, validate_custom_artifact_runtime_data
 from framework.services import custom_artifact_service
 from framework.streaming.artifact_parsers import parse_artifact_xml
-from framework.tools.result_bounding import MIN_TOOL_RESULT_BUDGET_CHARS, dumps_tool_message
+from framework.tools.result_bounding import dumps_tool_message
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -21,6 +21,9 @@ _SCORECARD_SOURCE = (
     '  <Text id="risk_value" tone="{{/risk_tone}}">{{/risk_level}}</Text>\n'
     "</Card>"
 )
+
+# A creation contract must fit the smallest supported tool-result budget in full.
+_SMALLEST_MODEL_TOOL_RESULT_CHARS = 8_000
 
 
 def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
@@ -45,7 +48,7 @@ def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     start = prompt.index(f"<{name}>\n")
     end = prompt.index(f"</{name}>", start) + len(f"</{name}>")
     content = parse_artifact_xml(name, prompt[start:end])
-    assert len(dumps_tool_message(prompt)) <= MIN_TOOL_RESULT_BUDGET_CHARS, (
+    assert len(dumps_tool_message(prompt)) <= _SMALLEST_MODEL_TOOL_RESULT_CHARS, (
         "The model must receive the complete creation contract"
     )
     validate_custom_artifact_runtime_data(example, content, mdx_source=mdx_source)

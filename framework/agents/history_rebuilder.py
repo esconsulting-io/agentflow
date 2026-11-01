@@ -99,6 +99,7 @@ def _tool_result_to_json_string_with_retrieval_source(
     tool_name: str | None,
     tool_call_id: str | None,
     error_result: bool = False,
+    retrieval_view: str = "result",
 ) -> str:
     retrieval_source = _retrieval_source_for_response_or_pending_request_part_or_none(source_part)
     if retrieval_source == "sub_agent_response":
@@ -109,6 +110,7 @@ def _tool_result_to_json_string_with_retrieval_source(
         tool_call_id=tool_call_id,
         retrieval_source=retrieval_source,
         error_result=error_result,
+        retrieval_view=retrieval_view,
     )
 
 
@@ -1501,6 +1503,7 @@ class _HistoryRebuilder:
         if cached is not None:
             return _tool_result_to_json_string_with_retrieval_source(
                 cached,
+                retrieval_view="summary",
                 source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
@@ -1840,6 +1843,7 @@ def format_tool_response_content(part: Any) -> str:
     if cached is not None:
         return _tool_result_to_json_string_with_retrieval_source(
             cached,
+            retrieval_view="summary",
             source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
