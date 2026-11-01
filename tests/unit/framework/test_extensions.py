@@ -38,6 +38,7 @@ from framework.extensions import (
     register_extension_scheduled_job,
     register_extension_streaming_tags,
     register_new_agent_tool_recommendations,
+    register_resource_policy,
     register_shared_integration_provider,
     register_workflow_event_provider,
 )
@@ -1352,3 +1353,49 @@ def test_tool_runtime_policy_union_validation_and_rollback():
         registry.restore(snapshot)
     assert registry.is_tool_runtime_enabled("future_tool")
     assert registry.is_tool_runtime_enabled("another_tool")
+
+
+def test_resource_policy_retargets_defaults_without_changing_core_content():
+    from framework.artifacts.defaults import load_artifact_defaults
+    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+    from framework.skills.defaults import load_skill_defaults
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    baseline = extension_contribution_registry.snapshot()
+    register_resource_policy("skill", "skill-authoring", default_agents=("ResearchAgent",), admin_only=True)
+    register_resource_policy("artifact_type", "draft_skill", default_agents=("ResearchAgent",), admin_only=True)
+    principal = authenticated_principal_fixture(
+        user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session", token_scopes=("agentflow:*",)
+    )
+    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ["ResearchAgent"]
+    assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == ["ResearchAgent"]
+    assert not runtime_resource_is_enabled(principal, resource_type="skill", resource_name="skill-authoring")
+    assert not runtime_resource_is_enabled(principal, resource_type="artifact_type", resource_name="draft_skill")
+    extension_contribution_registry.restore(baseline)
+    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ["MainAgent"]
+    assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == ["MainAgent"]
+    assert runtime_resource_is_enabled(principal, resource_type="skill", resource_name="skill-authoring")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"resource_type": "tools"},
+        {"resource_name": " skill-authoring"},
+        {"default_agents": "MainAgent"},
+        {"default_agents": (" MainAgent",)},
+        {"excluded_agents": ("MainAgent",)},
+        {"admin_only": "true"},
+    ],
+)
+def test_resource_policy_rejects_invalid_contracts(kwargs):
+    arguments = {"resource_type": "skill", "resource_name": "skill-authoring", "default_agents": ("MainAgent",)}
+    with pytest.raises(ExtensionContributionError):
+        register_resource_policy(**(arguments | kwargs))
+
+
+def test_resource_policy_rejects_conflicting_owners():
+    register_resource_policy("skill", "skill-authoring", default_agents=("MainAgent",))
+    register_resource_policy("skill", "skill-authoring", default_agents=("MainAgent",))
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_resource_policy("skill", "skill-authoring", default_agents=("ResearchAgent",))

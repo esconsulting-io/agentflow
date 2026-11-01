@@ -669,7 +669,24 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
         skill_assignments=skill_grants,
         artifact_assignments=resolved_artifact_grants,
     )
-    await db.remove_main_agent_authoring_assignments()
+    from framework.artifacts.defaults import artifact_id_for
+    from framework.skills.defaults import skill_id_for
+
+    policies = extension_contribution_registry.resource_policies()
+    await db.apply_resource_assignment_exclusions(
+        skill_assignments=[
+            (agent_name, skill_id_for(name))
+            for (kind, name), policy in policies.items()
+            if kind == "skill"
+            for agent_name in policy.excluded_agents
+        ],
+        artifact_assignments=[
+            (agent_name, artifact_id_for(name))
+            for (kind, name), policy in policies.items()
+            if kind == "artifact_type"
+            for agent_name in policy.excluded_agents
+        ],
+    )
     invalidate_tenant_prompt_block_cache(get_current_tenant())
 
     # Convergence upserts ``artifacts`` rows and grants ``agent_artifacts`` rows,

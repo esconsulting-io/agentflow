@@ -24,7 +24,7 @@ async def test_authoring_agent_catalog_and_direct_access(monkeypatch, token_use,
         user_id="auth0|author", tenant_name="tenant", token_use=token_use, token_scopes=scopes
     )
     main = SimpleNamespace(name="MainAgent")
-    author = SimpleNamespace(name="ResourceAuthorAgent")
+    author = SimpleNamespace(name="ArtifactAuthorAgent")
     entries = [(main, {"id": "main"}), (author, {"id": "author"})]
     monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
     monkeypatch.setattr(meta, "list_agent_catalog", AsyncMock(return_value=entries))
@@ -48,7 +48,7 @@ async def test_authoring_agent_catalog_and_direct_access(monkeypatch, token_use,
 
 
 async def test_authoring_agent_rejects_customer_dispatch_before_execution():
-    from agents.resource_author_agent import ResourceAuthorAgent
+    from agents.artifact_author_agent import ArtifactAuthorAgent
 
     principal = authenticated_principal_fixture(
         user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session"
@@ -56,20 +56,20 @@ async def test_authoring_agent_rejects_customer_dispatch_before_execution():
     set_auth_principal(principal)
     try:
         with pytest.raises(PermissionError, match="Tenant admin permission required"):
-            async for _ in ResourceAuthorAgent().run("Create a tool"):
+            async for _ in ArtifactAuthorAgent().run("Create a tool"):
                 pytest.fail("Customer dispatch must not produce events")
     finally:
         set_auth_principal(None)
 
 
 @pytest.mark.parametrize("resource_type,name", [("skill", "skill-authoring"), ("artifact_type", "draft_tool")])
-def test_customer_cannot_reenable_authoring_through_resource_scope(resource_type, name):
+def test_core_customer_can_use_assigned_authoring_resources(resource_type, name):
     from framework.execution.scoped_runtime import runtime_resource_is_enabled
 
     principal = authenticated_principal_fixture(
         user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session", token_scopes=("agentflow:*",)
     )
-    assert runtime_resource_is_enabled(principal, resource_type=resource_type, resource_name=name) is False
+    assert runtime_resource_is_enabled(principal, resource_type=resource_type, resource_name=name) is True
     assert runtime_resource_is_enabled(principal, resource_type="artifact_type", resource_name="report") is True
 
 

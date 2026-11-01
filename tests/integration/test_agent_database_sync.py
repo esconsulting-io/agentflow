@@ -5,21 +5,53 @@ database with their stable decorator-supplied IDs.
 """
 
 import os
+from uuid import uuid4
 
 import pytest
+import pytest_asyncio
+from sqlalchemy import text
 
-from framework.database.connection import get_database
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
 
 EXPECTED_CORE_AGENTS = {
     "ArtifactAuthorAgent": "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20",
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
-    "ResourceAuthorAgent": "3795144a-9d91-47b2-a5f0-928f82a9fd21",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
     "ModelCouncilAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
     "SlackAgent": "67029aec-da5c-4895-8855-0bb6a725c503",
     "DefaultSubAgent": "bb51bde8-27ee-42fe-bf31-477315067b8f",
 }
-EXTENSION_OWNED_AGENTS = {"RecordsAgent", "TasksAgent"}
+EXTENSION_OWNED_AGENTS = {"RecordsAgent", "TasksAgent", "ResourceAuthorAgent"}
+
+
+@pytest_asyncio.fixture
+async def isolated_catalog_tenant(monkeypatch):
+    """Full catalog bootstrap must not seed the session-shared processing tenant."""
+    tenant = f"catalog-bootstrap-{uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    created = False
+    try:
+        created = await provisioner.create_database(tenant)
+        assert created
+        await provisioner.run_migrations(tenant)
+        monkeypatch.setenv("TENANT", tenant)
+        async with tenant_context(tenant):
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                actual_database = await session.scalar(text("SELECT current_database()"))
+            if actual_database != tenant:
+                raise RuntimeError(
+                    f"Refusing catalog bootstrap write: expected {tenant!r}, connected to {actual_database!r}"
+                )
+            yield tenant
+    finally:
+        if created:
+            entry = _tenant_database_registry.detach_for_testing(tenant)
+            if entry is not None:
+                await entry.close()
+            cleanup = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+            assert cleanup.database_dropped
 
 
 @pytest.mark.integration
@@ -32,10 +64,15 @@ class TestAgentDatabaseSync:
     """Test suite for agent database synchronization."""
 
     @pytest.mark.asyncio
-    async def test_system_agent_catalog_and_lookup_contract(self):
+    async def test_system_agent_catalog_and_lookup_contract(self, isolated_catalog_tenant):
         """Verify the exact core catalog and both persisted lookup paths."""
         db = await get_database()
         assert db is not None, "Database should be configured"
+        from agents import register_agent_implementations
+        from framework.bootstrap.tenant_bootstrap import _upsert_system_agents
+
+        register_agent_implementations()
+        await _upsert_system_agents(db)
 
         agents = await db.list_agents(limit=None)
         system_agent_ids = {agent.name: agent.id for agent in agents if agent.is_system_agent}
@@ -50,9 +87,93 @@ class TestAgentDatabaseSync:
             assert (by_id.name, by_id.id, by_id.is_system_agent) == (name, expected_id, True)
 
     @pytest.mark.asyncio
-    async def test_extension_owned_agents_are_not_seeded_by_core(self):
-        """Verify core convergence removes system rows for extension-owned agents."""
+    async def test_extension_owned_agents_are_not_seeded_by_core(self, isolated_catalog_tenant):
+        """Retire the old author, preserve history, and retain explicit grant choices."""
+        from agents import register_agent_implementations
+        from framework.artifacts.defaults import artifact_id_for
+        from framework.bootstrap.tenant_bootstrap import (
+            _delete_orphaned_system_agents,
+            _sync_resource_catalog,
+            _upsert_system_agents,
+        )
+        from framework.skills.defaults import skill_id_for
+
         db = await get_database()
+        register_agent_implementations()
+        author_id = "3795144a-9d91-47b2-a5f0-928f82a9fd21"
+        conversation_id, part_id = str(uuid4()), str(uuid4())
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                text("INSERT INTO agents(id,name,is_system_agent) VALUES(:id,'ResourceAuthorAgent',true)"),
+                {"id": author_id},
+            )
+            await session.execute(
+                text("INSERT INTO conversations(id,agent_id,title) VALUES(:id,:agent,'Existing draft review')"),
+                {"id": conversation_id, "agent": author_id},
+            )
+            await session.execute(
+                text(
+                    "INSERT INTO conversation_parts(id,conversation_id,seq,part_type,content) "
+                    "VALUES(:id,:conversation,1,'agent_text','Preserved draft conversation')"
+                ),
+                {"id": part_id, "conversation": conversation_id},
+            )
+        for _ in range(2):
+            await _upsert_system_agents(db)
+            await _delete_orphaned_system_agents(db)
+            await _sync_resource_catalog(db)
+            assert await db.get_agent_by_name("ResourceAuthorAgent") is None
+        async with db.async_session_factory() as session:
+            history = (
+                await session.execute(
+                    text(
+                        "SELECT c.agent_id,c.title,p.content FROM conversations c "
+                        "JOIN conversation_parts p ON p.conversation_id=c.id WHERE c.id=:id AND p.id=:part"
+                    ),
+                    {"id": conversation_id, "part": part_id},
+                )
+            ).one()
+            assert tuple(history) == (None, "Existing draft review", "Preserved draft conversation")
+            for table, column, ids in (
+                (
+                    "agent_skills",
+                    "skill_id",
+                    [skill_id_for(name) for name in ("skill-authoring", "tool-authoring", "artifact-authoring")],
+                ),
+                (
+                    "agent_artifacts",
+                    "artifact_id",
+                    [artifact_id_for(name) for name in ("draft_skill", "draft_tool", "draft_artifact_renderer")],
+                ),
+            ):
+                active = (
+                    (
+                        await session.execute(
+                            text(f"SELECT {column}::text FROM {table} WHERE agent_id=:agent AND is_active=true"),
+                            {"agent": EXPECTED_CORE_AGENTS["MainAgent"]},
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert set(ids) <= set(active)
+                await session.execute(
+                    text(f"UPDATE {table} SET is_active=false WHERE agent_id=:agent AND {column}=CAST(:id AS uuid)"),
+                    {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "id": ids[0]},
+                )
+            await session.commit()
+        await _sync_resource_catalog(db)
+        async with db.async_session_factory() as session:
+            for table, column, ident in (
+                ("agent_skills", "skill_id", skill_id_for("skill-authoring")),
+                ("agent_artifacts", "artifact_id", artifact_id_for("draft_skill")),
+            ):
+                assert (
+                    await session.execute(
+                        text(f"SELECT is_active FROM {table} WHERE agent_id=:agent AND {column}=CAST(:id AS uuid)"),
+                        {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "id": ident},
+                    )
+                ).scalar_one() is False
         agents = await db.list_agents(limit=None, active_only=False)
 
         seeded_extension_agents = EXTENSION_OWNED_AGENTS & {agent.name for agent in agents}

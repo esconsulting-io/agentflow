@@ -87,16 +87,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
-    "ResourceAuthorAgent": frozenset(
-        {
-            "get_cached_result",
-            "load_skill",
-            "load_artifact_spec",
-            "read_conversation",
-            "read_file",
-            "search_attachments",
-        }
-    ),
     # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
     # small set of context and validation tools: read the conversation, load
     # artifact specs and skills, validate A2MDX drafts, search the web/wiki for

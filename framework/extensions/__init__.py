@@ -68,6 +68,7 @@ from framework.extensions.contributions import (
     register_extension_streaming_tags,
     register_new_agent_skill_defaults,
     register_new_agent_tool_recommendations,
+    register_resource_policy,
     register_tool_runtime_policy,
 )
 from framework.extensions.eval_fixture_sets import (
@@ -270,6 +271,7 @@ __all__ = [
     "register_eval_fixture_set",
     "register_new_agent_skill_defaults",
     "register_new_agent_tool_recommendations",
+    "register_resource_policy",
     "register_request_user_profile_provider",
     "register_budget_guardrail_identity_contributor",
     "register_budget_policy_template_default",

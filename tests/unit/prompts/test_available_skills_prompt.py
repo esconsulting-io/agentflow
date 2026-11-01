@@ -6,6 +6,8 @@ from xml.etree import ElementTree
 import pytest
 
 from framework.context.tool_context import clear_context, set_agent_id, set_tools
+from framework.extensions import register_resource_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.prompts import catalog_block
 from framework.prompts.block_registry import SkipPromptBlockCache
 from framework.skills import Skill
@@ -121,7 +123,8 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
     assert available_skills_prompt._skills_scope_key() != account_key
 
 
-async def test_admin_and_customer_authoring_catalogs_do_not_share_cache_entries() -> None:
+@pytest.mark.parametrize("admin_only", [False, True])
+async def test_extension_authoring_policy_separates_admin_and_runtime_catalogs(admin_only: bool) -> None:
     from framework.context.tool_context import set_auth_principal
 
     admin = authenticated_principal_fixture(
@@ -134,16 +137,25 @@ async def test_admin_and_customer_authoring_catalogs_do_not_share_cache_entries(
             Skill(id="s-brand", name="brand", description="Brand guidance.", body=""),
         ]
 
-    with (
-        patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
-        patch.object(catalog_block, "get_database", return_value=object()),
-    ):
-        set_auth_principal(admin)
-        admin_key = available_skills_prompt._skills_scope_key()
-        assert "skill-authoring" in await available_skills_prompt.render()
-        set_auth_principal(admin.model_copy(update={"token_use": "runtime_session"}))
-        assert available_skills_prompt._skills_scope_key() != admin_key
-        assert "skill-authoring" not in await available_skills_prompt.render()
+    baseline = extension_contribution_registry.snapshot()
+    try:
+        register_resource_policy("skill", "skill-authoring", default_agents=("MainAgent",), admin_only=admin_only)
+        with (
+            patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
+            patch.object(catalog_block, "get_database", return_value=object()),
+        ):
+            set_auth_principal(admin)
+            admin_key = available_skills_prompt._skills_scope_key()
+            admin_catalog = ElementTree.fromstring(await available_skills_prompt.render())
+            assert [skill.findtext("name") for skill in admin_catalog.findall("skill")] == ["skill-authoring", "brand"]
+
+            set_auth_principal(admin.model_copy(update={"token_use": "runtime_session"}))
+            assert available_skills_prompt._skills_scope_key() != admin_key
+            runtime_catalog = ElementTree.fromstring(await available_skills_prompt.render())
+            expected_names = ["brand"] if admin_only else ["skill-authoring", "brand"]
+            assert [skill.findtext("name") for skill in runtime_catalog.findall("skill")] == expected_names
+    finally:
+        extension_contribution_registry.restore(baseline)
 
 
 @pytest.mark.asyncio

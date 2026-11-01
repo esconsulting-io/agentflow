@@ -1,6 +1,8 @@
 """Catalog readiness and current main upgrade together without losing tenant state."""
 
 from decimal import Decimal
+import hashlib
+import json
 import os
 from uuid import uuid4
 
@@ -17,7 +19,18 @@ _MAIN_HEAD = "0260_prompt_block_owner_scope"
 _MERGE_HEAD = "0261_perf_catalog_merge"
 
 
-@pytest.mark.parametrize("installed", [(), (_CATALOG_HEAD,), (_MAIN_HEAD,), (_CATALOG_HEAD, _MAIN_HEAD)])
+@pytest.mark.parametrize(
+    "installed",
+    [
+        (),
+        (_CATALOG_HEAD,),
+        (_MAIN_HEAD,),
+        (_CATALOG_HEAD, _MAIN_HEAD),
+        ("0262_agent_default_turns_25",),
+        ("0263_agent_retrieval_mode",),
+        ("0267_catalog_owner_activation",),
+    ],
+)
 def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: tuple[str, ...]) -> None:
     admin_url = sa.make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
     name = f"perf_merge_{uuid4().hex}"
@@ -27,6 +40,7 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
     config.attributes["database_url"] = admin_url.set(database=name).render_as_string(hide_password=False)
     conversation_id, owner_id, tenant_config_id = uuid4().hex, uuid4(), uuid4()
     initial_catalog = None
+    initial_activation = None
     try:
         with admin.connect() as connection:
             connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
@@ -65,22 +79,40 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
                 initial_lease = connection.execute(sa.text("SELECT * FROM conversation_root_turn_leases")).one()
                 if _CATALOG_HEAD in installed:
                     initial_catalog = connection.execute(sa.text("SELECT * FROM system_catalog_state")).one()
+                if "0267_catalog_owner_activation" in installed:
+                    from tests.fixtures.catalog_ownership import drain_receipt
+
+                    raw = json.dumps(drain_receipt("migration-owned-fixture")).encode()
+                    connection.execute(
+                        sa.text(
+                            "UPDATE catalog_ownership_activation SET state='active',revision=9,"
+                            "receipt=CAST(:receipt AS jsonb),receipt_sha256=:digest,activated_at=now() WHERE id=1"
+                        ),
+                        {"receipt": raw.decode(), "digest": hashlib.sha256(raw).hexdigest()},
+                    )
+                    initial_activation = connection.execute(sa.text("SELECT * FROM catalog_ownership_activation")).one()
         command.upgrade(config, "head")
         command.upgrade(config, "head")
         script = ScriptDirectory.from_config(config)
         heads = script.get_heads()
-        assert len(heads) == 1
+        assert heads == ["0268_restore_main_authoring"]
         merge = script.get_revision(_MERGE_HEAD)
         assert merge is not None
         assert set(merge.down_revision) == {_CATALOG_HEAD, _MAIN_HEAD}
         assert _MERGE_HEAD in {revision.revision for revision in script.walk_revisions()}
         with engine.connect() as connection:
+            activation = connection.execute(sa.text("SELECT * FROM catalog_ownership_activation")).one()
+            if initial_activation is not None:
+                assert activation == initial_activation
+            else:
+                assert (activation.state, activation.revision, activation.receipt) == ("inactive", 0, None)
             assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalars().all() == heads
             assert (
                 connection.execute(sa.text("SELECT to_regclass('funder_enrollment_requests')")).scalar_one()
                 == "funder_enrollment_requests"
             )
             assert "owner_scope" in {column["name"] for column in sa.inspect(connection).get_columns("prompt_blocks")}
+            assert "retrieval_mode" in {column["name"] for column in sa.inspect(connection).get_columns("agents")}
             if installed:
                 assert connection.execute(sa.text("SELECT * FROM conversation_root_turn_leases")).one() == initial_lease
                 assert (

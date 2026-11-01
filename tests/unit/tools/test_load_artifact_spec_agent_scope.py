@@ -74,6 +74,15 @@ async def test_unbound_type_does_not_return_another_bound_spec(monkeypatch: pyte
     assert "SHOULD_NOT_LEAK" not in str(exc_info.value)
 
 
+@pytest.mark.parametrize("name", ["draft_skill", "draft_tool", "draft_artifact_renderer"])
+async def test_main_agent_can_load_assigned_authoring_spec(monkeypatch: pytest.MonkeyPatch, name: str):
+    _patch_catalog(monkeypatch, [_artifact(name=name, body="Complete authoring specification")])
+
+    result = await load_artifact_spec_module.load_artifact_spec(name)
+
+    assert "Complete authoring specification" in result
+
+
 async def test_non_llm_authored_type_does_not_return_decoy_body(monkeypatch: pytest.MonkeyPatch):
     """Non-authored types (e.g. python_execution_result) must not be loadable as specs.
 

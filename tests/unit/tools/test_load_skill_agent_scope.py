@@ -54,8 +54,9 @@ def _skill(
     )
 
 
-async def test_load_skill_returns_body_for_bound_skill():
-    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine", body="")
+@pytest.mark.parametrize("name", ["account-magazine", "skill-authoring", "tool-authoring", "artifact-authoring"])
+async def test_load_skill_returns_body_for_bound_skill(name):
+    bound = _skill(id="11111111-2222-3333-4444-555555555555", name=name, body="")
     hydrated = _skill(id=bound.id, name=bound.name, body="playbook body")
 
     async def _list_skills(*, db, agent_id, scope=None):
@@ -71,7 +72,7 @@ async def test_load_skill_returns_body_for_bound_skill():
         patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
         patch.object(Skill, "load_content", _load_content),
     ):
-        result = await load_skill_module.load_skill("account-magazine")
+        result = await load_skill_module.load_skill(name)
 
     assert result == "playbook body"
 

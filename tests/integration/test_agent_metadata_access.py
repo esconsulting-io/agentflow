@@ -8,7 +8,6 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from agents.resource_author_agent import ResourceAuthorAgent
 from app.endpoints import (
     agent_guardrails,
     artifact_types,
@@ -20,10 +19,12 @@ from app.endpoints import (
     subagents,
 )
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import current_auth_principal, set_auth_principal
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSkills, AgentSubagents, PromptBlock, SkillModel
+from framework.decorators import agent
 from framework.prompts.db_blocks import invalidate_db_prompt_block_rows_cache
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -32,12 +33,17 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture
 async def metadata_access_agents(processing_tenant, monkeypatch):
-    """Own the rows and use a real code-declared admin-only implementation."""
+    """Own the rows and code-declared admin-only implementation."""
     db = await get_database()
     private_id, public_id, skill_id = str(uuid4()), str(uuid4()), uuid4()
     private_name = f"ProtectedMetadata{uuid4().hex}"
     AgentFactory.ensure_implementations_registered()
-    monkeypatch.setitem(AgentFactory._implementations, private_name, ResourceAuthorAgent)
+
+    @agent(name=private_name, admin_only=True)
+    class ProtectedMetadataAgent(RuntimeAgent):
+        """Test-owned administrator-only agent for metadata admission."""
+
+    monkeypatch.setitem(AgentFactory._implementations, private_name, ProtectedMetadataAgent)
     async with db.async_session_factory() as session:
         session.add_all(
             [

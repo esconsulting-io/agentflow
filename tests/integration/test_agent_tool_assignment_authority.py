@@ -112,11 +112,11 @@ async def _make_database() -> PostgreSQLDatabase:
     return database
 
 
-async def test_resource_author_can_read_saved_drafts_after_tool_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_main_agent_can_read_saved_drafts_after_tool_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reopened drafts must be readable rather than reconstructed from summaries."""
     from agents.tool_defaults import get_system_agent_tool_defaults
 
-    author_defaults = get_system_agent_tool_defaults()["ResourceAuthorAgent"]
+    author_defaults = get_system_agent_tool_defaults()["MainAgent"]
     database = await _make_database()
     agent_id = f"draft-reader-{uuid4().hex}"
     agent_name = f"DraftReader{uuid4().hex}"

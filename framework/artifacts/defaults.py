@@ -22,7 +22,7 @@ Each entry carries metadata + the ``summarizer_name`` key into the
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import importlib.util
 from pathlib import Path
 import sys
@@ -245,6 +245,8 @@ def load_artifact_defaults(
     """
     global _DISCOVERED_ROOTS
 
+    from framework.extensions.contributions import extension_contribution_registry
+
     if root is not None:
         _scan_artifact_root(root, strict=strict)
         return list(_DEFAULTS.values())
@@ -255,7 +257,12 @@ def load_artifact_defaults(
         import_skipped = bool(_scan_artifact_root(artifact_root, strict=strict, layer=layer)) or import_skipped
     # A skipped import may succeed on retry, so only a complete scan is remembered.
     _DISCOVERED_ROOTS = None if import_skipped else roots
-    return list(_DEFAULTS.values())
+    return [
+        replace(default, default_agents=list(policy.default_agents))
+        if (policy := extension_contribution_registry.resource_policy("artifact_type", default.name)) is not None
+        else default
+        for default in _DEFAULTS.values()
+    ]
 
 
 def default_artifact_ids_for_new_agents() -> list[str]:

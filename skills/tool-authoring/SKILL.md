@@ -1,7 +1,7 @@
 ---
-description: Design or revise a secure JavaScript tool definition for a tenant administrator in the Settings tool authoring chat.
+description: Design or revise a JavaScript tool definition when a user asks to create or update a reusable tool.
 agents:
-  - ResourceAuthorAgent
+  - MainAgent
 tags:
   - tools
   - authoring

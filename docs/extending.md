@@ -500,6 +500,7 @@ Supported extension capabilities are:
 | Capability | Registration path |
 |---|---|
 | Agents and sub-agents | decorators plus `AgentFactory.register_implementation` in `register()` |
+| Resource assignment and access policy | `register_resource_policy` in `register()` |
 | Tools | `@tool` modules imported by `register()` |
 | Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
@@ -519,6 +520,38 @@ Supported extension capabilities are:
 | Deterministic eval fixture packs | `register_eval_fixture_set(EvalFixtureSetContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
+
+### Resource assignment and access policy
+
+Core's MainAgent can author skills, tools, and custom artifact definitions directly.
+An installation can choose a dedicated agent through `register_resource_policy`:
+
+```python
+from framework.extensions import register_resource_policy
+
+register_resource_policy(
+    "skill",
+    "skill-authoring",
+    default_agents=("CustomerAuthorAgent",),
+    excluded_agents=("MainAgent",),
+    admin_only=True,
+)
+```
+
+The resource type is exactly `skill` or `artifact_type`. Defaults replace the bundled
+agent targets for that resource; exclusions deactivate existing assignments only on
+system agents during tenant convergence. Resource definitions and user-created agents
+remain intact. `admin_only` also filters runtime catalogs and direct skill/spec loads,
+including customer runtime sessions carrying administrative scope strings. Registration
+is idempotent for identical policy; conflicting ownership and unknown targets fail startup.
+Without a registered policy, ordinary assignment and runtime-scope rules apply.
+
+Migration `0268_restore_main_authoring` restores the six MainAgent authoring assignments
+disabled by the former bundled policy once. That policy did not record why an assignment
+was disabled, so the migration cannot distinguish a previous user choice from a forced
+disablement. Later user changes remain authoritative. Configured installation exclusions
+are applied during tenant bootstrap. Removing an extension policy
+does not reactivate its previously excluded assignments; they can be reassigned normally.
 
 ### Platform model policy
 

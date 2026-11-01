@@ -59,7 +59,7 @@ class _NoopRegistry:
 
 
 class _NoopResourceCatalogDb:
-    async def remove_main_agent_authoring_assignments(self) -> None:
+    async def apply_resource_assignment_exclusions(self, **_kwargs) -> None:
         return None
 
     async def assign_default_resources_if_absent(

@@ -11,7 +11,7 @@ import inspect
 import re
 import threading
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import CroniterBadDateError, croniter
@@ -117,7 +117,17 @@ class ToolRuntimePolicyContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class ResourcePolicyContribution:
+    """Installation-owned default assignments and runtime access for one resource."""
+
+    default_agents: tuple[str, ...]
+    excluded_agents: tuple[str, ...]
+    admin_only: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
+    resource_policies: Mapping[tuple[str, str], ResourcePolicyContribution]
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
     agent_relationship_defaults: Mapping[str, frozenset[str]]
@@ -138,6 +148,7 @@ class ExtensionContributionRegistry:
     """Process-wide contributions from explicitly configured extensions."""
 
     def __init__(self) -> None:
+        self._resource_policies: dict[tuple[str, str], ResourcePolicyContribution] = {}
         self._agent_tool_defaults: dict[str, frozenset[str]] = {}
         self._agent_artifact_defaults: dict[str, frozenset[str]] = {}
         self._agent_relationship_defaults: dict[str, frozenset[str]] = {}
@@ -154,6 +165,59 @@ class ExtensionContributionRegistry:
         self._tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = {}
         self._disabled_runtime_tools: frozenset[str] = frozenset()
         self._lock = threading.RLock()
+
+    def register_resource_policy(
+        self,
+        resource_type: Literal["skill", "artifact_type"],
+        resource_name: str,
+        *,
+        default_agents: Iterable[str],
+        excluded_agents: Iterable[str] = (),
+        admin_only: bool = False,
+    ) -> None:
+        if resource_type not in {"skill", "artifact_type"}:
+            raise ExtensionContributionError("resource_type must be skill or artifact_type")
+        if not isinstance(resource_name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", resource_name):
+            raise ExtensionContributionError("resource_name must be an exact resource identifier")
+        if type(admin_only) is not bool:
+            raise ExtensionContributionError("admin_only must be boolean")
+        selections: list[tuple[str, ...]] = []
+        for values in (default_agents, excluded_agents):
+            if isinstance(values, str):
+                raise ExtensionContributionError("agent names must be an iterable of exact names")
+            names = tuple(values)
+            if any(not isinstance(name, str) or not name or name != name.strip() for name in names):
+                raise ExtensionContributionError("agent names must be non-empty exact names")
+            if len(names) != len(set(names)):
+                raise ExtensionContributionError("agent names must not contain duplicates")
+            selections.append(names)
+        defaults, exclusions = selections
+        if set(defaults) & set(exclusions):
+            raise ExtensionContributionError("default and excluded agents must not overlap")
+        policy = ResourcePolicyContribution(defaults, exclusions, admin_only)
+        key = (resource_type, resource_name)
+        with self._lock:
+            existing = self._resource_policies.get(key)
+            if existing is not None and existing != policy:
+                raise ExtensionContributionError(f"resource policy {key!r} is already registered")
+            self._resource_policies[key] = policy
+
+    def resource_policy(self, resource_type: str, resource_name: str) -> ResourcePolicyContribution | None:
+        with self._lock:
+            return self._resource_policies.get((resource_type, resource_name))
+
+    def resource_policies(self) -> Mapping[tuple[str, str], ResourcePolicyContribution]:
+        with self._lock:
+            return dict(self._resource_policies)
+
+    def validate_resource_policies(
+        self, *, agent_names: Collection[str], skill_names: Collection[str], artifact_names: Collection[str]
+    ) -> None:
+        resources = {"skill": set(skill_names), "artifact_type": set(artifact_names)}
+        agents = set(agent_names)
+        for (kind, name), policy in self.resource_policies().items():
+            if name not in resources[kind] or (set(policy.default_agents) | set(policy.excluded_agents)) - agents:
+                raise ExtensionContributionError(f"Resource policy {(kind, name)!r} references unregistered resources")
 
     def register_tool_runtime_policy(self, policy_id: str, *, disabled_tools: Iterable[str]) -> None:
         """Add an installation restriction, independent of catalog visibility or assignments."""
@@ -853,6 +917,7 @@ class ExtensionContributionRegistry:
     def snapshot(self) -> ExtensionContributionSnapshot:
         with self._lock:
             return ExtensionContributionSnapshot(
+                resource_policies=dict(self._resource_policies),
                 agent_tool_defaults=dict(self._agent_tool_defaults),
                 agent_artifact_defaults=dict(self._agent_artifact_defaults),
                 agent_relationship_defaults=dict(self._agent_relationship_defaults),
@@ -871,6 +936,7 @@ class ExtensionContributionRegistry:
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
         with self._lock:
+            self._resource_policies = dict(snapshot.resource_policies)
             self._agent_tool_defaults.clear()
             self._agent_tool_defaults.update(snapshot.agent_tool_defaults)
             self._agent_artifact_defaults.clear()
@@ -904,6 +970,28 @@ class ExtensionContributionRegistry:
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
+
+
+def register_resource_policy(
+    resource_type: Literal["skill", "artifact_type"],
+    resource_name: str,
+    *,
+    default_agents: Iterable[str],
+    excluded_agents: Iterable[str] = (),
+    admin_only: bool = False,
+) -> None:
+    """Replace resource defaults and optionally restrict access for an installation.
+
+    Exclusions deactivate existing system-agent assignments during convergence;
+    they never delete resource definitions or change user-created agents.
+    """
+    extension_contribution_registry.register_resource_policy(
+        resource_type,
+        resource_name,
+        default_agents=default_agents,
+        excluded_agents=excluded_agents,
+        admin_only=admin_only,
+    )
 
 
 def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> None:
@@ -1022,6 +1110,7 @@ def register_extension_platform_model_policy(
 
 
 __all__ = [
+    "register_resource_policy",
     "CatalogExposurePolicyContribution",
     "ToolRuntimePolicyContribution",
     "ExtensionApiRouterContribution",

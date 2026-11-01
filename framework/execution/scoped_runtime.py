@@ -411,15 +411,13 @@ def runtime_resource_is_enabled(
     sparse decisions because a valid empty projection has no per-resource row.
     """
     from framework.agents.access import can_access_admin_agents
-    from framework.agents.resource_authoring import AUTHORING_ARTIFACT_TYPES, AUTHORING_SKILL_NAMES
+    from framework.extensions.contributions import extension_contribution_registry
 
-    if (
-        (resource_type == "skill" and resource_name in AUTHORING_SKILL_NAMES)
-        or (resource_type == "artifact_type" and resource_name in AUTHORING_ARTIFACT_TYPES)
-    ) and not can_access_admin_agents(principal):
+    normalized_type = _normalize_resource_type(resource_type)
+    policy = extension_contribution_registry.resource_policy(normalized_type, resource_name)
+    if policy is not None and policy.admin_only and not can_access_admin_agents(principal):
         return False
     decisions = runtime_resource_decisions(principal)
-    normalized_type = _normalize_resource_type(resource_type)
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     if (
         governed_resource_types is not None
