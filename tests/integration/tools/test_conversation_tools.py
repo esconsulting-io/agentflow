@@ -25,9 +25,10 @@ from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.memory.auto_recall import auto_recall_conversations
+from framework.models.enums import SYSTEM_CHAT_ORIGIN_TYPE
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MemoryPolicy
-from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
+from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsPatch, SettingsService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
