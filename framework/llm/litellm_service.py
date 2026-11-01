@@ -2463,6 +2463,24 @@ async def _release_budget_reservation_bundle(
     return released
 
 
+async def _record_dispatched_charge_unknown(
+    attempt: ProviderDispatchAttempt | None,
+    error: BaseException,
+) -> None:
+    """Make a dispatched call's uncertain charge durable now; its hold stays in place."""
+    if attempt is None or not isinstance(error, ProviderChargeUnknownError):
+        return
+    try:
+        await await_cancellation_safe(record_provider_dispatch_unknown(attempt, reason=type(error).__name__))
+    except Exception as record_error:  # noqa: BLE001 - the accounting failure itself must still surface.
+        # Recovery parks a still-dispatchable attempt as unknown after its window.
+        logger.error(
+            f"Could not record the unknown charge for model {error.model_name!r}: {record_error}",
+            event="llm.cost_computation.unknown_charge_record_failed",
+            data={"model": error.model_name, "error_type": type(error).__name__},
+        )
+
+
 async def _release_budget_after_accounting_error(
     reservations: _BudgetReservationBundle,
     *,
@@ -2470,7 +2488,7 @@ async def _release_budget_after_accounting_error(
     model: str,
     operation: str,
 ) -> None:
-    if isinstance(error, ProviderCostReceiptMissingError):
+    if isinstance(error, ProviderChargeUnknownError):
         reservations.accounting_failed = True
     if reservations.has_reservations and not reservations.accounting_failed:
         await await_cancellation_safe(
@@ -2703,23 +2721,36 @@ class ModelPricingMissingError(LLMUsageAccountingError):
         super().__init__(f"Model {model_name!r} is missing pricing in the AgentFlow model registry")
 
 
-class ProviderCostReceiptMissingError(ModelPricingMissingError):
+class ProviderChargeUnknownError(LLMUsageAccountingError):
+    """The request was dispatched and may have been charged, but its charge is unknown.
+
+    Unlike :class:`ModelPricingMissingError`, which refuses before dispatch, this
+    is raised only after dispatch. The budget hold stays in place as the spend
+    backstop and the outcome is uncertain, never "no charge".
+    """
+
+    def __init__(self, model_name: str, message: str) -> None:
+        self.model_name = model_name
+        super().__init__(message)
+
+
+class ProviderCostReceiptMissingError(ProviderChargeUnknownError):
     """Raised when a provider-authoritative route omits its exact request charge."""
 
     def __init__(self, model_name: str) -> None:
-        self.model_name = model_name
-        RuntimeError.__init__(
-            self,
+        super().__init__(
+            model_name,
             f"Provider did not return an exact cost receipt for model {model_name!r}; spend was not recorded",
         )
 
 
-class ProviderBillableUsageMissingError(LLMUsageAccountingError):
+class ProviderBillableUsageMissingError(ProviderChargeUnknownError):
     """Raised when a rate-card provider omits authoritative billable usage."""
 
     def __init__(self, model_name: str) -> None:
-        self.model_name = model_name
-        super().__init__(f"Provider did not return billable usage for model {model_name!r}; spend was not recorded")
+        super().__init__(
+            model_name, f"Provider did not return billable usage for model {model_name!r}; spend was not recorded"
+        )
 
 
 class ProviderServiceTierMissingError(LLMUsageAccountingError):
@@ -2730,7 +2761,7 @@ class ProviderServiceTierMissingError(LLMUsageAccountingError):
         super().__init__(f"Provider did not report the actual service tier for model {model_name!r}")
 
 
-class StreamTokenCountingError(RuntimeError):
+class StreamTokenCountingError(ProviderChargeUnknownError):
     """Raised when the tiktoken fallback fails on a completed streaming turn.
 
     The provider returned no usage object, so manual token counting is the
@@ -2739,8 +2770,9 @@ class StreamTokenCountingError(RuntimeError):
     """
 
     def __init__(self, model_name: str) -> None:
-        self.model_name = model_name
-        super().__init__(f"Fallback token counting failed for model {model_name!r} on a completed streaming turn")
+        super().__init__(
+            model_name, f"Fallback token counting failed for model {model_name!r} on a completed streaming turn"
+        )
 
 
 class StreamIdleTimeout(TimeoutError):
@@ -3395,13 +3427,13 @@ def _ceiling_cache_charge(
     meter: str,
     quantity: int,
 ) -> ExecutionCharge:
-    """Price a cache bucket the captured card does not publish, as a flagged bound.
+    """Bound a cache bucket the captured card does not publish, as a flagged ceiling.
 
     A rate card asserts exact prices, so it carries no entry for an operation the
-    provider publishes no rate for. The tokens were still spent, so failing here
-    would lose a charge AgentFlow can bound: price the bucket at its conservative
-    ceiling over the card's own input rate and mark the line ``estimated_ceiling``
-    so no reader mistakes the bound for a published price.
+    provider publishes no rate for. The bucket is bounded at its conservative
+    ceiling over the card's own input rate and marked ``estimated_ceiling``; such
+    a charge is never settled as spend (the attempt stays ``unknown`` with its
+    hold retained).
     """
     input_rate = _card_input_unit_price(
         rate_card=rate_card,
@@ -3855,13 +3887,13 @@ def _priced_execution_breakdown(
     cache_write_1h_tokens: int = 0,
     cache_write_ttl_breakdown_present: bool = False,
 ) -> tuple[CostBreakdown, str, ProviderCostReceipt | None]:
-    """Price one already-paid provider execution, degrading to a flagged ceiling.
+    """Price one already-paid provider execution, or bound it with a flagged ceiling.
 
-    Every path out of here records spend. The provider has taken the money;
-    refusing to price it would fail the user's turn AND lose the charge. Exact
-    pricing wins when the receipt or the captured card can supply it, and an
-    explicitly flagged ceiling covers the rest. Only an execution with no
-    ceiling basis at all still raises.
+    Exact pricing wins when the receipt or the captured card can supply it. An
+    ``estimated_ceiling`` is never settled as spend: the usage writer marks the
+    dispatch attempt ``unknown`` and the budget hold stays in place, so the
+    charge reads as uncertain, never as a known amount. Only an execution with
+    no ceiling basis at all raises.
 
     Returns the breakdown, the model id to record as served, and the receipt.
     """
@@ -3892,7 +3924,7 @@ def _priced_execution_breakdown(
         if breakdown is None:
             raise ModelPricingMissingError(accounting_model)
         return breakdown, accounting_model, receipt
-    except ModelPricingMissingError as pricing_exc:
+    except (ModelPricingMissingError, ProviderCostReceiptMissingError) as pricing_exc:
         ceiling = _estimated_ceiling_breakdown(
             requested_model_name=requested_model,
             charge_plan=charge_plan,
@@ -3919,17 +3951,25 @@ def _priced_execution_breakdown(
 def _apply_estimated_ceiling(
     breakdown: CostBreakdown | None,
     *,
-    exc: ModelPricingMissingError,
+    exc: ModelPricingMissingError | ProviderCostReceiptMissingError,
     model: str,
     tenant_id: str | None,
     operation: str,
 ) -> CostBreakdown:
-    """Log the degradation and hand back the ceiling, or re-raise if unbounded."""
+    """Log the degradation and hand back the ceiling; without one the charge is unknown.
+
+    Every caller has already dispatched, so a missing price here is never the
+    pre-dispatch refusal ``ModelPricingMissingError`` describes.
+    """
     if breakdown is None:
-        raise exc
+        if isinstance(exc, ProviderChargeUnknownError):
+            raise exc
+        raise ProviderChargeUnknownError(
+            model, f"Provider served {model!r} but AgentFlow has no price for it; spend was not recorded"
+        ) from exc
     logger.warning(
         f"Provider was paid for '{model}' but would not price the request exactly; "
-        f"recording an estimated ceiling of {canonical_decimal(breakdown['total_cost_usd'])} USD",
+        f"bounding it at an unsettled estimated ceiling of {canonical_decimal(breakdown['total_cost_usd'])} USD",
         event="llm.cost_computation.estimated_ceiling_recorded",
         data={
             "model": model,
@@ -5116,9 +5156,9 @@ async def record_raw_embedding_usage(
             raise ProviderCostReceiptMissingError(model)
         if charge_plan is not None and charge_plan.rate_card is not None:
             accounting_model = _rate_card_accounting_model_name(served_model, charge_plan=charge_plan)
-    except ModelPricingMissingError as pricing_exc:
+    except (ModelPricingMissingError, ProviderCostReceiptMissingError) as pricing_exc:
         # The embedding was produced and billed; only its exact price is
-        # unavailable. Bound it rather than dropping the charge.
+        # unavailable. The flagged bound marks the attempt unknown, never settled.
         exact_receipt = None
         ceiling = _apply_estimated_ceiling(
             _estimated_ceiling_breakdown(
@@ -6493,7 +6533,7 @@ class LiteLLMService:
                     )
                     if breakdown is None:
                         raise ModelPricingMissingError(accounting_model)
-                except ModelPricingMissingError as pricing_exc:
+                except (ModelPricingMissingError, ProviderCostReceiptMissingError) as pricing_exc:
                     accounting_model = observed_model
                     exact_receipt = None
                     breakdown = _apply_estimated_ceiling(
@@ -6505,8 +6545,8 @@ class LiteLLMService:
                     )
             elif self.enable_cost_tracking and model and observed_tokens:
                 # The stream ended early, but the provider produced these
-                # tokens and will bill for them. Writing zero here is the
-                # under-report; a flagged ceiling is the honest degraded mode.
+                # tokens and will bill for them. A flagged ceiling marks the
+                # attempt unknown (hold retained); it is never settled as spend.
                 exact_receipt = None
                 breakdown = _estimated_ceiling_breakdown(**ceiling_arguments)
                 if breakdown is not None:
@@ -6553,7 +6593,16 @@ class LiteLLMService:
             # charge on a clean one.
             charge_recorded = execution_charge is not None
 
-            if not completed or self.enable_cost_tracking:
+            if provider_dispatch_attempt is not None and not charge_recorded and not billable_final:
+                # Dispatched, then ended before any charge evidence arrived (a
+                # stall, a provider error mid-stream): money may have moved. The
+                # exposure stays durable as ``unknown`` with its hold. A usage row
+                # here would carry no charge and no terminal outcome, which the
+                # ledger rejects on every outbox retry.
+                await record_provider_dispatch_unknown(
+                    provider_dispatch_attempt, reason="stream_ended_without_charge_evidence"
+                )
+            elif not completed or self.enable_cost_tracking:
                 await _record_llm_usage_event(
                     tenant_id=tenant_id,
                     context=context,
@@ -6572,7 +6621,7 @@ class LiteLLMService:
                     pricing_basis=pricing_basis,
                     usage_event_key=usage_event_key,
                     duration_ms=int((time.perf_counter() - stream_start) * 1000),
-                    success=completed,
+                    success=billable_final,
                     error_type=stream_error_type,
                     metadata={
                         "operation": llmobs_operation,
@@ -6647,14 +6696,15 @@ class LiteLLMService:
             if _supports_anthropic_prompt_cache(model):
                 _emit_anthropic_cache_metric(model, tokens.cache_read_tokens, tokens.cache_creation_tokens)
         except BaseException as accounting_exc:
-            if isinstance(accounting_exc, ProviderCostReceiptMissingError) and budget_reservations is not None:
+            if isinstance(accounting_exc, ProviderChargeUnknownError) and budget_reservations is not None:
                 # The provider completed the request, but did not return the
                 # authoritative charge. Keep the reservation lease as the
                 # spend backstop instead of releasing capacity as though the
                 # provider call had failed.
                 budget_reservations.accounting_failed = True
+            await _record_dispatched_charge_unknown(provider_dispatch_attempt, accounting_exc)
             if (
-                not isinstance(accounting_exc, ProviderCostReceiptMissingError)
+                not isinstance(accounting_exc, ProviderChargeUnknownError)
                 and budget_reservations is not None
                 and budget_reservations.has_reservations
                 and not usage_committed
@@ -7021,8 +7071,10 @@ class LiteLLMService:
                                     responses_event_heartbeat=responses_event_heartbeat,
                                 )
                         except StopAsyncIteration:
-                            if not requires_exact_provider_cost_receipt(model):
-                                provider_charge_final = True
+                            # The provider ended the stream: whatever evidence
+                            # it sent is its terminal evidence, exactly as on
+                            # normal exhaustion (``completed``).
+                            provider_charge_final = True
                             break
                         provider_chunk_count += 1
                         last_provider_chunk_perf = time.perf_counter()
@@ -8795,6 +8847,7 @@ class LiteLLMService:
                     return result
 
                 except LLMUsageAccountingError as e:
+                    await _record_dispatched_charge_unknown(provider_dispatch_attempt, e)
                     await _release_budget_after_accounting_error(
                         budget_reservations,
                         error=e,
@@ -8806,8 +8859,6 @@ class LiteLLMService:
                         finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                     raise
                 except (asyncio.CancelledError, Exception) as e:
-                    if isinstance(e, ProviderCostReceiptMissingError):
-                        budget_reservations.accounting_failed = True
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
                         finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
@@ -10642,6 +10693,7 @@ class LiteLLMService:
 
                     return result
                 except LLMUsageAccountingError as e:
+                    await _record_dispatched_charge_unknown(provider_dispatch_attempt, e)
                     await _release_budget_after_accounting_error(
                         budget_reservations,
                         error=e,
@@ -10653,8 +10705,6 @@ class LiteLLMService:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
                     raise
                 except (asyncio.CancelledError, Exception) as e:
-                    if isinstance(e, ProviderCostReceiptMissingError):
-                        budget_reservations.accounting_failed = True
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
@@ -10996,8 +11046,6 @@ class LiteLLMService:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             raise
         except (asyncio.CancelledError, Exception) as e:
-            if isinstance(e, ProviderCostReceiptMissingError):
-                budget_reservations.accounting_failed = True
             redacted_exc_info = _redacted_provider_exc_info(e)
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):

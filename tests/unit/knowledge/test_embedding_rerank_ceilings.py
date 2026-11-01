@@ -27,8 +27,8 @@ from framework.knowledge.rerankers import litellm_reranker as reranker_module
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 from framework.llm import litellm_service
 from framework.llm.litellm_service import (
-    ModelPricingMissingError,
     ProviderChargePlan,
+    ProviderChargeUnknownError,
     _BudgetReservation,
     _BudgetReservationBundle,
     record_raw_embedding_usage,
@@ -141,7 +141,7 @@ async def test_embedding_with_no_ceiling_basis_still_raises(monkeypatch) -> None
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
 
-    with pytest.raises(ModelPricingMissingError):
+    with pytest.raises(ProviderChargeUnknownError):
         await record_raw_embedding_usage(
             tenant_id="tenant-a",
             context=None,
@@ -245,7 +245,7 @@ async def test_rerank_with_no_ceiling_basis_still_raises(monkeypatch) -> None:
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
 
-    with pytest.raises(ModelPricingMissingError):
+    with pytest.raises(ProviderChargeUnknownError):
         await LiteLLMReranker(model="cohere/rerank-latest")._record_rerank_usage(
             tenant_id="tenant-a",
             requested_model="cohere/rerank-latest",
