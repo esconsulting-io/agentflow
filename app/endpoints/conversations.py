@@ -128,7 +128,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
 from framework.services.conversation_info_service import get_conversation_info
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
@@ -168,7 +168,6 @@ _T = TypeVar("_T")
 CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT = 500
-STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 STALE_GUARDRAIL_SETTLEMENT_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
@@ -1405,7 +1404,7 @@ async def _list_conversation_stream_runs(
             limit=CONVERSATION_STREAM_RUN_LIMIT * len(CONVERSATION_RUN_OPEN_STATUSES),
         ),
     )
-    stale_runs = [run for run in active_status_runs if _is_stale_conversation_run(run)]
+    stale_runs = [run for run in active_status_runs if is_stale_conversation_run(run)]
     if stale_runs:
         stale_results = await asyncio.gather(
             *(_mark_conversation_run_stale(run) for run in stale_runs),
@@ -1462,15 +1461,6 @@ async def _list_conversation_stream_runs(
 
     displayed_ids = {run.id for run in recent_runs}
     return recent_runs + [run for run in active_runs if run.id not in displayed_ids], active_runs
-
-
-def _is_stale_conversation_run(run: ConversationRunData) -> bool:
-    if run.status not in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES:
-        return False
-    last_seen = run.updated_at or run.started_at
-    if last_seen.tzinfo is not None and last_seen.utcoffset() is not None:
-        last_seen = last_seen.astimezone(timezone.utc).replace(tzinfo=None)
-    return utc_now_naive() - last_seen > STALE_CONVERSATION_RUN_AFTER
 
 
 async def _mark_conversation_run_stale(run: ConversationRunData) -> None:

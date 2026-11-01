@@ -1,6 +1,6 @@
 import asyncio
 import contextlib
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 from types import SimpleNamespace
@@ -31,6 +31,7 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event
 from framework.models.memory_policy import MemoryPolicy
 from framework.utils import request_dedup as request_dedup_module
+from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
@@ -2092,10 +2093,14 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(origin_metadata=None)),
     )
+    fresh = utc_now_naive()
     failed_run = SimpleNamespace(
+        id="run-1",
         status="failed",
         root_call_id="rc-1",
         error_info={"error_type": "ToolError", "error_message": "boom"},
+        started_at=fresh,
+        updated_at=fresh,
     )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[failed_run]))
 
@@ -2113,13 +2118,127 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
         "assistant_part_id": "part-9",
     }
 
-    running_run = SimpleNamespace(status="running", root_call_id="rc-1", error_info=None)
+    running_run = SimpleNamespace(
+        id="run-1",
+        status="running",
+        root_call_id="rc-1",
+        error_info=None,
+        started_at=fresh,
+        updated_at=fresh,
+    )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[running_run]))
 
     payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
     assert payload["in_progress"] is True
     assert payload["run_status"] == "running"
     assert payload["error"] is None
+
+
+def _replay_run(**overrides) -> SimpleNamespace:
+    fresh = utc_now_naive()
+    data = {
+        "id": "run-1",
+        "status": "running",
+        "root_call_id": "rc-1",
+        "error_info": None,
+        "started_at": fresh,
+        "updated_at": fresh,
+    }
+    data.update(overrides)
+    return SimpleNamespace(**data)
+
+
+def _patch_replay_deps(monkeypatch, exec_mod) -> None:
+    monkeypatch.setattr(
+        shared_mod,
+        "_agent_text_response_payload",
+        AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation_part",
+        AsyncMock(return_value=SimpleNamespace(conversation_id="conv-1")),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_metadata=None)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_existing_chat_response_payload_recovers_abandoned_run(monkeypatch):
+    """A run whose owning process died must not replay ``in_progress`` forever.
+
+    Without recovery here an automated caller polling this endpoint burns its
+    entire retry budget against a run that will never advance, because the only
+    other stale-run sweep lives in the conversation stream that nobody reads.
+    """
+    from app.endpoints import execution as exec_mod
+
+    _patch_replay_deps(monkeypatch, exec_mod)
+    abandoned = _replay_run(updated_at=utc_now_naive() - timedelta(hours=1))
+    recovered = _replay_run(
+        status="failed",
+        error_info={"error_type": "StaleConversationRun", "recovered": True},
+    )
+    fail_stale_run = AsyncMock(return_value=recovered)
+    monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[abandoned]))
+    monkeypatch.setattr(exec_mod.ConversationService, "fail_stale_run", fail_stale_run)
+
+    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+
+    fail_stale_run.assert_awaited_once_with(abandoned)
+    assert payload["in_progress"] is False
+    assert payload["run_status"] == "failed"
+    assert payload["error"]["error_type"] == "StaleConversationRun"
+
+
+@pytest.mark.asyncio
+async def test_existing_chat_response_payload_leaves_heartbeating_run_in_flight(monkeypatch):
+    """A long run that is still stamping liveness must keep replaying in-flight.
+
+    Duration is not evidence of death; only a missed heartbeat window is.
+    """
+    from app.endpoints import execution as exec_mod
+
+    _patch_replay_deps(monkeypatch, exec_mod)
+    long_but_alive = _replay_run(
+        started_at=utc_now_naive() - timedelta(hours=3),
+        updated_at=utc_now_naive() - timedelta(seconds=30),
+    )
+    fail_stale_run = AsyncMock()
+    monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[long_but_alive]))
+    monkeypatch.setattr(exec_mod.ConversationService, "fail_stale_run", fail_stale_run)
+
+    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+
+    fail_stale_run.assert_not_awaited()
+    assert payload["in_progress"] is True
+    assert payload["run_status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_existing_chat_response_payload_yields_to_concurrent_terminal_outcome(monkeypatch):
+    """A run that finishes between the read and the compare-and-set keeps its own outcome.
+
+    The CAS returns ``None`` when it matched nothing, so recovery must re-read
+    rather than report the stale snapshot it was holding.
+    """
+    from app.endpoints import execution as exec_mod
+
+    _patch_replay_deps(monkeypatch, exec_mod)
+    observed = _replay_run(updated_at=utc_now_naive() - timedelta(hours=1))
+    settled = _replay_run(status="completed")
+    list_runs = AsyncMock(side_effect=[[observed], [settled]])
+    monkeypatch.setattr(exec_mod.ConversationService, "list_runs", list_runs)
+    monkeypatch.setattr(exec_mod.ConversationService, "fail_stale_run", AsyncMock(return_value=None))
+
+    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+
+    assert list_runs.await_count == 2
+    assert payload["in_progress"] is False
+    assert payload["run_status"] == "completed"
 
 
 @pytest.mark.asyncio
