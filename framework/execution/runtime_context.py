@@ -48,7 +48,7 @@ class RuntimeContext:
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
     automated: bool = False
-    interactive_client: bool = True
+    interactive_client: bool | None = None
     origin_type: str | None = None
     eval_fixture_set: str | None = None
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -98,7 +98,7 @@ class RuntimeContext:
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.automated = _bool_or_default(self.automated, "automated", default=False)
-        self.interactive_client = _bool_or_default(self.interactive_client, "interactive_client", default=True)
+        self.interactive_client = _optional_bool(self.interactive_client, "interactive_client")
         self.origin_type = _optional_string(self.origin_type, "origin_type")
         self.eval_fixture_set = _optional_string(self.eval_fixture_set, "eval_fixture_set")
         self.set_prompt_block_overrides(self.prompt_block_overrides)
@@ -207,8 +207,8 @@ class RuntimeContext:
             payload["memory_enabled"] = False
         if context.automated:
             payload["automated"] = True
-        if not context.interactive_client:
-            payload["interactive_client"] = False
+        if context.interactive_client is not None:
+            payload["interactive_client"] = context.interactive_client
         _set_optional(payload, "origin_type", context.origin_type)
         _set_optional(payload, "eval_fixture_set", context.eval_fixture_set)
         if context.knowledge_base_scope is not None:

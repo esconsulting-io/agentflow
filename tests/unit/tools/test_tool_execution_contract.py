@@ -14,6 +14,7 @@ import pytest
 from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.decorators.tool import extract_param_descriptions
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.registry import tool_registry
 from framework.services.execution_contract import (
@@ -1084,7 +1085,10 @@ async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
         events = []
         started_at = time.monotonic()
         async for event in ask_question_tool.run(
-            runtime=build_tool_runtime_context(call_id="test_tool_run_1381"),
+            runtime=build_tool_runtime_context(
+                call_id="test_tool_run_1381",
+                request_context=RuntimeContext(interactive_client=True),
+            ),
             input=json.dumps(payload),
             stream=True,
             verbose=False,
