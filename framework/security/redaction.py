@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import dataclasses
 import re
 from types import SimpleNamespace
@@ -148,7 +149,7 @@ def redact_value(
         return "<recursive>"
     _seen.add(object_id)
     try:
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             result: dict[Any, Any] = {}
             for index, (key, item) in enumerate(value.items()):
                 if index >= max_items:
@@ -184,7 +185,7 @@ def redact_value(
             return redacted
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             return redact_value(
-                dataclasses.asdict(value),
+                {f.name: getattr(value, f.name) for f in dataclasses.fields(value)},
                 max_depth=max_depth,
                 max_items=max_items,
                 max_string=max_string,
