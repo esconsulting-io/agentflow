@@ -177,3 +177,30 @@ async def test_verify_conversation_access_requires_exact_runtime_partition_when_
 
     sql = str(captured["access_stmt"])
     assert "conversations.scope_partition_key = :scope_partition_key_1" in sql
+
+
+@pytest.mark.asyncio
+async def test_verify_artifact_mutation_access_uses_one_bounded_authorization_query():
+    captured: dict[str, object] = {}
+    db = make_postgresql_db()
+    db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_workflow")
+
+    result = await db.verify_artifact_mutation_access(
+        "conv_workflow",
+        "art_review",
+        "auth0|reviewer",
+    )
+
+    assert result is True
+    assert len(captured["execute_calls"]) == 1
+    sql = str(captured["access_stmt"].compile(compile_kwargs={"literal_binds": True}))
+    assert "conversations.id = 'conv_workflow'" in sql
+    assert "conversations.origin_type = 'workflow_chat'" in sql
+    assert "conversation_grants.access_level IN ('editor', 'owner')" in sql
+    assert "conversation_grants.access_level IN ('viewer', 'editor', 'owner')" in sql
+    assert "conversation_markers.kind = 'needs_review'" in sql
+    assert "conversation_markers.state = 'active'" in sql
+    assert "conversation_markers.source_type = 'artifact'" in sql
+    assert "conversation_markers.source_id = 'art_review'" in sql
+    assert "conversation_markers.user_id IS NULL" in sql
+    assert "conversation_markers.user_id = 'auth0|reviewer'" in sql

@@ -19,6 +19,9 @@ must be able to:
 3. **Follow up** — the owner grant satisfies the ``editor`` requirement for
    continuation turns; tenant-wide visibility grants are viewer-only (watch,
    not write) and the denial is the opaque 404 used everywhere else.
+4. **Review artifacts** — an active workflow artifact review delegates only
+   that artifact's mutation to a tenant viewer. The conversation stays
+   read-only, and the delegated access ends when the review marker resolves.
 
 These tests run against a real PostgreSQL instance; the attach test drives
 the real SSE endpoint through an ASGI client with only authentication
@@ -53,6 +56,7 @@ from framework.services import agent_chat_runtime
 from framework.services.access_control_service import (
     verify_conversation_access,
 )
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_naive
@@ -203,6 +207,64 @@ async def test_in_flight_workflow_chat_is_listable_immediately_for_owner_and_ten
     finally:
         await db.delete_conversation(conversation_id)
         await db.delete_conversation(private_conversation_id)
+
+
+async def test_tenant_viewer_can_complete_active_workflow_artifact_review():
+    """A workflow chat stays read-only while its tenant-visible review work is actionable."""
+    db = await get_database()
+    seeded = await _create_in_flight_workflow_conversation(visibility="tenant")
+    conversation_id = seeded["conversation_id"]
+
+    try:
+        artifact = await ArtifactService.create_artifact(
+            conversation_id=conversation_id,
+            artifact_type="draft_slack_message",
+            content={
+                "channel": "C0123456789",
+                "text": "Workflow review ready for the tenant inbox.",
+                "thread_ts": None,
+                "scheduled_at": None,
+                "attachments": None,
+            },
+            created_by_part_id=seeded["root_call_id"],
+            state={"stream_status": "complete"},
+        )
+
+        assert (
+            await db.verify_conversation_access(
+                conversation_id,
+                _TENANT_MEMBER_USER_ID,
+                required_access_level="editor",
+            )
+            is False
+        )
+        assert (
+            await db.verify_artifact_mutation_access(
+                conversation_id,
+                artifact.id,
+                _TENANT_MEMBER_USER_ID,
+            )
+            is True
+        )
+
+        updated = await ArtifactService.update_artifact_state_for_user(
+            artifact.id,
+            {"sent": True, "sent_at": "2026-07-22T17:00:00Z"},
+            _TENANT_MEMBER_USER_ID,
+        )
+
+        assert updated is not None
+        assert updated.state["sent"] is True
+        assert (
+            await db.verify_artifact_mutation_access(
+                conversation_id,
+                artifact.id,
+                _TENANT_MEMBER_USER_ID,
+            )
+            is False
+        )
+    finally:
+        await db.delete_conversation(conversation_id)
 
 
 def _viewer_asgi_app() -> FastAPI:

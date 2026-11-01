@@ -296,14 +296,13 @@ class _FakeArtifactDatabase:
         self.get_calls += 1
         return self.artifact if artifact_id == self.artifact.id else None
 
-    async def verify_conversation_access(
+    async def verify_artifact_mutation_access(
         self,
         conversation_id: str,
+        artifact_id: str,
         user_id: str,
-        *,
-        required_access_level: str = "viewer",
     ) -> bool:
-        self.verify_calls.append((conversation_id, user_id, required_access_level))
+        self.verify_calls.append((conversation_id, artifact_id, user_id))
         return True
 
     async def update_artifact_state(
@@ -737,7 +736,7 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
     await ArtifactService.update_artifact_state_for_user("art_1", {"active": True}, "user_1")
 
     assert db.get_calls == 1
-    assert db.verify_calls == [("conv_1", "user_1", "editor")]
+    assert db.verify_calls == [("conv_1", "art_1", "user_1")]
     assert db.update_states == [{"active": True}]
 
 
@@ -779,7 +778,7 @@ async def test_artifact_service_user_state_update_rejects_server_managed_linkage
 
     assert exc_info.value.artifact_type == artifact_type
     assert exc_info.value.forbidden_keys == forbidden_keys
-    assert db.verify_calls == [("conv_1", "user_1", "editor")]
+    assert db.verify_calls == [("conv_1", "art_1", "user_1")]
     assert db.update_states == []
 
 
@@ -816,14 +815,13 @@ class _FakeContentDatabase:
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
         return self.artifact if artifact_id == self.artifact.id else None
 
-    async def verify_conversation_access(
+    async def verify_artifact_mutation_access(
         self,
         conversation_id: str,
+        artifact_id: str,
         user_id: str,
-        *,
-        required_access_level: str = "viewer",
     ) -> bool:
-        self.verify_calls.append((conversation_id, user_id, required_access_level))
+        self.verify_calls.append((conversation_id, artifact_id, user_id))
         return True
 
     async def update_artifact_content(
@@ -914,7 +912,7 @@ async def test_user_content_update_rejects_server_managed_content_keys(
         )
 
     assert exc_info.value.forbidden_keys == ["audio_file_id"]
-    assert db.verify_calls == [("conv_1", "user_1", "editor")]
+    assert db.verify_calls == [("conv_1", "art_1", "user_1")]
     assert db.persisted_content is None
 
 
@@ -934,7 +932,7 @@ async def test_user_content_update_preserves_unspecified_server_managed_keys(
     )
 
     assert db.persisted_content is not None
-    assert db.verify_calls == [("conv_1", "user_1", "editor")]
+    assert db.verify_calls == [("conv_1", "art_1", "user_1")]
     assert db.persisted_content["title"] == "Ep 1 (edited)"
     assert db.persisted_content["audio_file_id"] == "att_real"
 
@@ -2184,12 +2182,11 @@ class _ConflictOncePlanDatabase:
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
         return self.artifact if artifact_id == self.artifact.id else None
 
-    async def verify_conversation_access(
+    async def verify_artifact_mutation_access(
         self,
         conversation_id: str,
+        artifact_id: str,
         user_id: str,
-        *,
-        required_access_level: str = "viewer",
     ) -> bool:
         return True
 
@@ -2387,7 +2384,7 @@ async def test_apply_plan_ops_returns_none_without_access(monkeypatch: pytest.Mo
     db = _FakeContentDatabase(
         _content_artifact("draft_plan", _plan_content([_plan_step("step_1", "Gather ARR", "pending", 0)]))
     )
-    db.verify_conversation_access = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    db.verify_artifact_mutation_access = AsyncMock(return_value=False)  # type: ignore[method-assign]
     _patch_artifact_service_database(monkeypatch, db)
 
     updated = await ArtifactService.apply_plan_ops_for_user(
@@ -2403,7 +2400,7 @@ async def test_apply_plan_ops_returns_none_without_access(monkeypatch: pytest.Mo
 
 async def test_apply_plan_ops_checks_access_before_artifact_type(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeContentDatabase(_content_artifact("podcast_episode", {"title": "Ep 1"}))
-    db.verify_conversation_access = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    db.verify_artifact_mutation_access = AsyncMock(return_value=False)  # type: ignore[method-assign]
     _patch_artifact_service_database(monkeypatch, db)
 
     updated = await ArtifactService.apply_plan_ops_for_user(

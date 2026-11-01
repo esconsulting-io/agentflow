@@ -953,10 +953,10 @@ class ArtifactService:
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None, [], None
 
-        has_access = await db.verify_conversation_access(
+        has_access = await db.verify_artifact_mutation_access(
             artifact.conversation_id,
+            artifact.id,
             user_id,
-            required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
         )
         if not has_access:
             return None, [], None
@@ -1372,10 +1372,10 @@ class ArtifactService:
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None
 
-        has_access = await db.verify_conversation_access(
+        has_access = await db.verify_artifact_mutation_access(
             artifact.conversation_id,
+            artifact.id,
             user_id,
-            required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
         )
         if not has_access:
             return None
@@ -1466,10 +1466,10 @@ class ArtifactService:
         artifact = await db.get_artifact(artifact_id)
         if not artifact:
             return None
-        has_access = await db.verify_conversation_access(
+        has_access = await db.verify_artifact_mutation_access(
             artifact.conversation_id,
+            artifact.id,
             user_id,
-            required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
         )
         if not has_access:
             return None

@@ -21,7 +21,12 @@ from framework.database.base import (
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
-from framework.database.migration_models import Conversation, ConversationGrant, ConversationUserState
+from framework.database.migration_models import (
+    Conversation,
+    ConversationGrant,
+    ConversationMarker,
+    ConversationUserState,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
@@ -386,6 +391,54 @@ class _GrantsMixin:
             stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
         result = await session.execute(stmt)
         return set(result.scalars().all())
+
+    async def verify_artifact_mutation_access(
+        self,
+        conversation_id: str,
+        artifact_id: str,
+        user_id: str,
+    ) -> bool:
+        """Authorize artifact writes for editors or active workflow reviewers.
+
+        Workflow conversations remain viewer-only for tenant members, but an
+        active global or user-targeted review marker delegates mutation of that
+        artifact so a tenant reviewer can complete the requested action.
+        """
+        review_marker_exists = exists().where(
+            ConversationMarker.conversation_id == Conversation.id,
+            ConversationMarker.kind == "needs_review",
+            ConversationMarker.state == "active",
+            ConversationMarker.source_type == "artifact",
+            ConversationMarker.source_id == artifact_id,
+            or_(ConversationMarker.user_id.is_(None), ConversationMarker.user_id == user_id),
+        )
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Conversation.id).where(
+                    Conversation.id == conversation_id,
+                    or_(
+                        self._conversation_grant_exists(
+                            user_id=user_id,
+                            required_access_level="editor",
+                        ),
+                        and_(
+                            Conversation.origin_type == "workflow_chat",
+                            self._conversation_grant_exists(
+                                user_id=user_id,
+                                required_access_level="viewer",
+                            ),
+                            review_marker_exists,
+                        ),
+                    ),
+                )
+                result = await session.execute(stmt)
+                return result.scalar_one_or_none() is not None
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed to verify artifact mutation access "
+                f"conversation_id={conversation_id} artifact_id={artifact_id} user_id={user_id} error={e}"
+            )
+            raise
 
     async def mark_conversation_read(
         self,
