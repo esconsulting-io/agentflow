@@ -87,9 +87,9 @@ def agent_catalog_entry(config: AgentConfig) -> AgentCatalogEntry:
         if implementation is None:
             raise ValueError(f"Invariant violation: missing implementation for system agent '{config.name}'")
     else:
-        # Same boundary as the execution build: only user-created agents take
-        # their approval policy from metadata, so only they are validated here.
-        AgentFactory.metadata_requires_approval(config)
+        # Same boundary as the execution build: validate the tenant approval
+        # setting here so a malformed row fails before it reaches dispatch.
+        AgentFactory.sub_agent_approval_config(config)
         implementation = SubAgent
     defaults = getattr(implementation, "_agent_config", None)
     return AgentCatalogEntry(

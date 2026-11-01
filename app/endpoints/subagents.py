@@ -4,7 +4,8 @@ Sub-Agent Management Endpoints
 
 Provides CRUD operations for dynamic sub-agents.
 System sub-agent configuration is code-managed; tenant-owned parent and
-resource assignments remain editable.
+resource assignments, reflection settings, and the approval requirement
+remain editable.
 """
 
 import asyncio
@@ -134,15 +135,21 @@ async def _invalidate_subagent_runtime_caches(*agent_ids: str) -> None:
     )
 
 
-def _require_approval_from_metadata(agent: AgentConfig) -> bool:
-    metadata = agent.metadata or {}
-    value = metadata.get("require_approval", False)
-    if not isinstance(value, bool):
+def _requires_delegation_approval(agent: AgentConfig) -> bool:
+    """Report the approval flag dispatch enforces for this sub-agent.
+
+    Resolved through ``AgentFactory.sub_agent_approval_config`` — the same call
+    that puts the value on the runtime instance — so the panel cannot disagree
+    with what a delegation actually does.
+    """
+    try:
+        approval_config = AgentFactory.sub_agent_approval_config(agent)
+    except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"agents.metadata.require_approval for sub-agent '{agent.id}' must be a boolean",
-        )
-    return value
+            detail=f"Invalid approval configuration for sub-agent '{agent.id}': {e}",
+        ) from e
+    return approval_config is not None and approval_config.enabled
 
 
 def _validate_assignment_list(
@@ -350,7 +357,10 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     # tenant/global judge. Exempted from the null-guard below.
     reflection_model: JsonSchemaModelId | None = None
     reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
-    require_approval: StrictBool | SkipJsonSchema[None] = None
+    require_approval: StrictBool | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Tenant setting for delegation approval; overrides the decorator default on system sub-agents.",
+    )
     voice: str | SkipJsonSchema[None] = None
     style: str | SkipJsonSchema[None] = None
     verbosity: str | SkipJsonSchema[None] = None
@@ -542,7 +552,7 @@ async def _build_sub_agent_response(
         retrieval_mode=agent.retrieval_mode,
         reflection_model=agent.reflection_model,
         reflection_criteria=agent.reflection_criteria,
-        require_approval=_require_approval_from_metadata(agent),
+        require_approval=_requires_delegation_approval(agent),
         voice=agent.voice,
         style=agent.style,
         verbosity=agent.verbosity,
@@ -942,7 +952,7 @@ async def get_sub_agent_config(
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
         reflection_criteria=sub_config.reflection_criteria,
-        require_approval=_require_approval_from_metadata(agent),
+        require_approval=_requires_delegation_approval(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
         tool_ids=visible_tool_ids,
         kb_ids=kb_ids,
@@ -967,7 +977,8 @@ async def update_sub_agent(
     Update a sub-agent.
 
     System sub-agents accept tenant-owned memory and reflection preferences, parent
-    assignments, and resource assignments; their code-managed configuration remains immutable.
+    assignments, resource assignments, and ``require_approval``; the rest of their
+    code-managed configuration remains immutable.
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)

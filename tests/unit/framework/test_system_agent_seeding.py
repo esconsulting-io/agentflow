@@ -109,3 +109,34 @@ def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys(
         "label": "Analytics",
         "icon_color": "blue",
     }
+
+
+def test_agent_bootstrap_never_overwrites_the_tenant_require_approval_override():
+    """A redeploy re-runs bootstrap; the admin's approval choice must survive it.
+
+    ``require_approval`` is tenant-owned for every sub-agent (the decorator is
+    only the default), so convergence keeps the stored value even when the
+    code-owned metadata carries one.
+    """
+
+    class ExistingAgent:
+        metadata = {
+            "label": "Old label",
+            "require_approval": True,
+        }
+
+    agent_data = _build_agent_data(
+        "AnalyticsAgent",
+        {
+            "description": "test",
+            "label": "Analytics",
+        },
+    )
+    agent_data["metadata"]["require_approval"] = False
+
+    _merge_existing_agent_metadata(agent_data, ExistingAgent())
+
+    assert agent_data["metadata"] == {
+        "label": "Analytics",
+        "require_approval": True,
+    }

@@ -367,11 +367,11 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides():
     assert tool_manager.get_approval_override("approval_calc") is None
 
 
-def test_apply_metadata_approval_config_rejects_falsey_non_object_metadata():
-    agent = SimpleNamespace(approval_config=None)
-
+def test_sub_agent_approval_config_rejects_falsey_non_object_metadata():
     with pytest.raises(ValueError, match="agents.metadata must be an object or null"):
-        AgentFactory._apply_metadata_approval_config(SimpleNamespace(metadata=[]), agent)  # type: ignore[arg-type]
+        AgentFactory.sub_agent_approval_config(
+            SimpleNamespace(name="Child", is_system_agent=False, metadata=[])  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.asyncio

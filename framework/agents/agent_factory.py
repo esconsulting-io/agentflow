@@ -13,8 +13,10 @@ from sqlalchemy import text
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
@@ -230,8 +232,6 @@ class AgentFactory:
 
         if not agent_data.is_system_agent:
             # User-created agent: No Python class, use base SubAgent
-            from framework.agents.sub_agent import SubAgent
-
             logger.info(f"Creating user-defined agent '{agent_data.name}' without Python class")
 
             agent = SubAgent(
@@ -245,7 +245,7 @@ class AgentFactory:
 
             # Initialize the runtime container before authoritative assignment hydration.
             agent._ensure_initialized()
-            cls._apply_metadata_approval_config(agent_data, agent)
+            agent.approval_config = cls.sub_agent_approval_config(agent_data)
 
             assignments_by_agent_id = snapshot.assignments
             assignments = assignments_by_agent_id.get(agent_id)
@@ -297,6 +297,8 @@ class AgentFactory:
 
         # Initialize the runtime container before authoritative assignment hydration.
         agent._ensure_initialized()
+        if isinstance(agent, SubAgent):
+            agent.approval_config = cls.sub_agent_approval_config(agent_data)
 
         assignments_by_agent_id = snapshot.assignments
         assignments = assignments_by_agent_id.get(agent_id)
@@ -387,30 +389,40 @@ class AgentFactory:
 
         agent.tool_manager.apply_assignment_policies(agent_id, tool_configs)
 
-    @staticmethod
-    def metadata_requires_approval(agent_data: Any) -> bool | None:
+    @classmethod
+    def sub_agent_approval_config(cls, agent_data: Any) -> ApprovalConfig | None:
+        """Resolve the delegation approval config the runtime enforces for a sub-agent.
+
+        Dispatch reads the sub-agent instance's ``approval_config`` through
+        ``ToolManager.get_effective_approval_config`` (sub-agents have no tool
+        catalog row, so no per-agent override can shadow it). This method puts
+        that value on the instance at build time and answers the same question
+        for the sub-agent API, so the panel and dispatch cannot disagree.
+
+        ``agents.extra_metadata.require_approval`` is the tenant setting and
+        wins whenever it is present — for a code-defined sub-agent too, where
+        ``@sub_agent(require_approval=...)`` supplies only the default (and its
+        timeout/escalation terms, which a tenant "on" keeps).
+        """
         metadata = {} if agent_data.metadata is None else agent_data.metadata
         if not isinstance(metadata, dict):
             raise ValueError("agents.metadata must be an object or null")
+
+        default_config: ApprovalConfig | None = None
+        if agent_data.is_system_agent:
+            cls.ensure_implementations_registered()
+            default_config = getattr(cls._implementations.get(agent_data.name), "_approval_config", None)
+
         if "require_approval" not in metadata:
-            return None
+            return default_config
         require_approval = metadata["require_approval"]
         if not isinstance(require_approval, bool):
             raise ValueError("agents.metadata.require_approval must be a boolean")
-        return require_approval
-
-    @staticmethod
-    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
-        require_approval = AgentFactory.metadata_requires_approval(agent_data)
-        if require_approval is None:
-            return
         if not require_approval:
-            agent.approval_config = None
-            return
-
-        from framework.models.approval_models import ApprovalConfig
-
-        agent.approval_config = ApprovalConfig(enabled=True)
+            return None
+        if default_config is not None:
+            return default_config.model_copy(update={"enabled": True})
+        return ApprovalConfig(enabled=True)
 
     @classmethod
     async def _load_agent_knowledge_bases(

@@ -79,7 +79,15 @@ class _FakeDB:
 
 
 def _agent(metadata: dict | None = None) -> AgentConfig:
-    return AgentConfig(id="child", name="Child", description="Child agent", metadata=metadata or {})
+    # ``extra_metadata.require_approval`` is the approval source for
+    # user-created sub-agents only; a code sub-agent carries the decorator's.
+    return AgentConfig(
+        id="child",
+        name="Child",
+        description="Child agent",
+        is_system_agent=False,
+        metadata=metadata or {},
+    )
 
 
 def _agent_with_timestamps(metadata: dict | None = None, *, label: str | None = None) -> AgentConfig:
@@ -89,6 +97,7 @@ def _agent_with_timestamps(metadata: dict | None = None, *, label: str | None = 
         name="Child",
         label=label,
         description="Child agent",
+        is_system_agent=False,
         metadata=metadata or {},
         created_at=now,
         updated_at=now,
