@@ -121,6 +121,8 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     assert catalog.description == "Summarize account health."
     assert catalog.available is True
     assert catalog.supports_streaming is False
+    assert catalog.default_status == "Ready"
+    assert catalog.in_progress_status == "Composing"
     assert catalog.mdx_source == draft.content["mdx"]["source"]
     assert catalog.example_data == {"health": "healthy", "priority": "high"}
     assert catalog.actions == {}
