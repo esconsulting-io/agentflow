@@ -268,12 +268,15 @@ async def handle_executable_approval_workflow(
     call_id: str | None = None,
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
+    approval_preview: dict[str, Any] | None = None,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
 
     ``interactive`` is the caller's resolved interactivity. A run whose approval cannot reach anyone who can decide
     it (see ``approval_can_reach_approver``) fails at once with ``APPROVAL_REQUIRES_INTERACTIVE_USER`` instead of
     registering a request nobody will answer.
+    ``approval_preview`` is a JSON object the executable derived before the wait (for example the resolved
+    recipients of a reply). It reaches the approver as ``content.approval_preview`` on APPROVAL_REQUIRED.
 
     ``arguments`` is mutated in place when an approver supplies modified
     arguments.
@@ -289,6 +292,10 @@ async def handle_executable_approval_workflow(
     """
     if not (approval_config and approval_config.enabled):
         return
+    if approval_preview is not None and (
+        type(approval_preview) is not dict or any(type(key) is not str for key in approval_preview)
+    ):
+        raise TypeError("approval_preview must be a string-keyed JSON object")
 
     event_call_id = call_id or context.call_id
     if not approval_can_reach_approver(interactive=interactive):
@@ -355,6 +362,7 @@ async def handle_executable_approval_workflow(
                 "timeout": timeout,
                 "conversation_id": context.conversation_id,
                 "call_id": event_call_id,
+                **({"approval_preview": approval_preview} if approval_preview is not None else {}),
             },
             metadata=_approval_metadata(display_metadata, description="Waiting for approval..."),
             seq=context.next_seq(),

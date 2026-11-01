@@ -42,6 +42,8 @@ class ToolExecutionContext:
     # The background job id when the calling agent is a background (non-blocking)
     # delegated child; ``None`` in root and blocking runs.
     background_task_id: str | None = None
+    # Set by ``Tool.run`` only after the user approved this call on its approval card.
+    user_approved: bool = False
 
 
 @dataclass(frozen=True, slots=True)
