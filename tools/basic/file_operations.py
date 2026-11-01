@@ -1203,6 +1203,8 @@ async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: Fil
     description=(
         "Find uploaded attachments by filename substring (query), file_type, or conversation, "
         "or look up one by file_id (UUID). "
+        "Covers only files uploaded to or saved in AgentFlow conversations, not files in connected systems such as "
+        "email attachments; use that system's tools for those. "
         "query is filename text only — never a file UUID (use file_id, or read_file for content). "
         "Empty filters list up to `limit` attachments (default 10, max "
         f"{MAX_ATTACHMENT_SEARCH_LIMIT}). Returns metadata; use read_file(file_id) for contents."
