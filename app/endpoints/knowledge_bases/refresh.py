@@ -9,7 +9,10 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Path, Query, Request, status  # type: ignore
 
 from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import (
+    get_authorized_kb_from_database,
+    selected_knowledge_base_operation_scope,
+)
 from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseRefreshApiError,
     KnowledgeBaseRefreshCompletedResponse,
@@ -265,6 +268,7 @@ async def refresh_knowledge_base(
     # KB is distinct from a missing refresh job and must not be reported as
     # the latter to clients.
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    _, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if current_user.runtime_budget_context is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -316,6 +320,7 @@ async def reindex_knowledge_base(
     """Re-chunk and re-embed every stored source file with the KB's current settings."""
     kb_id = str(id)
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
+    _, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if current_user.runtime_budget_context is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
