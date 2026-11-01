@@ -20,6 +20,7 @@ from framework.context.tool_context import get_agent_id, get_artifacts, get_auth
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.services.brand_profile_service import get_artifact_brand_guidance
 from framework.services.custom_artifact_service import build_custom_artifact_mdx_teaching_prompt
 
 MAX_ARTIFACT_TYPE_CHARS = 64
@@ -122,4 +123,5 @@ unique old_text, new_text) or format=json_patch (RFC 6902 operations). Read exac
 unrelated data, and reread on ambiguity or conflict. For a deliberate full rewrite, read every page and
 supply content instead of patch. Editing this instance does not change the artifact type or publish a draft.
 """
+        + await get_artifact_brand_guidance()
     )

@@ -34,6 +34,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
+from framework.services.brand_profile_service import get_artifact_brand_guidance
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.serialization import safe_json_loads
 
@@ -296,6 +297,7 @@ async def _materialize_html(
             "source_summary": cleaned_source[:240],
         }
     else:
+        prompt += await get_artifact_brand_guidance()
         candidate = await _llm_json(prompt=prompt, response_format=response_format, tool_name=tool_name)
 
     candidate_html = str(candidate.get("html") or "")
