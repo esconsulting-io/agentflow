@@ -15,13 +15,12 @@ parent's cancel signal never reached it.
 Tests use the real agent loop and real cancellation machinery (no mocks on
 that path). LLM and DB calls aren't exercised because the sub-agent's
 ``_do`` is overridden with a polling sleep loop — the test's only concern is
-whether cancellation reaches the child within a tight window.
+whether cancellation reaches the child before its loop runs to completion.
 """
 
 import asyncio
 import json
 import threading
-import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -136,8 +135,7 @@ def _clean_active_calls():
 @pytest.mark.asyncio
 async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
     """Cancelling the parent call must raise OperationCancelled inside the
-    sub-agent's ``_do`` loop within a small polling window, not after the
-    loop would otherwise run to completion.
+    sub-agent's ``_do`` loop before the loop would otherwise run to completion.
 
     ``Executable.run`` catches the OperationCancelled inside the sub-agent and
     converts it to a cancelled END event on the stream, so the outer consumer sees a
@@ -158,20 +156,15 @@ async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
         ):
             pass
 
-    started_at = time.monotonic()
     task = asyncio.create_task(_consume())
     # Give the sub-agent a few polling iterations so the race between
     # "cancel arrives" and "loop hasn't started yet" is exercised.
     await asyncio.sleep(0.1)
     assert await cancel_call(parent_call_id) is True
-    await asyncio.wait_for(task, timeout=2.0)
-    elapsed = time.monotonic() - started_at
+    await task
 
     assert sub.observed_cancelled, "Sub-agent's _do must observe OperationCancelled"
-    # Sub would sleep for ~2s if the token didn't propagate. Cancellation
-    # should arrive well inside that budget (poll is 20ms, we cancel at
-    # 100ms; add a generous slack for event-loop scheduling).
-    assert elapsed < 0.5, f"Cancellation too slow: {elapsed:.3f}s (sub ran past cancel)"
+    assert sub.sleep_iterations < sub._max_sleeps, "Sub-agent loop ran to completion past the cancel"
 
 
 @pytest.mark.asyncio
@@ -200,7 +193,7 @@ async def test_execute_as_tool_without_token_isolates_sub_agent():
     task = asyncio.create_task(_consume())
     await asyncio.sleep(0.02)
     assert await cancel_call(parent_call_id) is True
-    await asyncio.wait_for(task, timeout=2.0)
+    await task
 
     # Parent's token flipped, but it never reached the child.
     assert sub.observed_cancelled is False
@@ -213,17 +206,22 @@ async def test_execute_as_tool_without_token_isolates_sub_agent():
 
 @pytest.mark.asyncio
 async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_waiting(monkeypatch):
-    started = threading.Event()
+    # The tool thread signals the loop directly, so waiting for it never needs
+    # another executor worker beside the one the blocked tool occupies.
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
     release = threading.Event()
+    finished = asyncio.Event()
     monkeypatch.setattr(
         "framework.agents._prompt_mixin.load_db_prompt_blocks",
         AsyncMock(return_value=[]),
     )
 
     def blocking_lookup(query: str, cancellation_token: asyncio.Event | None = None):  # noqa: ARG001
-        started.set()
-        release.wait(timeout=5.0)
-        return {"released": release.is_set()}
+        loop.call_soon_threadsafe(started.set)
+        release.wait()
+        loop.call_soon_threadsafe(finished.set)
+        return {"released": True}
 
     sub = _SyncToolCallingSubAgent()
     sub.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
@@ -252,19 +250,16 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
         ]
 
     task = asyncio.create_task(_consume())
-    for _ in range(100):
-        if started.is_set():
-            break
-        await asyncio.sleep(0.01)
-    assert started.is_set()
+    await started.wait()
 
-    started_cancel = time.monotonic()
     parent_token.set()
-    events = await asyncio.wait_for(task, timeout=0.5)
+    # The tool thread stays blocked until ``release`` is set below, so the
+    # sub-agent can only finish here if cancellation does not wait for it.
+    events = await task
+    assert not finished.is_set()
     release.set()
-    await asyncio.sleep(0.05)
+    await finished.wait()
 
-    assert time.monotonic() - started_cancel < 0.5
     assert sub.chat_calls == 1
     assert any(
         event.type == EventType.END

@@ -3256,9 +3256,15 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     start_run_mock = AsyncMock(return_value=None)
     persistence_started = asyncio.Event()
+    # The finalization deadline is measured on the event loop's clock. The test owns
+    # that clock, so the deadline passes exactly when the stuck persistence has started
+    # and never because of how long the machine took to get there.
+    loop = asyncio.get_running_loop()
+    loop_clock = {"now": loop.time()}
 
     async def _blocked_error_persistence(*_args: Any, **_kwargs: Any) -> None:
         persistence_started.set()
+        loop_clock["now"] += det_mod.PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS
         await asyncio.Event().wait()
 
     persist_error_mock = AsyncMock(side_effect=_blocked_error_persistence)
@@ -3273,7 +3279,6 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error_mock)
-    monkeypatch.setattr(det_mod, "PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS", 0.001)
     scheduled: list[tuple[str, Any]] = []
 
     def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
@@ -3292,7 +3297,9 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     assert response == {"stream": True}
     assert captured["kwargs"]["cancel_on_disconnect"] is False
     assert [description for description, _ in scheduled] == ["detached chat execution conv-lock"]
+    monkeypatch.setattr(loop, "time", lambda: loop_clock["now"])
     await scheduled[0][1]
+    monkeypatch.delattr(loop, "time")
     assert persistence_started.is_set()
     events = await _collect_until_event(captured["event_generator"], "error")
 

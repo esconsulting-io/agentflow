@@ -35,7 +35,6 @@ from framework.budget.identity import (
     BudgetPeriod,
     TenantShardIdentity,
     canonical_budget_subject_key,
-    canonical_budget_subject_key_for,
     canonical_dimension_set_key,
     canonical_reporting_lineage_key,
 )
@@ -49,13 +48,8 @@ from tests.integration.api.canonical_usage_columns import (
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-async def test_counter_provisioning_seeds_only_exact_execution_spend() -> None:
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL is required for the real PostgreSQL budget test")
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    engine = create_async_engine(database_url)
+async def test_counter_provisioning_seeds_only_exact_execution_spend(owned_database_url: str) -> None:
+    engine = create_async_engine(owned_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     tenant_name = f"exact-seed-{uuid.uuid4().hex}"
     context = BudgetContext(
@@ -192,28 +186,14 @@ async def test_counter_provisioning_seeds_only_exact_execution_spend() -> None:
         await engine.dispose()
 
 
-async def test_redis_recovery_retains_grants_in_bounded_retry_safe_batches() -> None:
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
+async def test_redis_recovery_retains_grants_in_bounded_retry_safe_batches(owned_database_url: str) -> None:
     redis_url = os.getenv("BUDGET_TEST_REDIS_URL")
-    if not database_url or not redis_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL and BUDGET_TEST_REDIS_URL are required")
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    engine = create_async_engine(database_url)
+    if not redis_url:
+        pytest.skip("BUDGET_TEST_REDIS_URL is required")
+    engine = create_async_engine(owned_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     aioredis = pytest.importorskip("redis.asyncio")
     redis = aioredis.from_url(redis_url, decode_responses=True)
-
-    # Recovery sweeps the whole database and the counts it reports are
-    # sweep-wide, so balances left by earlier tests land in this test's batches.
-    # Draining them first does not help: beginning a sweep makes every balance
-    # stale again, including the ones just settled. This shard is serial and the
-    # database is a scratch one, so the rows are cleared instead - they belong to
-    # tests that have already finished asserting on them.
-    async with sessions() as session:
-        await session.execute(sa.text("DELETE FROM budget_capacity_grants"))
-        await session.execute(sa.text("DELETE FROM budget_monthly_balances"))
-        await session.commit()
 
     tenant_database = f"recovery_{uuid.uuid4().hex}"
     shard = TenantShardIdentity.from_tenant_database(
@@ -355,37 +335,11 @@ async def test_redis_recovery_retains_grants_in_bounded_retry_safe_batches() -> 
             )
             await redis.delete(recovery_namespace.epoch_key)
         await redis.aclose()
-        async with sessions() as session:
-            await session.execute(
-                sa.text(
-                    "DELETE FROM budget_capacity_grants WHERE period_start = :period_start "
-                    "AND counter_key = ANY(:counter_keys)"
-                ),
-                {"period_start": period_start, "counter_keys": [spec.counter_key for spec in specs]},
-            )
-            await session.execute(
-                sa.text(
-                    "DELETE FROM budget_monthly_balances WHERE period_start = :period_start "
-                    "AND counter_key = ANY(:counter_keys)"
-                ),
-                {"period_start": period_start, "counter_keys": [spec.counter_key for spec in specs]},
-            )
-            await session.execute(
-                sa.text("DELETE FROM budget_subjects WHERE subject_key = :subject_key"),
-                {"subject_key": subject_key},
-            )
-            await session.execute(sa.text("UPDATE budget_redis_state SET state = 'recovering' WHERE singleton_id = 1"))
-            await session.commit()
         await engine.dispose()
 
 
-async def test_concurrent_refills_never_grant_beyond_cap_and_retry_is_idempotent() -> None:
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL is required for the real PostgreSQL budget test")
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    engine = create_async_engine(database_url)
+async def test_concurrent_refills_never_grant_beyond_cap_and_retry_is_idempotent(owned_database_url: str) -> None:
+    engine = create_async_engine(owned_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     tenant_database = f"budget_{uuid.uuid4().hex}"
     shard = TenantShardIdentity.from_tenant_database(
@@ -411,10 +365,6 @@ async def test_concurrent_refills_never_grant_beyond_cap_and_retry_is_idempotent
     )
     subject_key = canonical_budget_subject_key(context)
     lineage_key = canonical_reporting_lineage_key(context)
-    lineage_subject_key = canonical_budget_subject_key_for(
-        context.reporting_lineage[0],
-        context_provider=context.provider,
-    )
     dimension_set_key = canonical_dimension_set_key({})
     period_start = BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
     spec = BudgetCounterSpec(
@@ -563,31 +513,10 @@ async def test_concurrent_refills_never_grant_beyond_cap_and_retry_is_idempotent
             assert reduced_row.over_limit
             await session.rollback()
     finally:
-        async with sessions() as session:
-            await session.execute(
-                sa.text("DELETE FROM budget_capacity_grants WHERE period_start = :period_start AND counter_key = :key"),
-                {"period_start": period_start, "key": spec.counter_key},
-            )
-            await session.execute(
-                sa.text(
-                    "DELETE FROM budget_monthly_balances WHERE period_start = :period_start AND counter_key = :key"
-                ),
-                {"period_start": period_start, "key": spec.counter_key},
-            )
-            await session.execute(
-                sa.text("DELETE FROM budget_subjects WHERE subject_key = ANY(:keys)"),
-                {"keys": [subject_key, lineage_subject_key]},
-            )
-            await session.execute(
-                sa.text("DELETE FROM budget_reporting_lineages WHERE lineage_key = :key"),
-                {"key": lineage_key},
-            )
-            await session.execute(sa.text("UPDATE budget_redis_state SET state = 'recovering' WHERE singleton_id = 1"))
-            await session.commit()
         await engine.dispose()
 
 
-async def test_idle_lent_capacity_returns_to_the_cap_and_active_capacity_does_not() -> None:
+async def test_idle_lent_capacity_returns_to_the_cap_and_active_capacity_does_not(owned_database_url: str) -> None:
     """Capacity lent and never spent comes back; working capital stays put.
 
     A grant hands capacity to Redis so admission avoids a round trip, and the
@@ -598,13 +527,10 @@ async def test_idle_lent_capacity_returns_to_the_cap_and_active_capacity_does_no
 
     from framework.budget.recovery import return_idle_budget_capacity
 
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
     redis_url = os.getenv("BUDGET_TEST_REDIS_URL")
-    if not database_url or not redis_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL and BUDGET_TEST_REDIS_URL are required")
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    engine = create_async_engine(database_url)
+    if not redis_url:
+        pytest.skip("BUDGET_TEST_REDIS_URL is required")
+    engine = create_async_engine(owned_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     aioredis = pytest.importorskip("redis.asyncio")
     redis = aioredis.from_url(redis_url, decode_responses=True)
@@ -721,7 +647,7 @@ async def test_idle_lent_capacity_returns_to_the_cap_and_active_capacity_does_no
         await engine.dispose()
 
 
-async def test_capacity_redis_no_longer_holds_stops_being_charged() -> None:
+async def test_capacity_redis_no_longer_holds_stops_being_charged(owned_database_url: str) -> None:
     """A drain that never finished must not strand capacity for the period.
 
     Redis gives capacity up before the authority is told, so an interruption
@@ -732,13 +658,10 @@ async def test_capacity_redis_no_longer_holds_stops_being_charged() -> None:
 
     from framework.budget.recovery import return_idle_budget_capacity
 
-    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
     redis_url = os.getenv("BUDGET_TEST_REDIS_URL")
-    if not database_url or not redis_url:
-        pytest.skip("BUDGET_TEST_DATABASE_URL and BUDGET_TEST_REDIS_URL are required")
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    engine = create_async_engine(database_url)
+    if not redis_url:
+        pytest.skip("BUDGET_TEST_REDIS_URL is required")
+    engine = create_async_engine(owned_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     aioredis = pytest.importorskip("redis.asyncio")
     redis = aioredis.from_url(redis_url, decode_responses=True)
