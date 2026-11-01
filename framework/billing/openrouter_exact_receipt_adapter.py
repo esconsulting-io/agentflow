@@ -166,15 +166,18 @@ def install_openrouter_exact_receipt_adapter() -> None:
     @wraps(original_chunk_creator)
     def chunk_creator(self: litellm.CustomStreamWrapper, chunk: Any) -> Any:
         # LiteLLM rebuilds every yielded chunk from scratch and drops the hidden
-        # params the streaming handler attached the receipt to. It merges the
-        # wrapper's own hidden params into each rebuilt chunk, so parking the
-        # receipt there carries it to accounting. OpenRouter bills in a chunk
-        # after the one carrying ``finish_reason``, which LiteLLM refuses to
-        # rebuild at all: only the terminal usage chunk it synthesizes at end of
-        # stream is left to carry the receipt.
+        # params the streaming handler attached the receipt to. It spreads the
+        # wrapper's init-time ``_base_hidden_params`` snapshot into each rebuilt
+        # chunk, so parking the receipt there carries it to accounting. OpenRouter
+        # bills in a chunk after the one carrying ``finish_reason``, which LiteLLM
+        # refuses to rebuild at all: only the terminal usage chunk it synthesizes
+        # at end of stream is left to carry the receipt.
         receipt = getattr(chunk, "_hidden_params", {}).get(PROVIDER_COST_RECEIPT_HIDDEN_KEY)
         if receipt is not None:
             attach_provider_cost_receipt(self, receipt)
+            self._base_hidden_params[PROVIDER_COST_RECEIPT_HIDDEN_KEY] = self._hidden_params[
+                PROVIDER_COST_RECEIPT_HIDDEN_KEY
+            ]
         return original_chunk_creator(self, chunk)
 
     setattr(transform_response, _ADAPTER_MARKER, True)
