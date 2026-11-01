@@ -154,7 +154,7 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
 _HISTORY_CACHE_SCHEMA_VERSION = 10
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 8
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 9
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -696,6 +696,7 @@ async def get_sub_agent_scoped_history_cached(
     cached_max_seq: int | None = None
     cached_before_seq: int | None = None
     cached_append_seq: int | None = None
+    cached_invocation_call_ids: list[str] | None = None
     if cache_key is not None and initial_append_seq is not None:
         snapshot = await _sub_agent_history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION:
@@ -706,16 +707,19 @@ async def get_sub_agent_scoped_history_cached(
             snapshot_max_seq = snapshot.get("max_seq")
             snapshot_before_seq = snapshot.get("before_seq")
             snapshot_append_seq = snapshot.get("append_seq")
+            snapshot_invocation_call_ids = snapshot.get("invocation_call_ids")
             if (
                 isinstance(snapshot_history, list)
                 and isinstance(snapshot_max_seq, int)
                 and isinstance(snapshot_before_seq, int)
                 and isinstance(snapshot_append_seq, int)
+                and isinstance(snapshot_invocation_call_ids, list)
             ):
                 cached_history = snapshot_history
                 cached_max_seq = snapshot_max_seq
                 cached_before_seq = snapshot_before_seq
                 cached_append_seq = snapshot_append_seq
+                cached_invocation_call_ids = snapshot_invocation_call_ids
 
     if (
         cached_history is not None
@@ -724,6 +728,20 @@ async def get_sub_agent_scoped_history_cached(
         and before_seq <= cached_before_seq
     ):
         return _filter_history_before_seq(cached_history, before_seq)
+
+    # Only finished invocations contribute prior memory. A sibling that
+    # finished after the snapshot has parts below ``cached_max_seq``, which an
+    # incremental read would skip, so a changed finished set rebuilds in full.
+    invocation_call_ids = await ConversationService.get_finished_sub_agent_invocation_call_ids(
+        conversation_id=conversation_id,
+        tool_name=tool_name,
+        before_seq=before_seq,
+    )
+    if not invocation_call_ids:
+        return []
+    if cached_history is not None and invocation_call_ids != cached_invocation_call_ids:
+        cached_history = None
+        cached_max_seq = None
 
     parts = await ConversationService.get_sub_agent_history(
         conversation_id=conversation_id,
@@ -758,6 +776,7 @@ async def get_sub_agent_scoped_history_cached(
             "append_seq": initial_append_seq,
             "before_seq": before_seq,
             "max_seq": max_seq,
+            "invocation_call_ids": invocation_call_ids,
             "history": list(history),
         }
         await _sub_agent_history_cache.set(cache_key, payload)

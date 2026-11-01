@@ -11,8 +11,8 @@ are persisted exactly as the dispatch writes them, then round two's child reads
 them back through ``get_sub_agent_scoped_history_cached``.
 
 The scope key is the sub-agent TYPE (``tool_name``), not a per-instance handle:
-``get_sub_agent_history_parts`` filters prior ``sub_agent_request`` rows by
-``tool_name``. A second test pins that boundary — two prior invocations of the
+``get_sub_agent_history_parts`` filters prior finished ``sub_agent_request``
+rows by ``tool_name``. A second test pins that boundary — two prior invocations of the
 same sub-agent type MERGE into one replayed history.
 """
 
@@ -74,7 +74,8 @@ async def _persist_round(
 
     A ``sub_agent_request`` row (carrying ``tool_name``) anchors the round; the
     delegated user query and the child's visible answer hang off it via
-    ``parent_call_id`` so the scoped-history query can rebuild them.
+    ``parent_call_id`` so the scoped-history query can rebuild them. The round
+    then completes, because only finished invocations are prior memory.
     """
     await ExecutionService.start_execution_part(
         call_id=call_id,
@@ -102,6 +103,11 @@ async def _persist_round(
         root_call_id=parent_call_id,
         content=agent_text,
         seq=request_seq + 2,
+    )
+    await ExecutionService.complete_execution_part(
+        call_id,
+        output_data={"result": agent_text},
+        seq=request_seq + 3,
     )
 
 

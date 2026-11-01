@@ -63,6 +63,12 @@ def _isolate_history_cache(monkeypatch):
         "framework.services.conversation_service.ConversationService.get_conversation",
         AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2)),
     )
+    # One stable finished invocation, so scoped reads reach the history query
+    # and a filled snapshot's finished set matches on the next read.
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.get_finished_sub_agent_invocation_call_ids",
+        AsyncMock(return_value=["call_finished"]),
+    )
     yield fresh
 
 
