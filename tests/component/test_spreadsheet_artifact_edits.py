@@ -55,7 +55,7 @@ def workbook():
 
 
 async def test_dependent_values_and_spills_are_the_same_in_preview_and_formula_preserving_export():
-    saved = await service._prepare_owned_content("spreadsheet", workbook())
+    saved = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
     sheets = saved["calculation"]["sheets"]
     assert sheets[1]["cells"]["B1"] == {"value": 250.0, "display": "$250.00"}
     assert [sheets[1]["cells"][f"A{row}"]["value"] for row in (3, 4, 5)] == [1, 2, 3]
@@ -83,7 +83,7 @@ async def test_dependent_values_and_spills_are_the_same_in_preview_and_formula_p
 async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_never_write(monkeypatch):
     import tools.internal.update_artifact as editor
 
-    initial = await service._prepare_owned_content("spreadsheet", workbook())
+    initial = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
     current = ArtifactData(id="art_sheet", conversation_id="conv_sheet", artifact_type="spreadsheet", content=initial)
     writes = []
 
@@ -207,7 +207,7 @@ async def test_header_download_and_agent_materialization_export_the_identical_sa
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_artifact
 
-    saved = await service._prepare_owned_content("spreadsheet", workbook())
+    saved = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
     current = ArtifactData(
         id="art_sheet_download",
         conversation_id="conv_sheet",

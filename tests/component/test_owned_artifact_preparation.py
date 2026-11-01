@@ -49,7 +49,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
     )
     monkeypatch.setitem(specs._CONTENT_SCHEMAS, kind, Document)
     created = await service._validate_content_for_persistence(
-        None, kind, {"text": "one two three", "source_id": "source"}, conversation_id="conv_prepared"
+        None, kind, {"text": "one two three", "source_id": "source"}, conversation_id="conv_prepared", previous=None
     )
     assert created == {"text": "one two three", "source_id": "source", "word_count": 3}
     assert editable_artifact_content(kind, created) == ({"text": "one two three"} if llm_authored else created)
