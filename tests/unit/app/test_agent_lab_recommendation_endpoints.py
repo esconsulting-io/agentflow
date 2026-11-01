@@ -15,6 +15,7 @@ from framework.database.base import ConversationData
 from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabFeedback
 from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
+from framework.services.agent_lab_resource_reads import AgentLabResourceCatalog
 
 
 def _session_with_seed() -> ConversationData:
@@ -44,6 +45,35 @@ _TOOL_DEFINITION = {
     "function": {"name": "search", "parameters": {"type": "object"}},
 }
 _TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
+
+
+@pytest.fixture(autouse=True)
+def resource_read_boundary(monkeypatch):
+    async def options(db, agent_id):
+        skill_ids, artifact_ids = set(await db.get_skills(agent_id)), set(await db.get_artifacts(agent_id))
+        return AgentLabResourceCatalog(
+            skill_ids,
+            artifact_ids,
+            [row for row in await db.list_db_skills() if row["id"] in skill_ids],
+            [row for row in await db.list_db_artifacts() if row["id"] in artifact_ids],
+        )
+
+    async def ids(db, agent_id, *, include_skills, include_artifacts):
+        skills = set(await db.get_skills(agent_id)) if include_skills else set()
+        artifacts = set(await db.get_artifacts(agent_id)) if include_artifacts else set()
+        return (
+            {row["id"] for row in await db.list_db_skills() if row["id"] in skills} if include_skills else set(),
+            {row["id"] for row in await db.list_db_artifacts() if row["id"] in artifacts}
+            if include_artifacts
+            else set(),
+        )
+
+    async def tools(tool_ids):
+        return [tool for tool in await agent_lab.ToolService.list_tools(include_system=True) if tool.id in tool_ids]
+
+    monkeypatch.setattr(agent_lab, "get_agent_lab_resource_options", options)
+    monkeypatch.setattr(agent_lab, "get_agent_lab_available_resource_ids", ids)
+    monkeypatch.setattr(agent_lab.ToolService, "list_tools_by_ids", tools)
 
 
 def _source_user(*, seq: int) -> SimpleNamespace:
@@ -78,14 +108,32 @@ def _install_evidence_sources(
     if assigned_tool_definitions is None:
         definitions = {"search": _TOOL_DEFINITION}
         catalog = [
-            SimpleNamespace(id="tool-1", name="search", description="Search records", source="custom"),
-            SimpleNamespace(id="tool-2", name="unassigned", description="Must not be exposed", source="custom"),
+            SimpleNamespace(
+                id="tool-1",
+                name="search",
+                description="Search records",
+                source="custom",
+                created_at=datetime(2026, 1, 1),
+            ),
+            SimpleNamespace(
+                id="tool-2",
+                name="unassigned",
+                description="Must not be exposed",
+                source="custom",
+                created_at=datetime(2026, 1, 1),
+            ),
         ]
         assigned_ids = ["tool-1"]
     else:
         definitions = {definition["function"]["name"]: definition for definition in assigned_tool_definitions}
         catalog = [
-            SimpleNamespace(id=f"tool-{name}", name=name, description=f"The {name} tool", source="custom")
+            SimpleNamespace(
+                id=f"tool-{name}",
+                name=name,
+                description=f"The {name} tool",
+                source="custom",
+                created_at=datetime(2026, 1, 1),
+            )
             for name in definitions
         ]
         assigned_ids = [tool.id for tool in catalog]
