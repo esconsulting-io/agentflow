@@ -44,9 +44,9 @@ from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_WEB_BASE_URL = "https://app.agentflow.test"
-_QUESTION = "Share this conversation link."
-_ARGUMENTS = {"label": "This conversation"}
+_QUESTION = "What is 1 + 2?"
+_ARGUMENTS = {"number1": 1, "number2": 2, "operator": "+"}
+_TOOL_RESULT = {"result": "Result: 3", "type": "string"}
 
 
 class _RepeatingCallIdLLM(MockLLMService):
@@ -58,32 +58,13 @@ class _RepeatingCallIdLLM(MockLLMService):
 
     def _get_intelligent_response(self, messages, tools):
         if messages[-1].get("role") == "tool":
-            return "Here is the link.", None
+            return "It is 3.", None
         return None, [
             SimpleNamespace(
                 id=self.call_id,
-                function=SimpleNamespace(name="get_current_conversation_link", arguments=json.dumps(_ARGUMENTS)),
+                function=SimpleNamespace(name="calculator", arguments=json.dumps(_ARGUMENTS)),
             )
         ]
-
-
-def _link_result(conversation_id: str) -> dict[str, object]:
-    url = f"{_WEB_BASE_URL}/agent/c/{conversation_id}"
-    return {
-        "conversation_id": conversation_id,
-        "url": url,
-        "formats": {
-            "plain_text": f"This conversation: {url}",
-            "markdown": f"[This conversation]({url})",
-            "slack_mrkdwn": f"<{url}|This conversation>",
-            "html": f'<a href="{url}">This conversation</a>',
-        },
-        "access": {
-            "requires_authentication": True,
-            "required_conversation_access": "viewer",
-            "public_share_token": False,
-        },
-    }
 
 
 async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
@@ -97,7 +78,6 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", _WEB_BASE_URL)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     call_id = f"call_repeated_{uuid4().hex}"
     ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))
@@ -164,17 +144,16 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
                 ],
             }
         )
-        link = _link_result(conversation_id)
         expected.append(
             {
                 "rows": [
                     (conversation_id, call_id, "tool_request", _ARGUMENTS, None),
-                    (conversation_id, call_id, "tool_response", None, link),
+                    (conversation_id, call_id, "tool_response", None, _TOOL_RESULT),
                 ],
-                "timeline": [(call_id, "start", {"input": _ARGUMENTS}), (call_id, "end", link)],
+                "timeline": [(call_id, "start", {"input": _ARGUMENTS}), (call_id, "end", _TOOL_RESULT)],
                 "judge_trace": [
                     (call_id, "tool_request", _ARGUMENTS, None),
-                    (call_id, "tool_response", None, link),
+                    (call_id, "tool_response", None, _TOOL_RESULT),
                 ],
             }
         )
@@ -195,7 +174,6 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", _WEB_BASE_URL)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     call_id = f"call_repeated_{uuid4().hex}"
     ServiceRegistry.register("llm_service", _RepeatingCallIdLLM(call_id))
@@ -235,7 +213,7 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
         if part.part_type in {"tool_request", "tool_response"}
     ] == [
         (call_id, "tool_request", None),
-        (call_id, "tool_response", _link_result(conversation_id)),
+        (call_id, "tool_response", _TOOL_RESULT),
     ]
 
 

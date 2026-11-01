@@ -33,6 +33,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.datetime_utils import iso_or_none
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.mentions.mention_tools import get_mention_context
@@ -263,7 +264,7 @@ async def test_readable_file_resolves_with_its_reader(seeded: Seeded) -> None:
         f'<resolved_mention system="file" type="file" id="{seeded.file_u1}" name="q3-plan.md">\n'
         "file_type: md\n"
         "file_size: 2048\n"
-        f"uploaded_at: {uploaded_at.isoformat()}\n"
+        f"uploaded_at: {iso_or_none(uploaded_at, assume_utc=True)}\n"
         "read_with: read_attachment, passing this file's id\n"
         "</resolved_mention>"
     )

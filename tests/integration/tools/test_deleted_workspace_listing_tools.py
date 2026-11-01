@@ -7,11 +7,12 @@ code, delete seed-owned assignments, and keep user-owned rows inert.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.endpoints.conversations import _build_timeline_from_parts
@@ -63,9 +64,21 @@ def _call_events(node: Any, call_id: str) -> Iterator[dict[str, Any]]:
             yield from _call_events(item, call_id)
 
 
+@pytest_asyncio.fixture
+async def _seeded_rows_cleanup(processing_tenant: str) -> AsyncIterator[None]:
+    """The processing tenant is shared for the session: an unregistered active system agent left behind would
+    make every later ``_sync_prompt_defaults`` on it fail."""
+    yield
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(text("DELETE FROM agents WHERE name LIKE 'DeletedTool%'"))
+        await session.execute(text("DELETE FROM tools WHERE name = ANY(:names)"), {"names": list(DELETED_TOOLS)})
+
+
 async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
     processing_tenant: str,
     _isolated_history_cache: None,
+    _seeded_rows_cleanup: None,
 ) -> None:
     assert [tool_registry.get_tool(name) for name in DELETED_TOOLS] == [None, None]
     db = await get_database()

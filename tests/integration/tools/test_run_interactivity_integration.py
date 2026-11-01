@@ -56,7 +56,6 @@ from framework.tools.runtime_context import (
     build_tool_runtime_context,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.basic.attachment_tools import edit_file, write_file
 from tools.internal.ask_question import ask_question
 from tools.settings.edit_settings import edit_settings
 
@@ -311,9 +310,8 @@ async def test_async_job_question_returns_at_once_and_flags_the_inbox(processing
     assert markers[0].value["background"] is True
 
 
+# write_file / edit_file store a new attachment and no longer gate on approval (#1683).
 _APPROVAL_TOOLS: dict[str, tuple[Any, dict[str, Any]]] = {
-    "write_file": (write_file, {"path": "notes/interactivity.txt", "content": "draft"}),
-    "edit_file": (edit_file, {"path": "notes/interactivity.txt", "old_text": "draft", "new_text": "final"}),
     "edit_settings": (
         edit_settings,
         {"scope": "user", "changes": [{"path": "general.streamingEnabled", "value": False}]},

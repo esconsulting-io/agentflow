@@ -170,4 +170,10 @@ async def test_upgrade_moves_user_owned_link_tool_rows_onto_the_block() -> None:
         ("custom-with-note", "read_conversation", "user"),
         ("main", "get_current_conversation_link", "system_default"),
     ]
-    assert tools == [("get_current_conversation_link", True), ("read_conversation", True)]
+    # 0278 (now the previous revision) seeds the retired file tools' successors by name.
+    assert tools == [
+        ("get_current_conversation_link", True),
+        ("read_attachment", True),
+        ("read_conversation", True),
+        ("search_attachments", True),
+    ]
