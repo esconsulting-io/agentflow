@@ -52,6 +52,7 @@ from framework.artifacts.defaults import (
     ArtifactAutoOpen,
     ArtifactBackendActionRoute,
     ArtifactCacheRefNormalizer,
+    ArtifactContentPreparer,
     ArtifactDefault,
     ArtifactExportFormat,
     ProgressPhrase,
@@ -272,6 +273,8 @@ def artifact(
     tool_actions: dict[str, ToolAction] | None = None,
     server_managed_state_keys: Sequence[str] = (),
     server_managed_content_keys: Sequence[str] = (),
+    derived_content_keys: Sequence[str] = (),
+    content_preparer: ArtifactContentPreparer | None = None,
     llm_authored: bool = True,
     export_formats: Sequence[ArtifactExportFormat] = (),
     default_export_format: ArtifactExportFormat | None = None,
@@ -467,6 +470,23 @@ def artifact(
         server_managed_content_keys,
         field_name="server_managed_content_keys",
     )
+    validated_derived_content_keys = _validate_policy_keys(
+        type_name, derived_content_keys, field_name="derived_content_keys"
+    )
+    if content_preparer is not None and not inspect.iscoroutinefunction(content_preparer):
+        raise TypeError("Artifact content_preparer must be an async function.")
+    if validated_derived_content_keys and (content_preparer is None or supports_streaming):
+        raise ValueError("Derived artifact content requires a content_preparer and supports_streaming=False.")
+    if validated_derived_content_keys & validated_managed_content_keys:
+        raise ValueError("Derived and immutable artifact content keys must be disjoint.")
+    if validated_derived_content_keys:
+        if content_schema is None:
+            raise ValueError("Derived artifact content requires a content_schema.")
+        if any(
+            key not in content_schema.model_fields or content_schema.model_fields[key].is_required()
+            for key in validated_derived_content_keys
+        ):
+            raise ValueError("Derived content fields must be declared in content_schema with defaults.")
     validated_content_attributes = _validate_policy_keys(
         type_name,
         content_attributes,
@@ -640,6 +660,8 @@ def artifact(
                 backend_action_routes=validated_backend_action_routes,
                 server_managed_state_keys=validated_managed_state_keys,
                 server_managed_content_keys=validated_managed_content_keys,
+                derived_content_keys=validated_derived_content_keys,
+                content_preparer=content_preparer,
                 llm_authored=llm_authored,
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,

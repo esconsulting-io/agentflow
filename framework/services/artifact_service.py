@@ -252,11 +252,30 @@ async def _validate_a2mdx_assets_for_content(
             )
 
 
+async def _prepare_owned_content(artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+    normalized = _normalize_content_for_persistence(artifact_type, content)
+    default = get_artifact_default(artifact_type)
+    if default is not None and default.content_preparer is not None:
+        try:
+            prepared = await default.content_preparer(
+                {key: value for key, value in normalized.items() if key not in default.derived_content_keys}
+            )
+        except ValueError as exc:
+            raise ArtifactContentValidationError(
+                artifact_type, [{"loc": (), "msg": str(exc), "type": "value_error.content_preparation"}]
+            ) from exc
+        prepared.update(
+            {key: normalized[key] for key in artifact_server_managed_content_keys(artifact_type) if key in normalized}
+        )
+        return _normalize_content_for_persistence(artifact_type, prepared)
+    return normalized
+
+
 async def _validate_content_for_persistence(
     db: Any, artifact_type: str, content: dict[str, Any], *, conversation_id: str
 ) -> dict[str, Any]:
     if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
-        normalized = _normalize_content_for_persistence(artifact_type, content)
+        normalized = await _prepare_owned_content(artifact_type, content)
         await _validate_a2mdx_assets_for_content(artifact_type, normalized, conversation_id=conversation_id)
         return normalized
     spec = await get_artifact(
@@ -1313,7 +1332,7 @@ class ArtifactService:
         if spec is None:
             raise ArtifactCatalogChangedError("This artifact type is no longer available.")
         normalized_content = (
-            _normalize_content_for_persistence(artifact.artifact_type, safe_content)
+            await _prepare_owned_content(artifact.artifact_type, safe_content)
             if get_content_schema(artifact.artifact_type) is not None
             or get_artifact_default(artifact.artifact_type) is not None
             else _validate_custom_content(spec, safe_content)

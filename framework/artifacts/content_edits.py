@@ -9,7 +9,7 @@ import jsonpatch
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, TypeAdapter
 
-from framework.artifacts.defaults import artifact_server_managed_content_keys, is_llm_authored_artifact_type
+from framework.artifacts.defaults import artifact_read_only_content_keys, is_llm_authored_artifact_type
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.utils.text_edits import replace_unique_text
 
@@ -106,7 +106,5 @@ def apply_artifact_content_patch(content: dict[str, JsonValue], patch: ArtifactC
 
 def editable_artifact_content(artifact_type: str, content: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """Expose only the document the agent may edit; the owner retains managed fields."""
-    managed = (
-        artifact_server_managed_content_keys(artifact_type) if is_llm_authored_artifact_type(artifact_type) else ()
-    )
+    managed = artifact_read_only_content_keys(artifact_type) if is_llm_authored_artifact_type(artifact_type) else ()
     return {key: value for key, value in content.items() if key not in managed}

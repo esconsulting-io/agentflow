@@ -776,3 +776,25 @@ class TestGroupBContentSchemas:
         assert "row_count" not in normalized
         assert "executed_at" not in normalized
         assert "comment" not in normalized["columns"][0]
+
+
+def test_required_derived_outputs_are_rejected_at_registration_before_authoring():
+    from pydantic import BaseModel
+
+    class InvalidContent(BaseModel):
+        text: str
+        word_count: int
+
+    async def prepare(content):
+        return {**content, "word_count": len(content["text"].split())}
+
+    with pytest.raises(ValueError, match="Derived content fields must be declared in content_schema with defaults"):
+        artifact(
+            artifact_type="invalid_required_derived_output",
+            label="Invalid derived output",
+            description="Reject output-only fields that prevent validating a new input document.",
+            content_schema=InvalidContent,
+            content_preparer=prepare,
+            derived_content_keys=("word_count",),
+            supports_streaming=False,
+        )
