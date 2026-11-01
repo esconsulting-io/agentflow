@@ -107,6 +107,7 @@ def _build_request_context(
         request_context.prompt_configs = prompt_configs
 
     if isinstance(session_context, dict) and session_context:
+        request_context.artifact_viewer_id = session_context.get("artifact_viewer_id")
         browser_location = _extract_browser_location_context(session_context)
         if browser_location:
             request_context.browser_location = browser_location

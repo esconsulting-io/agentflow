@@ -12,6 +12,7 @@ from framework import ToolRuntimeContext, tool
 from framework.artifacts.content_edits import ContentPath, editable_artifact_content
 from framework.artifacts.json_contract import canonical_json_bytes, canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.artifacts.view_controls import VIEW_CONTROLLERS, artifact_view_targets
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
@@ -35,6 +36,7 @@ PageLimit = Annotated[int, Field(strict=True, ge=1, le=8192)]
         "If the artifact changes between pages, restart at offset=0 with content_hash=null; never combine hashes. "
         "Use path (a JSON pointer, e.g. /content) to page only a field for a focused patch. "
         "All pages use the whole-document content_hash, including field reads. "
+        "For view-only requests, view_components lists open components and their interact_artifact operations. "
         "Read all pages only for a complete rewrite; never reconstruct unseen content from a summary."
     ),
     tags=["artifact", "retrieval"],
@@ -125,6 +127,18 @@ async def read_artifact(
         "next_offset": end if end < len(serialized) else None,
         "content_fragment": serialized[offset:end],
     }
+    if offset == 0 and runtime.client.artifact_viewer_id:
+        targets = await artifact_view_targets(artifact, runtime)
+        result["view_components"] = [
+            {key: target[key] for key in ("component_id", "title", "kind", "operations", "current_view")}
+            for target in targets
+        ]
+        if result["view_components"]:
+            result["view_operations"] = {
+                name: schema.model_json_schema()
+                for kind in sorted({item["kind"] for item in result["view_components"]})
+                for name, schema in VIEW_CONTROLLERS[kind].operations.items()
+            }
     if len(dumps_tool_message(result)) > budget_chars:
         raise ToolError(
             "Artifact page exceeds the model tool-result budget. Request a smaller limit.",
