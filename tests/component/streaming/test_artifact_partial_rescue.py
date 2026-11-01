@@ -136,7 +136,9 @@ def _install_artifact_fakes(
 @pytest.mark.parametrize("closed", [True, False])
 async def test_ready_revision_carries_its_explicit_predecessor_through_stream_and_rescue(monkeypatch, closed):
     captured = _install_artifact_fakes(monkeypatch, artifact_id="art_revision")
-    middleware = ArtifactMiddleware(conversation_id="conv_revision", message_id="part_revision")
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_revision", message_id="part_revision", allowed_artifact_types=_known_artifact_types()
+    )
     xml = (
         '<draft_email supersedes="art_original"><to>alex@example.com</to>'
         "<subject>Revised coverage plan</subject><body>Could you cover Saturday?</body>"
@@ -165,7 +167,9 @@ async def test_ready_revision_carries_its_explicit_predecessor_through_stream_an
 )
 async def test_invalid_revision_reference_is_rejected_before_stream_persistence(monkeypatch, attributes):
     captured = _install_artifact_fakes(monkeypatch, artifact_id="art_revision")
-    middleware = ArtifactMiddleware(conversation_id="conv_revision", message_id="part_revision")
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_revision", message_id="part_revision", allowed_artifact_types=_known_artifact_types()
+    )
 
     assert await middleware.process_chunk("<draft_email " + attributes + ">") == ""
 
