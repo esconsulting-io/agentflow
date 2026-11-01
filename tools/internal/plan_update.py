@@ -324,6 +324,7 @@ async def apply_plan_step_updates(
         "Accepts a batch of updates (add/remove/edit/start/complete steps) in one call."
     ),
     show_in_timeline=False,
+    required_artifacts=(PLAN_ARTIFACT_TYPE,),
 )
 async def update_plan(
     artifact_id: ArtifactId,

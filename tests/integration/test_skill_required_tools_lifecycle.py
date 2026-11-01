@@ -26,7 +26,7 @@ from sqlalchemy import text
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
-from framework.skills import filter_skills_for_available_tools, get_skill, list_skills
+from framework.skills import filter_skills_for_runtime, get_skill, list_skills
 from framework.tools.catalog import SKILL_LOADER_TOOL_NAME
 
 pytestmark = [
@@ -213,7 +213,7 @@ async def test_requirement_edit_reconverges_attached_agent_and_fails_loud_on_mis
 
         # The skill still renders in the agent's available-skills catalog.
         skill = await get_skill(db, skill_id, include_disabled=True)
-        assert filter_skills_for_available_tools([skill], frozenset(names)) == [skill]
+        assert filter_skills_for_runtime([skill], frozenset(names), frozenset()) == [skill]
 
         # Declaring a missing/inactive tool must fail loud on re-convergence and
         # leave the agent's tool assignments unchanged.

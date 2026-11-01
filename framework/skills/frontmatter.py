@@ -6,7 +6,7 @@ import json
 
 from pydantic import JsonValue, StrictStr, TypeAdapter
 
-SKILL_CONTENT_FIELDS = frozenset({"name", "description", "tags", "required_tools"})
+SKILL_CONTENT_FIELDS = frozenset({"name", "description", "tags", "required_tools", "required_artifacts"})
 DESCRIPTIVE_FRONTMATTER_FIELDS = frozenset({"license", "compatibility", "metadata"})
 MAX_FRONTMATTER_LENGTH = 200_000
 _FRONTMATTER_ADAPTER = TypeAdapter(dict[StrictStr, JsonValue])

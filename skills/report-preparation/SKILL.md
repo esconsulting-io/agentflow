@@ -6,6 +6,8 @@ tags:
   - report
   - document
   - presentation
+required_artifacts:
+  - report
 ---
 
 # Report Preparation Playbook

@@ -39,6 +39,7 @@ from framework.skills.frontmatter import ignored_skill_frontmatter_fields, valid
 from framework.skills.validation import (
     validate_skill_description,
     validate_skill_name,
+    validate_skill_required_artifacts,
     validate_skill_required_tools,
     validate_skill_tags,
 )
@@ -52,6 +53,7 @@ ALLOWED_FRONTMATTER_FIELDS = {
     "tags",
     "enabled_env",
     "required_tools",
+    "required_artifacts",
 }
 GZIP_SUPPORT_FILE_SUFFIX = ".gz"
 BASE64_GZIP_SUPPORT_FILE_SUFFIX = ".gz.b64"
@@ -86,6 +88,7 @@ class SkillDefault:
     default_agents: list[str]  # agent class names that should auto-receive this skill
     tags: list[str] = field(default_factory=list)  # kebab-case labels for filtering / grouping
     required_tools: list[str] = field(default_factory=list)  # callable tools required before this skill is exposed
+    required_artifacts: list[str] = field(default_factory=list)  # artifact types this skill teaches
     enabled_env: str | None = None  # optional env var that must equal "1" for discovery
     files: dict[str, str] = field(default_factory=dict)  # path → content
     frontmatter: dict[str, JsonValue] = field(default_factory=dict)
@@ -244,6 +247,7 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
     default_agents = _validate_default_agents(metadata.get("agents"))
     tags = validate_skill_tags(metadata.get("tags", []))
     required_tools = validate_skill_required_tools(metadata.get("required_tools"))
+    required_artifacts = validate_skill_required_artifacts(metadata.get("required_artifacts"))
     enabled_env = _validated_enabled_env(metadata.get("enabled_env"))
 
     files: dict[str, str] = {}
@@ -272,6 +276,7 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
         default_agents=default_agents,
         tags=tags,
         required_tools=required_tools,
+        required_artifacts=required_artifacts,
         enabled_env=enabled_env,
         files=files,
         is_templated=is_templated,
@@ -338,6 +343,11 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
     required_tools = metadata.get("required_tools")
     try:
         validate_skill_required_tools(required_tools)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    try:
+        validate_skill_required_artifacts(metadata.get("required_artifacts"))
     except ValueError as exc:
         errors.append(str(exc))
 

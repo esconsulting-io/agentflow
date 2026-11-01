@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_skills, set_tools
+from framework.context.tool_context import clear_context, set_runtime_artifact_types, set_skills, set_tools
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
 from framework.skills import Skill
@@ -34,6 +34,7 @@ def _bind_agent_context():
         agent_id="agent-main",
     )
     set_tools({"load_skill"})
+    set_runtime_artifact_types(frozenset())
     yield
     clear_context()
 
@@ -109,6 +110,7 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
         bearer_token=None, tenant_id="t", user_id=principal.user_id, agent_id="agent-main", auth_principal=principal
     )
     set_tools({"load_skill"})
+    set_runtime_artifact_types(frozenset())
     request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
     apply_runtime_effective_resources_to_request(request, principal)
     if request.skills is not None:
@@ -117,12 +119,30 @@ async def test_hq_skill_overlay_keeps_assigned_tenant_skill_loadable(disabled):
     # Keep the real list_skills intersection and runtime decision checks; only
     # the database boundary and content hydration are stubbed.
     session = AsyncMock()
+    row = SimpleNamespace(
+        _mapping={
+            "id": bound.id,
+            "name": bound.name,
+            "description": bound.description,
+            "body": "",
+            "tags": [],
+            "required_tools": [],
+            "required_artifacts": [],
+            "is_available_in_catalog": True,
+            "is_registered_to_agent": True,
+            "created_by_user_id": None,
+            "is_system_skill": False,
+            "created_at": None,
+            "updated_at": None,
+            "revision": 1,
+        }
+    )
 
     async def execute(_statement, params):
         if "ids" in params:
             mapped = MagicMock(all=lambda: [{"id": bound.id, "owner_scope": None, "receipts": []}])
             return MagicMock(mappings=lambda: mapped)
-        return MagicMock(all=lambda: [(bound.id, bound.name, bound.description, "", [])])
+        return MagicMock(all=lambda: [row])
 
     session.execute.side_effect = execute
     db = MagicMock()

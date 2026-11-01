@@ -160,6 +160,7 @@ def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
         "model_election",
         "motion_html_canvas",
         "report",
+        "podcast_episode",
     )
     assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in expected_names]
 

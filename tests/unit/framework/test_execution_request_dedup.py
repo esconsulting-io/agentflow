@@ -95,6 +95,9 @@ class _FakeAgent:
         self.run_kwargs: list[dict] = []
         self.available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
+    async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:
+        return frozenset()
+
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, *, request_context=None) -> set[str]:
         if selected_tools is None:
             return set(self.available_tool_names)
@@ -618,6 +621,9 @@ def _patch_direct_subagent_lock_dependencies(
         config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
 
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
+
+        async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:
+            return frozenset()
 
         def resolve_selected_tool_names(self, selected_tools: list[str] | None, *, request_context=None) -> set[str]:
             if selected_tools is None:

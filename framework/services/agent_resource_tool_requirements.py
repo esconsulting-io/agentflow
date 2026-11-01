@@ -12,7 +12,7 @@ from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
-from framework.skills.validation import validate_skill_required_tools
+from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, SKILL_LOADER_TOOL_NAME
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
@@ -171,6 +171,30 @@ async def resolve_agent_tool_snapshot(
     return expanded, requested_tool_ids is None
 
 
+async def _required_artifact_ids_in_session(session: AsyncSession, skill_id: str) -> list[str]:
+    """Exact active artifact ids for the artifact types one skill teaches."""
+    row = (
+        await session.execute(
+            text("SELECT required_artifacts FROM skills WHERE id::text = :skill_id AND is_active = true"),
+            {"skill_id": skill_id},
+        )
+    ).one_or_none()
+    if row is None:
+        raise ValueError(f"Skill is missing or inactive: {skill_id}")
+    required_names = validate_skill_required_artifacts(row.required_artifacts)
+    if not required_names:
+        return []
+    artifact_rows = await session.execute(
+        text("SELECT id::text, name FROM artifacts WHERE name = ANY(CAST(:names AS text[])) AND is_active = true"),
+        {"names": required_names},
+    )
+    ids_by_name = {artifact.name: artifact.id for artifact in artifact_rows.fetchall()}
+    missing = [name for name in required_names if name not in ids_by_name]
+    if missing:
+        raise ValueError(f"Required artifacts are missing or inactive: {', '.join(missing)}")
+    return [ids_by_name[name] for name in required_names]
+
+
 def _with_resource_id(current_ids: list[str], resource_id: str) -> list[str]:
     if resource_id in current_ids:
         return current_ids
@@ -185,7 +209,11 @@ async def attach_agent_resource_with_required_tools(
     resource_id: str,
     authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
 ) -> None:
-    """Atomically attach one resource and converge its required tools."""
+    """Atomically attach one resource and converge its required tools and artifacts.
+
+    A skill brings the artifact types it teaches; each of those brings the
+    artifact spec loader through the normal artifact tool requirement.
+    """
     async with db.async_session_factory() as session:
         await acquire_locks(session, [agent_lock_key(agent_id)])
         tool_ids, kb_ids, skill_ids, artifact_ids = await _current_resource_ids_in_session(session, agent_id)
@@ -214,9 +242,15 @@ async def attach_agent_resource_with_required_tools(
         else:
             proposed_kb_ids = kb_ids
         proposed_skill_ids = _with_resource_id(skill_ids, resource_id) if resource_type == "skill" else skill_ids
-        proposed_artifact_ids = (
-            _with_resource_id(artifact_ids, resource_id) if resource_type == "artifact" else artifact_ids
-        )
+        if resource_type == "artifact":
+            added_artifact_ids = [resource_id]
+        elif resource_type == "skill":
+            added_artifact_ids = await _required_artifact_ids_in_session(session, resource_id)
+        else:
+            added_artifact_ids = []
+        proposed_artifact_ids = artifact_ids
+        for artifact_id in added_artifact_ids:
+            proposed_artifact_ids = _with_resource_id(proposed_artifact_ids, artifact_id)
         expanded_tool_ids = await _expand_required_tool_ids_in_session(
             session,
             tool_ids=tool_ids,
@@ -235,8 +269,8 @@ async def attach_agent_resource_with_required_tools(
             tool_ids=None if resource_type == "knowledge_base" else expanded_tool_ids,
             kb_ids=proposed_kb_ids if resource_type == "knowledge_base" else None,
             skill_ids=proposed_skill_ids if resource_type == "skill" else None,
-            artifact_ids=[resource_id] if resource_type == "artifact" else None,
+            artifact_ids=added_artifact_ids or None,
             preserve_existing_tool_sources=True,
-            add_artifact_ids=resource_type == "artifact",
+            add_artifact_ids=bool(added_artifact_ids),
         )
         await session.commit()

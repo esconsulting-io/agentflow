@@ -5,6 +5,8 @@ agents:
 tags:
   - skills
   - authoring
+required_artifacts:
+  - draft_skill
 ---
 
 # Skill authoring

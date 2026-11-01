@@ -6,6 +6,8 @@ agents:
 tags:
   - artifacts
   - authoring
+required_artifacts:
+  - draft_artifact_renderer
 ---
 
 # Custom artifact authoring (A2MDX)

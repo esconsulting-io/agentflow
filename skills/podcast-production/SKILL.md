@@ -8,6 +8,8 @@ tags:
   - briefing
 required_tools:
   - create_podcast_episode
+required_artifacts:
+  - podcast_episode
 ---
 
 # Podcast Production

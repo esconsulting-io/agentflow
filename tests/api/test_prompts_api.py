@@ -24,6 +24,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import Artifact
+from framework.context.tool_context import set_runtime_artifact_types
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
 from framework.knowledge_bases import KnowledgeBase
@@ -99,6 +100,11 @@ class FakeAgent:
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
+
+    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:  # noqa: ARG002
+        # The fake agent has no artifact assignments.
+        set_runtime_artifact_types(frozenset())
+        return frozenset()
 
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set()

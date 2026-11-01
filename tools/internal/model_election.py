@@ -425,6 +425,7 @@ def _format_answer(tally: dict[str, Any]) -> str:
     group="Reasoning",
     icon="check_circle",
     timeout=900,
+    required_artifacts=(_ARTIFACT_TYPE,),
 )
 async def model_election(
     question: str,

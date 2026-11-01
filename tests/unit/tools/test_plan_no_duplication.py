@@ -13,6 +13,7 @@ import pytest
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
+from framework.context.tool_context import set_runtime_artifact_types
 from framework.models.agent_models import PlanOperation
 from framework.services.artifact_service import ArtifactService
 from framework.tools.catalog import PLANNING_TOOL_NAMES
@@ -42,10 +43,14 @@ def test_selected_planning_tool_includes_update_plan_tool():
     agent = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
     agent.register_tool(planning.planning._tool)
     agent.register_tool(plan_update.update_plan._tool)
+    set_runtime_artifact_types(frozenset({"draft_plan"}))
 
-    tool_names = {
-        definition["function"]["name"] for definition in agent._resolve_selected_tool_definitions(["planning"])
-    }
+    try:
+        tool_names = {
+            definition["function"]["name"] for definition in agent._resolve_selected_tool_definitions(["planning"])
+        }
+    finally:
+        set_runtime_artifact_types(None)
 
     assert {"planning", "update_plan"} <= tool_names
 

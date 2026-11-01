@@ -159,6 +159,9 @@ class _FakeAgent:
     def _ensure_initialized(self) -> None:
         return None
 
+    async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:
+        return frozenset()
+
     def _build_system_messages(self, *, request_context):
         return [{"role": "system", "content": "<AGENT_STATIC_BASE_PROMPT>"}]
 

@@ -26,6 +26,9 @@ class _GoalAwareToolCatalog:
     def __init__(self) -> None:
         self.seen_goal_modes: list[bool] = []
 
+    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:
+        return frozenset()
+
     def resolve_selected_tool_names(
         self,
         selected_tools: list[str] | None,

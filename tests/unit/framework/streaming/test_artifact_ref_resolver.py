@@ -102,6 +102,7 @@ def middleware() -> ArtifactMiddleware:
     return ArtifactMiddleware(
         conversation_id="conv_resolver_test",
         message_id="msg_resolver_test",
+        allowed_artifact_types=frozenset({"draft_email", "magazine", "report"}),
     )
 
 
@@ -334,7 +335,9 @@ class TestStreamingOrder:
         content = f"Before {marker} after"
 
         for split_at in range(1, len(content)):
-            middleware = ArtifactMiddleware(conversation_id="conv_test", message_id="msg_test")
+            middleware = ArtifactMiddleware(
+                conversation_id="conv_test", message_id="msg_test", allowed_artifact_types=frozenset()
+            )
             output = await middleware.process_chunk(content[:split_at])
             output += await middleware.process_chunk(content[split_at:])
             output += await middleware.flush()

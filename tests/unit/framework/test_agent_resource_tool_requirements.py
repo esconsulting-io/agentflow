@@ -196,11 +196,15 @@ async def _stub_transaction_reads(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     async def _expand(_session, **_kwargs):
         return ["tool-current", "tool-required"]
 
+    async def _required_artifacts(_session, _skill_id: str) -> list[str]:
+        return []
+
     validate_kbs = AsyncMock(side_effect=lambda _db, kb_ids, **_kwargs: kb_ids)
 
     monkeypatch.setattr(requirements, "acquire_locks", _acquire_locks)
     monkeypatch.setattr(requirements, "_current_resource_ids_in_session", _current)
     monkeypatch.setattr(requirements, "_expand_required_tool_ids_in_session", _expand)
+    monkeypatch.setattr(requirements, "_required_artifact_ids_in_session", _required_artifacts)
     monkeypatch.setattr(requirements, "validate_knowledge_base_ids", validate_kbs)
     return validate_kbs
 

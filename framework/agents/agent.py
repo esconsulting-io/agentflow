@@ -65,22 +65,29 @@ from framework.agents.trace_phases import (
     queue_trace_phase_persistence,
     trace_phase_events_from_exception,
 )
-from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifact_names, list_artifacts
+from framework.artifacts import (
+    Artifact,
+    is_llm_authored_artifact_type,
+    list_artifacts,
+    resolve_runtime_artifact_types,
+)
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
     get_auth_principal,
+    get_runtime_artifact_types,
     get_tenant_id,
     get_user_id,
     set_agent_id,
     set_agent_name,
+    set_runtime_artifact_types,
     set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database
 from framework.evals.live_tools import is_fixture_tool_usable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -1218,37 +1225,26 @@ class Agent(PromptMixin, Executable):
             )
         ]
 
-    async def _resolve_allowed_artifact_types(self, request_context: RuntimeContext) -> frozenset[str] | None:
-        """Return artifact type names this agent may hand-author in prose for the current request scope.
+    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:
+        """Bind this run's available artifact types and return the subset the model may hand-author.
 
-        Non-LLM-authored types are excluded: they are produced by their owning
-        tool through ``force_streaming_artifact_types`` and must never be parsed
-        out of model-authored prose, which would let the model fabricate their
-        bodies.
+        The bound set gates artifact-teaching skills and artifact-producing
+        tools. The returned subset is the stream parser's allow-list.
+        Non-LLM-authored types are excluded from it: they are produced by their
+        owning tool and must never be parsed out of model-authored prose, which
+        would let the model fabricate their bodies.
 
-        This runs on every turn, so ``list_artifact_names`` caches per
+        This runs on every run, so ``list_artifact_names`` caches per
         ``(tenant, agent)``. The tenant comes from the same context var
         ``get_database()`` routes on, so the cached names always belong to the
         database they were read from; an unbound tenant reads uncached.
         """
-        if not self._db_agent_id:
-            return None
-        artifact_names = await list_artifact_names(
-            db=await get_database(),
-            tenant_id=get_current_tenant(),
+        artifact_types = await resolve_runtime_artifact_types(
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )
-        artifact_names = [
-            name
-            for name in artifact_names
-            if runtime_resource_is_enabled(
-                get_auth_principal(),
-                resource_type="artifact_type",
-                resource_name=name,
-            )
-        ]
-        return frozenset(name for name in artifact_names if is_llm_authored_artifact_type(name))
+        set_runtime_artifact_types(artifact_types)
+        return frozenset(name for name in artifact_types if is_llm_authored_artifact_type(name))
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
@@ -1436,6 +1432,7 @@ class Agent(PromptMixin, Executable):
         )
 
         resource_decisions = runtime_resource_decisions(get_auth_principal())
+        runtime_artifact_types = get_runtime_artifact_types()
         retrieval_mode = resolve_retrieval_mode(
             self.config.retrieval_mode, request_context.retrieval_mode if request_context is not None else None
         )
@@ -1479,6 +1476,12 @@ class Agent(PromptMixin, Executable):
             # Background sub-agent controls only act on tasks this agent's own
             # sub-agents run, so an agent without sub-agents can never use them.
             if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
+                continue
+            # A tool that produces an artifact type is offered only while that type is assigned and enabled.
+            required_artifacts = getattr(tool, "required_artifacts", frozenset())
+            if required_artifacts and (
+                runtime_artifact_types is None or not required_artifacts <= runtime_artifact_types
+            ):
                 continue
             if non_interactive_child and getattr(tool, "show_prompt_to_user", False):
                 continue
@@ -1629,7 +1632,7 @@ class Agent(PromptMixin, Executable):
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
-        allowed_artifact_types: frozenset[str] | None = None,
+        allowed_artifact_types: frozenset[str] = frozenset(),
         resolved_tenant_model: ResolvedTenantModel | None = None,
         context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
@@ -2906,7 +2909,7 @@ class Agent(PromptMixin, Executable):
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
-        allowed_artifact_types: frozenset[str] | None = None,
+        allowed_artifact_types: frozenset[str] = frozenset(),
         resolved_tenant_model: ResolvedTenantModel | None = None,
         durable_stream: bool = True,
         pending_reflection: bool = False,
@@ -3823,6 +3826,8 @@ class Agent(PromptMixin, Executable):
             "Prepare request context",
             result=request_context_result,
         ):
+            allowed_artifact_types = await self.bind_runtime_artifact_types(request_context)
+            request_context_result["artifact_type_count"] = len(allowed_artifact_types)
             # Resolve the catalog once. ``_prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
             # the fields the runtime tool filter reads -- ``eval_fixture_set``,
@@ -4167,16 +4172,6 @@ class Agent(PromptMixin, Executable):
                 invariant_result["reminder_count"] = len(injection_invariants.reminders)
                 invariant_result["prefix_count"] = len(injection_invariants.prefixes)
 
-            allowed_artifact_types = None
-            if context.conversation_id:
-                artifact_types_result: dict[str, Any] = {}
-                with trace_recorder.capture(
-                    "resolve_allowed_artifact_types",
-                    "Resolve allowed artifact types",
-                    result=artifact_types_result,
-                ):
-                    allowed_artifact_types = await self._resolve_allowed_artifact_types(request_context)
-                    artifact_types_result["artifact_type_count"] = len(allowed_artifact_types or [])
             prompt_result["system_message_count"] = len(cached_system_messages)
             prompt_result["tool_count"] = len(cached_tools)
 

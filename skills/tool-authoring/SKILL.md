@@ -5,6 +5,8 @@ agents:
 tags:
   - tools
   - authoring
+required_artifacts:
+  - draft_tool
 ---
 
 # Tool authoring

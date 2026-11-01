@@ -42,11 +42,13 @@ from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
     get_auth_principal,
+    get_runtime_artifact_types,
     get_tenant_id,
     get_tools,
     get_user_id,
     set_agent_id,
     set_agent_name,
+    set_runtime_artifact_types,
     set_tools,
 )
 from framework.database.connection import get_database
@@ -311,6 +313,7 @@ def _runner_agent_context(executable: Any) -> Iterator[None]:
     previous_agent_id = get_agent_id()
     previous_agent_name = get_agent_name()
     previous_tools = get_tools()
+    previous_artifact_types = get_runtime_artifact_types()
     bind_agent_context()
     try:
         yield
@@ -318,6 +321,7 @@ def _runner_agent_context(executable: Any) -> Iterator[None]:
         set_agent_id(previous_agent_id)
         set_agent_name(previous_agent_name)
         set_tools(previous_tools)
+        set_runtime_artifact_types(previous_artifact_types)
 
 
 def _should_persist_interaction_event(

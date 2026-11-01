@@ -16,6 +16,7 @@ from framework.artifacts.catalog import (
     invalidate_agent_artifact_names as invalidate_agent_artifact_names,
     list_artifact_names as list_artifact_names,
     list_artifacts as list_artifacts,
+    resolve_runtime_artifact_types as resolve_runtime_artifact_types,
 )
 from framework.artifacts.defaults import (
     ArtifactAutoOpen as ArtifactAutoOpen,

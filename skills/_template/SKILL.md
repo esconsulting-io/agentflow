@@ -13,6 +13,8 @@ agents: [MainAgent]          # list of agent names; omit for "all agents"
 description: One-line summary shown in the available_skills block so the LLM knows when to invoke load_skill for this playbook.
 tags:
   - example-skill
+# required_tools: [some_tool]     # every listed tool must be callable or the skill stays hidden
+# required_artifacts: [report]    # every artifact type the playbook teaches; hidden unless all are assigned
 ---
 
 # Replace Me

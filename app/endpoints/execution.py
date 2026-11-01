@@ -449,6 +449,8 @@ def _managed_access_grant_sources_for_request(request: Any) -> frozenset[str] | 
 
 
 class _ToolCatalogResolver(Protocol):
+    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]: ...
+
     def resolve_selected_tool_names(
         self,
         selected_tools: list[str] | None,
@@ -1252,11 +1254,16 @@ async def _prepare_tool_preflight(
             conversation_id=conversation.id,
             surface=surface,
         )
+    request_context = RuntimeContext(
+        goal_mode_active=state.prepared_active_goal.snapshot is not None,
+        artifacts=request.artifacts,
+    )
+    await tool_catalog.bind_runtime_artifact_types(request_context)
     state.approval_policy_context = _resolve_and_validate_tools(
         tool_catalog,
         request,
         current_user,
-        request_context=RuntimeContext(goal_mode_active=state.prepared_active_goal.snapshot is not None),
+        request_context=request_context,
     )
 
 
@@ -2518,6 +2525,7 @@ async def _prewarm_agent_cache_impl(
         owner_agent_id=agent._db_agent_id,
         budget_context=current_user.runtime_budget_context,
     )
+    await agent.bind_runtime_artifact_types(request_context)
     system_messages = agent._build_system_messages(request_context=request_context)
     tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
     # The single user message sits after the cache breakpoint; its content is

@@ -7,7 +7,7 @@ Template count: 32.
 
 Use this index to shortlist a visual system. Then load `templates/<slug>.md` and
 `source-templates/<slug>/template.html` before using the available creator-tool
-or authored-artifact path for `html_canvas` or `motion_html_canvas`.
+or authored-artifact path for the canvas type you chose from `<available_artifacts>`.
 
 | Template | Slug | Scheme | Formality | Density | Best fit |
 |---|---|---|---|---|---|

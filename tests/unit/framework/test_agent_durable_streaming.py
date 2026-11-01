@@ -2071,6 +2071,7 @@ async def test_streaming_artifact_finalization_failure_continues_with_trailing_p
     async for _event, payload in agent.chat(
         messages=[{"role": "user", "content": "draft a report"}],
         context=context,
+        allowed_artifact_types=frozenset({"report"}),
     ):
         if payload is not None:
             terminal_payloads.append(payload)
@@ -2088,7 +2089,9 @@ async def test_streaming_artifact_finalization_failure_continues_with_trailing_p
 
 @pytest.mark.asyncio
 async def test_streaming_artifact_missing_active_row_does_not_fall_back_to_create(monkeypatch):
-    middleware = ArtifactMiddleware(conversation_id="conv_missing", message_id="msg_missing")
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_missing", message_id="msg_missing", allowed_artifact_types=frozenset({"report"})
+    )
     middleware.in_tag = True
     middleware.tag_type = "report"
     middleware.tag_start = "<report>"
@@ -2124,7 +2127,11 @@ async def test_streaming_progress_skips_full_partial_parse_between_byte_interval
         fake_update_artifact_content,
     )
 
-    middleware = ArtifactMiddleware(conversation_id="conv_partial_parse", message_id="msg_partial_parse")
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_partial_parse",
+        message_id="msg_partial_parse",
+        allowed_artifact_types=frozenset({"report"}),
+    )
     middleware.in_tag = True
     middleware.tag_type = "report"
     middleware.tag_start = "<report>"
@@ -2180,7 +2187,9 @@ async def test_c4_stream_interrupt_mid_artifact_marks_terminal_status_and_aclose
     events = []
     with pytest.raises(type(exc)):
         async for event, payload in agent.chat(
-            messages=[{"role": "user", "content": "make a magazine"}], context=context
+            messages=[{"role": "user", "content": "make a magazine"}],
+            context=context,
+            allowed_artifact_types=frozenset({"magazine"}),
         ):
             assert payload is None  # cancel mid-stream never reaches the terminal payload
             events.append(event)
@@ -2228,7 +2237,7 @@ async def test_c4_process_chat_turn_checkpoints_terminal_artifact_marker_on_inte
 
     emitted_text_parts = []
     with pytest.raises(StreamIdleTimeout):
-        async for event, _result in agent._process_chat_turn(context):
+        async for event, _result in agent._process_chat_turn(context, allowed_artifact_types=frozenset({"magazine"})):
             if event is not None and event.type == EventType.DELTA and isinstance(event.content, str):
                 emitted_text_parts.append(event.content)
 
