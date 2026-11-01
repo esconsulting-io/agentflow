@@ -837,3 +837,15 @@ def test_content_snapshot_token_is_opaque_and_maps_conflicts_without_writes():
                 payload.pop("content")
             assert client.patch("/artifacts/art_board/content", json=payload).status_code == 422
         update.assert_not_awaited()
+
+
+def test_state_capture_conflict_returns_409():
+    app = _build_test_app(_test_user)
+    with patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state_for_user_with_action_events",
+        new=AsyncMock(side_effect=ArtifactContentConflict("The canvas changed while its charts were rendering.")),
+    ):
+        response = TestClient(app).patch("/artifacts/art_123/state", json={"state": {"html_chart_export": {}}})
+    assert response.status_code == 409
+    assert response.json() == {"detail": "The canvas changed while its charts were rendering."}

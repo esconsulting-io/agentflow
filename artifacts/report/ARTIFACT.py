@@ -1,11 +1,10 @@
-import json
 from textwrap import shorten
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from framework.artifacts import StateAction, artifact
-from framework.artifacts.a2mdx_components import validate_component_values
+from framework.artifacts.chart_specs import validate_structured_chart_spec
 from framework.services.markdown_render import render_markdown_to_html, render_markdown_to_text
 
 
@@ -19,37 +18,9 @@ class ReportContent(BaseModel):
     @classmethod
     def validate_chart_rows(cls, content: str) -> str:
         specs, _html = render_markdown_to_html(content)
-        names = {"bar": "BarChart", "scatter": "ScatterChart", "bubble": "BubbleChart", "heatmap": "HeatmapChart"}
         for spec in specs:
-            if spec is None or "rows" not in spec:
-                continue
-            chart_type = spec.get("type", "bar")
-            if not isinstance(chart_type, str) or chart_type not in names:
-                raise ValueError("Structured report charts require bar, scatter, bubble or heatmap")
-            name = names[chart_type]
-            attributes = {"rows": "{{/rows}}", "series": json.dumps(spec.get("series"))}
-            for key in (
-                "label_key",
-                "group_key",
-                "size_key",
-                "x_scale",
-                "y_scale",
-                "x_label",
-                "y_label",
-                "value_format",
-            ):
-                if key not in spec:
-                    continue
-                if not isinstance(spec[key], str):
-                    raise ValueError(f"Report chart {key} must be a string")
-                attributes[key] = spec[key]
-            for key in ("stacked", "horizontal", "show_values"):
-                if key not in spec:
-                    continue
-                if not isinstance(spec[key], bool):
-                    raise ValueError(f"Report chart {key} must be a boolean")
-                attributes[key] = str(spec[key]).lower()
-            validate_component_values(name, attributes, {"rows": spec["rows"]})
+            if spec is not None and "rows" in spec:
+                validate_structured_chart_spec(spec)
         return content
 
 

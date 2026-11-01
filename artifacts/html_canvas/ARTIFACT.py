@@ -37,8 +37,7 @@ class HtmlCanvasContent(BaseModel):
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**HTML Canvas:**
     A self-contained HTML visual rendered inline in the chat. This is an artifact
-    type, not the JavaScript HTML Canvas API. For charts, draw bars, labels, axes,
-    and grid lines with inline SVG and CSS; no chart library or script is needed.
+    type, not the JavaScript HTML Canvas API. Numeric charts use native chart slots.
 
     Use for HTML/CSS/SVG presentation and native disclosure. Scripts, inputs, forms,
     and event handlers are prohibited. If requested interactions require them,
@@ -47,18 +46,14 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
 
     Emit the complete document in the required `html` field, alongside an optional
     `title` and `source_summary`. Do not substitute `content`, `body`, or `code`
-    for `html`. A minimal valid chart is:
-
-    <html_canvas><title>Locations</title><html><!DOCTYPE html><html lang="en">
-    <head><meta charset="utf-8"><title>Locations</title>
-    <style>body{margin:0;font-family:sans-serif}svg{width:100%;height:auto}</style></head>
-    <body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 140"
-    role="img" aria-label="Location A: 95">
-    <line x1="20" y1="30" x2="220" y2="30" stroke="#ddd" stroke-dasharray="4 4"/>
-    <rect x="80" y="35" width="40" height="80" fill="#7c3aed"/>
-    <text x="100" y="25" text-anchor="middle">95</text>
-    <text x="100" y="135" text-anchor="middle">Location A</text>
-    </svg></body></html></html></html_canvas>
+    for `html`. For numeric charts, place an empty figure in any HTML layout:
+    <figure data-chart='{"type":"bar","title":"Revenue","categories":["Q1","Q2"],"series":[{"name":"USD","data":[100000,150000]}]}'></figure>
+    data-chart is the existing report chart JSON spec, HTML-escaped inside the attribute.
+    Supported: line, area, bar; rows-based grouped scatter, stacked bar, bubble and heatmap.
+    Do not draw numeric chart axes/labels yourself or supply Apex options. The app renders native components
+    and embeds static chart images for HTML downloads. At most eight charts. Keep figures empty.
+    Edit data-chart JSON in place with the existing edit tools; do not replace the artifact ID.
+    Server-side save_as_file requires opening the canvas to finish its chart rendering first.
 
     The sandbox rejects scripts (including Chart.js/D3), inline event handlers,
     forms and inputs, iframes, embeds, objects, navigation links, external images,

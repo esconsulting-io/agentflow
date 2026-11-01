@@ -368,6 +368,16 @@ async def _build_from_artifact(
             raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
         name, ctype = f"{_slugify(content['title'])}.xlsx", _XLSX_CONTENT_TYPE
     elif fmt == "html":
+        if artifact_type == "html_canvas":
+            from framework.artifacts.html_charts import html_canvas_export_source
+
+            try:
+                html = await html_canvas_export_source(
+                    content.get("html", ""), artifact.state, conversation_id=conversation_id, tenant=tenant
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc), tool_name=_TOOL_NAME, is_retryable=False) from exc
+            content = {**content, "html": html}
         bytes_, name, ctype = _build_html_artifact(content, fallback_title=_fallback_title(artifact_type))
     elif artifact_type in {"records_table", "warehouse_query_result"}:
         bytes_, name, ctype = await asyncio.to_thread(
