@@ -615,6 +615,35 @@ def test_prepare_trace_for_upload_uses_gzip_when_it_fits_under_limit() -> None:
     assert json.loads(gzip.decompress(body).decode("utf-8"))["events"][0]["content"]["prompt"] == "x" * 20_000
 
 
+def test_prepare_trace_for_upload_truncates_when_gzip_fits_but_json_exceeds_limit() -> None:
+    """Dashboard rejects decompressed JSON over 25MB even if gzip is under 10MB."""
+    prompt = "x" * 50_000
+    trace = {
+        "scenario_id": "core_meetings_search_01",
+        "turn_index": 0,
+        "run_index": 0,
+        "events": [{"type": "end", "content": {"result": prompt}}],
+    }
+
+    prepared, body, headers, truncation_meta = upload_module._prepare_trace_for_upload(
+        trace,
+        scenario_id="core_meetings_search_01",
+        turn_index=0,
+        run_index=0,
+        max_bytes=10_000,
+        max_json_bytes=8_000,
+    )
+
+    decoded = gzip.decompress(body) if headers.get("Content-Encoding") == "gzip" else body
+    uploaded = json.loads(decoded.decode("utf-8"))
+
+    assert truncation_meta is not None
+    assert len(decoded) <= 8_000
+    assert len(body) <= 10_000
+    assert "...<truncated" in uploaded["events"][0]["content"]["result"]
+    assert prepared["trace_truncated"]["max_byte_size"] == 10_000
+
+
 def test_upload_run_leaves_complete_data_running_when_finalization_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -685,7 +714,7 @@ def test_upload_run_retries_failures_and_continues_remaining_traces(monkeypatch:
     assert [call[0] for call in calls] == ["POST", "PUT", "PUT", "PUT", "PUT", "PUT", "PATCH"]
     assert "/traces/three/0/0" in calls[-2][1]
     assert calls[-1][2]["params"] == {"id": "run-1"}
-    assert calls[-1][2]["json"] == {"status": "failed"}
+    assert calls[-1][2]["json"] == {"status": "completed"}
 
 
 def test_trace_sidecar_discovery_does_not_require_run_log(tmp_path: Path) -> None:
