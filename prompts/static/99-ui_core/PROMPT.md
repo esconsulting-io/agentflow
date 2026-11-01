@@ -69,6 +69,7 @@ with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` fo
 - `ref` views belong in chat replies only, not in reports, artifacts, or workflow content.
 - When a tag can load its own data from IDs, dates, filters, or refs, emit it directly instead of calling tools just
   to pre-fill it.
+- Skip visuals for single facts, short answers, or anything a sentence already makes clear.
 
 The forms above need nothing more. Only for `donut_chart`, `scatter_chart`, `bubble_chart`, `heatmap_chart`, log
 axes, table `row_key`/`sortable`, metric `tone`, `<split>`/`<carousel>` layout, or repairing quoting

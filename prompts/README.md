@@ -96,7 +96,7 @@ value automatically. Use these bands so authors don't guess:
 | `30-49` | Behaviour | `30-constitution`, `40-communication` |
 | `50-69` | Task framing | `50-execution_protocol`, `60-answer_format` |
 | `70-89` | Output guidance | `70-tool_guidance`, `75-action_guidance`, `80-cached_results`, `85-mentions`, `87-citations` |
-| `90-99` | Chrome | `90-error_handling`, `99-ui_core` |
+| `90-99` | Chrome | `99-ui_core` |
 
 Pick a number inside the band that matches the block's purpose. Adjacent
 numbers (e.g. `26-`, `27-`) are fine; the only constraint is uniqueness within

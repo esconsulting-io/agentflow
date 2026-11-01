@@ -16,7 +16,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt
-from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.block_registry import prompt_block_registry, static_block
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from tests.utils.tool_defaults import code_tools_for_agent
 
@@ -32,15 +32,26 @@ _GLOBAL_PROTOCOL_TAGS = (
     "mentions",
     "citations",
 )
-# Registered blocks excluded from every default composition via
-# ``default_enabled: false`` frontmatter; they render only when a prompt
-# config explicitly lists them.
-_DEFAULT_DISABLED_STATIC_BLOCK_IDS = ("error_handling",)
+_DEFAULT_DISABLED_PROBE_BLOCK_ID = "default_disabled_probe"
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_agents_registered() -> None:
     register_agent_implementations()
+
+
+@pytest.fixture
+def default_disabled_block() -> str:
+    """Register a block excluded from every default composition for one test."""
+    snapshot = dict(prompt_block_registry._blocks)
+    static_block(
+        _DEFAULT_DISABLED_PROBE_BLOCK_ID,
+        "Default-disabled probe content.",
+        category="capabilities",
+        default_enabled=False,
+    )
+    yield _DEFAULT_DISABLED_PROBE_BLOCK_ID
+    prompt_block_registry._blocks = snapshot
 
 
 def _registered_agent_names() -> list[str]:
@@ -84,7 +95,7 @@ def test_global_protocol_blocks_render_once_in_order_for_every_prompt() -> None:
         _assert_tags_once_in_order(_resolve_system_prompt(agent_name), _GLOBAL_PROTOCOL_TAGS)
 
 
-def test_default_disabled_blocks_are_absent_from_default_prompts_at_both_positions() -> None:
+def test_default_disabled_block_is_absent_from_default_prompts_at_both_positions(default_disabled_block: str) -> None:
     from framework.agents._prompt_mixin import _direct_only_static_block_ids
     from framework.prompts.agent_blocks import get_agent_blocks
 
@@ -99,21 +110,24 @@ def test_default_disabled_blocks_are_absent_from_default_prompts_at_both_positio
             if block_id not in _direct_only_static_block_ids()
         ]
         delegated_prompt = build_prompt(blocks=delegated_block_ids, agent_name=agent_name, role=role).prompt
-        for block_id in _DEFAULT_DISABLED_STATIC_BLOCK_IDS:
-            assert f"<{block_id}>" not in direct_prompt, agent_name
-            assert f"<{block_id}>" not in delegated_prompt, agent_name
+        assert f"<{default_disabled_block}>" not in direct_prompt, agent_name
+        assert f"<{default_disabled_block}>" not in delegated_prompt, agent_name
 
 
-def test_default_disabled_block_stays_catalog_visible_and_out_of_default_composition() -> None:
+def test_default_disabled_block_stays_catalog_visible_and_out_of_default_composition(
+    default_disabled_block: str,
+) -> None:
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)
-    item = next(item for item in catalog if item.id == "error_handling")
+    item = next(item for item in catalog if item.id == default_disabled_block)
 
     assert item.enabled is True
     assert item.capabilities.can_remove is True  # explicitly selectable, not a locked managed block
-    assert "error_handling" not in default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
+    assert default_disabled_block not in default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
 
 
-def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_it() -> None:
+def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_it(
+    default_disabled_block: str,
+) -> None:
     from types import SimpleNamespace
 
     from framework.agents._prompt_mixin import PromptMixin
@@ -132,11 +146,11 @@ def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_i
 
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)
     block_ids = default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
-    block_ids.insert(block_ids.index("citations") + 1, "error_handling")
+    block_ids.insert(block_ids.index("citations") + 1, default_disabled_block)
 
     rendered = _Host()._build_configured_system_prompt({"block_ids": block_ids})
 
-    assert "<error_handling>" in rendered
+    assert f"<{default_disabled_block}>" in rendered
 
 
 def test_block_without_default_enabled_key_stays_in_default_composition() -> None:

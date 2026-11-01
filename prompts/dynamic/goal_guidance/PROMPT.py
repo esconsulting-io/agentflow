@@ -25,8 +25,8 @@ _GUIDANCE = (
     "In goal mode, the drafting default does not override tactful sequencing. If a related outreach, invite, "
     "message, or draft was just sent, scheduled, created, or prepared, do not create the next nudge draft "
     "immediately unless the user explicitly asked for that immediate follow-up or a real deadline makes "
-    "waiting harmful. Wait for the recipient's reply or the deadline before drafting the next touch; when "
-    "active-goal guidance is rendered, it takes precedence."
+    "waiting harmful. Wait for the recipient's reply or the deadline before drafting the next touch; the "
+    "goal's operating boundaries take precedence."
 )
 
 

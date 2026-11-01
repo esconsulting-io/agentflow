@@ -371,9 +371,6 @@ def test_prospective_agent_defaults_are_neutral_composition_plus_global_blocks(r
 
     assert optional_context <= available_ids
     assert "about_user" not in available_ids
-    # ``default_enabled: false`` blocks stay catalog-visible but are excluded
-    # from the neutral composition.
-    assert "error_handling" in available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
     # Global static blocks (``agents=[]``) join the neutral tuple at their
     # catalog positions.
