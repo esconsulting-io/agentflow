@@ -961,6 +961,7 @@ from framework.artifacts import artifact
 
 @artifact(description="Late extension", type="late_discovery_fixture", label="Late", stream_result=False)
 def summarize(content, _type):
+    '''Fixture tag contract.'''
     return {}
 """,
     )
