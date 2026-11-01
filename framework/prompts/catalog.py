@@ -45,6 +45,7 @@ DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "available_wiki",
     "available_knowledge_bases",
     "memory_guidance",
+    "current_conversation",
 )
 
 
@@ -379,13 +380,15 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
 
     Registered blocks with ``default_enabled=False`` are excluded here — they
     stay catalog-visible and explicitly enableable, but never join a default
-    composition.
+    composition. A default whose registration names explicit ``agents`` joins
+    only the compositions of agents it targets (those whose catalog carries it).
     """
     by_id = {item.id: item for item in items}
     default_ids = [
         block_id
         for block_id in DEFAULT_AGENT_PROMPT_BLOCK_IDS
-        if (reg := prompt_block_registry.get_block(block_id)) is None or reg.default_enabled
+        if (reg := prompt_block_registry.get_block(block_id)) is None
+        or (reg.default_enabled and (not reg.agents or block_id in by_id))
     ]
     unavailable = [block_id for block_id in default_ids if block_id not in by_id or not by_id[block_id].enabled]
     if unavailable:

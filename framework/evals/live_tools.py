@@ -19,7 +19,6 @@ from tools.goals import GOAL_STATE_TOOL_NAMES
 FIXTURE_EVAL_ALWAYS_LIVE_TOOLS: frozenset[str] = frozenset(
     {
         "get_cached_result",
-        "get_current_conversation_link",
         "search_current_conversation",
     }
 )

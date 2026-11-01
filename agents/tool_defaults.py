@@ -24,7 +24,6 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "edit_wiki",
         "forget_memory",
         "get_cached_result",
-        "get_current_conversation_link",
         "get_mention_context",
         "get_sub_agent_progress",
         "load_artifact_spec",
@@ -101,7 +100,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     "ArtifactAuthorAgent": frozenset(
         {
             "get_cached_result",
-            "get_current_conversation_link",
             "load_artifact_spec",
             "load_skill",
             "load_wiki",

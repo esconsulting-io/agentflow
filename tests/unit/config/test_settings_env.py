@@ -263,3 +263,39 @@ def test_kb_source_limits_reject_unsafe_configuration(monkeypatch, setting_name,
     monkeypatch.setenv(setting_name, invalid_value)
     with pytest.raises(ValueError, match=setting_name):
         Settings()
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, "None"),
+        ("https://app.example.test", "https://app.example.test"),
+        ("https://{tenant}.app.example.test", "https://{tenant}.app.example.test"),
+        ("https://prefix-{tenant}.example.test", None),
+        ("https://{tenant}.{tenant}.example.test", None),
+        ("https://{other}.example.test", None),
+        ("https://app.example.test/path", None),
+        ("ftp://app.example.test", None),
+    ],
+)
+def test_web_base_url_allows_one_tenant_hostname_label(value, expected):
+    """One complete {tenant} hostname label is allowed; any other placeholder shape fails at import."""
+    environment = os.environ.copy()
+    name = "AGENTFLOW_WEB_BASE_URL"
+    environment.pop(name, None)
+    if value is not None:
+        environment[name] = value
+    result = subprocess.run(
+        [sys.executable, "-c", "from config import settings; print(settings.WEB_BASE_URL)"],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert "ValueError" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected

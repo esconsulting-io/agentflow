@@ -397,6 +397,7 @@ def test_prospective_agent_defaults_are_neutral_composition_plus_global_blocks(r
         "available_wiki",
         "available_knowledge_bases",
         "memory_guidance",
+        "current_conversation",
     ]
 
 

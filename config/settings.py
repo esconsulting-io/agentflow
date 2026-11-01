@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import math
 import os
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
@@ -109,6 +110,47 @@ def _optional_deadline_seconds_env(name: str) -> float | None:
     if not math.isfinite(value) or value < 0.0:
         raise ValueError(f"{name} must be a finite number of seconds, or 0 to disable")
     return value or None
+
+
+# A tenant-specific app host spells its tenant label as this placeholder; the
+# current_conversation block fills it from authenticated runtime context.
+WEB_BASE_URL_TENANT_PLACEHOLDER = "{tenant}"
+
+
+def _web_base_url_env() -> str | None:
+    """Read the externally reachable web app origin used to build conversation deep links."""
+    name = "AGENTFLOW_WEB_BASE_URL"
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    if raw != raw.strip():
+        raise ValueError(f"{name} must not contain surrounding whitespace")
+    try:
+        parsed = urlsplit(raw)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a valid URL origin") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"{name} must be an absolute http(s) origin without userinfo, path, query, or fragment")
+    if ("{" in raw or "}" in raw) and (
+        raw.count(WEB_BASE_URL_TENANT_PLACEHOLDER) != 1
+        or WEB_BASE_URL_TENANT_PLACEHOLDER not in hostname.split(".")
+        or "{" in raw.replace(WEB_BASE_URL_TENANT_PLACEHOLDER, "")
+        or "}" in raw.replace(WEB_BASE_URL_TENANT_PLACEHOLDER, "")
+    ):
+        raise ValueError(
+            f"{name} allows one {WEB_BASE_URL_TENANT_PLACEHOLDER} placeholder as a complete hostname label"
+        )
+    return raw
 
 
 # ============ LLM CONFIG DATACLASS ============
@@ -400,6 +442,8 @@ MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
 # The retired URL is accepted only to exclude its database from tenant discovery.
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
 AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
+# Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured.
+WEB_BASE_URL = _web_base_url_env()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
     "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
