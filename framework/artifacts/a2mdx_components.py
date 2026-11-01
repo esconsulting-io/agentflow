@@ -280,6 +280,8 @@ def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> N
 
 def _numeric_rows(value: JsonValue, name: str) -> list[tuple[str, int | float]]:
     rows = _array(value, f"{name}.rows")
+    if len(rows) > 2000:
+        raise ValueError(f"{name}.rows cannot contain more than 2000 rows")
     validated = []
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"label", "value"}:
@@ -848,8 +850,7 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
                 raise ValueError("DonutChart requires nonnegative values and a positive finite total")
     elif name == "Threshold":
         _string(resolve_component_value(attributes["label"], data), "Threshold.label")
-        if len(_numeric_rows(resolve_component_value(attributes["rows"], data), name)) > 2000:
-            raise ValueError("Threshold.rows cannot contain more than 2000 rows")
+        _numeric_rows(resolve_component_value(attributes["rows"], data), name)
         format_name = _format(attributes.get("format", "number"), attributes.get("currency"), name)
         if format_name == "text":
             raise ValueError("Threshold.format must be number, currency, or percent")

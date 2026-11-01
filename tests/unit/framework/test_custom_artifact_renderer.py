@@ -429,8 +429,8 @@ def test_steps_reject_unreachable_content_and_conflicting_navigation(tree: str, 
         )
 
 
-@pytest.mark.parametrize("component", ["LineChart", "DonutChart"])
-def test_native_chart_definition_and_runtime_keep_structured_categories(component: str) -> None:
+@pytest.mark.parametrize("component", ["BarChart", "LineChart", "DonutChart"])
+def test_native_chart_definition_and_runtime_enforce_structured_bounded_rows(component: str) -> None:
     source = f'@surface charts catalog=basic\n@root\n<{component} id="chart" rows="{{{{/rows}}}}" />'
     example = {"rows": [{"label": "September, 2026", "value": 68}]}
     definition = CustomArtifactDefinition.model_validate(
@@ -442,6 +442,15 @@ def test_native_chart_definition_and_runtime_keep_structured_categories(componen
     validate_custom_artifact_component_data(source, runtime)
     with pytest.raises(ValueError, match="finite number"):
         validate_custom_artifact_component_data(source, {"rows": [{"label": "November, 2026", "value": "81"}]})
+    bounded = {"rows": [{"label": str(index), "value": 1} for index in range(2000)]}
+    validate_custom_artifact_component_data(source, bounded)
+    bounded["rows"].append({"label": "overflow", "value": 1})
+    with pytest.raises(ValueError, match=f"{component}.rows cannot contain more than 2000 rows"):
+        validate_custom_artifact_component_data(source, bounded)
+    with pytest.raises(ValidationError, match=f"{component}.rows cannot contain more than 2000 rows"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": bounded}
+        )
 
 
 @pytest.mark.parametrize("values", [[], [0, 0], [-1, 2], [1e308, 1e308]])
