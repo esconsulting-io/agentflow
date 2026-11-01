@@ -220,6 +220,7 @@ UI_COMPONENT_TAGS: set[str] = {
 
 # Core UI component tags that should stream through raw text immediately.
 UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
+    "chart",
     "table",
     "line_chart",
     "bar_chart",

@@ -25,12 +25,13 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 
 Tables: `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />` — single quotes, self-closing
 Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
-Charts — all values are **comma-separated inline data** (not column names):
-- `<line_chart title="Signups by Month" x="Jan,Feb,Mar,Apr" y="120,185,210,240" />`
-- `<bar_chart title="Items by Status" x="Open,In Progress,Blocked,Done" y="12,8,5,3" />`
-- `<donut_chart title="Tasks by Priority" labels="High,Medium,Low" values="45,30,25" />`
-- `<sparkline values="3,5,4,7,6,8" />`
-`x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading. Labels and numbers must not contain commas, apostrophes, or quotes — rewrite the label without them ("Acme Inc") and use plain digits ("1234"). If a value cannot be rewritten safely, use a `<table>` instead.
+Charts: `<chart data='{"title":"Revenue vs target","unit":"USD","categories":["Jan","Feb"],"series":[{"name":"Revenue","type":"bar","data":[120,150]},{"name":"Target","type":"line","data":[130,140]}]}' />`
+- Required: title, unique category labels, and series with unique names, type (`bar|line|area`), and data. Matching types compare multiple series; different types combine them. Bar = comparisons; line = trends; area = volume.
+- Use real numeric data in category order; check observations against plotted values. Every series must match the category count; `null` means missing, never zero. Categories are equally spaced: aggregate irregular dates into regular periods first.
+- All series share one axis and unit (optional label); use separate charts for different units. Percentages use 0–100. `stacked:true` is only for additive, complete, nonnegative bar series. Omit all other options.
+- Prefer 2–4 series; maximum 6 series, 100 categories, 120 characters per label/title/name, 24 per unit, and 64 KiB payload. Aggregate before emitting; never invent, silently drop, or fill missing values.
+- `data` is strict JSON in a single-quoted XML attribute. XML-escape `&`, apostrophes, `<`, and `>` after JSON escaping. Never rewrite meaningful labels to avoid punctuation.
+For part-to-whole: `<donut_chart title="Share" labels="A,B" values="60,40" />`. Tiny trend: `<sparkline values="3,5,4,7" />`. These use comma-separated data; donut labels cannot contain commas or quotes.
 YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." thumbnail="URL" />`
 The UI renders this as an embedded video player the user can watch directly in the chat — always use this tag instead of pasting YouTube URLs. Required: videoId. Optional: title, channel, thumbnail. Wrap multiple in `<gallery>` for a grid layout.
 
@@ -38,18 +39,5 @@ The UI renders this as an embedded video player the user can watch directly in t
 Wrap components in layout tags to control spatial arrangement.
 - `<carousel>` ... `</carousel>` — paginated carousel with dot navigation. Use for 3+ visualizations of the same topic.
 - `<split>` ... `</split>` — side-by-side 2-column view. Use for direct A-vs-B comparison.
-
-Carousel example:
-`<carousel>`
-`<bar_chart title="Q1 Items" x="Open,In Progress,Done" y="12,8,3" />`
-`<bar_chart title="Q2 Items" x="Open,In Progress,Done" y="15,10,6" />`
-`<donut_chart title="Items by Priority" labels="High,Medium,Low" values="45,30,25" />`
-`</carousel>`
-
-Split example:
-`<split>`
-`<bar_chart title="Team A" x="Q1,Q2,Q3" y="40,55,62" />`
-`<bar_chart title="Team B" x="Q1,Q2,Q3" y="30,28,35" />`
-`</split>`
 
 Never wrap XML in code fences.
