@@ -1,7 +1,9 @@
 """Convergence scales by chunk, preserves tenant decisions, and is atomic."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import math
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -9,13 +11,261 @@ from sqlalchemy import event, text
 
 from framework.artifacts.defaults import ArtifactDefault
 from framework.bootstrap.resource_catalog import sync_resource_defaults
+from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, _sync_sub_agent_counts
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent, SkillModel
+from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
+from framework.models.enums import ExecutionType
 from framework.registry import TenantToolState, tool_registry
+from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.skills.defaults import SkillDefault
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+async def _wait_until_blocked(observer, waiter_pid, blocker_pid):
+    """Return the waiter's lock wait event once Postgres reports it blocked by the blocker."""
+    async with asyncio.timeout(5):
+        while True:
+            row = (
+                await observer.execute(
+                    text(
+                        "SELECT CAST(:blocker AS integer) = ANY(pg_blocking_pids(:waiter)) AS blocked, "
+                        "(SELECT wait_event FROM pg_stat_activity WHERE pid = :waiter) AS wait_event"
+                    ),
+                    {"waiter": waiter_pid, "blocker": blocker_pid},
+                )
+            ).one()
+            await observer.commit()
+            if row.blocked:
+                return row.wait_event
+
+
+@pytest.mark.parametrize("system_count", [2, 8])
+async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_tenant, monkeypatch, system_count):
+    """Concurrent startup must wait before touching rows held by prompt seeding."""
+    from framework.agents.sub_agent import SubAgent
+
+    db = await get_database()
+    agent_ids = sorted(str(uuid4()) for _ in range(system_count))
+    user_agent_id = str(uuid4())
+    names = {agent_id: f"bootstrap-lock-{index}" for index, agent_id in enumerate(agent_ids)}
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: dict.fromkeys(names.values(), SubAgent),
+    )
+    # Exercise real seed row locks/config persistence with an intentionally empty catalog.
+    monkeypatch.setattr("framework.prompts.catalog.build_agent_prompt_block_catalog", lambda **_kwargs: [])
+    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog: [])
+    async with db.async_session_factory() as session:
+        session.add_all([Agent(id=agent_id, name=name, is_system_agent=True) for agent_id, name in names.items()])
+        session.add(Agent(id=user_agent_id, name="bootstrap-lock-user", is_system_agent=False, sub_agent_count=77))
+        await session.flush()
+        await session.execute(
+            text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:parent, :child, true)"),
+            {"parent": agent_ids[0], "child": agent_ids[-1]},
+        )
+        await session.commit()
+
+    first_seeded, release_seed = asyncio.Event(), asyncio.Event()
+    seed_pid = None
+    count_pid: asyncio.Queue[int] = asyncio.Queue()
+    tasks = []
+    count_statements = []
+    count_task = None
+
+    async def pause_after_first_seed(session, **kwargs):
+        nonlocal seed_pid
+        result = await db.seed_agent_prompt_snapshot_in_session(session, **kwargs)
+        if not first_seeded.is_set():
+            seed_pid = await session.scalar(text("SELECT pg_backend_pid()"))
+            first_seeded.set()
+            await release_seed.wait()
+        return result
+
+    @asynccontextmanager
+    async def count_session():
+        async with db.async_session_factory() as session:
+            pid = await session.scalar(text("SELECT pg_backend_pid()"))
+            assert pid is not None
+            await count_pid.put(pid)
+            yield session
+
+    def query(_conn, _cursor, statement, _params, _context, _many):
+        if asyncio.current_task() is count_task and "pg_backend_pid" not in statement:
+            count_statements.append(statement)
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", query)
+    try:
+        seed_db = SimpleNamespace(
+            async_session_factory=db.async_session_factory,
+            list_prompt_blocks=db.list_prompt_blocks,
+            seed_agent_prompt_snapshot_in_session=pause_after_first_seed,
+        )
+        seed_task = asyncio.create_task(_sync_prompt_defaults(seed_db))
+        tasks.append(seed_task)
+        await asyncio.wait_for(first_seeded.wait(), timeout=5)
+        count_task = asyncio.create_task(_sync_sub_agent_counts(SimpleNamespace(async_session_factory=count_session)))
+        tasks.append(count_task)
+        pid = await asyncio.wait_for(count_pid.get(), timeout=5)
+        async with db.async_session_factory() as observer:
+            waiting = await _wait_until_blocked(observer, pid, seed_pid)
+            assert waiting == "advisory", "counts touched agent rows before taking the shared catalog lock"
+        release_seed.set()
+        seeded, counted = await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+        assert seeded == system_count + 1
+        assert counted == system_count
+        assert len(count_statements) == 3  # Exact IDs, one ordered lock set, one update, independent of cardinality.
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                text("SELECT id, sub_agent_count FROM agents WHERE id = ANY(:ids)"),
+                {"ids": [*agent_ids, user_agent_id]},
+            )
+            rows = dict(result.all())
+            assert rows == {**{agent_id: int(agent_id == agent_ids[0]) for agent_id in agent_ids}, user_agent_id: 77}
+    finally:
+        release_seed.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        event.remove(db.engine.sync_engine, "before_cursor_execute", query)
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [*agent_ids, user_agent_id]})
+            await session.commit()
+
+
+@pytest.mark.parametrize("wait_at", ["advisory", "transactionid"])
+async def test_prompt_seed_preserves_user_choice_committed_while_waiting(processing_tenant, monkeypatch, wait_at):
+    """Neither config nor owned bodies may be read before the writer finishes."""
+    db = await get_database()
+    agent_id, block_name = str(uuid4()), f"bootstrap_choice_{uuid4().hex}"
+    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog: [block_name])
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name="BootstrapChoice", is_system_agent=False))
+        await session.flush()
+        session.add(PromptConfig(agent_id=agent_id, block_ids=[block_name], configuration_source="system_default"))
+        session.add_all(
+            [
+                PromptBlock(name=block_name, body="Default instructions", owner_agent_id=owner)
+                for owner in (None, agent_id)
+            ]
+        )
+        await session.commit()
+
+    pids: asyncio.Queue[int] = asyncio.Queue()
+    task = None
+
+    @asynccontextmanager
+    async def seed_session():
+        async with db.async_session_factory() as session:
+            pid = await session.scalar(text("SELECT pg_backend_pid()"))
+            assert pid is not None
+            await pids.put(pid)
+            yield session
+
+    try:
+        async with db.async_session_factory() as writer:
+            writer_pid = await writer.scalar(text("SELECT pg_backend_pid()"))
+            if wait_at == "advisory":
+                await acquire_locks(writer, [agent_lock_key(agent_id)])
+            else:
+                # Canonical prompt publication takes the parent row lock without the catalog advisory lock.
+                await writer.execute(text("SELECT id FROM agents WHERE id = :id FOR UPDATE"), {"id": agent_id})
+            seed_db = SimpleNamespace(
+                async_session_factory=seed_session,
+                list_prompt_blocks=db.list_prompt_blocks,
+                seed_agent_prompt_snapshot_in_session=db.seed_agent_prompt_snapshot_in_session,
+            )
+            task = asyncio.create_task(_sync_prompt_defaults(seed_db))
+            pid = await asyncio.wait_for(pids.get(), timeout=5)
+            async with db.async_session_factory() as observer:
+                assert await _wait_until_blocked(observer, pid, writer_pid) == wait_at
+            await writer.execute(
+                text(
+                    "UPDATE prompt_configs SET configuration_source = 'tenant_custom', revision = 2 "
+                    "WHERE agent_id = :id AND user_id IS NULL"
+                ),
+                {"id": agent_id},
+            )
+            await writer.execute(
+                text(
+                    "UPDATE prompt_blocks SET body = 'User-authored instructions', revision = 2 "
+                    "WHERE owner_agent_id = :id AND name = :name"
+                ),
+                {"id": agent_id, "name": block_name},
+            )
+            await writer.commit()
+        # Required system snapshots may converge; tenant-authored state must stay exact.
+        await asyncio.wait_for(task, timeout=5)
+        config = await db.get_prompt_config(agent_id, None)
+        block = await db.get_prompt_block(block_name, owner_agent_id=agent_id)
+        assert config is not None and block is not None
+        assert (config.configuration_source, config.block_ids, config.revision) == ("tenant_custom", [block_name], 2)
+        assert (block.body, block.revision) == ("User-authored instructions", 2)
+    finally:
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+            await session.execute(text("DELETE FROM prompt_blocks WHERE name = :name"), {"name": block_name})
+            await session.commit()
+
+
+async def test_prompt_seed_converges_defaults_and_preserves_tenant_composition(processing_tenant):
+    """Missing and system-default compositions converge; tenant-authored compositions stay exact."""
+    from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
+
+    db = await get_database()
+    custom_id, missing_id, stale_id = (str(uuid4()) for _ in range(3))
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [
+                Agent(id=agent_id, name=f"bootstrap-seed-{kind}-{agent_id[:8]}", is_system_agent=False)
+                for kind, agent_id in (("custom", custom_id), ("missing", missing_id), ("stale", stale_id))
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                PromptConfig(agent_id=custom_id, block_ids=["communication"], configuration_source="tenant_custom"),
+                PromptConfig(agent_id=stale_id, block_ids=["legacy_default"], configuration_source="system_default"),
+            ]
+        )
+        await session.commit()
+    expected_defaults = default_prompt_block_ids(
+        build_agent_prompt_block_catalog(
+            agent_name="bootstrap-seed-expected",
+            owner_agent_id=None,
+            db_prompt_blocks=[],
+            role=ExecutionType.SUB_AGENT.value,
+        )
+    )
+
+    try:
+        await _sync_prompt_defaults(db)
+
+        configs = {
+            agent_id: await db.get_prompt_config(agent_id, None) for agent_id in (custom_id, missing_id, stale_id)
+        }
+        assert all(config is not None for config in configs.values())
+        assert (configs[custom_id].configuration_source, configs[custom_id].block_ids) == (
+            "tenant_custom",
+            ["communication"],
+        )
+        for agent_id in (missing_id, stale_id):
+            assert (configs[agent_id].configuration_source, configs[agent_id].block_ids) == (
+                "system_default",
+                expected_defaults,
+            )
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": [custom_id, missing_id, stale_id]}
+            )
+            await session.commit()
 
 
 async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(processing_tenant):

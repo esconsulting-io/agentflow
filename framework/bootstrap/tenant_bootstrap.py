@@ -413,13 +413,19 @@ async def _sync_relationships(db: Any) -> int:
 async def _sync_sub_agent_counts(db: Any) -> int:
     """Recompute denormalized sub-agent relationship counts on system agents."""
     async with db.async_session_factory() as session:
+        rows = await session.execute(text("SELECT id FROM agents WHERE is_system_agent = true"))
+        agent_ids = [row.id for row in rows]
+        if not agent_ids:
+            return 0
+        await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
         result = await session.execute(
             text(
                 "UPDATE agents SET sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
                 " WHERE agent_subagents.parent_id = agents.id"
                 " AND agent_subagents.is_active = true) "
-                "WHERE is_system_agent = true"
-            )
+                "WHERE is_system_agent = true AND id = ANY(:agent_ids)"
+            ),
+            {"agent_ids": agent_ids},
         )
         await session.commit()
         return result.rowcount or 0
@@ -452,20 +458,36 @@ async def _sync_prompt_defaults(db: Any) -> int:
         name: ExecutionType.SUB_AGENT.value if issubclass(agent_cls, SubAgentBase) else ExecutionType.AGENT.value
         for name, agent_cls in implementations.items()
     }
-    prompt_rows = [prompt_block_data_to_dict(block) for block in await db.list_prompt_blocks(include_all_owned=True)]
-
     synced = 0
     snapshot_block_ids: set[str] = set()
     async with db.async_session_factory() as session:
+        selected = await session.execute(text("SELECT agents.id FROM agents WHERE agents.is_active = true"))
+        agent_ids = [row.id for row in selected]
+        await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
+        # Prompt publication also uses parent row locks; take them before reading mutable prompt state.
+        await session.execute(
+            text(
+                "SELECT agents.id FROM agents WHERE agents.id = ANY(:agent_ids) AND agents.is_active = true "
+                "ORDER BY agents.id FOR UPDATE"
+            ),
+            {"agent_ids": agent_ids},
+        )
         result = await session.execute(
             text(
                 "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids, "
                 "prompt_configs.configuration_source "
                 "FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id "
-                "AND prompt_configs.user_id IS NULL WHERE agents.is_active = true ORDER BY agents.id"
-            )
+                "AND prompt_configs.user_id IS NULL WHERE agents.id = ANY(:agent_ids) "
+                "AND agents.is_active = true ORDER BY agents.id"
+            ),
+            {"agent_ids": agent_ids},
         )
-        for row in result:
+        agent_rows = result.all()
+        prompt_rows = [
+            prompt_block_data_to_dict(block)
+            for block in await db.list_prompt_blocks(include_all_owned=True, session=session)
+        ]
+        for row in agent_rows:
             if row.is_system_agent and row.name not in system_roles:
                 raise ValueError(f"Active system agent {row.name!r} has no registered implementation")
             role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
