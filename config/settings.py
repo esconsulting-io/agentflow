@@ -369,6 +369,14 @@ LLM_RATE_LIMIT_RPM_PER_TENANT = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_TENANT", "
 LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
+# ============ UNATTENDED APPROVALS ============
+# An approval requested by an automated (workflow) run waits this long for the
+# owner (24 hours by default, A7) before it expires with a recorded timeout
+# outcome. Bounded by the shared approval timeout contract (30..86400 seconds).
+UNATTENDED_APPROVAL_TIMEOUT_SECONDS = int(os.getenv("AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS", "86400"))
+if not 30 <= UNATTENDED_APPROVAL_TIMEOUT_SECONDS <= 86400:
+    raise ValueError("AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS must be an integer between 30 and 86400")
+
 # ============ PER-TENANT LLM BUDGET ============
 _chat_budget_enforcement = os.getenv("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", "false")
 if _chat_budget_enforcement not in {"true", "false"}:

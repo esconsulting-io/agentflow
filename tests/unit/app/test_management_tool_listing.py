@@ -216,7 +216,7 @@ def test_assignment_approval_config_rejects_timeout_outside_contract() -> None:
         assert exc_info.value.status_code == 500
         assert (
             exc_info.value.detail
-            == "agent_tools.config.approval_timeout for tool 'dangerous_tool' must be an integer between 30 and 3600"
+            == "agent_tools.config.approval_timeout for tool 'dangerous_tool' must be an integer between 30 and 86400"
         )
 
 

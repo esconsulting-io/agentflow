@@ -48,6 +48,8 @@ class RuntimeContext:
     skills: list[str] | None = None
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
+    # Tools the automation's owner pre-authorized for this unattended run (effective grants only).
+    owner_pre_authorized_tools: list[str] | None = None
     automated: bool = False
     interactive_client: bool | None = None
     # The background job id of the delegated run this context belongs to. Set
@@ -103,6 +105,9 @@ class RuntimeContext:
         self.skills = _optional_exact_string_list(self.skills, "skills")
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
+        self.owner_pre_authorized_tools = _optional_exact_string_list(
+            self.owner_pre_authorized_tools, "owner_pre_authorized_tools"
+        )
         self.automated = _bool_or_default(self.automated, "automated", default=False)
         self.interactive_client = _optional_bool(self.interactive_client, "interactive_client")
         self.background_task_id = _optional_string(self.background_task_id, "background_task_id")
@@ -222,7 +227,7 @@ class RuntimeContext:
         _set_optional(payload, "eval_fixture_set", context.eval_fixture_set)
         if context.knowledge_base_scope is not None:
             payload["knowledge_base_scope"] = context.knowledge_base_scope.to_payload()
-        for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies"):
+        for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies", "owner_pre_authorized_tools"):
             value = getattr(context, key)
             if value is not None:
                 payload[key] = value

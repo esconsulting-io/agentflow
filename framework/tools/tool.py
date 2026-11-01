@@ -31,6 +31,7 @@ from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     get_tenant_id,
+    get_tool_approval_policy,
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
@@ -1827,6 +1828,24 @@ class Tool(Executable):
         # Resolve policy under a short same-Context bind (request-cache policies).
         with tool_runtime_scope(runtime):
             effective_config = self._effective_approval_config(approval_config_override)
+            run_policy = get_tool_approval_policy(self.name)
+        declared = self.approval_config
+        if runtime.client.automated:
+            if run_policy == "never":
+                # Nobody watches an automated run: a saved 'never' policy waives no approval, whether the
+                # tool declares it or the agent's tool config or tenant catalog sets it.
+                effective_config = (
+                    declared if isinstance(approval_config_override, _Sentinel) else approval_config_override
+                )
+            if (
+                declared is not None
+                and declared.enabled
+                and declared.policy_overridable
+                and self.name in runtime.client.owner_pre_authorized_tools
+            ):
+                # The automation's owner pre-authorized this tool for unattended runs (recorded grant, A13):
+                # the only waiver in an automated run.
+                effective_config = None
         if approval_required and not (effective_config and effective_config.enabled):
             effective_config = (self.approval_config or ApprovalConfig()).model_copy(update={"enabled": True})
         if not (effective_config and effective_config.enabled):
@@ -1848,6 +1867,7 @@ class Tool(Executable):
             validate_modified_arguments=_validate_modified_arguments,
             on_approved=on_approved,
             approval_preview=approval_preview,
+            unattended=runtime.client.automated,
         ):
             yield event
 

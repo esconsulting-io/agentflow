@@ -87,6 +87,7 @@ class ToolClientContext:
     artifact_viewer_id: str | None = None
     browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
+    owner_pre_authorized_tools: tuple[str, ...] = ()
     mcp_use_user_credential: bool = False
     eval_fixture_set: str | None = None
     timezone: str | None = None
@@ -183,6 +184,9 @@ class ToolRuntimeSnapshot:
                 {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
             ),
             user_timezone=self.client.timezone,
+            owner_pre_authorized_tools=(
+                list(self.client.owner_pre_authorized_tools) if self.client.owner_pre_authorized_tools else None
+            ),
             budget_context=self.budget_context,
             memory_policy=self.memory_policy.model_dump() if self.memory_policy is not None else None,
         )
@@ -205,6 +209,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "artifact_viewer_id",
         "tool_approval_policies",
         "user_timezone",
+        "owner_pre_authorized_tools",
         "budget_context",
         "memory_policy",
         "mcp_use_user_credential",
@@ -291,6 +296,7 @@ def _project_request_context(
             browser_location=browser_location,
             artifact_viewer_id=request.artifact_viewer_id,
             tool_approval_policies=approval_policies,
+            owner_pre_authorized_tools=tuple(request.owner_pre_authorized_tools or ()),
             mcp_use_user_credential=mcp_use_user_credential,
             timezone=request.user_timezone,
         ),

@@ -3277,6 +3277,7 @@ class ToolExecutor:
                 call_id=tool_call_id,
                 parent_call_id=context.call_id,
                 root_call_id=context.root_call_id,
+                unattended=batch.request_context is not None and batch.request_context.automated,
             ):
                 if context.conversation_id:
                     self._persist_foreground_interaction(approval_event, context)

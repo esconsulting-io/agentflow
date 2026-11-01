@@ -455,7 +455,7 @@ def test_approval_request_artifact_rejects_repairable_values(
         ArtifactService.approval_request_from_artifact(artifact)
 
 
-@pytest.mark.parametrize("timeout_seconds", [True, "30", 1, 29, 3601])
+@pytest.mark.parametrize("timeout_seconds", [True, "30", 1, 29, 86401])
 def test_approval_request_rejects_invalid_timeout_contract(timeout_seconds: object) -> None:
     with pytest.raises(ValidationError):
         ApprovalRequest(
