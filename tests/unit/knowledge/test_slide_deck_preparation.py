@@ -221,7 +221,7 @@ async def test_cached_ocr_preview_marks_prompt_partial_without_mutating_stored_m
     assert "LATE EVIDENCE" not in result["content"]["text"]
     context = build_llm_input_with_context_tags(message="What did the slide show?", file_contents=[result])
     assert 'status="partial"' in context.llm_input
-    assert "use read_attachment with this attachment UUID" in context.llm_input
+    assert "Use read_attachment with this UUID" in context.llm_input
 
 
 async def test_replacing_original_at_same_key_cannot_reuse_prior_visuals(cold_deck):
