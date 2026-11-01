@@ -573,6 +573,7 @@ class ArtifactService:
         state: dict[str, Any] | None = None,
         validate_content: bool = True,
         write_context: bool = True,
+        supersedes_artifact_id: str | None = None,
     ) -> ArtifactData:
         """Create a new artifact and persist its replay summary in the same transaction."""
         db = await get_database()
@@ -588,24 +589,21 @@ class ArtifactService:
             artifact_id=artifact_id,
             state=normalized_state,
         )
+        review_marker_projection = await ArtifactService._build_review_marker_projection(
+            db, artifact_type, allow_missing_resolved=True
+        )
         if write_context:
             system_events = await _build_artifact_summary_events(db, artifact, normalized_content, normalized_state)
             return await db.create_artifact_with_system_events(
                 artifact,
                 system_events,
-                review_marker_projection=await ArtifactService._build_review_marker_projection(
-                    db,
-                    artifact_type,
-                    allow_missing_resolved=True,
-                ),
+                supersedes_artifact_id=supersedes_artifact_id,
+                review_marker_projection=review_marker_projection,
             )
         return await db.create_artifact(
             artifact,
-            review_marker_projection=await ArtifactService._build_review_marker_projection(
-                db,
-                artifact_type,
-                allow_missing_resolved=True,
-            ),
+            supersedes_artifact_id=supersedes_artifact_id,
+            review_marker_projection=review_marker_projection,
         )
 
     @staticmethod
@@ -999,6 +997,7 @@ class ArtifactService:
         *,
         validate_content: bool = True,
         write_context: bool = True,
+        supersedes_artifact_id: str | None = None,
     ) -> ArtifactData | None:
         """Replace content, merge state, and persist summary context atomically."""
         db = await get_database()
@@ -1029,6 +1028,7 @@ class ArtifactService:
             normalized_content,
             state,
             updated_by_part_id,
+            supersedes_artifact_id=supersedes_artifact_id,
             system_event_builder=_build_locked_summary_events if write_context else None,
             review_marker_projection=await ArtifactService._build_review_marker_projection(
                 db,

@@ -131,6 +131,7 @@ class _FakeArtifactStore:
         updated_by_part_id: str,
         validate_content: bool = True,
         write_context: bool = True,  # noqa: ARG002
+        supersedes_artifact_id: str | None = None,
     ) -> SimpleNamespace | None:
         row = await self.update_artifact_content(
             artifact_id=artifact_id,

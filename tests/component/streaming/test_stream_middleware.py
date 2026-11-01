@@ -81,6 +81,8 @@ def _bridge_atomic_artifact_service(monkeypatch):
 
     async def _create_artifact_with_context(**kwargs):
         kwargs.pop("write_context", None)
+        # These legacy persistence fakes model independent artifacts only.
+        assert kwargs.pop("supersedes_artifact_id", None) is None
         return await ArtifactService.create_artifact(**kwargs)
 
     async def _update_artifact_content_state_with_context(
@@ -91,7 +93,9 @@ def _bridge_atomic_artifact_service(monkeypatch):
         updated_by_part_id: str,
         validate_content: bool = True,
         write_context: bool = True,  # noqa: ARG001
+        supersedes_artifact_id: str | None = None,
     ):
+        assert supersedes_artifact_id is None
         artifact = await ArtifactService.update_artifact_content(
             artifact_id=artifact_id,
             content=content,

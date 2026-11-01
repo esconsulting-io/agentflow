@@ -213,6 +213,7 @@ BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES = 2048
 PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS = 0.75
 ID_ATTR_PATTERN = re.compile(r'(?:^|\s)id=["\']([^"\']+)["\']')
+SUPERSEDES_ATTR_PATTERN = re.compile(r'(?:^|\s)supersedes\s*=\s*["\']([^"\']*)["\']')
 
 # Self-closing tags with a cache ref attribute, e.g.
 # ``<artifact_type ref="cr_abc123def456" />``.
@@ -383,6 +384,7 @@ class ArtifactMiddleware:
         self.tag_type: str | None = None  # The current tag type being buffered
         self.tag_start: str | None = None  # The opening tag string
         self.active_artifact_id: str | None = None  # Existing/new artifact id for streaming artifacts
+        self.supersedes_artifact_id: str | None = None
         # Every artifact id this stream created or wrote content to. Reflection
         # buffers a draft and discards it on rejection; the artifact rows the
         # draft persisted would otherwise survive as records the user never
@@ -2317,18 +2319,15 @@ class ArtifactMiddleware:
         if not artifact_id or not artifact_type:
             raise ValueError("Deliverable partial artifact requires an active streaming artifact")
 
-        await ArtifactService.update_artifact_content(
-            artifact_id=artifact_id,
-            content=content,
-            updated_by_part_id=self.message_id,
-            validate_content=False,
-            bump_conversation_activity=False,
-        )
         terminal_stream_status = self._validate_stream_status_transition("complete")
         terminal_state = self._terminal_artifact_state(artifact_type, "complete")
-        await ArtifactService.update_artifact_state(
+        await ArtifactService.update_artifact_content_state_with_context(
             artifact_id=artifact_id,
+            content=content,
             state=terminal_state,
+            updated_by_part_id=self.message_id,
+            validate_content=False,
+            supersedes_artifact_id=self.supersedes_artifact_id,
         )
         self._queue_artifact_result_delta(
             artifact_id=artifact_id,
@@ -2409,6 +2408,24 @@ class ArtifactMiddleware:
             raise ValueError(f"Malformed artifact id {artifact_id!r}; expected art_ plus URL-safe characters")
         return artifact_id
 
+    def _extract_supersedes_artifact_id(self, xml_fragment: str) -> str | None:
+        """Read an explicit revision reference without interpreting artifact content."""
+        opening_tag = xml_fragment.split(">", 1)[0]
+        matches = list(SUPERSEDES_ATTR_PATTERN.finditer(opening_tag))
+        if not matches:
+            if re.search(r"(?:^|\s)supersedes(?:\s|=|$)", opening_tag):
+                raise ValueError("supersedes requires a quoted artifact ID")
+            return None
+        if (
+            len(re.findall(r"(?:^|\s)supersedes(?:\s|=|$)", opening_tag)) != 1
+            or len(matches) != 1
+            or not ARTIFACT_ID_PATTERN.fullmatch(matches[0].group(1))
+        ):
+            raise ValueError("supersedes requires one exact artifact ID")
+        if self._extract_artifact_id(opening_tag) is not None:
+            raise ValueError("Use supersedes for a new revision or id for an in-place update, not both")
+        return matches[0].group(1)
+
     async def _get_reusable_artifact(
         self,
         artifact_id: str,
@@ -2457,6 +2474,7 @@ class ArtifactMiddleware:
         self.tag_type = None
         self.tag_start = None
         self.active_artifact_id = None
+        self.supersedes_artifact_id = None
         self.artifact_execution_marked = False
         self.last_emitted_artifact_marker = None
         self.last_partial_renderable_unit_count = 0
@@ -2499,6 +2517,7 @@ class ArtifactMiddleware:
 
         artifact = None
         existing_id = self._extract_artifact_id(opening_tag)
+        self.supersedes_artifact_id = self._extract_supersedes_artifact_id(opening_tag)
         try:
             if existing_id:
                 artifact, can_create_with_id = await self._get_reusable_artifact(
@@ -2585,6 +2604,7 @@ class ArtifactMiddleware:
                 state=terminal_state,
                 updated_by_part_id=self.message_id,
                 write_context=write_context,
+                supersedes_artifact_id=self.supersedes_artifact_id,
             )
             if artifact:
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
@@ -2641,6 +2661,7 @@ class ArtifactMiddleware:
 
         # Check if artifact has an id attribute (agent is updating an existing artifact)
         existing_id = self._extract_artifact_id(artifact_xml)
+        supersedes_artifact_id = self._extract_supersedes_artifact_id(artifact_xml)
         can_create_with_id = False
 
         # Parse the artifact content
@@ -2711,6 +2732,7 @@ class ArtifactMiddleware:
                 **({"source_cache_id": cache_id} if isinstance(cache_id, str) and cache_id else {}),
             },
             write_context=write_context,
+            supersedes_artifact_id=supersedes_artifact_id,
         )
         if stream_status_to_commit is not None:
             self.current_artifact_stream_status = stream_status_to_commit

@@ -103,6 +103,7 @@ def make_middleware(monkeypatch):
             updated_by_part_id: str,
             validate_content: bool = True,
             write_context: bool = True,  # noqa: ARG001
+            supersedes_artifact_id: str | None = None,
         ):
             artifact = await ArtifactService.update_artifact_content(
                 artifact_id=artifact_id,
