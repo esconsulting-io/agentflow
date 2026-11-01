@@ -16,9 +16,12 @@ from framework.tools.draft import ToolDraftContent, ToolDraftState
     content_edit_action=ContentEditAction(
         summarizer=lambda previous, updated: "User edited the tool draft." if previous != updated else None,
     ),
-    actions={"created": StateAction(timestamp_key="created_at")},
+    actions={
+        "created": StateAction(timestamp_key="created_at"),
+        "discarded": StateAction(timestamp_key="discarded_at"),
+    },
     requires_review=True,
-    review_resolves_on=["created"],
+    review_resolves_on=["created", "discarded"],
     in_progress_status="Drafting",
     supports_streaming=False,
     auto_open="on_output",
