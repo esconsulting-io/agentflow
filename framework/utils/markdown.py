@@ -11,10 +11,11 @@ def numbered_citation_markers(text: str) -> list[re.Match[str]]:
     """Find prose [n] markers, excluding code, escapes, and Markdown link labels."""
     markers: list[re.Match[str]] = []
     fence_char: str | None = None
+    line_indent: int | None = 0
     fence_length = inline_length = cursor = 0
     for marker in _CITATION_MARKER_RE.finditer(text):
-        fence_char, fence_length, inline_length = scan_markdown_code_state(
-            text[cursor : marker.start()], fence_char, fence_length, inline_length
+        fence_char, fence_length, inline_length, line_indent = scan_markdown_code_state(
+            text[cursor : marker.start()], fence_char, fence_length, inline_length, line_indent
         )
         cursor = marker.end()
         backslashes = 0
