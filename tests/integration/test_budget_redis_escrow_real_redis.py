@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import os
@@ -126,9 +127,10 @@ async def test_real_redis_hard_stops_five_hundred_concurrent_hot_subject_attempt
     if not redis_url:
         pytest.skip("BUDGET_TEST_REDIS_URL is required for the real Redis budget test")
     pytest.importorskip("redis.asyncio")
+    pool_size = 64
     redis = create_budget_redis_client(
         redis_url,
-        max_connections=64,
+        max_connections=pool_size,
         pool_wait_seconds=2,
         socket_timeout_seconds=2,
     )
@@ -144,7 +146,16 @@ async def test_real_redis_hard_stops_five_hundred_concurrent_hot_subject_attempt
     expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
     counter = _counter("e", "1")
     capacity_key = f"{namespace.prefix}:generation:{counter.generation}:counter:{counter.counter_key}"
+    attempts: list[asyncio.Task[bool]] = []
     try:
+        # This proves atomic admission under contention, not a cold DNS/TCP
+        # connection storm. Hold every real pool connection while opening the
+        # next one, then return the ready pool before starting all 500 attempts.
+        async with AsyncExitStack() as connections:
+            for _index in range(pool_size):
+                connection = await connections.enter_async_context(redis.client())
+                assert await connection.ping() is True
+
         await RedisBudgetRecoveryFence(redis).publish_epoch(namespace, expires_at=expires_at)
         await RedisBudgetGrantApplier(redis).apply(
             namespace=namespace,
@@ -173,11 +184,24 @@ async def test_real_redis_hard_stops_five_hundred_concurrent_hot_subject_attempt
                 return False
             return True
 
-        outcomes = await asyncio.gather(*(reserve(uuid.uuid4()) for _index in range(500)))
+        operation_ids = tuple(uuid.uuid4() for _index in range(500))
+        attempts = [asyncio.create_task(reserve(operation_id)) for operation_id in operation_ids]
+        outcomes = await asyncio.gather(*attempts)
 
         assert sum(outcomes) == 250
         assert await redis.get(capacity_key) == "0"
+        async with redis.pipeline(transaction=False) as operations:
+            for operation_id in operation_ids:
+                operations.hget(f"{namespace.prefix}:operation:{operation_id}", f"counter:{counter.counter_key}")
+            reservations = await operations.execute()
+        assert reservations == ["100000000" if accepted else None for accepted in outcomes]
     finally:
+        # A setup/admission failure must not leave competing requests writing
+        # after this test has removed its namespace.
+        for attempt in attempts:
+            if not attempt.done():
+                attempt.cancel()
+        await asyncio.gather(*attempts, return_exceptions=True)
         keys = [key async for key in redis.scan_iter(match=f"agentflow:budget:{namespace.hash_tag}:*")]
         if keys:
             await redis.delete(*keys)
