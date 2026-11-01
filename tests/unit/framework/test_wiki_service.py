@@ -722,7 +722,7 @@ async def test_edit_rejects_missing_and_ambiguous_old_text(fake_db: FakeWikiDB) 
                 "x",
                 expected_updated_at=created.updated_at,
             )
-        with pytest.raises(ValueError, match="multiple"):
+        with pytest.raises(wiki_service.WikiEditTextAmbiguous, match="appears 2 times"):
             await wiki_service.edit_wiki_page(
                 "u1",
                 "home.md",
@@ -769,13 +769,14 @@ async def test_move_wiki_page_rejects_collision_and_stale_source(fake_db: FakeWi
         current = await wiki_service.upsert_wiki_page(
             "u1", "source.md", "# Current", expected_updated_at=source.updated_at
         )
-        with pytest.raises(wiki_service.WikiPageConflict, match="modified concurrently"):
+        with pytest.raises(wiki_service.WikiPageConflict, match="changed after it was read") as conflict:
             await wiki_service.move_wiki_page(
                 "u1",
                 "source.md",
                 "available.md",
                 expected_updated_at=source.updated_at,
             )
+        assert conflict.value.current_updated_at == current.updated_at
 
     assert (await fake_db.get_wiki_page("u1", "source.md")).updated_at == current.updated_at
     assert (await fake_db.get_wiki_page("u1", "destination.md")).content == "# Destination"
@@ -811,19 +812,6 @@ async def test_move_wiki_page_is_owner_scoped_and_rejects_invalid_destination(fa
     assert await fake_db.get_wiki_page("u2", "archive/source.md") == other_user_page
 
 
-async def test_move_wiki_page_rejects_maximum_cas_before_database_access(fake_db: FakeWikiDB) -> None:
-    with (
-        patch.object(wiki_service, "get_database", return_value=fake_db),
-        pytest.raises(ValueError, match="earlier than the maximum"),
-    ):
-        await wiki_service.move_wiki_page(
-            "u1",
-            "source.md",
-            "archive/source.md",
-            expected_updated_at=datetime.max,
-        )
-
-
 async def test_delete_wiki_page_requires_cas_and_invalidates_cache(fake_db: FakeWikiDB) -> None:
     with (
         patch.object(wiki_service, "get_database", return_value=fake_db),
@@ -854,7 +842,7 @@ async def test_search_wiki_matches_paths_and_content_with_bounds(fake_db: FakeWi
         search_page = await wiki_service.search_wiki("u1", "needle", limit=5)
 
     rendered = [match.render() for match in search_page.matches]
-    assert rendered[0] == "projects/needle.md:0: projects/needle.md"
+    assert rendered[0] == "projects/needle.md (path match)"
     assert rendered[1] == "topics/search.md:2:   needle indented"
     assert rendered[2].startswith("topics/search.md:3: needle ")
     assert len(rendered[2]) < 360

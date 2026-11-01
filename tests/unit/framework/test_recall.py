@@ -11,6 +11,7 @@ from framework.memory.recall import (
     ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
     ARCHIVAL_VECTOR_SQL,
+    ArchivalRecall,
     ArchivalRecallMatch,
     fuse_archival_matches,
 )
@@ -167,7 +168,7 @@ async def test_recall_archival_memories_binds_none_for_agent_id_when_no_agent():
     session = _RecordingSession()
     db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
 
-    await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10)
+    await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10, min_score=0.25)
 
     _, fts_params = session.calls[-1]
     assert fts_params["agent_id"] is None
@@ -179,7 +180,7 @@ async def test_recall_archival_memories_runs_keyword_only_without_embedding():
     session = _RecordingSession()
     db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
 
-    await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10)
+    await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10, min_score=0.25)
 
     executed = "\n".join(str(statement) for statement, _ in session.calls)
     assert "content_tsvector" in executed
@@ -197,6 +198,7 @@ async def test_recall_archival_memories_runs_both_branches_with_embedding():
         "renewal",
         agent_id=None,
         limit=10,
+        min_score=0.25,
         query_embedding=[0.1, 0.2, 0.3],
         query_embedding_model=MEMORY_EMBEDDING_MODEL,
     )
@@ -232,11 +234,12 @@ async def test_recall_archival_memories_degrades_to_keyword_when_vector_branch_f
         "renewal",
         agent_id=None,
         limit=10,
+        min_score=0.25,
         query_embedding=[0.1, 0.2],
         query_embedding_model=MEMORY_EMBEDDING_MODEL,
     )
 
-    assert result == []
+    assert result == ArchivalRecall(matches=[], search="keyword_only")
     blob = "\n".join(str(statement) for statement, _ in session.calls)
     assert "content_tsvector" in blob  # keyword branch ran before the vector failure
 
@@ -247,7 +250,7 @@ async def test_recall_archival_memories_binds_agent_id_when_agent_present():
     session = _RecordingSession()
     db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
 
-    await db.recall_archival_memories("u1", "renewal", agent_id="agent-x", limit=10)
+    await db.recall_archival_memories("u1", "renewal", agent_id="agent-x", limit=10, min_score=0.25)
 
     _, fts_params = session.calls[-1]
     assert fts_params["agent_id"] == "agent-x"

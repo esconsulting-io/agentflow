@@ -89,7 +89,7 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
         return_value=MemoryCreateResult(memory=_make_memory(content="scoped"), outcome="created")
     )
     mock_db.get_memory = AsyncMock(return_value=None)
-    mock_db.delete_memory = AsyncMock(return_value=False)
+    mock_db.delete_memory = AsyncMock(return_value=None)
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
@@ -131,7 +131,7 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
         scope_partition_key="external:account:athens",
     )
     assert result is None
-    assert deleted is False
+    assert deleted is None
 
 
 async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition():
@@ -355,21 +355,22 @@ async def test_update_archival_memory_can_clear_valid_until():
 
 async def test_delete_memory_invalidates_cache_only_when_deleted():
     mock_db = AsyncMock()
-    mock_db.delete_memory = AsyncMock(return_value=False)
+    mock_db.delete_memory = AsyncMock(return_value=None)
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
-        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is False
+        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is None
     mock_inv.assert_not_called()
 
-    mock_db.delete_memory = AsyncMock(return_value=True)
+    forgotten = _make_memory(content="forgotten")
+    mock_db.delete_memory = AsyncMock(return_value=forgotten)
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
-        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is True
+        assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is forgotten
     mock_inv.assert_called_once_with(user_id="u1")
 
 
@@ -615,84 +616,3 @@ async def test_select_archival_candidates_threads_the_captured_embedding_model()
         query_embedding_model="bedrock/amazon.titan-embed-text-v2:0",
         limit=5,
     )
-
-
-async def test_recall_archival_threads_embedding_and_min_score_to_db_layer():
-    mock_db = AsyncMock()
-    mock_db.recall_archival_memories = AsyncMock(return_value=[])
-    with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "embed_memory_query", new=AsyncMock(return_value=[0.1, 0.2])) as mock_embed,
-    ):
-        await memory_service.recall_archival("u1", "acme", agent_id="agent-x", limit=5, min_score=0.1)
-
-    mock_embed.assert_awaited_once_with("acme", model=MEMORY_EMBEDDING_MODEL)
-    mock_db.recall_archival_memories.assert_awaited_once_with(
-        "u1",
-        "acme",
-        agent_id="agent-x",
-        limit=5,
-        min_score=0.1,
-        query_embedding=[0.1, 0.2],
-        query_embedding_model=MEMORY_EMBEDDING_MODEL,
-    )
-
-
-async def test_recall_archival_degrades_to_keyword_only_on_embedding_failure():
-    mock_db = AsyncMock()
-    mock_db.recall_archival_memories = AsyncMock(return_value=[])
-    with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "embed_memory_query", new=AsyncMock(side_effect=RuntimeError("embedder down"))),
-    ):
-        # The failure must not propagate — recall degrades to keyword-only.
-        result = await memory_service.recall_archival("u1", "acme", limit=5)
-
-    assert result == []
-    _, kwargs = mock_db.recall_archival_memories.await_args
-    assert kwargs["query_embedding"] is None
-
-
-async def test_recall_archival_empty_query_skips_embedding():
-    mock_db = AsyncMock()
-    mock_db.recall_archival_memories = AsyncMock(return_value=[])
-    with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "embed_memory_query", new=AsyncMock()) as mock_embed,
-    ):
-        await memory_service.recall_archival("u1", "   ", limit=5)
-
-    mock_embed.assert_not_awaited()
-    args, _ = mock_db.recall_archival_memories.await_args
-    assert args[1] == ""
-    _, kwargs = mock_db.recall_archival_memories.await_args
-    assert kwargs["query_embedding"] is None
-
-
-async def test_recall_archival_matches_preserve_scope_metadata():
-    from framework.memory.recall import ArchivalRecallMatch
-
-    mock_db = AsyncMock()
-    mock_db.recall_archival_memories = AsyncMock(
-        return_value=[
-            ArchivalRecallMatch(
-                id=TEST_MEMORY_ID,
-                scope="agent",
-                agent_id="agent-x",
-                kind="archival",
-                content="acme renewal",
-                score=0.6,
-                updated_at="2026-01-01T00:00:00",  # type: ignore[arg-type]
-            )
-        ]
-    )
-    with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "embed_memory_query", new=AsyncMock(return_value=[0.1, 0.2])),
-    ):
-        matches = await memory_service.recall_archival_matches("u1", "acme", agent_id="agent-x")
-
-    assert matches is not None
-    assert [(match.id, match.scope, match.agent_id, match.content, match.score) for match in matches] == [
-        (TEST_MEMORY_ID, "agent", "agent-x", "acme renewal", 0.6)
-    ]

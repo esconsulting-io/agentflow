@@ -231,7 +231,9 @@ async def test_save_wiki_page_endpoint_passes_cas_timestamp(monkeypatch: pytest.
 
 
 async def test_save_wiki_page_endpoint_maps_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(wiki, "upsert_wiki_page", AsyncMock(side_effect=WikiPageConflict("stale")))
+    monkeypatch.setattr(
+        wiki, "upsert_wiki_page", AsyncMock(side_effect=WikiPageConflict("home.md", datetime(2026, 5, 24, 12, 0, 1)))
+    )
 
     with pytest.raises(HTTPException) as exc_info:
         await wiki.save_wiki_page_endpoint(
@@ -250,7 +252,7 @@ async def test_save_wiki_page_endpoint_maps_conflict(monkeypatch: pytest.MonkeyP
 
 
 async def test_save_wiki_page_endpoint_maps_concurrent_deletion(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(wiki, "upsert_wiki_page", AsyncMock(side_effect=WikiPageNotFound("deleted")))
+    monkeypatch.setattr(wiki, "upsert_wiki_page", AsyncMock(side_effect=WikiPageNotFound("home.md")))
 
     with pytest.raises(HTTPException) as exc_info:
         await wiki.save_wiki_page_endpoint(
@@ -273,7 +275,9 @@ async def test_save_wiki_page_endpoint_maps_concurrent_deletion(monkeypatch: pyt
 
 
 async def test_delete_wiki_page_endpoint_maps_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(wiki, "delete_wiki_page", AsyncMock(side_effect=WikiPageConflict("stale")))
+    monkeypatch.setattr(
+        wiki, "delete_wiki_page", AsyncMock(side_effect=WikiPageConflict("home.md", datetime(2026, 5, 24, 12, 0, 1)))
+    )
 
     with pytest.raises(HTTPException) as exc_info:
         await wiki.delete_wiki_page_endpoint(
@@ -319,9 +323,9 @@ async def test_move_wiki_page_endpoint_passes_owner_and_cas(monkeypatch: pytest.
 @pytest.mark.parametrize(
     ("error", "expected_status", "expected_code"),
     [
-        (WikiPageConflict("stale source"), 409, "source_conflict"),
-        (WikiPageMoveCollision("destination exists"), 409, "destination_exists"),
-        (WikiPageNotFound("source missing"), 404, "source_not_found"),
+        (WikiPageConflict("home.md", datetime(2026, 5, 24, 12, 0, 1)), 409, "source_conflict"),
+        (WikiPageMoveCollision("archive/home.md"), 409, "destination_exists"),
+        (WikiPageNotFound("home.md"), 404, "source_not_found"),
         (ValueError("invalid destination"), 400, "invalid_move"),
     ],
 )
@@ -397,7 +401,7 @@ async def test_move_wiki_page_endpoint_rejects_maximum_cas_with_structured_error
 
 
 async def test_delete_wiki_page_endpoint_maps_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(wiki, "delete_wiki_page", AsyncMock(side_effect=WikiPageNotFound("missing")))
+    monkeypatch.setattr(wiki, "delete_wiki_page", AsyncMock(side_effect=WikiPageNotFound("home.md")))
 
     with pytest.raises(HTTPException) as exc_info:
         await wiki.delete_wiki_page_endpoint(

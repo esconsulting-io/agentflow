@@ -23,9 +23,11 @@ from framework.context.tool_context import (
     resolve_interactive_client,
 )
 from framework.evals.context import fixture_scope
+from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.outbound_actions import GoalAutonomy
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.models.memory_policy import MemoryPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +95,8 @@ class ToolRuntimeContext:
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
     client: ToolClientContext = field(default_factory=ToolClientContext)
     budget_context: BudgetContext | None = None
+    # The agent's resolved memory policy; the agent default when the request carries none.
+    memory_policy: MemoryPolicy = field(default_factory=MemoryPolicy)
     cancellation_token: asyncio.Event | None = field(default=None, repr=False)
 
 
@@ -103,6 +107,7 @@ class ToolRuntimeSnapshot:
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
     client: ToolClientContext = field(default_factory=ToolClientContext)
     budget_context: BudgetContext | None = None
+    memory_policy: MemoryPolicy | None = None
 
     @classmethod
     def from_request_context(
@@ -111,11 +116,11 @@ class ToolRuntimeSnapshot:
         *,
         mcp_use_user_credential: bool = False,
     ) -> ToolRuntimeSnapshot:
-        resources, client, budget_context = _project_request_context(
+        resources, client, budget_context, memory_policy = _project_request_context(
             request,
             mcp_use_user_credential=mcp_use_user_credential,
         )
-        return cls(resources=resources, client=client, budget_context=budget_context)
+        return cls(resources=resources, client=client, budget_context=budget_context, memory_policy=memory_policy)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> ToolRuntimeSnapshot:
@@ -165,6 +170,7 @@ class ToolRuntimeSnapshot:
                 {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
             ),
             budget_context=self.budget_context,
+            memory_policy=self.memory_policy.model_dump() if self.memory_policy is not None else None,
         )
 
 
@@ -184,6 +190,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "browser_location",
         "tool_approval_policies",
         "budget_context",
+        "memory_policy",
         "mcp_use_user_credential",
     }
 )
@@ -208,11 +215,24 @@ def is_tool_runtime_annotation(annotation: Any) -> bool:
     return annotation is ToolRuntimeContext
 
 
+def require_runtime_user_id(runtime: ToolRuntimeContext, tool_name: str) -> str:
+    """Return the authenticated user a tool acts for, from its runtime; there is no ambient fallback."""
+    user_id = runtime.identity.user_id
+    if not user_id:
+        raise ToolError(
+            f"{tool_name} requires an authenticated user.",
+            tool_name=tool_name,
+            error_type="MISSING_CONTEXT",
+            is_retryable=False,
+        )
+    return user_id
+
+
 def _project_request_context(
     request_context: RuntimeContext | None,
     *,
     mcp_use_user_credential: bool = False,
-) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None]:
+) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None, MemoryPolicy | None]:
     if type(mcp_use_user_credential) is not bool:
         raise ValueError("tool runtime mcp_use_user_credential must be a boolean")
     request = request_context.copy() if request_context is not None else RuntimeContext()
@@ -257,6 +277,7 @@ def _project_request_context(
             mcp_use_user_credential=mcp_use_user_credential,
         ),
         request.budget_context,
+        MemoryPolicy.model_validate(request.memory_policy) if request.memory_policy is not None else None,
     )
 
 
@@ -286,7 +307,7 @@ def build_tool_runtime_context(
     agent_id = _optional_exact_id(agent_id, "agent_id")
     tenant_id = _optional_exact_id(tenant_id, "tenant_id")
     user_id = _optional_exact_id(user_id, "user_id")
-    resources, client, budget_context = _project_request_context(
+    resources, client, budget_context, memory_policy = _project_request_context(
         request_context,
         mcp_use_user_credential=mcp_use_user_credential,
     )
@@ -310,6 +331,7 @@ def build_tool_runtime_context(
         resources=resources,
         client=client,
         budget_context=budget_context,
+        memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
         cancellation_token=cancellation_token,
     )
 
@@ -375,5 +397,6 @@ __all__ = [
     "ToolRuntimeSnapshot",
     "build_tool_runtime_context",
     "is_tool_runtime_annotation",
+    "require_runtime_user_id",
     "tool_runtime_scope",
 ]

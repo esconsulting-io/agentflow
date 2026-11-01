@@ -135,10 +135,11 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
         scope_partition_key="external:account:sparta",
     )
 
-    matches = await memory_service.recall_archival_matches(
+    recall = await memory_service.recall_archival_matches(
         user_id, "semanticneedle", min_score=0.9, limit=10, partition=partition
     )
-    assert [match.id for match in matches] == [created.id]
+    assert recall.search == "hybrid"
+    assert [match.id for match in recall.matches] == [created.id]
     assert model_policy.await_count == 3  # One policy read per write, batch, or recall, never per row.
     async with database.async_session_factory() as session:
         persisted = (
@@ -365,7 +366,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
                 owner_row.id,
                 scope_partition_key=partition_b,
             )
-            is False
+            is None
         )
         assert (
             await database.delete_memory(
@@ -375,7 +376,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
                 enforce_agent_scope=True,
                 scope_partition_key=partition_a,
             )
-            is False
+            is None
         )
         preserved = await database.get_memory(user_id, owner_row.id, scope_partition_key=partition_a)
         assert preserved is not None
@@ -599,7 +600,8 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
 
     active = await database.list_memories(user_id)
     if mutation == "delete":
-        assert mutation_result is True
+        assert mutation_result is not None
+        assert mutation_result.id == existing.id
         assert active == []
     else:
         assert mutation_result is not None
@@ -930,7 +932,7 @@ async def test_vanished_dedup_redirect_falls_back_to_insert(
             )
         ],
     )
-    assert await database.delete_memory(user_id, stale.id) is True
+    assert await database.delete_memory(user_id, stale.id) is not None
 
     async def return_vanished_target(_session, _user_id, probes, _scope_partition_key=None):
         assert len(probes) == 1
@@ -1039,6 +1041,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         "",
         agent_id=agent_a,
         limit=10,
+        min_score=0.0,
         query_embedding=None,
     )
     visible_to_b = await database.recall_archival_memories(
@@ -1046,6 +1049,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         "",
         agent_id=agent_b,
         limit=10,
+        min_score=0.0,
         query_embedding=None,
     )
     visible_to_other_user = await database.recall_archival_memories(
@@ -1053,15 +1057,18 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         "",
         agent_id=agent_a,
         limit=10,
+        min_score=0.0,
         query_embedding=None,
     )
 
-    assert [(match.scope, match.agent_id, match.content) for match in visible_to_a] == [
+    assert [(match.scope, match.agent_id, match.content) for match in visible_to_a.matches] == [
         ("user", None, "user fact"),
         ("agent", agent_a, "agent A fact"),
     ]
-    assert [(match.scope, match.agent_id, match.content) for match in visible_to_b] == [("user", None, "user fact")]
-    assert visible_to_other_user is None
+    assert [(match.scope, match.agent_id, match.content) for match in visible_to_b.matches] == [
+        ("user", None, "user fact")
+    ]
+    assert visible_to_other_user.matches == []
 
 
 async def test_archival_vector_recall_applies_semantic_floor_in_real_postgres(memory_case: MemoryTestCase) -> None:
@@ -1096,7 +1103,7 @@ async def test_archival_vector_recall_applies_semantic_floor_in_real_postgres(me
         query_embedding_model=MEMORY_EMBEDDING_MODEL,
     )
 
-    assert [match.content for match in matches] == ["matching vector"]
+    assert [match.content for match in matches.matches] == ["matching vector"]
 
 
 async def test_same_width_different_model_isolated_from_semantic_candidates_and_dedup(
@@ -1142,7 +1149,7 @@ async def test_same_width_different_model_isolated_from_semantic_candidates_and_
         query_embedding_model=MEMORY_EMBEDDING_MODEL,
         limit=10,
     )
-    assert [match.id for match in matches] == [current.id]
+    assert [match.id for match in matches.matches] == [current.id]
     assert [candidate.id for candidate in candidates] == [current.id]
     async with database.async_session_factory() as session:
         nearest = await database._find_nearest_archival_batch_in_session(
@@ -1184,8 +1191,9 @@ async def test_keyword_recall_retains_rows_from_a_different_embedding_model(memo
         user_id,
         "quasarledger",
         limit=10,
+        min_score=0.0,
         query_embedding=_vector(1),
         query_embedding_model=MEMORY_EMBEDDING_MODEL,
     )
 
-    assert {match.id for match in matches} == {foreign_id, unlabelled_id}
+    assert {match.id for match in matches.matches} == {foreign_id, unlabelled_id}

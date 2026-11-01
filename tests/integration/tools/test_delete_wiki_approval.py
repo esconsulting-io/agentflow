@@ -1,0 +1,319 @@
+"""Integration contract for the ``delete_wiki`` approval gate, driven through the agent's ``ToolExecutor``.
+
+Every case runs on its own freshly provisioned, migrated and bootstrapped tenant database. The MainAgent is built by
+``AgentFactory.create_from_db`` (so its assignments, catalog approval defaults and ``agent_tools.config`` overrides are
+hydrated by production code), and the tool call is dispatched through the same ``ToolExecutor`` the agent loop uses. The
+approval decision is made through the process ``ApprovalManager``, exactly as the approval endpoint does, against a real
+conversation whose approval artifact is persisted in the tenant database.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import os
+from typing import Any
+import uuid
+
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+
+from framework.agents.agent import Agent
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.tool_executor import ToolExecutor
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.tool_context import clear_context
+from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
+from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+from framework.models.enums import MessageRole
+from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.approval_manager import get_approval_manager
+from framework.services.conversation_service import ConversationService
+from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.utils.real_data_factory import RealTestDataFactory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+_TENANT_PREFIX = "processing-test-delete-wiki-"
+_PAGE_PATH = "projects/acme.md"
+_PAGE_CONTENT = "# Acme\n\nRenewal closes in Q3."
+
+
+@dataclass(frozen=True)
+class Tenant:
+    name: str
+    user_id: str
+    main_agent_id: str
+    conversation_id: str
+
+
+@dataclass(frozen=True)
+class DeleteRun:
+    events: list[Event]
+    approval_requests: list[dict[str, Any]]
+    # The decoded ``tool`` message the executor appended to the model's history for this call.
+    tool_result: Any
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def tenant() -> AsyncIterator[Tenant]:
+    """A disposable tenant database for one test: provisioned, migrated, bootstrapped, then dropped."""
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail("delete_wiki integration tests require DATABASE_URL for a disposable tenant database")
+    provisioner = TenantProvisioner()
+    name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    if not await provisioner.create_database(name):
+        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    user_id = canonical_test_user_id(RealTestDataFactory.create_unique_id("delete-wiki-user"))
+    try:
+        await provisioner.run_migrations(name)
+        async with tenant_context(name):
+            db = await get_database()
+            result = await bootstrap_tenant(db)
+            assert result.errors == []
+            main_agent = await db.get_agent_by_name("MainAgent")
+            assert main_agent is not None
+            set_full_context_fixture(bearer_token=None, tenant_id=name, user_id=user_id, agent_id=main_agent.id)
+            conversation = await ConversationService.create_conversation(
+                owner_user_id=user_id,
+                agent_id=main_agent.id,
+                title="Wiki cleanup",
+            )
+            clear_context()
+        yield Tenant(name=name, user_id=user_id, main_agent_id=main_agent.id, conversation_id=conversation.id)
+    finally:
+        clear_context()
+        entry = _tenant_database_registry.detach_for_testing(name)
+        if entry is not None:
+            await entry.close()
+        await provisioner.deprovision_tenant(name, force=True, deprovision_s3_bucket=False)
+
+
+def _bind(tenant: Tenant) -> None:
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=tenant.name,
+        user_id=tenant.user_id,
+        agent_id=tenant.main_agent_id,
+    )
+
+
+async def _seed_page(tenant: Tenant) -> str:
+    """Write the page as the user would and return the CAS token ``load_wiki(read)`` hands the model."""
+    async with tenant_context(tenant.name):
+        _bind(tenant)
+        try:
+            page = await upsert_wiki_page(tenant.user_id, _PAGE_PATH, _PAGE_CONTENT)
+        finally:
+            clear_context()
+    return page.updated_at.isoformat()
+
+
+async def _page(tenant: Tenant) -> tuple[str, str] | None:
+    async with tenant_context(tenant.name):
+        _bind(tenant)
+        try:
+            page = await get_wiki_page(tenant.user_id, _PAGE_PATH)
+        finally:
+            clear_context()
+    return None if page is None else (page.content, page.updated_at.isoformat())
+
+
+async def _opt_out_of_approval(tenant: Tenant) -> None:
+    """Persist the per-agent ``require_approval: false`` override the agent tool editor writes."""
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name = 'delete_wiki'"))
+        assert tool_id is not None
+        assert await db.update_agent_tool_config(tenant.main_agent_id, str(tool_id), {"require_approval": False})
+
+
+async def _main_agent(tenant: Tenant) -> Agent:
+    async with tenant_context(tenant.name):
+        return await AgentFactory.create_from_db(tenant.main_agent_id)
+
+
+def _executor(agent: Agent) -> ToolExecutor:
+    return ToolExecutor(
+        tool_manager=agent.tool_manager,
+        memory_manager=agent.memory_manager,
+        agent_name=agent.name,
+        agent_id=agent._db_agent_id,
+        sub_agent_parent_id=agent._db_agent_id,
+        expected_tool_fingerprints=agent._active_tool_policy_fingerprints,
+    )
+
+
+async def _delete(
+    tenant: Tenant,
+    expected_updated_at: str,
+    *,
+    on_approval_required: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> DeleteRun:
+    """Dispatch one model-issued ``delete_wiki`` call; ``on_approval_required`` plays the approving user."""
+    agent = await _main_agent(tenant)
+    tool_call_id = f"call_{uuid.uuid4().hex[:16]}"
+    tool_call = {
+        "id": tool_call_id,
+        "type": "function",
+        "function": {
+            "name": "delete_wiki",
+            "arguments": json.dumps({"path": _PAGE_PATH, "expected_updated_at": expected_updated_at}),
+        },
+    }
+    events: list[Event] = []
+    approval_requests: list[dict[str, Any]] = []
+    async with tenant_context(tenant.name):
+        _bind(tenant)
+        try:
+            context = ExecutionContext(
+                call_id=f"turn_{uuid.uuid4().hex[:16]}",
+                conversation_id=tenant.conversation_id,
+                message_id=f"msg_{uuid.uuid4().hex[:16]}",
+                tenant_id=tenant.name,
+                user_id=tenant.user_id,
+            )
+            async for event in _executor(agent).execute([tool_call], context):
+                events.append(event)
+                if event.type == EventType.APPROVAL_REQUIRED:
+                    approval_requests.append(dict(event.content))
+                    if on_approval_required is None:
+                        pytest.fail("delete_wiki asked for approval although no approver was expected")
+                    await on_approval_required(dict(event.content))
+        finally:
+            clear_context()
+    tool_messages = [
+        message
+        for message in context.conversation_history
+        if message.get("role") == MessageRole.TOOL and message.get("tool_call_id") == tool_call_id
+    ]
+    assert len(tool_messages) == 1, context.conversation_history
+    return DeleteRun(
+        events=events,
+        approval_requests=approval_requests,
+        tool_result=json.loads(tool_messages[0]["content"]),
+    )
+
+
+def _decide(tenant: Tenant, status: ApprovalStatus) -> Callable[[dict[str, Any]], Awaitable[None]]:
+    async def respond(request: dict[str, Any]) -> None:
+        outcome = await get_approval_manager().respond_to_approval(
+            request_id=request["id"],
+            status=status,
+            approver_id=tenant.user_id,
+            reason="Not this page" if status == ApprovalStatus.DENIED else None,
+        )
+        assert outcome == ApprovalDecisionOutcome.APPLIED
+
+    return respond
+
+
+async def test_delete_wiki_pauses_for_approval_with_the_page_args_and_deletes_only_after_approval(
+    tenant: Tenant,
+) -> None:
+    token = await _seed_page(tenant)
+    page_while_pending: list[tuple[str, str] | None] = []
+
+    async def approve_after_checking_page(request: dict[str, Any]) -> None:
+        page_while_pending.append(await _page(tenant))
+        await _decide(tenant, ApprovalStatus.APPROVED)(request)
+
+    run = await _delete(tenant, token, on_approval_required=approve_after_checking_page)
+
+    [request] = run.approval_requests
+    assert request["tool_name"] == "delete_wiki"
+    assert request["arguments"] == {"path": _PAGE_PATH, "expected_updated_at": token}
+    assert page_while_pending == [(_PAGE_CONTENT, token)]
+    assert EventType.APPROVAL_APPROVED in [event.type for event in run.events]
+    assert run.tool_result == f"Wiki page deleted: {_PAGE_PATH}"
+    assert await _page(tenant) is None
+
+
+async def test_delete_wiki_denied_leaves_the_page_and_tells_the_model_it_was_not_executed(tenant: Tenant) -> None:
+    token = await _seed_page(tenant)
+
+    run = await _delete(tenant, token, on_approval_required=_decide(tenant, ApprovalStatus.DENIED))
+
+    assert len(run.approval_requests) == 1
+    assert EventType.APPROVAL_DENIED in [event.type for event in run.events]
+    assert run.tool_result == {
+        "executed": False,
+        "terminal_outcome": "approval_denied",
+        "approval_request_id": run.approval_requests[0]["id"],
+        "tool_name": "delete_wiki",
+        "approver": tenant.user_id,
+        "reason": "Not this page",
+    }
+    assert await _page(tenant) == (_PAGE_CONTENT, token)
+
+
+async def test_delete_wiki_rejects_a_page_edited_while_approval_was_pending(tenant: Tenant) -> None:
+    token = await _seed_page(tenant)
+    edited_content = _PAGE_CONTENT + "\n\nUser added this while the approval card was open."
+    edited: list[str] = []
+
+    async def edit_then_approve(request: dict[str, Any]) -> None:
+        async with tenant_context(tenant.name):
+            _bind(tenant)
+            try:
+                page = await upsert_wiki_page(
+                    tenant.user_id,
+                    _PAGE_PATH,
+                    edited_content,
+                    expected_updated_at=datetime.fromisoformat(token),
+                )
+            finally:
+                clear_context()
+        edited.append(page.updated_at.isoformat())
+        await _decide(tenant, ApprovalStatus.APPROVED)(request)
+
+    run = await _delete(tenant, token, on_approval_required=edit_then_approve)
+
+    assert len(run.approval_requests) == 1
+    assert EventType.APPROVAL_APPROVED in [event.type for event in run.events]
+    assert run.tool_result["error_type"] == "WIKI_PAGE_CONFLICT"
+    [edited_token] = edited
+    assert edited_token != token
+    assert await _page(tenant) == (edited_content, edited_token)
+
+
+async def test_delete_wiki_reports_a_page_removed_while_approval_was_pending(tenant: Tenant) -> None:
+    token = await _seed_page(tenant)
+
+    async def remove_then_approve(request: dict[str, Any]) -> None:
+        # The user deletes the page from the Wiki UI (``DELETE /wiki/page``) while the card is still open.
+        async with tenant_context(tenant.name):
+            _bind(tenant)
+            try:
+                await delete_wiki_page(tenant.user_id, _PAGE_PATH, expected_updated_at=datetime.fromisoformat(token))
+            finally:
+                clear_context()
+        await _decide(tenant, ApprovalStatus.APPROVED)(request)
+
+    run = await _delete(tenant, token, on_approval_required=remove_then_approve)
+
+    assert len(run.approval_requests) == 1
+    assert run.tool_result["error_type"] == "WIKI_PAGE_NOT_FOUND"
+    assert await _page(tenant) is None
+
+
+async def test_delete_wiki_per_agent_opt_out_deletes_without_asking(tenant: Tenant) -> None:
+    token = await _seed_page(tenant)
+    await _opt_out_of_approval(tenant)
+
+    run = await _delete(tenant, token)
+
+    assert run.approval_requests == []
+    assert not [event for event in run.events if event.type.value.startswith("approval_")]
+    assert run.tool_result == f"Wiki page deleted: {_PAGE_PATH}"
+    assert await _page(tenant) is None

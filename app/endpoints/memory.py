@@ -23,6 +23,7 @@ from framework.memory.memory_service import (
     recall_archival_matches,
     update_memory,
 )
+from framework.models.memory_policy import MemoryPolicy
 from framework.utils.datetime_utils import iso_or_none
 
 router = APIRouter(prefix="/memories", tags=["Memory"])
@@ -242,7 +243,7 @@ async def delete_memory_endpoint(
         str(memory_id),
         partition=MemoryScopePartition(context.scope_partition_key),
     )
-    if not deleted:
+    if deleted is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return MemoryDeleteResponse(status="deleted")
 
@@ -252,16 +253,15 @@ async def recall_memory_endpoint(
     request: MemoryRecallRequest,
     context: PersonalResourceContext = Depends(get_personal_resource_context),
 ):
-    matches = (
-        await recall_archival_matches(
-            context.principal.user_id,
-            request.query,
-            agent_id=request.agent_id,
-            limit=request.limit,
-            partition=MemoryScopePartition(context.scope_partition_key),
-        )
-        or []
+    recall = await recall_archival_matches(
+        context.principal.user_id,
+        request.query,
+        agent_id=request.agent_id,
+        limit=request.limit,
+        min_score=MemoryPolicy().min_score,
+        partition=MemoryScopePartition(context.scope_partition_key),
     )
+    matches = recall.matches if recall is not None else []
     return [
         MemoryRecallMatchResponse(
             id=match.id,

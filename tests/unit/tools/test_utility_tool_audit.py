@@ -6,6 +6,7 @@ import pytest
 
 from framework.exceptions import ToolError, ToolValidationError
 from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
+from tools.wiki import wiki_tools
 
 pytestmark = [pytest.mark.unit]
 
@@ -234,3 +235,32 @@ async def test_text_to_structured_data_validation_and_json_errors(monkeypatch: p
             input_text="x" * (text_to_structured_data.MAX_STRUCTURED_INPUT_CHARS + 1),
             description_of_fields_and_attributes="Return fields.",
         )
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error_type"),
+    [
+        # Exact arguments GPT-5.4-mini sent on tenant syncly eval runs (2026-09-27) before giving up.
+        ({"action": "read", "path": "projects/launch.md", "limit": 20, "query": "/", "cursor": "/"}, "value_error"),
+        ({"action": "read", "cursor": "next-page"}, "value_error"),
+        ({"action": "search"}, "value_error"),
+        ({"action": "search", "query": "   "}, "string_pattern_mismatch"),
+    ],
+)
+def test_load_wiki_rejects_inapplicable_arguments_at_the_tool_boundary(
+    arguments: dict[str, object], error_type: str
+) -> None:
+    """Fails when search/list-only or missing load_wiki arguments pass validation.
+
+    Mocked eval-environment tools never run the tool body, so this boundary is the only enforcement there.
+    """
+    with pytest.raises(ToolValidationError) as exc_info:
+        wiki_tools.load_wiki.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == [error_type]
+
+
+def test_load_wiki_accepts_null_placeholders_for_inapplicable_arguments() -> None:
+    arguments = {"action": "read", "path": "projects/launch.md", "limit": None, "query": None, "cursor": None}
+
+    assert wiki_tools.load_wiki.get().validate_parameters(arguments) == arguments

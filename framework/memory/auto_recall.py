@@ -70,14 +70,18 @@ async def auto_recall_archival_memory(
 
     from framework.memory.memory_service import recall_archival_matches
 
-    return await _run_optional_recall(
-        recall_archival_matches(
+    async def _recall() -> list[ArchivalRecallMatch] | None:
+        recall = await recall_archival_matches(
             user_id,
             message,
             agent_id=agent_id,
             limit=memory_policy.archival_limit,
             min_score=memory_policy.min_score,
-        ),
+        )
+        return recall.matches if recall is not None and recall.matches else None
+
+    return await _run_optional_recall(
+        _recall(),
         timeout_sec=timeout_sec,
         user_id=user_id,
         agent_id=agent_id,
