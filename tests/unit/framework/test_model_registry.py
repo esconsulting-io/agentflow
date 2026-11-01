@@ -38,6 +38,7 @@ from framework.llm.model_registry import (
     map_text_verbosity_for_model,
     normalize_supported_model_id,
     resolve_reasoning,
+    sampling_constraints_payload,
     set_catalog_model_specs,
     set_model_catalog_ready,
     supports_json_schema_response_format,
@@ -86,6 +87,30 @@ def test_published_batch_rates_preserve_provider_specific_source_contracts() -> 
 def test_default_reasoning_effort_stays_latency_conservative() -> None:
     assert model_registry.DEFAULT_REASONING_EFFORT == "low"
     assert supports_top_p("openai/model-not-in-registry") is False
+
+
+def test_sampling_constraints_publish_safe_model_specific_defaults() -> None:
+    restricted = ModelSpec(
+        name="Restricted Top P",
+        context_window=128000,
+        provider="test",
+        supported_sampling_params=frozenset({"top_p"}),
+        top_p_min=0.99,
+        top_p_max=1.0,
+        top_p_max_inclusive=False,
+        released_at="2026-09-01",
+    )
+    normal = get_model_spec("gemini/gemini-2.5-pro")
+
+    assert normal is not None
+    assert sampling_constraints_payload(restricted)["top_p"] == {
+        "minimum": "0.99",
+        "maximum": "1",
+        "minimum_inclusive": True,
+        "maximum_inclusive": False,
+        "default": "0.99",
+    }
+    assert sampling_constraints_payload(normal)["top_p"]["default"] == "1"
 
 
 def test_reasoning_resolver_preserves_explicit_intent_and_fails_closed() -> None:

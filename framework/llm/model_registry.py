@@ -373,6 +373,58 @@ class ModelSpec:
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
+MODEL_CAPABILITIES_CONTRACT_VERSION = 2
+
+
+def _canonical_decimal(value: float | int) -> str:
+    """Serialize public capability numbers without binary-float ambiguity."""
+    normalized = Decimal(str(value)).normalize()
+    rendered = format(normalized, "f")
+    return "0" if rendered in {"-0", ""} else rendered
+
+
+def sampling_constraints_payload(spec: ModelSpec) -> dict[str, dict[str, str | bool | None]]:
+    """Return additive, extensible constraints for every supported control."""
+    constraints: dict[str, dict[str, str | bool | None]] = {}
+    for name in sorted(spec.supported_sampling_params):
+        if name == "temperature":
+            constraints[name] = {
+                "minimum": _canonical_decimal(spec.min_temperature),
+                "maximum": _canonical_decimal(spec.max_temperature),
+                "minimum_inclusive": True,
+                "maximum_inclusive": True,
+                "default": _canonical_decimal(spec.default_temperature),
+            }
+        elif name == "top_p":
+            minimum = spec.top_p_min if spec.top_p_min is not None else 0
+            maximum = spec.top_p_max if spec.top_p_max is not None else 1
+            safe_default = maximum if spec.top_p_max_inclusive else minimum
+            constraints[name] = {
+                "minimum": _canonical_decimal(minimum),
+                "maximum": _canonical_decimal(maximum),
+                "minimum_inclusive": True,
+                "maximum_inclusive": spec.top_p_max_inclusive,
+                "default": _canonical_decimal(safe_default),
+            }
+        elif name in {"frequency_penalty", "presence_penalty"}:
+            constraints[name] = {
+                "minimum": "-2",
+                "maximum": "2",
+                "minimum_inclusive": True,
+                "maximum_inclusive": True,
+                "default": "0",
+            }
+        else:
+            # Future controls remain visible to newer clients without making
+            # this producer invent bounds or causing older clients to fail.
+            constraints[name] = {
+                "minimum": None,
+                "maximum": None,
+                "minimum_inclusive": True,
+                "maximum_inclusive": True,
+                "default": None,
+            }
+    return constraints
 
 
 def reasoning_capability_payload(capabilities: ReasoningCapabilities | None) -> dict[str, Any] | None:
@@ -385,6 +437,7 @@ def reasoning_capability_payload(capabilities: ReasoningCapabilities | None) -> 
         "supported_efforts": list(capabilities.supported_efforts),
         "supports_max_tokens": capabilities.supports_max_tokens,
         "default_effort": capabilities.default_effort,
+        "provider_default_effort": capabilities.provider_default_effort,
         "supports_enabled": capabilities.supports_enabled,
         "supports_disabled": capabilities.supports_disabled,
     }
