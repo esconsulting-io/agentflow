@@ -42,6 +42,7 @@ import sqlalchemy as sa
 
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
+from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram
 from framework.utils.async_tasks import fire_and_forget
@@ -314,6 +315,10 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
             " ON CONFLICT (handler, usage_tenant_name, usage_event_key) "
             "WHERE handler = 'record_llm_usage' AND usage_event_key IS NOT NULL DO NOTHING"
         )
+    # Tool results and model text ride in these payloads; jsonb rejects NUL.
+    payload, nul_count = replace_nul_characters(payload)
+    if nul_count:
+        log_nul_characters_replaced(table="persistence_outbox", identity=f"handler={handler_name}", count=nul_count)
     payload_json = json.dumps(payload)
     row = await session.execute(
         sa.text(

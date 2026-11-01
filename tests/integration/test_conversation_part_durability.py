@@ -1,12 +1,14 @@
 """Integration tests for conversation-part persistence durability.
 
-Exercises real PostgreSQL behaviour for two durability fixes:
+Exercises real PostgreSQL behaviour for three durability fixes:
 
 * tool-completion outbox apply reserves the response seq at apply time, so a
   payload that no longer carries a stale local seq survives intervening
-  commits without colliding on the unique conversation-seq index; and
+  commits without colliding on the unique conversation-seq index;
 * a regenerate cascade drives the artifacts its replaced parts streamed to a
-  terminal status instead of leaving them live and detached.
+  terminal status instead of leaving them live and detached; and
+* a NUL inside model-emitted tool arguments, tool output, or assistant text is
+  persisted as U+FFFD instead of failing the write and dropping the row.
 """
 
 from __future__ import annotations
@@ -16,13 +18,18 @@ import os
 from uuid import uuid4
 
 import pytest
+import sqlalchemy as sa
 
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART, register_default_outbox_handlers
+from framework.services.outbox_service import enqueue_outbox_and_apply
+from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.integration,
@@ -264,3 +271,91 @@ async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
     assert refreshed_raw.state.get("stream_status") == "error"
     assert refreshed_internal_tool.state.get("stream_status") == "error"
     assert refreshed_untouched.state.get("stream_status") == "complete"
+
+
+async def test_model_output_with_nul_characters_persists_as_replacement_characters() -> None:
+    """A model-emitted NUL must not drop the tool call or the assistant text from the conversation trace.
+
+    Postgres rejects NUL in text and the ``\\u0000`` escape in jsonb. Before the
+    fix the tool_request INSERT raised ``UntranslatableCharacterError`` (the
+    request row was lost and its completion never written), a NUL in tool output
+    failed the ``persistence_outbox`` INSERT that carries the completion, and a
+    NUL in streamed assistant text failed the checkpoint UPDATE.
+    """
+    register_default_outbox_handlers()
+    database = await _make_database()
+    suffix = uuid4().hex
+    conversation_id = f"test_nul_{suffix}"
+    call_id = f"call_{suffix}"
+    text_part_id = f"seg_{suffix}"
+
+    async with database.async_session_factory() as session:
+        session.add(Conversation(id=conversation_id, title="nul test", extra_metadata={}, next_conversation_part_seq=3))
+        await session.commit()
+
+    await database.create_conversation_part(
+        ConversationPartData(
+            id=call_id,
+            conversation_id=conversation_id,
+            part_type="tool_request",
+            seq=0,
+            call_id=call_id,
+            tool_name="load_wiki",
+            input_data={"cursor": "\x00", "paths": ["a\x00b", 3, None], "k\x00": {"limit": 20}},
+            status="running",
+            display_metadata={},
+            extra_metadata={},
+        )
+    )
+    await enqueue_outbox_and_apply(
+        HANDLER_COMPLETE_EXECUTION_PART,
+        {
+            "part_id": call_id,
+            "output_data": {"page": "line\x00\x00end"},
+            "error_info": None,
+            "status": "completed",
+            "extra_metadata": {},
+            "completed_at": utc_now_naive().isoformat(),
+        },
+    )
+    await ExecutionService.begin_assistant_message_state(
+        conversation_id=conversation_id,
+        call_id=f"agent_{suffix}",
+        parent_call_id=None,
+        root_call_id=f"agent_{suffix}",
+        seq=1,
+        part_id=text_part_id,
+    )
+    await ExecutionService.checkpoint_assistant_message_state(
+        part_id=text_part_id, content="done\x00", stream_state="completed"
+    )
+
+    async with database.async_session_factory() as session:
+        rows = (
+            await session.execute(
+                sa.text(
+                    "SELECT id, part_type, status, content, input_data, output_data FROM conversation_parts "
+                    "WHERE conversation_id = :conversation_id ORDER BY seq"
+                ),
+                {"conversation_id": conversation_id},
+            )
+        ).all()
+    assert [tuple(row) for row in rows] == [
+        (
+            call_id,
+            "tool_request",
+            "completed",
+            None,
+            {"cursor": "\ufffd", "paths": ["a\ufffdb", 3, None], "k\ufffd": {"limit": 20}},
+            None,
+        ),
+        (text_part_id, "agent_text", "completed", "done\ufffd", None, None),
+        (
+            build_execution_response_part_id(call_id),
+            "tool_response",
+            "completed",
+            None,
+            None,
+            {"page": "line\ufffd\ufffdend"},
+        ),
+    ]
