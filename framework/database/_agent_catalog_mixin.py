@@ -43,6 +43,24 @@ created_by_user_id, updated_by_user_id, created_at, updated_at
 
 
 class _AgentCatalogMixin:
+    @staticmethod
+    async def lock_agent_model_policy_in_session(session: AsyncSession) -> None:
+        """Take the policy lock before any agent/resource locks in a selection write."""
+        from framework.services.tenant_llm_service import get_tenant_llm_service
+
+        await get_tenant_llm_service()._lock_model_policy_state_in_session(session)
+
+    @staticmethod
+    async def _validate_agent_model_change_in_session(
+        session: AsyncSession, current: Agent | None, llm_config: dict[str, Any], is_active: bool
+    ) -> None:
+        model = llm_config.get("model")
+        if is_active and (current is None or not bool(current.is_active) or model != current.llm_config.get("model")):
+            # Import at the call boundary: tenant routing also imports this catalog.
+            from framework.services.tenant_llm_service import get_tenant_llm_service
+
+            await get_tenant_llm_service().validate_agent_model_selection_in_session(session, model)
+
     async def apply_resource_assignment_exclusions(
         self, *, skill_assignments: list[tuple[str, str]], artifact_assignments: list[tuple[str, str]]
     ) -> None:
@@ -96,6 +114,9 @@ class _AgentCatalogMixin:
     async def create_agent_in_session(self, session: AsyncSession, agent: AgentConfig) -> Agent:
         agent_name = _validate_agent_name(agent.name)
         await self._assert_agent_name_available(session, name=agent_name)
+        await self.lock_agent_model_policy_in_session(session)
+        await acquire_locks(session, [agent_lock_key(agent.id)])
+        await self._validate_agent_model_change_in_session(session, None, agent.llm_config, agent.is_active)
         db_agent = Agent(
             id=agent.id,
             name=agent_name,
@@ -200,6 +221,8 @@ class _AgentCatalogMixin:
     async def _update_agent_in_session(
         self, session: AsyncSession, agent_id: str, updates: dict[str, Any]
     ) -> Agent | None:
+        if "llm_config" in updates or updates.get("is_active") is True:
+            await self.lock_agent_model_policy_in_session(session)
         await acquire_locks(session, [agent_lock_key(agent_id)])
         db_agent = await session.get(Agent, agent_id)
         if not db_agent:
@@ -209,6 +232,12 @@ class _AgentCatalogMixin:
             updates["name"] = agent_name
             if agent_name.lower() != (db_agent.name or "").lower():
                 await self._assert_agent_name_available(session, name=agent_name, exclude_agent_id=agent_id)
+        await self._validate_agent_model_change_in_session(
+            session,
+            db_agent,
+            updates.get("llm_config", db_agent.llm_config),
+            updates.get("is_active", db_agent.is_active),
+        )
         self._apply_updates(db_agent, updates)
         db_agent.updated_at = utc_now_naive()
         return db_agent
@@ -501,6 +530,9 @@ class _AgentCatalogMixin:
         If name is provided and exists, updates that agent.
         Otherwise, creates a new agent.
 
+        System bootstrap uses this path for code-owned defaults, which retain
+        runtime model fallback. Admin model selections use create/update instead.
+
         Args:
             agent_data: Dictionary with agent fields. Must include either 'agent_id' or 'name'.
             clear_none_keys: Field keys whose explicit ``None`` values should clear existing DB values.
@@ -515,6 +547,7 @@ class _AgentCatalogMixin:
 
         try:
             async with self.async_session_factory() as session:
+                await self.lock_agent_model_policy_in_session(session)
                 db_agent = None
 
                 # Try to find existing agent by ID first, then by name
@@ -531,6 +564,7 @@ class _AgentCatalogMixin:
 
                 if db_agent:
                     await acquire_locks(session, [agent_lock_key(str(db_agent.id))])
+                    await session.refresh(db_agent)
                     requested_name = agent_data.get("name")
                     if requested_name is not None:
                         agent_name = _validate_agent_name(requested_name)
@@ -542,6 +576,10 @@ class _AgentCatalogMixin:
                                 exclude_agent_id=str(db_agent.id),
                             )
 
+                    # Bootstrap persists code-owned defaults, which may rely on
+                    # runtime fallback (for example GPT defaults on a Bedrock-only
+                    # installation). Admin selections use create/update instead.
+                    # Keep the policy lock so bootstrap and removal still serialize.
                     # Update existing agent
                     self._apply_updates(
                         db_agent,

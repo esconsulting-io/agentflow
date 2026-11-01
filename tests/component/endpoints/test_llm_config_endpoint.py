@@ -30,7 +30,11 @@ from framework.services.bedrock_llm import (
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
-from framework.services.tenant_llm_service import ResolvedModelPricing, TenantProviderConfigurationSnapshot
+from framework.services.tenant_llm_service import (
+    ModelAccessReferenced,
+    ResolvedModelPricing,
+    TenantProviderConfigurationSnapshot,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _MACHINE_USER_ID = PrincipalRef(
@@ -1278,6 +1282,41 @@ def test_set_llm_model_availability_returns_unavailable_model_validation_error(m
 
     assert response.status_code == 400
     assert response.json() == {"detail": f"Unavailable enabled model id: {unavailable_model!r}"}
+
+
+@pytest.mark.parametrize("operation", ["availability", "delete", "save", "mode"])
+def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, operation):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+    error = ModelAccessReferenced([("agent-a", "Support", "openai/gpt-5.4")])
+    service = AsyncMock()
+    service.set_model_availability.side_effect = error
+    service.set_llm_key_mode.side_effect = error
+    service.delete_tenant_key.side_effect = error
+    service.get_tenant_configurations.return_value = [SimpleNamespace(provider="openai")]
+    service.update_model_preferences.side_effect = error
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
+
+    if operation == "availability":
+        response = client.put("/llm/config/availability", json={"disabled_providers": [], "enabled_models": []})
+    elif operation == "delete":
+        response = client.delete("/llm/config/00000000-0000-4000-8000-000000000001")
+    elif operation == "mode":
+        response = client.put("/llm/config/mode", json={"mode": "byo"})
+    else:
+        response = client.post("/llm/config", json={"provider": "openai", "allowed_models": []})
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": {
+            "code": "model_access_referenced",
+            "message": str(error),
+            "agent_ids": ["agent-a"],
+            "agents": [{"id": "agent-a", "name": "Support"}],
+            "model_ids": ["openai/gpt-5.4"],
+        }
+    }
 
 
 def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):

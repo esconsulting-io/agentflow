@@ -109,6 +109,7 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
+    ModelAccessReferenced,
     TenantModelPolicyError,
     TenantProviderConfigurationSnapshot,
     get_supported_byo_model_ids,
@@ -1692,6 +1693,8 @@ async def save_llm_configuration(
             )
 
         return _configuration_response(config, tenant_id=current_user.tenant_name)
+    except ModelAccessReferenced as e:
+        raise _model_access_conflict(e) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -1760,6 +1763,8 @@ async def set_llm_key_mode(
             request.mode,
             updated_by=current_user.user_id,
         )
+    except ModelAccessReferenced as e:
+        raise _model_access_conflict(e) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return LLMKeyModeResponse(mode=mode)
@@ -1779,6 +1784,8 @@ async def set_llm_model_availability(
             enabled_models=request.enabled_models,
             updated_by=current_user.user_id,
         )
+    except ModelAccessReferenced as e:
+        raise _model_access_conflict(e) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return await _configuration_list_response(current_user.tenant_name)
@@ -1954,6 +1961,8 @@ async def delete_llm_configuration(
         success = await tenant_service.delete_tenant_key(
             tenant_id=current_user.tenant_name, config_uuid=config_uuid, user_id=current_user.user_id
         )
+    except ModelAccessReferenced as e:
+        raise _model_access_conflict(e) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -1961,6 +1970,19 @@ async def delete_llm_configuration(
         raise HTTPException(status_code=404, detail="Configuration not found")
 
     return SuccessResponse(success=True)
+
+
+def _model_access_conflict(error: ModelAccessReferenced) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "model_access_referenced",
+            "message": str(error),
+            "agent_ids": error.agent_ids,
+            "agents": error.agents,
+            "model_ids": error.model_ids,
+        },
+    )
 
 
 @internal_router.get("/config/resolve-key/{provider}")

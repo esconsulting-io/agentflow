@@ -269,7 +269,9 @@ async def test_platform_availability_write_removes_omitted_unavailable_model() -
     unavailable_model = "openrouter/provider/retired-model"
     non_chat_restriction = "openai/text-embedding-3-large"
     session = MagicMock()
-    session.execute = AsyncMock()
+    agent_result = MagicMock()
+    agent_result.all.return_value = []
+    session.execute = AsyncMock(return_value=agent_result)
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
@@ -353,7 +355,9 @@ async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retai
     retained_unavailable_model = "openrouter/provider/retired-model"
     newly_enabled_model = "anthropic/claude-haiku-4-5-20251001"
     session = MagicMock()
-    session.execute = AsyncMock()
+    agent_result = MagicMock()
+    agent_result.all.return_value = []
+    session.execute = AsyncMock(return_value=agent_result)
     session.commit = AsyncMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
@@ -637,7 +641,9 @@ async def test_delete_uses_locked_policy_state_and_aborts_invalid_byo_policy() -
     remaining_result = MagicMock()
     remaining_result.scalars.return_value.all.return_value = []
     session = MagicMock()
-    session.execute = AsyncMock(side_effect=[config_result, remaining_result])
+    agent_result = MagicMock()
+    agent_result.all.return_value = []
+    session.execute = AsyncMock(side_effect=[config_result, agent_result, remaining_result])
     session.commit = AsyncMock()
     database = SimpleNamespace(async_session_factory=MagicMock())
     session_context = MagicMock()

@@ -163,6 +163,9 @@ class _FakeExistingAgentSession:
     async def commit(self):
         self.commit_count += 1
 
+    async def refresh(self, _row):
+        pass
+
 
 class _FakeAgentUpsertDb:
     def __init__(self, rows: list[object]) -> None:
@@ -319,11 +322,14 @@ async def test_upsert_agent_clear_none_keys_reaches_real_apply_updates():
         system_prompt="stale prompt",
         custom_instructions="tenant note",
         updated_at=None,
+        llm_config={},
+        is_active=True,
     )
     session = _FakeExistingAgentSession(existing)
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(session)
     db._agent_to_data = lambda row: row  # type: ignore[method-assign]
+    db.lock_agent_model_policy_in_session = AsyncMock()
 
     result = await db.upsert_agent(
         {

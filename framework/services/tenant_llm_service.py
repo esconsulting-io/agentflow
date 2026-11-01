@@ -4,7 +4,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Sequence
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
@@ -41,7 +41,7 @@ from framework.billing.provider_rate_cards import (
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_current_tenant, get_database, tenant_context
-from framework.database.migration_models import LLMConfigurationModel, TenantConfigModel
+from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
@@ -158,6 +158,7 @@ def _get_platform_non_chat_model_ids() -> frozenset[str]:
 
 
 __all__ = [
+    "ModelAccessReferenced",
     "BEDROCK_AUTH_MODE_API_KEY",
     "BEDROCK_AUTH_MODE_AWS_CREDENTIALS",
     "BEDROCK_AUTH_MODE_KEY",
@@ -196,6 +197,20 @@ __all__ = [
     "resolve_tenant_model",
     "store_tenant_litellm_credentials",
 ]
+
+
+class ModelAccessReferenced(ValueError):
+    """Model access cannot be removed while active agents select it."""
+
+    def __init__(self, references: list[tuple[str, str, str]]) -> None:
+        self.agents = [{"id": agent_id, "name": name} for agent_id, name, _ in references]
+        self.agent_ids = sorted({agent_id for agent_id, _, _ in references})
+        self.model_ids = sorted({model for _, _, model in references})
+        agents = ", ".join(f"{name} ({agent_id})" for agent_id, name, _ in references)
+        super().__init__(
+            f"Cannot remove model access selected by active agents: {agents}. "
+            "Select a different model for these agents first."
+        )
 
 
 @dataclass(frozen=True)
@@ -1084,6 +1099,50 @@ class TenantLLMService:
             default_reflection_model=default_reflection_model,
         )
 
+    async def _get_model_policy_in_session(self, session, policy_state: _TenantModelPolicyState) -> TenantModelPolicy:
+        configs = []
+        if policy_state.mode == "byo":
+            result = await session.execute(
+                sa.select(LLMConfigurationModel).where(
+                    sa.and_(LLMConfigurationModel.is_active, LLMConfigurationModel.deleted_at.is_(None))
+                )
+            )
+            configs = list(result.scalars().all())
+        return self._with_model_availability(
+            self._build_model_policy_from_configs(policy_state.mode, configs),
+            disabled_providers=policy_state.disabled_providers,
+            enabled_models=policy_state.enabled_models,
+            disabled_models=policy_state.disabled_models,
+            enabled_embedding_models=policy_state.enabled_embedding_models,
+        )
+
+    async def validate_agent_model_selection_in_session(self, session, model: str | None) -> None:
+        """Validate a new explicit selection under the removal lock, held until commit.
+
+        Agent writers take this policy lock before agent/resource locks and
+        validate the selection before staging it. Policy writers use the same
+        lock. An inherited/default model adds no explicit reference.
+        """
+        if model is None:
+            return
+        state = await self._lock_model_policy_state_in_session(session)
+        policy = await self._get_model_policy_in_session(session, state)
+        if not policy.is_model_enabled(model):
+            raise ValueError(f"Model {model!r} is not available in this tenant. Select an enabled model.")
+
+    async def _validate_model_policy_transition_in_session(
+        self, session, previous: TenantModelPolicy, following: TenantModelPolicy
+    ) -> None:
+        candidates = previous.enabled_models | previous.allowed_models
+        await self._validate_agent_model_access_in_session(
+            session,
+            removed_models=frozenset(
+                model
+                for model in candidates
+                if previous.is_model_enabled(model) and not following.is_model_enabled(model)
+            ),
+        )
+
     async def _validate_byo_policy_ready_in_session(
         self,
         session,
@@ -1093,19 +1152,12 @@ class TenantLLMService:
         enabled_models: frozenset[str] | None = None,
         disabled_models: frozenset[str] | None = None,
         enabled_embedding_models: frozenset[str] | None = None,
-    ) -> None:
-        result = await session.execute(
-            sa.select(LLMConfigurationModel).where(
-                sa.and_(
-                    LLMConfigurationModel.is_active,
-                    LLMConfigurationModel.deleted_at.is_(None),
-                )
-            )
-        )
-        policy = self._build_model_policy_from_configs("byo", list(result.scalars().all()))
-        self._validate_byo_policy_ready(
-            self._with_model_availability(
-                policy,
+    ) -> TenantModelPolicy:
+        policy = await self._get_model_policy_in_session(
+            session,
+            replace(
+                policy_state,
+                mode="byo",
                 disabled_providers=(
                     disabled_providers if disabled_providers is not None else policy_state.disabled_providers
                 ),
@@ -1116,8 +1168,10 @@ class TenantLLMService:
                     if enabled_embedding_models is not None
                     else policy_state.enabled_embedding_models
                 ),
-            )
+            ),
         )
+        self._validate_byo_policy_ready(policy)
+        return policy
 
     def _validate_byo_policy_ready(self, policy: TenantModelPolicy) -> None:
         if not policy.configured_providers:
@@ -1185,12 +1239,15 @@ class TenantLLMService:
     ) -> None:
         await session.flush()
         try:
-            await self._validate_byo_policy_ready_in_session(session, policy_state=policy_state)
+            following = await self._validate_byo_policy_ready_in_session(session, policy_state=policy_state)
         except ValueError:
             if policy_state.mode == "byo":
                 raise
             return
 
+        if policy_state.mode != "byo":
+            previous = await self._get_model_policy_in_session(session, policy_state)
+            await self._validate_model_policy_transition_in_session(session, previous, following)
         await self._set_tenant_uses_custom_keys_in_session(tenant_id, True, session)
 
     async def get_model_access_settings(self, tenant_id: str) -> TenantModelAccessSettings:
@@ -1288,6 +1345,27 @@ class TenantLLMService:
         configs = [row[7] for row in rows if row[7] is not None]
         return state, configs, self._validate_persisted_helper_models(rows[0][5]), rows[0][6]
 
+    async def _validate_agent_model_access_in_session(
+        self,
+        session,
+        *,
+        removed_models: frozenset[str] = frozenset(),
+        disabled_providers: frozenset[str] = frozenset(),
+    ) -> None:
+        if not removed_models and not disabled_providers:
+            return
+        # One tenant-scoped query covers main agents and sub-agents alike.
+        result = await session.execute(
+            sa.select(Agent.id, Agent.name, Agent.llm_config).where(Agent.is_active.is_(True)).order_by(Agent.id)
+        )
+        references = []
+        for agent_id, name, llm_config in result.all():
+            model = llm_config.get("model")
+            if model in removed_models or (model and get_model_provider(model, default="") in disabled_providers):
+                references.append((agent_id, name, model))
+        if references:
+            raise ModelAccessReferenced(references)
+
     async def set_model_availability(
         self,
         tenant_id: str,
@@ -1310,6 +1388,11 @@ class TenantLLMService:
                 retained_model_ids=policy_state.enabled_models,
                 credential_mode=policy_state.mode,
                 error_label="enabled model id",
+            )
+            await self._validate_agent_model_access_in_session(
+                session,
+                removed_models=policy_state.enabled_models - frozenset(enabled_model_ids),
+                disabled_providers=frozenset(disabled_provider_ids) - policy_state.disabled_providers,
             )
             if policy_state.mode == "byo":
                 await self._validate_byo_policy_ready_in_session(
@@ -1439,10 +1522,15 @@ class TenantLLMService:
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
             if mode == "byo":
-                await self._validate_byo_policy_ready_in_session(
+                following = await self._validate_byo_policy_ready_in_session(
                     session,
                     policy_state=policy_state,
                 )
+            else:
+                following = await self._get_model_policy_in_session(session, replace(policy_state, mode=mode))
+            if policy_state.mode != mode:
+                previous = await self._get_model_policy_in_session(session, policy_state)
+                await self._validate_model_policy_transition_in_session(session, previous, following)
             await session.execute(
                 sa.text(
                     """
@@ -2466,6 +2554,10 @@ class TenantLLMService:
                     retained_model_ids=retained_model_ids,
                 )
 
+            if policy_state.mode == "byo":
+                await self._validate_agent_model_access_in_session(
+                    session, removed_models=frozenset(retained_model_ids) - frozenset(normalized_allowed)
+                )
             if existing:
                 # Update existing
                 existing.encrypted_api_key = encrypted_key
@@ -2533,6 +2625,10 @@ class TenantLLMService:
                         retained_model_ids=retry_retained_model_ids,
                     )
                 )
+                if policy_state.mode == "byo":
+                    await self._validate_agent_model_access_in_session(
+                        session, removed_models=frozenset(retry_retained_model_ids) - frozenset(normalized_allowed)
+                    )
                 if any(model_id not in retry_retained_model_ids for model_id in normalized_allowed):
                     retry_billing_identity = byo_billing_identity(
                         tenant_id=tenant_id,
@@ -2668,6 +2764,10 @@ class TenantLLMService:
                     retained_model_ids=retained_model_ids,
                 )
 
+            if policy_state.mode == "byo":
+                await self._validate_agent_model_access_in_session(
+                    session, removed_models=frozenset(retained_model_ids) - frozenset(normalized_allowed)
+                )
             if existing:
                 existing.encrypted_api_key = encrypted_key
                 existing.key_source = "tenant"
@@ -2870,6 +2970,10 @@ class TenantLLMService:
                     retained_model_ids=current_retained_model_ids,
                 )
 
+            if policy_state.mode == "byo" and normalized_allowed is not None:
+                await self._validate_agent_model_access_in_session(
+                    session, removed_models=frozenset(current_retained_model_ids) - frozenset(normalized_allowed)
+                )
             config.model_preferences = model_preferences
             if normalized_allowed is not None:
                 config.allowed_models = normalized_allowed
@@ -2917,6 +3021,9 @@ class TenantLLMService:
                 and is_supported_provider_id(raw_provider)
                 and str(getattr(config, "key_source", "")) == "tenant"
             ):
+                await self._validate_agent_model_access_in_session(
+                    session, disabled_providers=frozenset({raw_provider})
+                )
                 remaining_result = await session.execute(
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
