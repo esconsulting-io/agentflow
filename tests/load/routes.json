@@ -2,6 +2,7 @@
   "exclude": [
     {"pattern": "^/(health|ready)?$", "reason": "No tenant work"},
     {"pattern": "^/internal/", "reason": "Machine-to-machine routes with their own credentials"},
+    {"pattern": "^/api/v1/llm/model-access$", "reason": "Requires a verified non-delegated human chat/admin grant; the local load actor has no token scopes and must receive 403. Positive reads and tenant/query isolation are covered by test_model_access_viewer_postgres.py."},
     {"pattern": "/stream$", "reason": "Server-sent event stream; belongs to the chat profile"},
     {"pattern": "^/api/v1/mcp/oauth/", "reason": "OAuth redirect flow, not a data read"}
   ],

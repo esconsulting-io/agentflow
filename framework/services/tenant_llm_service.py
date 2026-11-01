@@ -426,6 +426,16 @@ class TenantModelPolicyError(RuntimeError):
     """Raised when a tenant BYO model policy blocks an LLM call."""
 
 
+@dataclass(frozen=True)
+class TenantModelAccessSettings:
+    """Saved selections only; this does not describe credential or invocation readiness."""
+
+    mode: Literal["platform", "byo"]
+    enabled_models: tuple[str, ...]
+    enabled_embedding_models: tuple[str, ...]
+    disabled_providers: tuple[str, ...]
+
+
 def get_available_chat_model_ids(policy: TenantModelPolicy) -> set[str]:
     """Return catalog chat models currently allowed by a tenant policy."""
     return {model_id for model_id in get_agentflow_model_catalog_ids() if policy.is_model_enabled(model_id)}
@@ -1182,6 +1192,39 @@ class TenantLLMService:
             return
 
         await self._set_tenant_uses_custom_keys_in_session(tenant_id, True, session)
+
+    async def get_model_access_settings(self, tenant_id: str) -> TenantModelAccessSettings:
+        """Read only saved policy columns, without credentials, discovery, or initialization."""
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(
+                    TenantConfigModel.llm_key_mode,
+                    TenantConfigModel.llm_enabled_models,
+                    TenantConfigModel.llm_enabled_embedding_models,
+                    TenantConfigModel.llm_disabled_providers,
+                ).where(TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID))
+            )
+            row = result.one_or_none()
+        if row is None:
+            raise ValueError("Saved model access settings are unavailable.")
+
+        # Historical IDs remain visible even when the current catalog no longer
+        # contains them. This projection never grants permission to invoke them.
+        def saved_ids(values: object, field_name: str) -> tuple[str, ...]:
+            return tuple(
+                sorted(
+                    self._validate_exact_id_list(
+                        values, field_name=field_name, item_label=field_name, supported_ids=None
+                    )
+                )
+            )
+
+        return TenantModelAccessSettings(
+            mode=self._validate_llm_key_mode(row[0]),
+            enabled_models=saved_ids(row[1], "enabled_models"),
+            enabled_embedding_models=saved_ids(row[2], "enabled_embedding_models"),
+            disabled_providers=saved_ids(row[3], "disabled_providers"),
+        )
 
     async def get_llm_key_mode(self, tenant_id: str) -> Literal["platform", "byo"]:
         """Return tenant-wide LLM key mode.

@@ -22,11 +22,13 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
+    MACHINE_TENANT_ADMIN_SCOPE,
+    principal_has_scope,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
     require_user_or_scoped_machine_principal,
@@ -1679,6 +1681,46 @@ async def save_llm_configuration(
         return _configuration_response(config, tenant_id=current_user.tenant_name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+class LLMModelAccessSettingsResponse(BaseModel):
+    """Saved tenant policy, without credential metadata or availability probes."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    mode: Literal["platform", "byo"]
+    enabled_models: list[str]
+    enabled_embedding_models: list[str]
+    disabled_providers: list[str]
+
+
+@router.get("/model-access", response_model=LLMModelAccessSettingsResponse)
+async def get_model_access_settings(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+) -> LLMModelAccessSettingsResponse:
+    """Let non-delegated users inspect saved selections in their verified tenant."""
+    if (
+        current_user.principal_type != "user"
+        or current_user.delegated_actor is not None
+        or current_user.token_use == "runtime_session"
+        or not any(
+            principal_has_scope(current_user, scope) for scope in (MACHINE_AGENT_CHAT_SCOPE, MACHINE_TENANT_ADMIN_SCOPE)
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="This endpoint requires a non-delegated user with model access permission.",
+        )
+    try:
+        saved = await get_tenant_llm_service().get_model_access_settings(current_user.tenant_name)
+        return LLMModelAccessSettingsResponse(
+            mode=saved.mode,
+            enabled_models=list(saved.enabled_models),
+            enabled_embedding_models=list(saved.enabled_embedding_models),
+            disabled_providers=list(saved.disabled_providers),
+        )
+    except (ValueError, RuntimeError, OSError, SQLAlchemyError) as exc:
+        raise HTTPException(status_code=503, detail="Saved model access settings are unavailable.") from exc
 
 
 @router.get("/config", response_model=LLMConfigListResponse)
