@@ -939,6 +939,12 @@ class ToolService:
 
     @staticmethod
     async def _get_tool_in_session(session: AsyncSession, tool_id: str) -> ToolData | None:
+        # tools.id is a UUID column: any other identifier (e.g. a tool name) matches no row.
+        # Callers pass both strings and driver UUID objects.
+        try:
+            uuid.UUID(str(tool_id))
+        except ValueError:
+            return None
         result = await session.execute(sa.text("SELECT * FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
         row = result.fetchone()
         return ToolService._row_to_tool_data(row) if row else None

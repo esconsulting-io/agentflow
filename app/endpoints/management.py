@@ -102,7 +102,10 @@ from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_relationships,
 )
-from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
+from framework.services.agent_resource_tool_requirements import (
+    converge_agent_required_tools,
+    resolve_agent_tool_snapshot,
+)
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
@@ -1914,7 +1917,9 @@ async def update_tool_enabled(
     agent = await get_agent_by_id(id)
     tool, persisted = await _resolve_tool_for_enablement(agent, tool_identifier)
     if tool is None:
-        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+        raise HTTPException(
+            status_code=404, detail=f"Tool '{tool_identifier}' not found; tool_identifier must be the tool's ID"
+        )
     _require_tool_entry(tool, tool_identifier)
     _require_catalog_exposed_tool(tool.name, tool_identifier)
     agent_id = _resolve_agent_db_id(agent, id)
@@ -1943,6 +1948,7 @@ async def update_tool_enabled(
     try:
         if update.enabled:
             await db.assign_tool_to_agent(agent_id, persisted.id if persisted is not None else tool.id)
+            await converge_agent_required_tools(db, agent_id)
             if not agent.tool_manager.get_tool(tool.name):
                 agent.register_tool(tool)
         else:

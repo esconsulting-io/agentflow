@@ -83,7 +83,7 @@ class _Executed:
 
 
 @asynccontextmanager
-async def _executed(payload: Any, *, call_id: str | None = None):
+async def _executed(payload: Any, *, call_id: str | None = None, execution_model: str = EXECUTION_MODEL):
     """Run a native tool returning ``payload`` and expose its live, persisted, and paged forms."""
     await close_database()
     set_current_tenant(TENANT)
@@ -107,7 +107,7 @@ async def _executed(payload: Any, *, call_id: str | None = None):
             verbose=True,
         )
         context.root_call_id = context.call_id
-        context.active_model = EXECUTION_MODEL
+        context.active_model = execution_model
         executor = ToolExecutor(
             tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
         )
@@ -472,3 +472,19 @@ async def test_text_search_page_counts_an_escaped_path_and_a_long_source_id():
 
     assert [hit["line"] for hit in hits] == list(range(1, 401))
     assert all(text[hit["start_char"] : hit["start_char"] + 6] == "needle" for hit in hits)
+
+
+@pytest.mark.asyncio
+async def test_large_result_under_a_small_window_is_counted_as_the_model_receives_it():
+    """History compaction must measure the fitted message, not the stored result it may never send."""
+    value = {"document": "x" * 600_000, "status": "ok"}
+    async with _executed(value, execution_model=MODEL) as executed:
+        memory = ConversationMemoryManager()
+        counted = await memory.count_history_tokens([executed.live], model=MODEL)
+        [sent] = fit_tool_messages_to_model([executed.live], model=MODEL)
+        expected = await memory.count_history_tokens([sent], model=MODEL)
+        recovered = await _page_text(executed, "document")
+
+    assert executed.output == value
+    assert counted == expected
+    assert recovered == value["document"]

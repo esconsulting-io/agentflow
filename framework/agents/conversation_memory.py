@@ -298,6 +298,8 @@ def _per_message_token_counts(
       bookkeeping; the tiktoken computation stays outside the lock so
       concurrent tokenization is not serialized.
     """
+    from framework.tools.result_bounding import fit_tool_message_to_model
+
     counts: list[int] = []
     for msg in messages:
         key = _token_count_memo_key(msg, model)
@@ -307,7 +309,9 @@ def _per_message_token_counts(
                 memo.move_to_end(key)
                 counts.append(cached)
                 continue
-        tokens = _count_message_tokens([msg], model)
+        # Count what the model receives. Fitting depends only on the message and the
+        # model, both already in the memo key, so the key stays the source message.
+        tokens = _count_message_tokens([fit_tool_message_to_model(msg, model=model)], model)
         counts.append(tokens)
         with memo_lock:
             while len(memo) >= memo_max_entries:

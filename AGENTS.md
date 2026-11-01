@@ -70,7 +70,8 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
   `next_offset`, starting at zero independently of preview order. Adding `query` searches the addressed text or
   list instead (case-insensitive literal): text matches report `start_char` offsets to page from, list matches
   report item indices and locators with bounded previews and `matched_values`, and every search page fits the
-  budget with `total_matches` and a `next_start_char` / `next_offset` cursor.
+  budget with `total_matches` and a `next_start_char` / `next_offset` cursor. History compaction counts each tool
+  message in the fitted form the model receives.
 
 ## Decorators Cheat Sheet
 Every extension point is a single decorator or function call, all evaluated at import time. Full details in `.cursor/rules/02-agents-and-tools.mdc`.
@@ -100,8 +101,9 @@ or eligibility rule, and the submitted user selection remains authoritative. Fla
 reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
 their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
 capabilities and related sub-agents. Resources converge their required tools: KBs require `read_kb_document` and
-`retrieval`, skills require `load_skill` plus declared skill tool requirements, and artifacts require
-`load_artifact_spec`. Artifact assignment is the only artifact gate: skills (`required_artifacts:` frontmatter) and
+`retrieval`, skills require `load_skill` plus declared skill tool requirements, artifacts require
+`load_artifact_spec`, and any assigned MCP-server tool requires `list_mcp_resources` and `read_mcp_resource`.
+Artifact assignment is the only artifact gate: skills (`required_artifacts:` frontmatter) and
 tools (`@tool(required_artifacts=...)`) that teach or produce a type are hidden unless that type is assigned and
 runtime-enabled for the run, and unassigned artifact tags are removed from the stream. See "Artifact assignment is the
 only gate" in `.cursor/rules/02-agents-and-tools.mdc`.

@@ -38,6 +38,10 @@ class _Session:
     async def __aexit__(self, *_exc: object) -> bool:
         return False
 
+    async def scalar(self, statement, params=None) -> bool:
+        assert "source = :source" in str(statement)
+        return False
+
     async def execute(self, statement, params=None) -> _Result:
         sql = str(statement)
         params = params or {}

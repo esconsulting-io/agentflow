@@ -3,6 +3,7 @@ import pytest
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.tools.catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
+    MCP_RESOURCE_TOOL_NAMES,
     NEW_AGENT_DEFAULT_TOOL_NAMES,
     PLANNING_TOOL_NAMES,
     RESOURCE_REQUIRED_TOOL_LABELS,
@@ -18,12 +19,19 @@ pytestmark = pytest.mark.unit
 
 def test_resource_required_labels_own_exactly_the_requirement_constants() -> None:
     """The catalog owns one exact name for every resource-required tool."""
-    expected_tools = {*KB_CAPABILITY_TOOL_NAMES, SKILL_LOADER_TOOL_NAME, ARTIFACT_LOADER_TOOL_NAME}
+    expected_tools = {
+        *KB_CAPABILITY_TOOL_NAMES,
+        SKILL_LOADER_TOOL_NAME,
+        ARTIFACT_LOADER_TOOL_NAME,
+        *MCP_RESOURCE_TOOL_NAMES,
+    }
     assert set(RESOURCE_REQUIRED_TOOL_LABELS) == expected_tools
     for tool_name in KB_CAPABILITY_TOOL_NAMES:
         assert RESOURCE_REQUIRED_TOOL_LABELS[tool_name] == ("Knowledge bases",)
     assert RESOURCE_REQUIRED_TOOL_LABELS[SKILL_LOADER_TOOL_NAME] == ("Skills",)
     assert RESOURCE_REQUIRED_TOOL_LABELS[ARTIFACT_LOADER_TOOL_NAME] == ("Artifacts",)
+    for tool_name in MCP_RESOURCE_TOOL_NAMES:
+        assert RESOURCE_REQUIRED_TOOL_LABELS[tool_name] == ("MCP servers",)
 
 
 def test_tool_source_is_one_exact_four_value_contract() -> None:
