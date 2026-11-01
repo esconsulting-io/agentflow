@@ -14,6 +14,7 @@ than silent fallback) are verified.
 
 import json
 import os
+import re
 import uuid
 
 import pytest
@@ -417,6 +418,132 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
         persisted_call = await ConversationService.get_execution_response_by_call_id(conversation_id, call_id)
         assert persisted_call is not None
         assert persisted_call.output_data == payload
+    finally:
+        await cache.clear_conversation(conversation_id)
+        await ConversationService.delete_conversation(conversation_id)
+
+
+@pytest.mark.asyncio
+async def test_query_finds_every_text_offset_and_list_item_for_every_source_class():
+    lines = [f"line {index}: " + ("NeedLe here " if index % 3 == 0 else "") + "x" * 30 for index in range(300)]
+    long_text = "\n".join(lines)
+    expected_offsets = [match.start() for match in re.finditer("needle", long_text, re.IGNORECASE)]
+    rows = [
+        {"id": f"row_{index}", "note": f"needle {index}" if index % 7 == 0 else "hay", "body": "y" * 600}
+        for index in range(150)
+    ]
+    rows[4]["tags"] = ["blue", "NEEDLE"]
+    expected_indices = sorted([index for index in range(150) if index % 7 == 0] + [4])
+    payload = {"content": long_text, "rows": rows, "status": "ok"}
+    budget_chars = RESULT_PAGE_OVERHEAD_CHARS + 4_000
+    base_ts = utc_now_naive()
+    suffix = uuid.uuid4().hex[:8]
+    call_id = f"call_search_{suffix}"
+    conv = await ConversationService.create_conversation(title="search stored result")
+    conversation_id = conv.id
+    cache = get_result_cache()
+
+    try:
+        encoded, encoded_byte_length = _encode_payload(payload)
+        cache_id = await cache.store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
+        assert cache_id is not None
+
+        db = await get_database()
+        await db.create_conversation_part(
+            ConversationPartData(
+                id=f"p_a_{suffix}",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=1,
+                call_id="root_1",
+                content="created artifact",
+                started_at=base_ts,
+            )
+        )
+        artifact = await ArtifactService.create_artifact(
+            conversation_id=conversation_id,
+            artifact_type="report",
+            content=payload,
+            created_by_part_id=f"p_a_{suffix}",
+        )
+        await db.create_conversation_part(
+            ConversationPartData(
+                id=f"p_call_{suffix}",
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=2,
+                call_id=call_id,
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                tool_name="large_operation",
+                output_data=payload,
+                status="completed",
+                started_at=base_ts,
+            )
+        )
+
+        for source_id in (cache_id, artifact.id, call_id):
+            runtime = _runtime(conversation_id, budget_chars=budget_chars)
+
+            text_pages = [await get_cached_result(source_id, path="content", query="needle", runtime=runtime)]
+            while text_pages[-1]["next_start_char"] is not None:
+                text_pages.append(
+                    await get_cached_result(
+                        source_id,
+                        path="content",
+                        query="needle",
+                        start_char=text_pages[-1]["next_start_char"],
+                        runtime=runtime,
+                    )
+                )
+            assert len(text_pages) > 1
+            assert all(len(dumps_tool_message(page)) <= budget_chars for page in text_pages)
+            assert {page["total_matches"] for page in text_pages} == {len(expected_offsets)}
+            text_hits = [hit for page in text_pages for hit in page["matches"]]
+            assert [hit["start_char"] for hit in text_hits] == expected_offsets
+            assert [hit["line"] for hit in text_hits] == list(range(1, 301, 3))
+            assert all(hit["snippet"] == lines[hit["line"] - 1] for hit in text_hits)
+            jump = await get_cached_result(
+                source_id, path="content", start_char=text_hits[5]["start_char"], runtime=runtime
+            )
+            assert jump["text"].startswith("NeedLe here ")
+
+            row_pages = [await get_cached_result(source_id, path="rows", query="needle", runtime=runtime)]
+            while row_pages[-1]["next_offset"] is not None:
+                row_pages.append(
+                    await get_cached_result(
+                        source_id, path="rows", query="needle", offset=row_pages[-1]["next_offset"], runtime=runtime
+                    )
+                )
+            assert len(row_pages) > 1
+            assert all(len(dumps_tool_message(page)) <= budget_chars for page in row_pages)
+            assert {page["total_matches"] for page in row_pages} == {len(expected_indices)}
+            row_hits = [hit for page in row_pages for hit in page["matches"]]
+            assert [hit["index"] for hit in row_hits] == expected_indices
+            assert [hit["path"] for hit in row_hits] == [f"rows[{index}]" for index in expected_indices]
+            assert row_hits[1]["matched_values"] == [{"path": "rows[4].tags[1]"}]
+            assert row_hits[2]["matched_values"] == [{"path": "rows[7].note"}]
+            assert row_hits[2]["preview"]["id"] == "row_7"
+            assert row_hits[2]["preview_truncated"] is True
+            assert len(row_hits[2]["preview"]["body"]) < len(rows[7]["body"])
+
+            limited = await get_cached_result(
+                source_id, path="rows", query="needle", offset=5, limit=2, runtime=runtime
+            )
+            assert [hit["index"] for hit in limited["matches"]] == [7, 14]
+            assert limited["next_offset"] == 21
+
+            missing = await get_cached_result(source_id, path="content", query="absent", runtime=runtime)
+            assert (missing["total_matches"], missing["matches"], missing["next_start_char"]) == (0, [], None)
+
+            with pytest.raises(ToolError) as exc_info:
+                await get_cached_result(source_id, query="needle", runtime=runtime)
+            assert exc_info.value.error_type == "CachedResultPathInvalid"
+            with pytest.raises(ToolError) as exc_info:
+                await get_cached_result(source_id, path="content", query="needle", offset=0, runtime=runtime)
+            assert exc_info.value.error_type == "CachedResultPathInvalid"
+
+        assert await cache.get(conversation_id, cache_id) == payload
     finally:
         await cache.clear_conversation(conversation_id)
         await ConversationService.delete_conversation(conversation_id)
