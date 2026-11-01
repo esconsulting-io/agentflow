@@ -7,10 +7,12 @@ from agents.default_sub_agent import DefaultSubAgent
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import Event
+from framework.registry import tool_registry
 from framework.tools.tool import Tool
+import tools.internal.ask_question  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -86,6 +88,7 @@ def test_parent_scoped_default_sub_agent_inherits_only_plain_parent_tools():
     approval_config = ApprovalConfig(timeout_seconds=60)
 
     parent.register_tool(plain_tool)
+    parent.register_tool(tool_registry.get_tool("ask_question"))
     parent.register_sub_agent(_NestedSubAgent())
     parent.tool_manager.set_approval_override("plain_tool", approval_config)
     parent.tool_manager.set_execution_timeout_override("plain_tool", 45)
@@ -98,6 +101,11 @@ def test_parent_scoped_default_sub_agent_inherits_only_plain_parent_tools():
     assert scoped.tool_manager.get_tool("NestedSubAgent") is None
     assert scoped.tool_manager.get_effective_approval_config("plain_tool") == approval_config
     assert scoped.tool_manager.get_effective_execution_timeout("plain_tool") == 45
+    assert scoped.resolve_selected_tool_names(
+        None,
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
+    ) == {"plain_tool"}
+    assert parent.resolve_selected_tool_names(None) >= {"plain_tool", "ask_question"}
 
 
 def test_parent_scoped_default_sub_agent_does_not_reclone_already_scoped_instance():

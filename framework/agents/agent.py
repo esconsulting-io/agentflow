@@ -1417,14 +1417,10 @@ class Agent(PromptMixin, Executable):
 
         fixture_set = request_context.eval_fixture_set if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
-        # A delegated child that runs in the background, or for a caller that
-        # cannot answer prompts, has no user to ask. A blocking in-process child
-        # streams its prompts to the same client as its parent and keeps them.
-        non_interactive_child = (
-            request_context is not None
-            and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
-            and not request_context.interactive_client
+        delegated = (
+            request_context is not None and request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
         )
+        non_interactive_child = delegated and request_context is not None and not request_context.interactive_client
         has_sub_agents = bool(self.list_sub_agents())
         from framework.execution.scoped_runtime import (
             executable_is_enabled_by_runtime_decisions,
@@ -1482,6 +1478,10 @@ class Agent(PromptMixin, Executable):
             if required_artifacts and (
                 runtime_artifact_types is None or not required_artifacts <= runtime_artifact_types
             ):
+                continue
+            # Saved, selected and inherited question grants never transfer
+            # ownership of the user conversation to a delegated worker.
+            if delegated and tool_name == "ask_question":
                 continue
             if non_interactive_child and getattr(tool, "show_prompt_to_user", False):
                 continue
