@@ -46,8 +46,10 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_SESSION_RECORD_TYPE,
 )
 from framework.services.conversation_info_service import ConversationInfo
+from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
     pytest.mark.core,
@@ -619,6 +621,50 @@ def test_conversation_list_openapi_requires_boolean_has_more():
 
     assert set(schema["required"]) == {"conversations", "total", "limit", "offset", "has_more"}
     assert schema["properties"]["has_more"] == {"type": "boolean", "title": "Has More"}
+
+
+def test_title_generation_preserves_existing_title_until_forced(monkeypatch: pytest.MonkeyPatch) -> None:
+    conversation_id = RealTestDataFactory.create_unique_id("conv")
+    previous_title = "Improving a Customer Onboarding Checklist"
+    replacement_title = "Office Power Outage Preparation"
+    get_conversation = AsyncMock(return_value=SimpleNamespace(title=previous_title))
+    update_conversation = AsyncMock()
+    tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None))
+    title_service = ConversationTitleService()
+
+    monkeypatch.setattr(title_service, "_current_cache_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(conversations, "title_service", title_service)
+    monkeypatch.setattr(conversations, "_require_conversation_mutation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversations.ConversationService, "get_conversation", get_conversation)
+    monkeypatch.setattr(conversations.ConversationService, "update_conversation", update_conversation)
+    monkeypatch.setattr(
+        "framework.services.tenant_llm_service.get_tenant_llm_service",
+        lambda: tenant_service,
+    )
+
+    app = FastAPI()
+    app.include_router(conversations.agent_conversations_router)
+    app.dependency_overrides[conversations.get_conversation_principal] = _test_user
+    client = TestClient(app)
+
+    default_response = client.post(
+        f"/agent/conversations/{conversation_id}/title/generate",
+        json={"seed_message": replacement_title},
+    )
+
+    assert default_response.status_code == 200
+    assert default_response.json() == {"conversation_id": conversation_id, "title": previous_title}
+    update_conversation.assert_not_awaited()
+
+    forced_response = client.post(
+        f"/agent/conversations/{conversation_id}/title/generate",
+        json={"seed_message": replacement_title, "force": True},
+    )
+
+    assert forced_response.status_code == 200
+    assert forced_response.json() == {"conversation_id": conversation_id, "title": replacement_title}
+    update_conversation.assert_awaited_once_with(conversation_id, title=replacement_title)
+    get_conversation.assert_awaited_once_with(conversation_id)
 
 
 def test_count_conversation_inbox_route_returns_aggregate_counts():
