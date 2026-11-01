@@ -77,13 +77,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
             if meta_author:
                 metadata["author"] = meta_author.get("content", "")
 
-            extraction = extract_html_text(soup)
-            metadata["html_extraction"] = {
-                "candidate_block_count": extraction.candidate_block_count,
-                "duplicate_block_count": extraction.duplicate_block_count,
-                "duplicate_block_ratio": extraction.duplicate_block_ratio,
-            }
-            return extraction.text, metadata
+            return extract_html_text(soup), metadata
 
         except UnsafeUrlError:
             raise
@@ -118,7 +112,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         "source_file": url,
                         "source_type": "html",
                         "url": url,
-                        **{k: v for k, v in url_metadata.items() if k not in {"status_code", "html_extraction"}},
+                        **{k: v for k, v in url_metadata.items() if k != "status_code"},
                     }
 
                     # Merge user-supplied metadata

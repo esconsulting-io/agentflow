@@ -291,16 +291,11 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             if meta_description:
                 metadata["description"] = meta_description.get("content", "")
 
-            extraction = extract_html_text(soup)
+            text = extract_html_text(soup)
             metadata["success"] = True
-            metadata["html_extraction"] = {
-                "candidate_block_count": extraction.candidate_block_count,
-                "duplicate_block_count": extraction.duplicate_block_count,
-                "duplicate_block_ratio": extraction.duplicate_block_ratio,
-            }
             metadata["_crawl_links"] = crawl_links
 
-            return extraction.text, metadata
+            return text, metadata
 
         except UnsafeUrlError as e:
             if raise_unsafe:
@@ -447,7 +442,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 "url": url,
                 "website_start_url": self.start_url,
                 "crawl_depth": metadata.get("depth", 0),
-                **{k: v for k, v in metadata.items() if k not in {"success", "status_code", "html_extraction"}},
+                **{k: v for k, v in metadata.items() if k not in {"success", "status_code"}},
             }
 
             # Merge user-supplied metadata

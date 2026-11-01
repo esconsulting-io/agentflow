@@ -38,7 +38,6 @@ async def test_chunk_metadata_excludes_fetch_bookkeeping_and_keeps_content_field
         "description": "Product documentation",
         "depth": 1,
         "success": True,
-        "html_extraction": {"candidate_block_count": 3, "duplicate_block_count": 0, "duplicate_block_ratio": 0.0},
     }
 
     async def crawl():
@@ -66,4 +65,3 @@ async def test_chunk_metadata_excludes_fetch_bookkeeping_and_keeps_content_field
         assert metadata["kb_label"] == "docs-kb"
         assert "success" not in metadata
         assert "status_code" not in metadata
-        assert "html_extraction" not in metadata

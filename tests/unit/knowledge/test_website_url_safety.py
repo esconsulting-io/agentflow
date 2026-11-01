@@ -55,7 +55,7 @@ def test_should_crawl_url_allows_common_www_redirect_scope() -> None:
 
 
 def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
-    extraction = extract_html_text(
+    text = extract_html_text(
         BeautifulSoup(
             "<html><head><title>Contact</title></head>"
             "<body><main><p>Contact our customer success team today.</p></main></body></html>",
@@ -63,7 +63,7 @@ def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
         )
     )
 
-    assert extraction.text == "# Contact\n\nContact our customer success team today."
+    assert text == "# Contact\n\nContact our customer success team today."
 
 
 @pytest.mark.asyncio

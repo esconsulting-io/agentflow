@@ -39,7 +39,6 @@ async def test_chunk_metadata_excludes_fetch_bookkeeping_and_keeps_content_field
         "keywords": "docs",
         "author": "Docs Team",
         "published_date": "",
-        "html_extraction": {"candidate_block_count": 3, "duplicate_block_count": 0, "duplicate_block_ratio": 0.0},
     }
 
     async def fetch(_session, _url):  # noqa: ANN001
@@ -67,7 +66,6 @@ async def test_chunk_metadata_excludes_fetch_bookkeeping_and_keeps_content_field
         assert metadata["enriched_topic"] == "documentation"
         assert metadata["kb_label"] == "docs-kb"
         assert "status_code" not in metadata
-        assert "html_extraction" not in metadata
         # file_path=None: the file metadata extractor must not run on a URL
         # (it produced file_size=0 and clobbered keywords with an empty list).
         assert "file_size" not in metadata

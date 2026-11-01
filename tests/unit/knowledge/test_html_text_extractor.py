@@ -6,12 +6,16 @@ from framework.knowledge.sources.html_text import extract_html_text
 pytestmark = pytest.mark.unit
 
 
-def _extract(html: str):
+def _extract(html: str) -> str:
     return extract_html_text(BeautifulSoup(html, "html.parser"))
 
 
+def _blocks(html: str) -> list[str]:
+    return _extract(html).split("\n\n")
+
+
 def test_nested_content_is_disjoint_and_preserves_inline_word_boundaries() -> None:
-    extraction = _extract(
+    text = _extract(
         """
         <html>
           <head><title>Platform Guide</title></head>
@@ -30,14 +34,13 @@ def test_nested_content_is_disjoint_and_preserves_inline_word_boundaries() -> No
         """
     )
 
-    assert extraction.text.count("The platform. Enter keeps words readable.") == 1
-    assert extraction.text.count("# Platform Guide") == 1
-    assert "Repeated navigation" not in extraction.text
-    assert extraction.duplicate_block_count == 0
+    assert text.count("The platform. Enter keeps words readable.") == 1
+    assert text.count("# Platform Guide") == 1
+    assert "Repeated navigation" not in text
 
 
-def test_realistic_nested_fixture_deduplicates_parent_and_child_content() -> None:
-    extraction = _extract(
+def test_realistic_nested_fixture_emits_parent_and_child_content_once() -> None:
+    text = _extract(
         """
         <body>
           <header>Site navigation</header>
@@ -57,14 +60,14 @@ def test_realistic_nested_fixture_deduplicates_parent_and_child_content() -> Non
         """
     )
 
-    assert extraction.text.count("Install the package once.") == 1
-    assert extraction.text.count("Run the setup command.") == 1
-    assert "Site navigation" not in extraction.text
-    assert "Footer links" not in extraction.text
+    assert text.count("Install the package once.") == 1
+    assert text.count("Run the setup command.") == 1
+    assert "Site navigation" not in text
+    assert "Footer links" not in text
 
 
 def test_lists_tables_headings_and_code_keep_structure() -> None:
-    extraction = _extract(
+    blocks = _blocks(
         """
         <main>
           <h1>Reference</h1>
@@ -77,16 +80,16 @@ def test_lists_tables_headings_and_code_keep_structure() -> None:
         """
     )
 
-    assert "- First item" in extraction.blocks
-    assert "- Nested item" in extraction.blocks
-    assert "- Second item" in extraction.blocks
-    assert "Name | Value" in extraction.blocks
-    assert "mode | safe" in extraction.blocks
-    assert 'def run():\n    return "safe"' in extraction.blocks
+    assert "- First item" in blocks
+    assert "- Nested item" in blocks
+    assert "- Second item" in blocks
+    assert "Name | Value" in blocks
+    assert "mode | safe" in blocks
+    assert 'def run():\n    return "safe"' in blocks
 
 
 def test_list_and_definition_items_keep_nested_paragraph_text() -> None:
-    extraction = _extract(
+    blocks = _blocks(
         """
         <main>
           <ul><li><p>Paragraph list item.</p></li></ul>
@@ -95,20 +98,39 @@ def test_list_and_definition_items_keep_nested_paragraph_text() -> None:
         """
     )
 
-    assert "- Paragraph list item." in extraction.blocks
-    assert "Term" in extraction.blocks
-    assert "Definition text." in extraction.blocks
+    assert "- Paragraph list item." in blocks
+    assert "Term" in blocks
+    assert "Definition text." in blocks
 
 
 def test_missing_main_uses_body_and_empty_pages_are_empty() -> None:
-    assert _extract("<body><div><p>Body content.</p></div></body>").text == "Body content."
-    assert _extract("<html><head></head><body></body></html>").text == ""
+    assert _extract("<body><div><p>Body content.</p></div></body>") == "Body content."
+    assert _extract("<html><head></head><body></body></html>") == ""
 
 
-def test_duplicate_ratio_metric_is_based_on_candidate_blocks() -> None:
-    extraction = _extract("<main>" + "<p>Same sentence.</p>" * 3 + "</main>")
+def test_repeated_blocks_are_kept_verbatim_in_document_order() -> None:
+    """Legitimate repetition (summaries, TOCs, refrains) must survive extraction.
 
-    assert extraction.blocks == ("Same sentence.",)
-    assert extraction.candidate_block_count == 3
-    assert extraction.duplicate_block_count == 2
-    assert extraction.duplicate_block_ratio == pytest.approx(2 / 3)
+    Every occurrence of a repeated block is kept, in document order, so the
+    indexed text mirrors the page instead of a string-matching heuristic's
+    edit of it.
+    """
+    blocks = _blocks(
+        """
+        <main>
+          <h2>Summary</h2>
+          <p>Ship the release on Friday.</p>
+          <p>Details about the rollout plan.</p>
+          <h2>Conclusion</h2>
+          <p>Ship the release on Friday.</p>
+        </main>
+        """
+    )
+
+    assert blocks == [
+        "## Summary",
+        "Ship the release on Friday.",
+        "Details about the rollout plan.",
+        "## Conclusion",
+        "Ship the release on Friday.",
+    ]
