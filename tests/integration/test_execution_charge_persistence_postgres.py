@@ -707,7 +707,7 @@ async def test_snapshot_migration_preserves_multi_month_history_during_concurren
                 )
 
             _insert_usage(writer, key="concurrent-upgrade-write", **_receipt_charge_fields())
-            process = await _start_alembic(database_url, "upgrade", "0215_attempt_price_snapshots")
+            process = await _start_alembic(database_url, "upgrade", "head")
             await _wait_for_blocked_migration_lock(
                 database_url,
                 query_pattern="%ADD COLUMN price_snapshot%",

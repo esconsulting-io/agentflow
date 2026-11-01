@@ -218,13 +218,11 @@ async def test_tenant_viewer_can_complete_active_workflow_artifact_review():
     try:
         artifact = await ArtifactService.create_artifact(
             conversation_id=conversation_id,
-            artifact_type="draft_slack_message",
+            artifact_type="draft_email",
             content={
-                "channel": "C0123456789",
-                "text": "Workflow review ready for the tenant inbox.",
-                "thread_ts": None,
-                "scheduled_at": None,
-                "attachments": None,
+                "to": ["reviewer@example.com"],
+                "subject": "Workflow review ready",
+                "body": "Workflow review ready for the tenant inbox.",
             },
             created_by_part_id=seeded["root_call_id"],
             state={"stream_status": "complete"},
