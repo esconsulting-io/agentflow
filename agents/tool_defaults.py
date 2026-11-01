@@ -63,7 +63,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     | GOAL_STATE_TOOL_NAMES
     | {
         "calculator",
-        "convert_text_to_structured_data",
         "create_html_canvas",
         "create_motion_html_canvas",
         "create_podcast_episode",

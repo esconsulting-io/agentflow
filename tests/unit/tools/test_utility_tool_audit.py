@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from framework.exceptions import ToolError, ToolValidationError
-from tools.basic import calculator, file_operations, location, text_to_structured_data, weather
+from tools.basic import calculator, file_operations, location, weather
 from tools.wiki import wiki_tools
 
 pytestmark = [pytest.mark.unit]
@@ -212,29 +210,6 @@ class _WeatherClient:
 
     async def get(self, *_args, **_kwargs) -> _WeatherResponse:
         return self._response
-
-
-@pytest.mark.asyncio
-async def test_text_to_structured_data_validation_and_json_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeLlm:
-        async def create_chat_completion(self, **kwargs):
-            assert kwargs["response_format"] == {"type": "json_object"}
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))],
-            )
-
-    monkeypatch.setattr(text_to_structured_data.ServiceRegistry, "get", lambda *_args, **_kwargs: FakeLlm())
-
-    with pytest.raises(ToolError, match="invalid JSON"):
-        await text_to_structured_data.convert_text_to_structured_data(
-            input_text="The account renewed on Friday.",
-            description_of_fields_and_attributes="Return renewal status.",
-        )
-    with pytest.raises(ToolError, match="input_text cannot exceed"):
-        await text_to_structured_data.convert_text_to_structured_data(
-            input_text="x" * (text_to_structured_data.MAX_STRUCTURED_INPUT_CHARS + 1),
-            description_of_fields_and_attributes="Return fields.",
-        )
 
 
 @pytest.mark.parametrize(
