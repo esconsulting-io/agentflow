@@ -18,7 +18,7 @@ import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
-from framework.attachments.parsers import FileParser, get_parser
+from framework.attachments.parsers import FileParser, TextParser, get_parser
 from framework.attachments.policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     ATTACHMENT_ERROR_PARSE_FAILED,
@@ -37,7 +37,7 @@ from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import iso_or_none, utc_now_naive
 from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
@@ -771,7 +771,7 @@ def _attachment_metadata(attachment: AttachmentData) -> dict[str, Any]:
         "content_type": attachment.content_type,
         "conversation_id": attachment.conversation_id,
         "metadata": attachment.metadata or {},
-        "uploaded_at": attachment.uploaded_at.isoformat() if attachment.uploaded_at else None,
+        "uploaded_at": iso_or_none(attachment.uploaded_at, assume_utc=True),
         "file_path": attachment.file_path,
         "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
         "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
@@ -810,6 +810,7 @@ async def get_attachment_content(
     *,
     full: bool = False,
     include_vision_image: bool = False,
+    source_text: bool = False,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """
@@ -823,6 +824,8 @@ async def get_attachment_content(
         include_vision_image: Include transient base64 image content for
             vision model requests. The regular attachment content response
             omits this large payload unless explicitly requested.
+        source_text: Preserve original UTF-8 source through the bounded text parser
+            instead of format-specific extraction for a code preview.
         metadata: Optional pre-fetched, authorized attachment metadata to
             reuse instead of querying it again.
 
@@ -872,7 +875,7 @@ async def get_attachment_content(
 
             try:
                 # Parse the downloaded file
-                parser = get_parser(temp_file_path)
+                parser = TextParser() if source_text else get_parser(temp_file_path)
                 content = await _parse_attachment(parser, temp_file_path, full=full)
                 vision_image = (
                     _build_vision_image_payload(temp_file_path, resolved_metadata) if include_vision_image else None
@@ -1003,7 +1006,7 @@ async def search_attachment_files(
                     "file_type": att.file_type,
                     "file_size": att.file_size,
                     "conversation_id": att.conversation_id,
-                    "uploaded_at": att.uploaded_at.isoformat() if att.uploaded_at else None,
+                    "uploaded_at": iso_or_none(att.uploaded_at, assume_utc=True),
                     "file_path": att.file_path,
                     "agent_id": att.metadata.get("agent_id") if att.metadata else None,
                     "uploaded_by_user_id": att.metadata.get("uploaded_by_user_id") if att.metadata else None,

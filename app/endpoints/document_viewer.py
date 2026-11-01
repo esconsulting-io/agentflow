@@ -329,6 +329,7 @@ async def get_attachment_document_view(
         normalized_file_id,
         tenant=current_user.tenant_name,
         metadata=metadata,
+        source_text=metadata["file_type"] in {".json", ".html", ".htm"},
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")
@@ -346,7 +347,9 @@ async def get_attachment_document_view(
         processing_status=metadata.get("processing_status", "ready"),
         processing_error_code=metadata.get("processing_error_code"),
         processing_error=metadata.get("processing_error"),
-        content_preview_truncated=bool(metadata.get("content_preview_truncated", False)),
+        content_preview_truncated=bool(
+            content.get("content_preview_truncated", metadata.get("content_preview_truncated", False))
+        ),
     )
 
 
