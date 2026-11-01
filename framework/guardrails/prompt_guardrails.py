@@ -402,6 +402,7 @@ async def evaluate_guardrail_policies(
     root_call_id: str,
     model_policy: TenantModelPolicy | None = None,
     content_stage: Literal["prompt", "response"] = "prompt",
+    request_timeout: int = DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
 ) -> GuardrailVerdict:
     resolved_settings = await _resolve_guardrail_models(
         guardrail_settings,
@@ -442,6 +443,7 @@ async def evaluate_guardrail_policies(
                 conversation_id=conversation_id,
                 root_call_id=root_call_id,
                 content_stage=content_stage,
+                request_timeout=request_timeout,
             ),
             None,
             None,
@@ -479,6 +481,7 @@ async def evaluate_guardrail_policies(
                 root_call_id=root_call_id,
                 model_policy=model_policy,
                 content_stage=content_stage,
+                request_timeout=request_timeout,
             )
         except PolicyNativeGuardrailFallbackError:
             if verdicts:
@@ -500,6 +503,7 @@ async def _evaluate_policy_native_runtime_fallback(
     root_call_id: str,
     model_policy: TenantModelPolicy | None,
     content_stage: Literal["prompt", "response"],
+    request_timeout: int = DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
 ) -> GuardrailVerdict:
     primary_error_type = type(primary_error).__name__
     fallback_model: str | None = next(
@@ -545,6 +549,7 @@ async def _evaluate_policy_native_runtime_fallback(
             conversation_id=conversation_id,
             root_call_id=root_call_id,
             content_stage=content_stage,
+            request_timeout=request_timeout,
         )
     except Exception as fallback_error:  # noqa: BLE001 - caller records the typed failed-open outcome
         fallback_error_type = type(fallback_error).__name__
@@ -634,6 +639,7 @@ async def _evaluate_structured_guardrails(
     conversation_id: str,
     root_call_id: str,
     content_stage: Literal["prompt", "response"] = "prompt",
+    request_timeout: int = DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
 ) -> GuardrailVerdict:
     active_ids = tuple(guardrail_settings)
     response_format = build_guardrail_verdict_response_format()
@@ -670,6 +676,7 @@ async def _evaluate_structured_guardrails(
         tenant=tenant,
         conversation_id=conversation_id,
         root_call_id=root_call_id,
+        request_timeout=request_timeout,
     )
     return _parse_verdict(response.content, active_ids)
 
@@ -771,6 +778,7 @@ async def _call_guardrail_model(
     tenant: str,
     conversation_id: str,
     root_call_id: str,
+    request_timeout: int = DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
 ) -> GuardrailModelResponse:
     llm_service = ServiceRegistry.get("llm_service")
     kwargs: dict[str, Any] = {
@@ -789,7 +797,7 @@ async def _call_guardrail_model(
         "max_tokens": max_tokens,
         "tenant_id": tenant,
         "allow_model_policy_fallback": False,
-        "request_timeout": DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
+        "request_timeout": request_timeout,
         "context": LLMUsageContext(
             agent_name=SYSTEM_USAGE_AGENT_NAME,
             conversation_id=conversation_id,

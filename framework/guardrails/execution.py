@@ -8,6 +8,7 @@ import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
+from config.settings import DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
@@ -265,6 +266,14 @@ async def evaluate_guardrails(
             root_call_id=root_call_id,
             model_policy=model_policy,
             content_stage=stage,
+            # Native strict-output providers may compile a cold schema before
+            # returning anything. Only detached checks get that longer window;
+            # a blocking or mixed-mode evaluation keeps the interactive budget.
+            request_timeout=(
+                DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT
+                if all(item.execution_mode == "background" for item in guardrails)
+                else DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
+            ),
         )
         if verdict.state == GUARDRAIL_BLOCK_STATE:
             triggered = verdict.triggered_guardrail_ids
