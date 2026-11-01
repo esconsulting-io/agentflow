@@ -533,8 +533,7 @@ def test_wait_until_schema_states_which_wait_type_each_field_applies_to() -> Non
                 ),
             },
             "duration_unit": {
-                "enum": ["seconds", "minutes", "hours", "days"],
-                "type": ["string", "null"],
+                "anyOf": [{"enum": ["seconds", "minutes", "hours", "days"], "type": "string"}, {"type": "null"}],
                 "default": None,
                 "description": (
                     "One of seconds, minutes, hours, or days. "
