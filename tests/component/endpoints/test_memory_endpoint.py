@@ -278,13 +278,17 @@ def test_patch_memory_updates_existing_row():
     updated = _make_memory("archival", "updated fact")
 
     with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
-        response = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"kind": "archival", "content": "updated fact"})
+        response = client.patch(
+            f"/memories/{TEST_MEMORY_ID}",
+            json={"expected_updated_at": "2026-01-01T00:00:00", "kind": "archival", "content": "updated fact"},
+        )
 
     assert response.status_code == 200
     assert response.json()["kind"] == "archival"
     mock_update.assert_awaited_once_with(
         canonical_test_user_id("auth0|user_test"),
         TEST_MEMORY_ID,
+        expected_updated_at=datetime(2026, 1, 1),
         content="updated fact",
         kind="archival",
         valid_until=None,
@@ -302,7 +306,7 @@ def test_patch_memory_sets_valid_until():
     with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
         response = client.patch(
             f"/memories/{TEST_MEMORY_ID}",
-            json={"valid_until": valid_until.isoformat()},
+            json={"expected_updated_at": "2026-01-01T00:00:00", "valid_until": valid_until.isoformat()},
         )
 
     assert response.status_code == 200
@@ -310,6 +314,7 @@ def test_patch_memory_sets_valid_until():
     mock_update.assert_awaited_once_with(
         canonical_test_user_id("auth0|user_test"),
         TEST_MEMORY_ID,
+        expected_updated_at=datetime(2026, 1, 1),
         content=None,
         kind=None,
         valid_until=valid_until,
@@ -324,13 +329,16 @@ def test_patch_memory_clears_valid_until():
     updated = _make_memory("archival", "temporary fact", valid_until=None)
 
     with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
-        response = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"valid_until": None})
+        response = client.patch(
+            f"/memories/{TEST_MEMORY_ID}", json={"expected_updated_at": "2026-01-01T00:00:00", "valid_until": None}
+        )
 
     assert response.status_code == 200
     assert response.json()["valid_until"] is None
     mock_update.assert_awaited_once_with(
         canonical_test_user_id("auth0|user_test"),
         TEST_MEMORY_ID,
+        expected_updated_at=datetime(2026, 1, 1),
         content=None,
         kind=None,
         valid_until=None,
@@ -344,7 +352,9 @@ def test_patch_memory_returns_404_for_missing_row():
     client = TestClient(app)
 
     with patch.object(memory, "update_memory", new=AsyncMock(return_value=None)):
-        response = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"content": "new"})
+        response = client.patch(
+            f"/memories/{TEST_MEMORY_ID}", json={"expected_updated_at": "2026-01-01T00:00:00", "content": "new"}
+        )
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
@@ -425,3 +435,24 @@ def test_recall_memory_rejects_oversized_query():
 
     assert response.status_code == 422
     mock_recall.assert_not_awaited()
+
+
+def test_patch_memory_requires_a_read_version_and_reports_conflict_without_success():
+    from framework.database.base import MemoryContentConflict
+
+    client = TestClient(_build_test_app(_test_user))
+    with patch.object(
+        memory, "update_memory", new=AsyncMock(side_effect=MemoryContentConflict("Memory changed."))
+    ) as save:
+        missing = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"content": "new"})
+        assert missing.status_code == 422
+        save.assert_not_awaited()
+        stale = client.patch(
+            f"/memories/{TEST_MEMORY_ID}",
+            json={
+                "content": "new",
+                "expected_updated_at": "2026-01-01T00:00:00",
+            },
+        )
+        assert stale.status_code == 409
+        assert stale.json() == {"detail": "Memory changed."}

@@ -73,6 +73,7 @@ from framework.database.base import (
     DatabaseConfig,
     ExecutionMetricData,
     GoalBackgroundTurnCountsData,
+    MemoryContentConflict,
     MemoryData,
     MemoryDedupProbeData,
     MemoryMutationData,
@@ -5258,6 +5259,9 @@ class PostgreSQLDatabase(
         valid_until: datetime | None = None,
         set_valid_until: bool = False,
         scope_partition_key: str | None = None,
+        expected_updated_at: datetime | None = None,
+        requesting_agent_id: str | None = None,
+        enforce_agent_scope: bool = False,
     ) -> MemoryData | None:
         """Update an active memory by id, rewriting its ``content_embedding``."""
         if (content_embedding is None) != (content_embedding_model is None):
@@ -5299,6 +5303,15 @@ class PostgreSQLDatabase(
                 row = result.scalar_one_or_none()
                 if not row:
                     return None
+
+                if (
+                    enforce_agent_scope
+                    and typing_cast(str, row.scope) == "agent"
+                    and typing_cast(str | None, row.agent_id) != requesting_agent_id
+                ):
+                    return None
+                if expected_updated_at is not None and typing_cast(datetime, row.updated_at) != expected_updated_at:
+                    raise MemoryContentConflict("Memory changed. Recall it again before retrying.")
 
                 now = utc_now_naive()
                 final_kind_for_write = kind if kind is not None else typing_cast(str, row.kind)

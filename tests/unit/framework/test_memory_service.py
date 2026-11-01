@@ -226,6 +226,9 @@ async def test_update_memory_uses_existing_kind_for_content_validation():
         content_embedding_model=None,
         valid_until=None,
         set_valid_until=True,
+        expected_updated_at=None,
+        requesting_agent_id=None,
+        enforce_agent_scope=False,
     )
     assert result is not None
     assert result.content == "new"
@@ -250,6 +253,9 @@ async def test_update_memory_canonicalizes_uuid_before_db_calls():
         content_embedding_model=None,
         valid_until=None,
         set_valid_until=True,
+        expected_updated_at=None,
+        requesting_agent_id=None,
+        enforce_agent_scope=False,
     )
     assert result is not None
     assert result.content == "new"
@@ -320,6 +326,9 @@ async def test_update_archival_memory_can_clear_valid_until():
             TEST_MEMORY_ID,
             valid_until=None,
             set_valid_until=True,
+            expected_updated_at=None,
+            requesting_agent_id=None,
+            enforce_agent_scope=False,
         )
 
     embed_mock.assert_not_awaited()
@@ -332,6 +341,9 @@ async def test_update_archival_memory_can_clear_valid_until():
         content_embedding_model=None,
         valid_until=None,
         set_valid_until=True,
+        expected_updated_at=None,
+        requesting_agent_id=None,
+        enforce_agent_scope=False,
     )
 
 
