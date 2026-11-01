@@ -79,6 +79,18 @@ async def test_kb_search_called_without_timeout_kwarg() -> None:
 
 
 @pytest.mark.asyncio
+async def test_multi_kb_search_passes_arbitrary_metadata_filters_to_each_kb() -> None:
+    first = _FakeKB("first")
+    second = _FakeKB("second")
+    params = SearchParams(query="handbook", top_k=5, metadata_filters={"team": "platform"})
+
+    await search_multiple_kbs(knowledge_bases=[first, second], params=params, limit=5)
+
+    assert first.search_calls[0]["params"].metadata_filters == {"team": "platform"}
+    assert second.search_calls[0]["params"].metadata_filters == {"team": "platform"}
+
+
+@pytest.mark.asyncio
 async def test_multi_kb_search_does_not_share_embeddings_across_different_embedders() -> None:
     first_embedder = _FakeEmbedder()
     second_embedder = _FakeEmbedder()

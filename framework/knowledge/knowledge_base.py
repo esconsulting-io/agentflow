@@ -28,7 +28,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import inspect
-import json
 import os
 from pathlib import Path
 import time
@@ -74,6 +73,7 @@ from framework.knowledge.kb_persistence import (
     source_kb_metadata,
 )
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
+from framework.knowledge.metadata_filters import metadata_field_sql
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
@@ -2498,7 +2498,7 @@ class KnowledgeBase:
         if hasattr(vdb, "_pool"):
             await vdb._ensure_pool()
             params: list[Any] = [self.id]
-            where_parts = ["kb_id = $1::uuid"]
+            where_parts = ["kb_id = $1"]
             if denied_resource_ids:
                 params.append(sorted(set(denied_resource_ids)))
                 denied_param = f"${len(params)}::text[]"
@@ -2513,9 +2513,8 @@ class KnowledgeBase:
             if sort_direction not in {"asc", "desc"}:
                 raise ValueError("sort_order must be 'asc' or 'desc'")
             if sort_by:
-                if not vdb._VALID_FIELD_RE.match(sort_by):
-                    raise ValueError(f"Invalid sort field {sort_by!r}: must match [A-Za-z_][A-Za-z0-9_]*")
-                order_clause = f"ORDER BY chunk_metadata->> '{sort_by}' {sort_direction.upper()}, id ASC"
+                _, sort_expression, _ = metadata_field_sql(sort_by, params)
+                order_clause = f"ORDER BY {sort_expression} {sort_direction.upper()}, id ASC"
             else:
                 order_clause = "ORDER BY id ASC"
 
@@ -2533,16 +2532,16 @@ class KnowledgeBase:
                 offset_clause = f" OFFSET ${len(params)}"
 
             async with vdb._pool.acquire() as conn:
-                selected_columns = "id, content, chunk_metadata" if include_content else "id, chunk_metadata"
+                selected_columns = "id, chunk_metadata, document_id, chunk_index, source_file, s3_key"
+                if include_content:
+                    selected_columns += ", content"
                 rows = await conn.fetch(
                     f"SELECT {selected_columns} FROM {vdb.table_name} "
                     f"WHERE {' AND '.join(where_parts)} {order_clause}{limit_clause}{offset_clause}",
                     *params,
                 )
                 for row in rows:
-                    metadata = row["chunk_metadata"] or {}
-                    if isinstance(metadata, str):
-                        metadata = json.loads(metadata)
+                    metadata = vdb._parse_row_metadata(row)
                     content = row["content"] if include_content else ""
                     documents.append(Document(id=row["id"], content=content, metadata=metadata))
 

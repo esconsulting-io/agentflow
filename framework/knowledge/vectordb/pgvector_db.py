@@ -29,7 +29,7 @@ from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
-from framework.knowledge.metadata_filters import METADATA_FIELD_RE, compile_metadata_filters
+from framework.knowledge.metadata_filters import compile_metadata_filters
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
 from framework.logging.enhanced_logger import get_logger
@@ -277,11 +277,13 @@ class PGVectorDB(HybridSearchMixin):
             except (json.JSONDecodeError, TypeError):
                 md = {}
         else:
-            md = md_raw if isinstance(md_raw, dict) else {}
+            md = dict(md_raw) if isinstance(md_raw, dict) else {}
 
         # Flatten legacy nested custom dict
-        if isinstance(md.get("custom"), dict):
-            md = {**md, **md.pop("custom")}
+        custom = md.get("custom")
+        if isinstance(custom, dict):
+            md.pop("custom")
+            md.update(custom)
 
         # Authoritative columns override metadata values
         for col in ("document_id", "chunk_index", "source_file", "s3_key"):
@@ -1972,8 +1974,6 @@ class PGVectorDB(HybridSearchMixin):
     async def load(self, _path: str):
         """Initialize connection pool."""
         await self._bootstrap()
-
-    _VALID_FIELD_RE = METADATA_FIELD_RE
 
     def _compile_filters(self, filters: dict[str, Any] | None, *, start_param: int = 1) -> tuple[str, list[Any]]:
         return compile_metadata_filters(filters, start_param=start_param)

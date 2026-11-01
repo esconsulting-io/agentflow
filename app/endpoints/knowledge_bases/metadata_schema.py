@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, field_validator
 
-from framework.knowledge.metadata_filters import METADATA_FIELD_RE
+from framework.knowledge.metadata_filters import is_metadata_filter_field
 
 MetadataScalar = str | StrictBool | StrictInt | StrictFloat
 
@@ -130,7 +130,7 @@ def describe_metadata(metadata_rows: list[dict[str, object]]) -> list[MetadataSc
             description=f"Present in {len(values)}/{len(metadata_rows)} sampled chunks",
             coverage=round(len(values) / len(metadata_rows) * 100, 1),
         )
-        if not METADATA_FIELD_RE.fullmatch(key):
+        if not is_metadata_filter_field(key):
             field.unsupported_reason = "This field name is not supported by metadata filters."
         elif not present:
             field.unsupported_reason = "Only empty values were observed in the sample."

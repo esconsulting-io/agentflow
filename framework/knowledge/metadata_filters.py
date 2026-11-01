@@ -4,7 +4,8 @@ Equality preserves JSON types (Booleans differ from numbers). Missing keys never
 match value conditions; JSON null is a present value. Membership compares whole
 values, without array-element matching. Ranges compare numbers numerically and
 strings lexically, including canonical ISO calendar dates. No date truncation or
-numeric-string coercion is implicit. Field names refer to exact stored keys;
+numeric-string coercion is implicit. Keys are bound as values, including names
+with spaces or punctuation, and refer to exact stored keys;
 ``date``, ``created_date``, and ``modified_date`` are independent fields.
 The projected ``document_id`` is the stored source identity, so SQL predicates
 use its authoritative column rather than a possibly stale JSON metadata copy.
@@ -14,10 +15,37 @@ from decimal import Decimal
 import json
 import math
 import operator
-import re
 from typing import Any
 
-METADATA_FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+def is_metadata_filter_field(field: Any) -> bool:
+    """Keys are exact JSON names; dollar prefixes belong to the filter DSL."""
+    return isinstance(field, str) and not field.startswith("$") and "\x00" not in field
+
+
+def metadata_field_sql(field: str, params: list[Any], *, start_param: int = 1) -> tuple[str, str, str]:
+    """Return JSON value, text value and null-safe presence for one projected key.
+
+    The same projection owns sorting and filtering. Nested custom keys override
+    flat metadata, while persisted source columns retain their authority.
+    """
+    if not is_metadata_filter_field(field):
+        raise ValueError(f"Invalid metadata filter field {field!r}")
+    if field in {"document_id", "s3_key"}:
+        return f"to_jsonb({field})", field, f"{field} IS NOT NULL"
+    params.append(field)
+    key = f"${start_param + len(params) - 1}::text"
+    custom_present = (
+        f"COALESCE((jsonb_typeof(chunk_metadata->'custom') = 'object' AND (chunk_metadata->'custom') ? {key}), FALSE)"
+    )
+    value = f"(CASE WHEN {custom_present} THEN chunk_metadata->'custom'->{key} ELSE chunk_metadata->{key} END)"
+    present = f"COALESCE((chunk_metadata ? {key} OR {custom_present}), FALSE)"
+    if field in {"source_file", "chunk_index"}:
+        value = f"COALESCE(to_jsonb({field}), {value})"
+        present = f"({field} IS NOT NULL OR {present})"
+    return value, f"({value} #>> '{{}}')", present
+
+
 _RANGE_OPS = {
     "$gte": (">=", operator.ge),
     "$lte": ("<=", operator.le),
@@ -71,10 +99,10 @@ def validate_metadata_filters(filters: Any, *, depth: int = 0) -> None:
         elif field == "$not":
             validate_metadata_filters(condition, depth=depth + 1)
         else:
-            if not isinstance(field, str) or not METADATA_FIELD_RE.fullmatch(field):
+            if not is_metadata_filter_field(field):
                 if isinstance(field, str) and field.startswith("$"):
                     raise ValueError(f"Unsupported metadata filter operator {field!r}")
-                raise ValueError(f"Invalid metadata filter field {field!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+                raise ValueError(f"Invalid metadata filter field {field!r}: expected a JSON key without NUL")
             if isinstance(condition, list):
                 _validate_list(condition)
             elif isinstance(condition, dict):
@@ -174,9 +202,7 @@ def compile_metadata_filters(filters: dict[str, Any] | None, *, start_param: int
         params.append(json.dumps(value, allow_nan=False))
         return f"${start_param + len(params) - 1}::jsonb"
 
-    def value_clause(field: str, condition: Any) -> str:
-        left = "to_jsonb(document_id)" if field == "document_id" else f"(chunk_metadata->'{field}')"
-        text_left = "document_id" if field == "document_id" else f"(chunk_metadata->>'{field}')"
+    def value_clause(field: str, condition: Any, left: str, text_left: str) -> str:
         if not isinstance(condition, dict):
             condition = {"$in": condition} if isinstance(condition, list) else {"$eq": condition}
         parts = []
@@ -209,16 +235,16 @@ def compile_metadata_filters(filters: dict[str, Any] | None, *, start_param: int
         return "(" + " AND ".join(parts) + ")"
 
     def field_clause(field: str, condition: Any) -> str:
+        if condition == [] or isinstance(condition, dict) and condition.get("$in") == []:
+            return "FALSE"
+        left, text_left, presence = metadata_field_sql(field, params, start_param=start_param)
         parts = []
         if isinstance(condition, dict) and "$exists" in condition:
-            presence = (
-                "document_id IS NOT NULL" if field == "document_id" else f"COALESCE(chunk_metadata ? '{field}', FALSE)"
-            )
             parts.append(presence if condition["$exists"] else f"NOT {presence}")
             condition = {op: target for op, target in condition.items() if op != "$exists"}
             if not condition:
                 return parts[0]
-        parts.append(value_clause(field, condition))
+        parts.append(value_clause(field, condition, left, text_left))
         return "(" + " AND ".join(parts) + ")"
 
     def node_clause(node: dict[str, Any]) -> str:

@@ -33,8 +33,8 @@ pytestmark = [pytest.mark.component, pytest.mark.knowledge]
         ({"a": list(range(101))}, "lists cannot exceed"),
         ({"a": {"$eq": 1, "other": 2}}, "Unsupported metadata filter operator"),
         ({"$eq": 1}, "Unsupported metadata filter operator"),
-        ({"x') OR TRUE --": 1}, "Invalid metadata filter field"),
-        ({"$and": [{"field with space": 1}]}, "Invalid metadata filter field"),
+        ({"invalid\x00key": 1}, "Invalid metadata filter field"),
+        ({1: 1}, "Invalid metadata filter field"),
     ],
 )
 def test_search_params_rejects_malformed_filters(filters, message):

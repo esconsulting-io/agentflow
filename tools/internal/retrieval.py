@@ -23,6 +23,7 @@ from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.metadata_filters import matches_metadata_filters, validate_metadata_filters
 from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
@@ -268,6 +269,7 @@ def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> Retriev
         "Pass relevant KB IDs or names in knowledge_bases; keep their titles out of query. "
         "Hybrid/keyword lexical search ANDs terms. Use short queries, quoted phrases or OR alternatives. "
         "When a specific file is requested, copy its source URI from the KB catalog into source to search that file. "
+        "Use metadata_filters to restrict matching metadata without widening the selected source. "
         "Each result is a passage of consecutive chunks from one document: every matching chunk arrives with "
         "the chunk before and after it (matched=true marks the matches). Each chunk carries its content, "
         "citation_id, chunk_index and heading section; the passage carries a percent-encoded source like "
@@ -290,6 +292,7 @@ async def retrieval(
         str | None,
         Field(max_length=4096, description="Exact kb:// source to search; copy from the catalog or retrieval."),
     ] = None,
+    metadata_filters: dict[str, Any] | None = None,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for relevant information.
@@ -300,6 +303,7 @@ async def retrieval(
         limit: Maximum evidence budget (default: 5). If truncated=true and the omitted tail may matter,
             search again with a higher limit (up to 20).
         search_type: "semantic", "keyword", or "hybrid" (default: "hybrid").
+        metadata_filters: Optional JSON-scalar metadata predicates, combined with any source restriction.
 
     Returns:
         AsyncGenerator yielding RetrievalResult with search results.
@@ -312,6 +316,13 @@ async def retrieval(
     query = _require_query(query)
     limit = _validate_limit(limit)
     search_type = _require_search_type(search_type)
+    try:
+        if metadata_filters is not None:
+            validate_metadata_filters(metadata_filters)
+    except ValueError as exc:
+        raise ToolError(
+            f"Invalid metadata_filters: {exc}", tool_name="retrieval", error_type="INVALID_ARGUMENT", is_retryable=False
+        ) from exc
     document_scope = None
     if source is not None:
         try:
@@ -368,11 +379,22 @@ async def retrieval(
         if content_query != query:
             logger.info("[Retrieval] Removed selected KB title from content query")
 
+        effective_filters = metadata_filters
+        if document_scope is not None:
+            source_filter = {"document_id": document_scope[1]}
+            effective_filters = dict(metadata_filters or {})
+            selected_id = document_scope[1]
+            if "document_id" in effective_filters and not matches_metadata_filters(
+                source_filter, {"document_id": effective_filters["document_id"]}
+            ):
+                effective_filters["document_id"] = {"$in": []}
+            else:
+                effective_filters["document_id"] = selected_id
         params = SearchParams(
             query=content_query,
             top_k=limit,
             search_type=search_type,
-            metadata_filters={"document_id": document_scope[1]} if document_scope is not None else None,
+            metadata_filters=effective_filters,
             neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
         )
         result = await timeout_manager.execute_with_timeout(

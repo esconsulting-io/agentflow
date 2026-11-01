@@ -75,16 +75,17 @@ async def test_inference_is_order_independent_and_does_not_guess_dates_from_name
 
 
 @pytest.mark.asyncio
-async def test_filter_incompatible_field_names_remain_visible_but_unavailable(monkeypatch):
+async def test_arbitrary_json_keys_are_available_but_reserved_names_are_not(monkeypatch):
     result = await schema(
         monkeypatch,
-        [{"invoice.date": "2025-01-03", "1amount": 42, "approved status": True, "invoice_date": "2025-01-03"}],
+        [{"invoice.date": "2025-01-03", "1amount": 42, "approved status": True, "$reserved": "value"}],
     )
     fields = {field["value"]: field for field in result["fields"]}
-    for key in ("invoice.date", "1amount", "approved status"):
-        assert fields[key]["type"] == "unsupported"
-        assert fields[key]["unsupported_reason"] == "This field name is not supported by metadata filters."
-    assert fields["invoice_date"]["type"] == "date"
+    assert fields["invoice.date"]["type"] == "date"
+    assert fields["1amount"]["type"] == "number"
+    assert fields["approved status"]["type"] == "boolean"
+    assert fields["$reserved"]["type"] == "unsupported"
+    assert fields["$reserved"]["unsupported_reason"] == "This field name is not supported by metadata filters."
 
 
 @pytest.mark.asyncio

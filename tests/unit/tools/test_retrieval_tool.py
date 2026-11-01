@@ -7,6 +7,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.knowledge.citation_locator import build_kb_document_locator
+from framework.knowledge.metadata_filters import matches_metadata_filters
 from framework.models.executable import EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import retrieval as retrieval_module
@@ -72,12 +73,22 @@ async def test_retrieval_validates_limit(monkeypatch):
         await _collect(retrieval_module.retrieval(query=" docs "))
 
 
-async def test_retrieval_tool_searches_only_the_returned_source(monkeypatch):
+@pytest.mark.parametrize("filter_case", ["none", "deep", "conflicting_id", "matching_id"])
+async def test_retrieval_tool_searches_only_the_returned_source(monkeypatch, filter_case):
     """A copied source scopes both KB and document; an unassigned source cannot reach search."""
     kb_id = "a343bbf3-04f3-4815-8c35-3851fb98f3e4"
     other_kb_id = "120dc5b0-8cbd-4e07-8e79-79235f39bfc0"
     document_id = "original/原本"
     source = build_kb_document_locator(kb_id, document_id)
+    filters = None
+    if filter_case == "deep":
+        filters = {"team-name": "platform"}
+        for _ in range(8):
+            filters = {"$and": [filters]}
+    elif filter_case == "conflicting_id":
+        filters = {"document_id": "derived"}
+    elif filter_case == "matching_id":
+        filters = {"document_id": {"$in": [document_id, "derived"]}}
     kbs = [SimpleNamespace(id=kb_id, name="Publications"), SimpleNamespace(id=other_kb_id, name="Other")]
     monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=kbs))
 
@@ -86,7 +97,12 @@ async def test_retrieval_tool_searches_only_the_returned_source(monkeypatch):
             {"kb_id": owner, "chunk": {"id": identifier, "content": "Evidence", "metadata": {}}}
             for owner, identifier in [(kb_id, document_id), (kb_id, "derived"), (other_kb_id, document_id)]
             if owner in {kb.id for kb in knowledge_bases}
-            and (params.metadata_filters is None or identifier == params.metadata_filters["document_id"])
+            and (
+                params.metadata_filters is None
+                or matches_metadata_filters(
+                    {"document_id": identifier, "team-name": "platform"}, params.metadata_filters
+                )
+            )
         ]
         return {"results": records, "total_results": len(records), "search_metadata": {}}
 
@@ -95,7 +111,9 @@ async def test_retrieval_tool_searches_only_the_returned_source(monkeypatch):
     events = [
         event
         async for event in retrieval_module.retrieval.get().run(
-            input=json.dumps({"query": "evidence", "source": source, "search_type": "keyword"}),
+            input=json.dumps(
+                {"query": "evidence", "source": source, "search_type": "keyword", "metadata_filters": filters}
+            ),
             runtime=build_tool_runtime_context(
                 call_id="source-search", agent_id="assigned-agent", tenant_id="tenant-a"
             ),
@@ -105,9 +123,11 @@ async def test_retrieval_tool_searches_only_the_returned_source(monkeypatch):
     ]
     ends = [event for event in events if event.type == EventType.END]
     assert len(ends) == 1
-    assert ends[0].content["result"]["results"] == [
-        {"kb_id": kb_id, "chunk": {"id": document_id, "content": "Evidence", "metadata": {}}}
-    ]
+    assert ends[0].content["result"]["results"] == (
+        []
+        if filter_case == "conflicting_id"
+        else [{"kb_id": kb_id, "chunk": {"id": document_id, "content": "Evidence", "metadata": {}}}]
+    )
     search_boundary.assert_awaited_once()
     with pytest.raises(ToolError) as caught:
         await _collect(retrieval_module.retrieval(query="evidence", source="kb://unassigned/source"))
@@ -350,3 +370,13 @@ async def test_retrieval_drops_neighbours_before_hits_to_fit_the_cap(monkeypatch
     assert kept[0] is True and kept[-1] is False
     assert kept == sorted(kept, reverse=True)
     assert not isinstance(tool_module._bounded_tool_result_to_jsonable(result), tool_module._ClientBoundedToolResult)
+
+
+async def test_retrieval_rejects_malformed_filters_before_resource_work(monkeypatch):
+    resource_work = AsyncMock(side_effect=AssertionError("Malformed metadata reached resource lookup"))
+    monkeypatch.setattr(retrieval_module, "_get_available_kbs", resource_work)
+    with pytest.raises(ToolError) as caught:
+        await _collect(retrieval_module.retrieval(query="evidence", metadata_filters={"amount": {"$in": 2}}))
+    assert caught.value.error_type == "INVALID_ARGUMENT"
+    assert caught.value.is_retryable is False
+    resource_work.assert_not_awaited()
