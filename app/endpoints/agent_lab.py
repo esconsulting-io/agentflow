@@ -19,7 +19,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.endpoints.conversation_title_generation import (
     generate_title_background,
     log_title_generation_error,
-    title_service,
 )
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
@@ -62,6 +61,7 @@ from framework.models.enums import ExecutionType
 from framework.prompts.catalog import build_prompt_block_catalog
 from framework.prompts.catalog_projection import build_agent_prompt_catalog
 from framework.registry import tool_registry
+from framework.services import conversation_title_store
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CHILD_RECORD_TYPE,
@@ -571,7 +571,8 @@ async def _schedule_agent_lab_title_generation(
     )
     if title and title != _DEFAULT_CONVERSATION_TITLE:
         try:
-            await title_service.set_title(conversation.id, _DEFAULT_CONVERSATION_TITLE)
+            if not await conversation_title_store.reset_auto_title(conversation.id):
+                return
         except Exception as exc:  # noqa: BLE001 - title setup must not fail the persisted chat turn.
             on_error(exc)
             return
@@ -2243,6 +2244,7 @@ async def create_agent_lab_session(
     session = await ConversationService.create_conversation(
         owner_user_id=current_user.user_id,
         title=title,
+        automatic_title=title_mode == _TITLE_MODE_AUTO,
         agent_id=main_agent.agent_id,
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata=_agent_lab_metadata(

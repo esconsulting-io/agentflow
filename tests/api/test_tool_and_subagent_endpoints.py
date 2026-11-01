@@ -582,6 +582,8 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "What should I do about Acme?"
     assert user_parts[0]["enrichment_data"] == {
+        "automated": False,
+        "regenerated": False,
         "archival_recall": {
             "owner_user_id": canonical_test_user_id("auth0|test-user"),
             "count": 1,
@@ -592,7 +594,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
                     "source_conversation_id": "conv-source",
                 }
             ],
-        }
+        },
     }
     # The persisted replay keeps the bare message but does not carry the
     # current-turn archival reminder into future history rebuilds.
@@ -741,6 +743,8 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "Summarize this"
     assert user_parts[0]["enrichment_data"] == {
+        "automated": False,
+        "regenerated": False,
         "attachments": [{"file_id": TEST_ATTACHMENT_ID, "filename": "brief.txt", "file_type": "text/plain"}],
         "entities": [{"system": "crm", "type": "account", "id": "acct-1", "name": "Acme"}],
         "kb_results": {"kb_ids": ["kb-1"], "total": 1, "included": 1},
@@ -3368,7 +3372,9 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+    async def _mock_generate_title_background(
+        _conversation_id: str, _user_message: str, *, user_seq: int, budget_context
+    ):
         _ = budget_context
         return None
 
@@ -3502,7 +3508,9 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+    async def _mock_generate_title_background(
+        _conversation_id: str, _user_message: str, *, user_seq: int, budget_context
+    ):
         _ = budget_context
         return None
 
@@ -3626,7 +3634,9 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+    async def _mock_generate_title_background(
+        _conversation_id: str, _user_message: str, *, user_seq: int, budget_context
+    ):
         _ = budget_context
         return None
 
@@ -3724,7 +3734,9 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+    async def _mock_generate_title_background(
+        _conversation_id: str, _user_message: str, *, user_seq: int, budget_context
+    ):
         _ = budget_context
         return None
 
@@ -3899,7 +3911,9 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str, *, budget_context):
+    async def _mock_generate_title_background(
+        _conversation_id: str, _user_message: str, *, user_seq: int, budget_context
+    ):
         _ = budget_context
         return None
 

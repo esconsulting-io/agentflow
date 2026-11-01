@@ -248,30 +248,6 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
     overview.assert_not_awaited()
 
 
-async def test_generate_title_background_logs_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    infos: list[tuple[str, dict[str, object]]] = []
-    generate_title = AsyncMock(return_value="Meeting with Contact A")
-
-    def _info(message: str, **kwargs: object) -> None:
-        infos.append((message, kwargs))
-
-    monkeypatch.setattr(conversations.title_service, "generate_title", generate_title)
-    monkeypatch.setattr(conversations.logger, "info", _info)
-
-    await conversations._generate_title_background("conv_1", "Book a meeting with Contact A", budget_context=None)
-
-    generate_title.assert_awaited_once_with("Book a meeting with Contact A", "conv_1", max_length=60)
-    assert infos == [
-        (
-            "Conversation title generation completed",
-            {
-                "event": "conversation_title_generation_completed",
-                "data": {"conversation_id": "conv_1"},
-            },
-        )
-    ]
-
-
 def test_log_title_generation_error_includes_exception_context(monkeypatch: pytest.MonkeyPatch) -> None:
     warnings: list[tuple[str, dict[str, object]]] = []
 

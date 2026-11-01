@@ -2608,6 +2608,7 @@ def test_conversation_stream_resume_cursor_validation_rejects_malformed_ids():
 @pytest.mark.asyncio
 async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match_cursor():
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 9},
     }
@@ -2636,6 +2637,7 @@ async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match
 @pytest.mark.asyncio
 async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cursor():
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 9},
     }
@@ -2674,6 +2676,7 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
 @pytest.mark.asyncio
 async def test_conversation_stream_recovery_reports_shared_watchdog_attachment():
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 11},
     }
@@ -2716,6 +2719,7 @@ async def test_conversation_stream_recovery_reports_shared_watchdog_attachment()
 @pytest.mark.asyncio
 async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_attachment():
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 11},
     }
@@ -2758,6 +2762,7 @@ async def test_conversation_stream_recovery_does_not_detach_after_failed_attach(
     poll under a live subscriber. Only successfully-attached ids are detached.
     """
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 11},
     }
@@ -2802,6 +2807,7 @@ async def test_conversation_stream_recovery_does_not_detach_after_failed_attach(
 @pytest.mark.asyncio
 async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup_failure():
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 11},
     }
@@ -2840,6 +2846,7 @@ async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup
 @pytest.mark.asyncio
 async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 11},
     }
@@ -3200,6 +3207,7 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     create_sse_response_mock = Mock(return_value=response)
     stream_events_mock = Mock()
     snapshot = {
+        "conversation": {"metadata": {}},
         "is_active": False,
         "cursor": {"max_seq": 0},
     }

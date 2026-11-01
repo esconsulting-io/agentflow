@@ -1039,7 +1039,7 @@ async def test_goal_slash_text_is_preserved_as_ordinary_chat(monkeypatch):
         persisted_user_parts.append(kwargs)
         return 0, None
 
-    def _capture_title_request(conversation_id: str, message: str, *, budget_context):
+    def _capture_title_request(conversation_id: str, message: str, *, user_seq: int, budget_context):
         _ = budget_context
         title_requests.append((conversation_id, message))
 
@@ -3967,6 +3967,8 @@ async def test_chat_surfaces_explicit_context_ref_resolution_failure(monkeypatch
     assert len(persisted_user_parts) == 1
     turn_metadata = persisted_user_parts[0]["user_turn_metadata"]
     assert turn_metadata == {
+        "automated": False,
+        "regenerated": False,
         "context_warnings": [
             {
                 "source": "context_refs",
@@ -3974,7 +3976,7 @@ async def test_chat_surfaces_explicit_context_ref_resolution_failure(monkeypatch
                 "message": "Selected context references could not be loaded for this turn.",
                 "requested_count": 1,
             }
-        ]
+        ],
     }
     turn_input = persisted_user_parts[0]["turn_input"]["content"]
     assert "<system_reminders>" not in turn_input

@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import re
+import time
 from typing import Annotated, Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
@@ -131,6 +132,7 @@ from framework.services.budget_warning_service import list_for_viewer as list_bu
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.conversation_stream_signatures import pending_execution_signature
+from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState, read_state, validate_title_metadata
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
@@ -380,6 +382,7 @@ class ConversationCreateRequest(BaseModel):
         )
         if info.field_name == "metadata":
             validate_goal_metadata_update(value)
+            validate_title_metadata(value)
         if contains_agent_lab_metadata(value):
             raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
         return value
@@ -516,6 +519,7 @@ class ConversationUpdateRequest(BaseModel):
     @classmethod
     def _reject_goal_summary_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         validate_goal_metadata_update(value)
+        validate_title_metadata(value)
         if contains_agent_lab_metadata(value):
             raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
         return value
@@ -613,7 +617,9 @@ class ConversationTitleGenerateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seed_message: ConversationSeedMessage
-    force: bool = False
+    force: bool = Field(
+        default=False, description="Refresh an automatic title. Manual and legacy titles return HTTP 409."
+    )
 
 
 class ConversationTitlesResponse(BaseModel):
@@ -1911,12 +1917,17 @@ async def _conversation_stream_events(
                     if isinstance(change_token_value, dict):
                         change_token = change_token_value
                         change_token_available = True
-                if change_token_available and change_token == last_change_token:
+                title_wait_expired = (
+                    last_emitted_snapshot is not None
+                    and not last_emitted_snapshot["is_active"]
+                    and 0 < _conversation_stream_pending_title_until(last_emitted_snapshot) <= time.time()
+                )
+                if change_token_available and change_token == last_change_token and not title_wait_expired:
                     await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
                     continue
                 change_state = await _build_conversation_stream_change_state(conversation_id, user_id)
                 change_state_signature = _conversation_stream_change_signature(change_state)
-                if change_state_signature == last_change_state_signature:
+                if change_state_signature == last_change_state_signature and not title_wait_expired:
                     if change_token_available:
                         last_change_token = change_token
                     await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
@@ -1964,7 +1975,7 @@ async def _conversation_stream_events(
                 last_emitted_snapshot = snapshot
             last_change_state_signature = change_state_signature
 
-            if not snapshot["is_active"]:
+            if not snapshot["is_active"] and _conversation_stream_pending_title_until(snapshot) <= time.time():
                 if watch_goal and _conversation_stream_has_open_goal(snapshot):
                     await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
                     snapshot = None
@@ -1991,6 +2002,14 @@ async def _conversation_stream_events(
                 await detached_run_subscriber_detached(root_call_id, subscriber_token)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
                 logger.warning(f"Conversation stream subscriber detach failed for root call {root_call_id}: {exc}")
+
+
+def _conversation_stream_pending_title_until(snapshot: dict[str, Any]) -> float:
+    metadata = snapshot["conversation"]["metadata"]
+    if TITLE_STATE_KEY not in metadata:
+        return 0
+    state = TitleState.model_validate(metadata[TITLE_STATE_KEY])
+    return state.pending_until if state.pending_token is not None else 0
 
 
 def _conversation_stream_has_open_goal(snapshot: dict[str, Any]) -> bool:
@@ -4069,10 +4088,6 @@ async def update_conversation_title(
         required_access_level="owner",
     )
 
-    # Persist to database
-    await ConversationService.update_conversation(conversation_id, title=payload.title)
-
-    # Update in-memory cache
     await title_service.set_title(conversation_id, payload.title)
 
     return {"conversation_id": conversation_id, "title": payload.title}
@@ -4100,6 +4115,10 @@ async def generate_conversation_title(
         existing = await title_service.get_title(conversation_id)
         if existing is not None:
             return {"conversation_id": conversation_id, "title": existing}
+
+    state = await read_state(conversation_id)
+    if state is not None and state[1].mode == "manual":
+        raise HTTPException(status_code=409, detail="Manual and legacy titles are protected from generation")
 
     with budget_context_scope(current_user.runtime_budget_context):
         title = await title_service.generate_title(payload.seed_message, conversation_id, force=payload.force)

@@ -1769,6 +1769,11 @@ async def _prepare_agent_chat_run(
         unavailable=context_resolution.unavailable,
     )
 
+    if user_turn_metadata is None:
+        user_turn_metadata = {}
+    user_turn_metadata["automated"] = automated_turn
+    user_turn_metadata["regenerated"] = request.regenerate_after_user_part_id is not None
+
     turn_prompt_reminders: list[str] = []
     user_turn_metadata = _add_memory_recall_to_turn(
         archival_recall_matches,

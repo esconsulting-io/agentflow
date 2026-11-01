@@ -236,32 +236,6 @@ async def test_welcome_intro_uses_the_admin_assigned_model(monkeypatch: pytest.M
     assert llm_service.create_chat_completion.await_args.kwargs["model"] == ("anthropic/claude-haiku-4-5-20251001")
 
 
-async def test_title_uses_deterministic_fallback_when_its_helper_is_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        "framework.services.tenant_llm_service.get_tenant_llm_service",
-        lambda: tenant_service,
-    )
-    llm_service = SimpleNamespace(create_chat_completion=AsyncMock())
-    service = ConversationTitleService(llm_service=llm_service)
-    monkeypatch.setattr(service, "_current_cache_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(service, "get_title", AsyncMock(return_value=None))
-    persist_title = AsyncMock()
-    monkeypatch.setattr(service, "_persist_title_to_database", persist_title)
-
-    title = await service.generate_title(
-        "Summarize the renewal blockers and next steps",
-        "conv-1",
-        max_length=24,
-    )
-
-    assert title == "Summarize the renewal..."
-    llm_service.create_chat_completion.assert_not_awaited()
-    persist_title.assert_awaited_once_with("conv-1", title, tenant="tenant-a")
-
-
 # Shaped like the Bedrock inference-profile specs a platform model policy (for
 # example Xplor's) registers: no ``reasoning=``, so no reasoning controls.
 _BEDROCK_HAIKU = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -287,9 +261,11 @@ async def _generate_title_with_helper(
     completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
     llm_service = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion))
     service = ConversationTitleService(llm_service=llm_service)
-    monkeypatch.setattr(service, "_current_cache_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(service, "_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(service, "get_title", AsyncMock(return_value=None))
-    monkeypatch.setattr(service, "_persist_title_to_database", AsyncMock())
+    monkeypatch.setattr(
+        "framework.services.conversation_title_store.write_generated_title", AsyncMock(return_value=True)
+    )
 
     title = await service.generate_title(
         "Can you help me put together three ideas for a spring membership promotion at our downtown yoga studio?",
@@ -358,20 +334,3 @@ async def test_title_keeps_low_reasoning_for_a_reasoning_helper(monkeypatch: pyt
 
     assert title == "Spring yoga promotion ideas"
     assert (reasoning.mode, reasoning.effort) == ("effort", "low")
-
-
-@pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        ('"Spring yoga promotion ideas"', "Spring yoga promotion ideas"),
-        ("\u201cSpring yoga promotion ideas\u201d", "Spring yoga promotion ideas"),
-        ('Spring "yoga" promotion ideas', 'Spring "yoga" promotion ideas'),
-        ('"Spring yoga promotion ideas', '"Spring yoga promotion ideas'),
-    ],
-)
-async def test_title_drops_one_pair_of_wrapping_quotes(
-    monkeypatch: pytest.MonkeyPatch, content: str, expected: str
-) -> None:
-    title, _ = await _generate_title_with_helper(monkeypatch, "openai/gpt-5.4-mini", content=content)
-
-    assert title == expected

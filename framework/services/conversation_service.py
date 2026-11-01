@@ -319,6 +319,7 @@ class ConversationService:
         scope_partition_key: str | None = None,
         access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None = None,
         context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None = None,
+        automatic_title: bool = False,
     ) -> ConversationData:
         """Create a new conversation with a server-generated opaque id.
 
@@ -328,12 +329,24 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
         now = utc_now_naive()
         conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
+        from framework.services.conversation_title_store import (
+            DEFAULT_TITLE,
+            TITLE_STATE_KEY,
+            TitleState,
+            validate_title_metadata,
+        )
+
+        validate_title_metadata(metadata)
+        conversation_metadata = dict(json_object_arg(metadata, "metadata"))
+        conversation_metadata[TITLE_STATE_KEY] = TitleState(
+            mode="auto" if automatic_title or title is None or title == DEFAULT_TITLE else "manual",
+        ).model_dump()
         conversation = ConversationData(
             id=conversation_id,
             owner_user_id=owner_user_id,
             title=title or "New Conversation",
             agent_id=agent_id,
-            metadata=json_object_arg(metadata, "metadata"),
+            metadata=conversation_metadata,
             origin_type=origin_type,
             origin_id=origin_id,
             origin_metadata=origin_metadata,
@@ -495,6 +508,9 @@ class ConversationService:
         condition where concurrent callers could silently overwrite each other's keys.
         """
         validate_goal_metadata_update(metadata)
+        from framework.services.conversation_title_store import validate_title_metadata
+
+        validate_title_metadata(metadata)
         db = await get_database()
 
         # Apply non-metadata fields via ORM update
