@@ -559,7 +559,8 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
         tool_name: Name of the tool (for error reporting)
 
     Returns:
-        Validated arguments as dict
+        The validated arguments as plain data: the record used for approval payloads, logging, redaction and
+        persistence. ``typed_call_arguments`` turns this record into the declared types for the function call.
 
     Raises:
         ToolValidationError: If validation fails
@@ -641,6 +642,21 @@ Please check the parameter names, types, and ensure all required parameters are 
             tool_name=tool_name,
             details=error_context,
         ) from e
+
+
+def typed_call_arguments(validated_args: dict[str, Any], param_model: type[BaseModel]) -> dict[str, Any]:
+    """Return validated tool arguments as the declared parameter types (models, lists of models, enums).
+
+    ``validated_args`` is the plain-data record from ``validate_parameters_clean`` (possibly replaced by an approver's
+    validated modification). Only the parameters the caller set are returned, so omitted ones keep the function's
+    own defaults.
+    """
+    validated_model = param_model.model_validate(validated_args)
+    return {
+        field.alias or name: getattr(validated_model, name)
+        for name, field in param_model.model_fields.items()
+        if name in validated_model.model_fields_set
+    }
 
 
 def get_parameter_schema_clean(param_model: type[BaseModel], *, tool_name: str | None = None) -> dict[str, Any]:

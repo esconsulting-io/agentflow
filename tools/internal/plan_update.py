@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts.progress import artifact_result_delta_payload
@@ -108,7 +108,6 @@ class UserStepUpdate(PlanStepUpdateFields):
 
 
 PlanUpdates = Annotated[list[StepUpdate], Field(min_length=1, max_length=MAX_PLAN_UPDATES)]
-_PLAN_UPDATES_ADAPTER = TypeAdapter(PlanUpdates)
 
 # (artifact_id, new content, expected version) -> stored artifact, or None if it vanished.
 PersistPlanFn = Callable[[str, dict[str, Any], int], Awaitable[ArtifactData | None]]
@@ -130,19 +129,6 @@ def _validate_artifact_id(artifact_id: Any) -> str:
             message="artifact_id must be the sole art_ ID in planning's artifact_ids result",
         )
     return artifact_id
-
-
-def _validate_updates(raw_updates: Any) -> list[StepUpdate]:
-    if not isinstance(raw_updates, list) or not raw_updates:
-        raise ToolError(tool_name="update_plan", message="updates list must not be empty")
-    if len(raw_updates) > MAX_PLAN_UPDATES:
-        raise ToolError(tool_name="update_plan", message=f"updates cannot include more than {MAX_PLAN_UPDATES} items")
-    try:
-        updates = _PLAN_UPDATES_ADAPTER.validate_python(raw_updates)
-    except ValidationError as exc:
-        first_error = exc.errors()[0]["msg"] if exc.errors() else str(exc)
-        raise ToolError(tool_name="update_plan", message=f"updates payload is invalid: {first_error}") from exc
-    return updates
 
 
 def _find_step(steps: list[dict[str, Any]], sid: str) -> dict[str, Any]:
@@ -394,7 +380,6 @@ async def update_plan(
     """
 
     artifact_id = _validate_artifact_id(artifact_id)
-    validated_updates = _validate_updates(updates)
 
     conversation_id = runtime.conversation.conversation_id
     if not conversation_id:
@@ -425,7 +410,7 @@ async def update_plan(
         )
 
     try:
-        result = await apply_plan_step_updates(artifact=plan_artifact, updates=validated_updates, persist=_persist)
+        result = await apply_plan_step_updates(artifact=plan_artifact, updates=updates, persist=_persist)
     except (PlanStepNotFoundError, PlanArtifactMissingError, OptimisticLockError) as e:
         raise ToolError(tool_name="update_plan", message=str(e)) from e
 

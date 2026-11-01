@@ -6,13 +6,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.budget import tenant_budget_context
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.goals.models import GoalContinuationData, GoalContractError, GoalRunData, GoalSnapshot
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import lifecycle
 from tools.goals.lifecycle import (
+    GoalEvidenceInput,
     cancel_wait,
     checkpoint_goal,
     complete_goal,
@@ -228,53 +229,11 @@ async def test_start_goal_rejects_timezone_deadline_with_wait_guidance(monkeypat
     create_goal.assert_not_awaited()
 
 
-async def test_update_goal_criteria_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable_goal_feature(monkeypatch)
-    updated = _snapshot("in_progress").model_copy(
-        update={"goal": _snapshot("in_progress").goal.model_copy(update={"version": 4})}
-    )
-    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
-    update_goal_criteria_service = AsyncMock(return_value=updated)
-    monkeypatch.setattr(lifecycle.GoalService, "update_goal_criteria", update_goal_criteria_service)
-
-    response = await update_goal_criteria(
-        summary="Mark criteria satisfied from the latest user confirmation.",
-        updates=[
-            {
-                "criterion_id": "gcrit_1",
-                "status": "satisfied",
-                "note": "Justin replied and no follow-up is needed.",
-                "evidence_summary": "The user confirmed Justin replied and no follow-up should be sent.",
-            }
-        ],
-        **_runtime_kwargs(),
-    )
-
-    update_goal_criteria_service.assert_awaited_once()
-    payload = update_goal_criteria_service.await_args.kwargs
-    assert payload["expected_version"] == 3
-    assert payload["triggered_by_id"] == "tool_call_1"
-    assert payload["criterion_updates"][0].criterion_id == "gcrit_1"
-    assert payload["criterion_updates"][0].status == "satisfied"
-    assert payload["criterion_updates"][0].evidence[0].source_id == "tool_call_1"
-    assert response["result"] == "updated"
-    assert response["version"] == 4
-
-
-async def test_update_goal_criteria_rejects_malformed_nested_update(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable_goal_feature(monkeypatch)
-    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
-    update_goal_criteria_service = AsyncMock()
-    monkeypatch.setattr(lifecycle.GoalService, "update_goal_criteria", update_goal_criteria_service)
-
-    with pytest.raises(ToolError, match="criterion_id"):
-        await update_goal_criteria(
-            summary="Bad criterion update.",
-            updates=[{"status": "satisfied"}],
-            **_runtime_kwargs(),
+def test_update_goal_criteria_rejects_malformed_nested_update_at_the_schema_boundary() -> None:
+    with pytest.raises(ToolValidationError, match="updates.0.criterion_id"):
+        update_goal_criteria.get().validate_parameters(
+            {"summary": "Bad criterion update.", "updates": [{"status": "satisfied"}]}
         )
-
-    update_goal_criteria_service.assert_not_awaited()
 
 
 async def test_continue_checkpoint_allows_waiting_goal_without_active_continuation(
@@ -299,85 +258,6 @@ async def test_continue_checkpoint_allows_waiting_goal_without_active_continuati
     assert response["status"] == "in_progress"
 
 
-async def test_checkpoint_goal_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable_goal_feature(monkeypatch)
-    updated = _snapshot("waiting").model_copy(
-        update={"goal": _snapshot("waiting").goal.model_copy(update={"version": 4})}
-    )
-    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
-    monkeypatch.setattr(lifecycle.GoalService, "list_continuations", AsyncMock(return_value=[]))
-    record_checkpoint = AsyncMock(return_value=updated)
-    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
-    evidence = {
-        "source_type": "tool_result",
-        "source_id": "send_email",
-        "summary": "The email send requires user approval before continuing.",
-    }
-
-    response = await checkpoint_goal(
-        outcome="ask_user",
-        summary="The email is drafted and needs approval.",
-        status_message="Waiting for approval to send the drafted email.",
-        attention_marker_kind="needs_approval",
-        evidence=[evidence],
-        criterion_updates=[
-            {
-                "criterion_id": "gcrit_1",
-                "status": "in_progress",
-                "note": "Drafted; send approval is still pending.",
-                "evidence": [evidence],
-                "metadata": {"phase": "approval"},
-            }
-        ],
-        **_runtime_kwargs(),
-    )
-
-    record_checkpoint.assert_awaited_once()
-    checkpoint = record_checkpoint.await_args.args[1]
-    assert checkpoint.outcome == "ask_user"
-    assert checkpoint.evidence[0].source_type == "tool_result"
-    assert checkpoint.criterion_updates[0].criterion_id == "gcrit_1"
-    assert checkpoint.criterion_updates[0].metadata == {"phase": "approval"}
-    assert response["status"] == "waiting"
-
-
-async def test_complete_goal_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable_goal_feature(monkeypatch)
-    updated = _snapshot("completed").model_copy(
-        update={"goal": _snapshot("completed").goal.model_copy(update={"version": 4})}
-    )
-    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("blocked")))
-    monkeypatch.setattr(lifecycle.GoalService, "list_continuations", AsyncMock(return_value=[]))
-    record_checkpoint = AsyncMock(return_value=updated)
-    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
-    evidence = {
-        "source_type": "conversation_part",
-        "source_id": "msg_1",
-        "summary": "Justin replied and the user said no follow-up is needed.",
-    }
-
-    response = await complete_goal(
-        summary="Justin replied, and no follow-up is needed.",
-        evidence=[evidence],
-        criterion_updates=[
-            {
-                "criterion_id": "gcrit_1",
-                "status": "satisfied",
-                "evidence": [evidence],
-            }
-        ],
-        **_runtime_kwargs(),
-    )
-
-    record_checkpoint.assert_awaited_once()
-    checkpoint = record_checkpoint.await_args.args[1]
-    assert checkpoint.outcome == "complete"
-    assert checkpoint.evidence[0].source_id == "msg_1"
-    assert checkpoint.criterion_updates[0].criterion_id == "gcrit_1"
-    assert checkpoint.criterion_updates[0].evidence[0].summary == evidence["summary"]
-    assert response["status"] == "completed"
-
-
 @pytest.mark.parametrize("tool_name", ["complete_goal", "checkpoint_goal"])
 async def test_completion_tools_surface_zero_criteria_as_non_retryable_validation_error(
     monkeypatch: pytest.MonkeyPatch,
@@ -388,11 +268,11 @@ async def test_completion_tools_surface_zero_criteria_as_non_retryable_validatio
     monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
     monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
     evidence = [
-        {
-            "source_type": "conversation_part",
-            "source_id": "msg_1",
-            "summary": "The assistant reported the objective complete.",
-        }
+        GoalEvidenceInput(
+            source_type="conversation_part",
+            source_id="msg_1",
+            summary="The assistant reported the objective complete.",
+        )
     ]
 
     with pytest.raises(ToolError, match="update_goal_criteria") as exc_info:
@@ -411,18 +291,11 @@ async def test_completion_tools_surface_zero_criteria_as_non_retryable_validatio
     assert record_checkpoint.await_args.args[1].outcome == "complete"
 
 
-async def test_complete_goal_rejects_malformed_nested_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable_goal_feature(monkeypatch)
-    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
-    monkeypatch.setattr(lifecycle.GoalService, "list_continuations", AsyncMock(return_value=[]))
-    record_checkpoint = AsyncMock()
-    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
-
-    with pytest.raises(ToolError, match="source_id"):
-        await complete_goal(
-            summary="Justin replied.",
-            evidence=[{"source_type": "conversation_part", "summary": "Missing source id."}],
-            **_runtime_kwargs(),
+def test_complete_goal_rejects_malformed_nested_evidence_at_the_schema_boundary() -> None:
+    with pytest.raises(ToolValidationError, match="evidence.0.source_id"):
+        complete_goal.get().validate_parameters(
+            {
+                "summary": "Justin replied.",
+                "evidence": [{"source_type": "conversation_part", "summary": "Missing source id."}],
+            }
         )
-
-    record_checkpoint.assert_not_awaited()

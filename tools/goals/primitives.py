@@ -9,7 +9,7 @@ import re
 from time import monotonic
 from typing import Annotated, Any, Iterator, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from config.settings import (
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
@@ -257,15 +257,6 @@ def _iter_filter_rules(
             if not isinstance(item, dict):
                 raise _tool_error(tool_name, f"{item_path} must be a JSON object")
             yield from _iter_filter_rules(item, path=item_path, tool_name=tool_name)
-
-
-def _wait_branch_input(value: WaitBranchInput | dict[str, Any], *, index: int, tool_name: str) -> WaitBranchInput:
-    if isinstance(value, WaitBranchInput):
-        return value
-    try:
-        return WaitBranchInput.model_validate(value)
-    except ValidationError as exc:
-        raise _tool_error(tool_name, f"branch {index} is invalid: {exc.errors()[0]['msg']}") from exc
 
 
 async def _active_goal_context(runtime: ToolRuntimeContext, *, tool_name: str) -> tuple[str, str, str, Any]:
@@ -1188,12 +1179,7 @@ async def wait_for_any(
     """Wait for whichever branch happens first, then resume the active goal."""
     tool_name = "wait_for_any"
     user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
-    parsed_branches = [
-        _wait_branch_input(branch, index=index, tool_name=tool_name) for index, branch in enumerate(branches)
-    ]
-    branch_configs = [
-        _branch_config(branch, index=index, tool_name=tool_name) for index, branch in enumerate(parsed_branches)
-    ]
+    branch_configs = [_branch_config(branch, index=index, tool_name=tool_name) for index, branch in enumerate(branches)]
     if len({branch["id"] for branch in branch_configs}) != len(branch_configs):
         raise _tool_error(tool_name, "branch ids must be unique")
     has_scheduled_branch = any(_branch_has_scheduled_fire(branch) for branch in branch_configs)
