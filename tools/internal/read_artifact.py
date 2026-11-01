@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import Annotated, Any
 
+from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import Field
 
 from framework import ToolRuntimeContext, tool
-from framework.artifacts.json_contract import canonical_json_bytes
+from framework.artifacts.content_edits import ContentPath, editable_artifact_content
+from framework.artifacts.json_contract import canonical_json_bytes, canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -32,7 +33,9 @@ PageLimit = Annotated[int, Field(strict=True, ge=1, le=8192)]
         "Follow next_offset with the returned content_hash until next_offset is null. "
         "Concatenate content_fragment values in order to recover the complete JSON content. "
         "If the artifact changes between pages, restart at offset=0 with content_hash=null; never combine hashes. "
-        "Read all pages before revising an artifact; do not reconstruct unseen content from a summary."
+        "Use path (a JSON pointer, e.g. /content) to page only a field for a focused patch. "
+        "All pages use the whole-document content_hash, including field reads. "
+        "Read all pages only for a complete rewrite; never reconstruct unseen content from a summary."
     ),
     tags=["artifact", "retrieval"],
     group="Agent Capabilities",
@@ -48,6 +51,7 @@ async def read_artifact(
     offset: PageOffset = 0,
     limit: PageLimit = 4096,
     content_hash: ContentHash | None = None,
+    path: ContentPath = "",
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -58,6 +62,7 @@ async def read_artifact(
         offset: Zero-based character offset in the JSON representation.
         limit: Maximum characters in this page.
         content_hash: Omit or pass null on the first page and on restart. Use the returned hash for subsequent pages.
+        path: JSON pointer within the saved content; keep it unchanged while paging a field.
     """
     if not ARTIFACT_ID_PATTERN.fullmatch(artifact_id):
         raise ToolError("Invalid artifact_id.", tool_name="read_artifact")
@@ -93,15 +98,20 @@ async def read_artifact(
             tool_name="read_artifact",
             error_type="ArtifactNotFound",
         )
-    serialized_bytes = canonical_json_bytes(artifact.content)
-    serialized = serialized_bytes.decode("utf-8")
-    current_hash = hashlib.sha256(serialized_bytes).hexdigest()
+    current_hash = canonical_json_hash(artifact.content)
     if content_hash is not None and content_hash != current_hash:
         raise ToolError(
             "Artifact content changed between pages. Restart with offset=0 and content_hash=null.",
             tool_name="read_artifact",
             error_type="ArtifactContentChanged",
         )
+    try:
+        selected = JsonPointer(path).resolve(editable_artifact_content(artifact.artifact_type, artifact.content))
+    except JsonPointerException as exc:
+        raise ToolError(
+            "Content path does not exist.", tool_name="read_artifact", error_type="ArtifactPathNotFound"
+        ) from exc
+    serialized = canonical_json_bytes(selected).decode("utf-8")
     if offset > len(serialized):
         raise ToolError("offset exceeds total_chars.", tool_name="read_artifact")
     end = min(offset + limit, len(serialized))
@@ -109,6 +119,7 @@ async def read_artifact(
         "artifact_id": artifact.id,
         "artifact_type": artifact.artifact_type,
         "content_hash": current_hash,
+        "path": path,
         "offset": offset,
         "total_chars": len(serialized),
         "next_offset": end if end < len(serialized) else None,

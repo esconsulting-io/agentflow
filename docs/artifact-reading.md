@@ -5,11 +5,27 @@ type because it pages the content's JSON representation, rather than applying a 
 The tenant-scoped artifact service performs one read per page; the tool does not write or initialize artifacts.
 Pages and hashes use the framework's canonical JSON representation, with sorted keys and compact separators.
 
-After reading every page, use `update_artifact` when available. Pass the exact saved ID, the returned `content_hash`
-as `expected_content_hash`, and the complete revised content object. The tool checks the current conversation,
-assigned authored-artifact catalog, signed resource policy, and the type's existing content validation. Under the
-artifact row lock it compares the saved hash before replacing anything. A stale snapshot fails without saving or
-publishing a panel update; read the current content again before retrying.
+For a focused edit, select the relevant field with `read_artifact(path="/content")` (JSON Pointer), decode the
+returned JSON once, and use `update_artifact` with its exact ID and `expected_content_hash`. Supply exactly one of:
+
+- `patch={"format":"text","operations":[{"path":"/content","old_text":"unique passage","new_text":"replacement"}]}`
+- `patch={"format":"json_patch","operations":[{"op":"replace","path":"/title","value":"Revised title"}]}`
+- Complete `content` for an intentional rewrite, after reading every page.
+
+Text matches must be unique and exact, including whitespace and Unicode. An empty replacement deletes the matched
+passage. No fuzzy matching, first-match guessing or automatic rebase occurs. Operations are applied in order to an
+isolated candidate; failure rejects the entire batch. The complete candidate still passes the existing schema,
+asset authorization, and protected-action checks before one conditional save. JSON Patch includes all RFC 6902
+operations; `from`, `test`, root replacements and nested paths address only editable content. Server-managed fields
+are absent from the editable projection and remain owned by the service. Tests compare JSON numbers numerically
+(1 equals 1.0) and keep booleans distinct, including inside containers.
+To bound repeated copy amplification, intermediate candidates may not exceed the larger of 2 MB or twice the
+original JSON byte size. Exceeding that staging budget rejects the batch; it does not truncate or partially save.
+
+The tool checks the current conversation, assigned authored-artifact catalog, signed resource policy, and type
+validation. Under the artifact row lock it compares the whole saved hash before replacing anything. The hash covers
+the full saved document even when reading one field; a concurrent change anywhere requires a fresh read. A stale
+snapshot fails without saving or publishing a panel update.
 
 Only a successful persistence result produces `saved=true`, the saved content hash, and the artifact ID. The same
 saved snapshot is sent to an open artifact panel. An `<artifact ref="art_..." />` only presents existing content and
@@ -24,15 +40,16 @@ of 8,192 and the configured tool-history string limit. Each response contains:
 | --- | --- |
 | `artifact_id`, `artifact_type` | Exact identity of the saved artifact |
 | `content_hash` | SHA-256 of the complete, canonical JSON content |
-| `offset` | Character offset of this page |
-| `total_chars` | Length of the complete JSON representation |
+| `path` | Selected JSON Pointer within editable content; empty string selects the full projection |
+| `offset` | Character offset within that selected JSON representation |
+| `total_chars` | Length of the selected editable JSON representation |
 | `next_offset` | Next page's offset, or `null` after the last page |
 | `content_fragment` | Exact JSON substring; never a truncated preview |
 
-Follow each non-null `next_offset` with the same `content_hash`. Concatenate the fragments in order and decode that
+Follow each non-null `next_offset` with the same `content_hash` and `path`. Concatenate the fragments in order and decode that
 JSON to recover all content, including HTML/CSS, Unicode, unknown metadata, and arrays larger than the history
-serializer's normal preview limits. Read every page before revising a document; do not reconstruct unseen content
-from a summary. Use `update_artifact` for revisions when assigned; otherwise emit the registered content tag with
+serializer's normal preview limits. Read relevant exact content for a focused patch, and every page for a complete rewrite. Do not reconstruct unseen
+content from a summary. Use `update_artifact` for revisions when assigned; otherwise emit the registered content tag with
 its existing `id` through the authored XML path.
 
 A continuation without a hash is rejected. `ArtifactContentChanged` means the saved content changed between pages:

@@ -236,3 +236,62 @@ async def test_generated_revision_prepares_attachments_only_for_current_snapshot
     )
     assert result[-1]["saved"] is True
     assert result[-1]["artifact_ids"] == [current.id]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"format": "text", "operations": [{"path": "/content", "old_text": "café", "new_text": "東京"}]},
+        {
+            "format": "json_patch",
+            "operations": [{"op": "replace", "path": "/content", "value": "Unchanged evidence — 東京"}],
+        },
+    ],
+)
+async def test_targeted_edit_through_registered_tool_saves_one_candidate_and_same_id(revision, patch):
+    from framework.models.executable import EventType
+
+    current, storage, runtime = revision
+    events = [
+        event
+        async for event in update_artifact.get().run(
+            {
+                "artifact_id": current.id,
+                "expected_content_hash": canonical_json_hash(current.content),
+                "patch": patch,
+            },
+            runtime=runtime,
+        )
+    ]
+    assert not [event for event in events if event.type == EventType.ERROR]
+    assert storage.save.await_count == 1
+    assert storage.save.await_args.args[0] == current.id
+    assert storage.save.await_args.args[1] == {"title": "Original", "content": "Unchanged evidence — 東京"}
+    assert current.content == {"title": "Original", "content": "Unchanged evidence — café"}
+
+
+async def test_failed_batch_through_registered_tool_cannot_save_partial_candidate(revision):
+    from framework.models.executable import EventType
+
+    current, storage, runtime = revision
+    events = [
+        event
+        async for event in update_artifact.get().run(
+            {
+                "artifact_id": current.id,
+                "expected_content_hash": canonical_json_hash(current.content),
+                "patch": {
+                    "format": "text",
+                    "operations": [
+                        {"path": "/title", "old_text": "Original", "new_text": "Candidate"},
+                        {"path": "/content", "old_text": "absent", "new_text": "Changed"},
+                    ],
+                },
+            },
+            runtime=runtime,
+        )
+    ]
+    error = next(event for event in events if event.type == EventType.ERROR)
+    assert error.content["error_type"] == "ArtifactEditInvalid"
+    storage.save.assert_not_awaited()
+    assert current.content["title"] == "Original"

@@ -97,6 +97,8 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "load_skill",
             "load_artifact_spec",
             "read_conversation",
+            "read_artifact",
+            "update_artifact",
             "read_file",
             "search_attachments",
         }

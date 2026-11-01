@@ -1,4 +1,4 @@
-"""Persist a complete authored-artifact revision with snapshot conflict detection."""
+"""Persist a targeted or complete authored-artifact revision with snapshot conflict detection."""
 
 from __future__ import annotations
 
@@ -10,6 +10,12 @@ from pydantic import Field, JsonValue
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+from framework.artifacts.content_edits import (
+    ArtifactContentPatch,
+    apply_artifact_content_patch,
+    editable_artifact_content,
+)
+from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.progress import artifact_result_delta_payload
@@ -29,9 +35,12 @@ from framework.tools.draft import ToolDraftGenerationError
 @tool(
     label="Update Artifact",
     description=(
-        "Save a complete revision to an existing authored artifact in this conversation. "
-        "First read its complete saved content with read_artifact; pass that returned content_hash as "
-        "expected_content_hash, and the complete revised JSON object as content. Preserve unchanged fields. "
+        "Edit an existing authored artifact in this conversation, preserving its ID and open panel. "
+        "Read the relevant exact content with read_artifact and pass its content_hash as expected_content_hash. "
+        "Supply exactly one of patch or content. Prefer patch for focused edits: format=text uses operations "
+        "with a JSON pointer path, unique old_text and new_text; format=json_patch uses RFC 6902 operations. "
+        "All operations must succeed and the full candidate must validate before one conditional save. "
+        "Use content only for intentional complete rewrites after reading every page. "
         "Returns saved=true only after persistence succeeds and refreshes the open panel. "
         "If content changed since the read, read it again before retrying. "
         "Use this tool for edits; an artifact reference only presents existing content and cannot save changes."
@@ -46,17 +55,23 @@ from framework.tools.draft import ToolDraftGenerationError
 async def update_artifact(
     artifact_id: Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT_ID_PATTERN.pattern)],
     expected_content_hash: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")],
-    content: dict[str, JsonValue],
+    content: dict[str, JsonValue] | None = None,
+    patch: ArtifactContentPatch | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Validate and save the complete replacement, then publish its saved snapshot.
+    """Validate and conditionally save one candidate, then publish its saved snapshot.
 
     Args:
         artifact_id: Exact existing artifact ID in the current conversation.
-        expected_content_hash: Exact content_hash from the complete read; never invent a hash.
-        content: Complete revised JSON object matching the loaded artifact spec, including unchanged fields.
+        expected_content_hash: Exact whole-content hash returned by read_artifact; never invent a hash.
+        content: Complete replacement; mutually exclusive with patch.
+        patch: Focused JSON or unique exact-text edits against the read content document.
     """
+    if (content is None) == (patch is None):
+        raise ToolError(
+            "Supply exactly one of content or patch.", tool_name="update_artifact", error_type="ArtifactEditInvalid"
+        )
     conversation_id = runtime.conversation.conversation_id
     message_id = runtime.conversation.message_id
     agent_id = runtime.identity.agent_id
@@ -99,6 +114,20 @@ async def update_artifact(
             tool_name="update_artifact",
             error_type="ArtifactContentChanged",
         )
+    if patch is not None:
+        try:
+            content = apply_artifact_content_patch(
+                editable_artifact_content(current.artifact_type, current.content), patch
+            )
+            if artifact_server_managed_content_keys(current.artifact_type).intersection(content):
+                raise ValueError("Patch cannot include server-managed fields.")
+        except ValueError as exc:
+            raise ToolError(
+                f"{exc} Read the current field; use a unique exact passage or valid JSON path before retrying.",
+                tool_name="update_artifact",
+                error_type="ArtifactEditInvalid",
+            ) from exc
+    assert content is not None
     try:
         prepared = await AuthoredArtifactContent(conversation_id).prepare(current.artifact_type, content)
         saved = await ArtifactService.update_artifact_content_state_with_context(
