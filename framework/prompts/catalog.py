@@ -95,6 +95,10 @@ class PromptBlockCatalogItem(BaseModel):
     slot_index: int = Field(ge=0)
     used_inputs: list[str]
     capabilities: PromptBlockCapabilities
+    # Effective ``agents=`` targeting: a shared row's retarget wins over the
+    # registration. Internal to default composition, so it stays out of the
+    # API projection and the catalog revision.
+    target_agents: list[str] = Field(exclude=True)
 
 
 class PromptBlockSnapshot(TypedDict):
@@ -160,6 +164,13 @@ def prompt_block_catalog_item(
     ttl = row_value("ttl", registration.ttl if registration is not None else None)
     enabled = bool(row_value("enabled", registration.enabled if registration is not None else True))
     owner_agent_id = row_value("owner_agent_id", None)
+    # Agent-owned rows always store ``agents=[]`` (``ck_prompt_blocks_owner_agents_exclusive``);
+    # only a shared row carries targeting.
+    target_agents = list(
+        row["agents"]
+        if row is not None and owner_agent_id is None and "agents" in row
+        else (registration.agents if registration is not None else [])
+    )
     configurable = registration.configurable if registration is not None else True
     ownership = "agent" if owner_agent_id is not None else ("tenant" if row is not None else "framework")
     managed_runtime = block_type == "dynamic" and body is None
@@ -203,6 +214,7 @@ def prompt_block_catalog_item(
             can_duplicate=configurable and not managed_runtime,
             can_change_placement=configurable and not managed_runtime,
         ),
+        target_agents=target_agents,
     )
 
 
@@ -352,8 +364,15 @@ def project_prompt_block_ids(
     )
 
 
-def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
-    """Return the exact neutral composition for every new agent.
+def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name: str) -> list[str]:
+    """Return the neutral composition plus the registered blocks meant for this agent.
+
+    A registered block joins when its effective ``agents=`` targeting (a shared
+    row's retarget, else the registration) names ``agent_name`` (the agent's
+    own block, e.g. ``research_role``) or when it is a static block with no
+    targeting (a global block, e.g. ``soul``).
+    Each joins at its catalog position so the composition never reorders
+    blocks across locked slots.
 
     Registered blocks with ``default_enabled=False`` are excluded here — they
     stay catalog-visible and explicitly enableable, but never join a default
@@ -368,6 +387,27 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
     unavailable = [block_id for block_id in default_ids if block_id not in by_id or not by_id[block_id].enabled]
     if unavailable:
         raise PromptBlockContractError(f"Default prompt blocks are unavailable: {', '.join(unavailable)}")
+    catalog_index = {item.id: index for index, item in enumerate(items)}
+    for item in items:
+        reg = prompt_block_registry.get_block(item.id)
+        if (
+            reg is None
+            or not (agent_name in item.target_agents or (not item.target_agents and item.block_type == "static"))
+            or not reg.default_enabled
+            or not item.enabled
+            or not item.capabilities.can_remove
+            or item.id in default_ids
+        ):
+            continue
+        insert_at = next(
+            (
+                position
+                for position, block_id in enumerate(default_ids)
+                if catalog_index[block_id] > catalog_index[item.id]
+            ),
+            len(default_ids),
+        )
+        default_ids.insert(insert_at, item.id)
     return default_ids
 
 

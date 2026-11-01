@@ -396,9 +396,10 @@ render → wrap → cache-on-degrade pattern into a single declarative call:
 
 **Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns the canonical `request_context`, `turn_context`, `system_reminders`, and `system_events` wrappers.
 
-**Company context** — `prompts/dynamic/company_context/PROMPT.py` is a configurable session block (default-assigned to MainAgent and user-created agents) that injects
-HTML-escaped `<company_context>` with `company_name` and `overview` from `brand_profile`. Rich brand details still
-require `load_skill("brand")` so the full brand skill stays on the progressive-disclosure path.
+**Company context** — `prompts/dynamic/company_context/PROMPT.py` is a configurable session block (in MainAgent's default composition through its `agents=` target; user-created
+agents can add it) that injects HTML-escaped `<company_context>` with the company name, website, and overview. Rich
+brand details still require `load_skill("brand")` so the full brand skill stays on the progressive-disclosure path;
+the skill does not repeat the name, website, or overview.
 
 **External content**: set `AGENTFLOW_BASE_CONTENT_PATHS` for installation base content. Each configured `AgentFlowExtension` owns its additive `content_root`; roots may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, `mentions/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates, mentions), base content loads before framework built-ins and can replace generic defaults by using the same names. Extension content loads last; entries whose names collide with base/framework content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
 

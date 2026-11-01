@@ -528,7 +528,7 @@ class SubAgentService:
                 role=ExecutionType.SUB_AGENT.value,
                 rows=[prompt_block_data_to_dict(row) for row in await db.list_prompt_blocks()],
             )
-            block_ids = default_prompt_block_ids(prompt_catalog)
+            block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
         async with db.async_session_factory() as session:
             validated_kb_ids = await validate_knowledge_base_ids(

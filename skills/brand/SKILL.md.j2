@@ -16,7 +16,7 @@ tags:
 
 # Brand Asset Creation
 
-This skill is always available. It gives baseline rules for polished company-facing assets. Tenant-specific files appear only after Settings > Brand has useful profile, website, asset, or design data.
+This skill is always available. It gives baseline rules for polished company-facing assets. Tenant-specific reference files appear only after Settings > Brand has official links, imagery, logo assets, or design data.
 
 ## Use It For
 
@@ -27,9 +27,10 @@ This skill is always available. It gives baseline rules for polished company-fac
 
 ## Check References First
 
-- If `references/company-context.md` is available, use it for company name, overview, website, official links, social links, and hero imagery.
+- The company name, website, and overview appear in the `<company_context>` block of your system prompt when they are set. Without that block, do not guess them.
+- If `references/company-context.md` is available, use it for official links, social links, and hero imagery.
 - If `references/visual-identity.md` is available, use it for logo/icon assets, colors, typography, hierarchy, CSS design tokens, and chart color order.
-- Treat reference files as the source of truth for tenant-specific facts and visual decisions.
+- Treat `<company_context>` and the reference files as the source of truth for tenant-specific facts and visual decisions.
 - Do not invent missing company facts, claims, colors, fonts, URLs, or social accounts.
 
 ## Default Standards
@@ -59,7 +60,7 @@ This skill is always available. It gives baseline rules for polished company-fac
 
 ### Copy
 
-- Use the company overview when present to anchor positioning, audience, and value.
+- Use the company overview from `<company_context>` when present to anchor positioning, audience, and value.
 - Keep claims specific and supportable. Avoid unsupported superlatives and vague marketing filler.
 - Match the requested channel: concise for emails and one-pagers, more structured for reports, more narrative for presentations.
 

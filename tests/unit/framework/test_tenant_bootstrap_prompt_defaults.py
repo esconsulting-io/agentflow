@@ -473,7 +473,7 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["default_user_agent"],
+        lambda _catalog, **_kwargs: ["default_user_agent"],
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.prompt_block_snapshots",
@@ -562,7 +562,7 @@ async def test_sync_prompt_defaults_converges_system_default_composition(monkeyp
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.default_prompt_block_ids",
-        lambda _catalog: ["neutral_default"],
+        lambda _catalog, **_kwargs: ["neutral_default"],
     )
     monkeypatch.setattr(
         "framework.prompts.catalog.prompt_block_snapshots",

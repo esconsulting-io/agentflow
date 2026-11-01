@@ -43,7 +43,9 @@ def test_files_render_with_same_default_filter_behavior() -> None:
     files = {
         "references/visual.md": '# {{ profile.brand_name | default("Acme") }}',
     }
-    _body, rendered = render_brand_skill({"brand_name": None, "company_name": "Acme"}, {}, _default("", files))
+    _body, rendered = render_brand_skill(
+        {"brand_name": None, "hero_image_url": "https://example.com/hero.png"}, {}, _default("", files)
+    )
     assert rendered["references/visual.md"] == "# Acme"
 
 
@@ -84,13 +86,17 @@ def test_support_files_are_omitted_until_brand_data_exists() -> None:
     assert rendered == {}
 
 
-def test_company_reference_renders_for_website_without_visual_reference() -> None:
+def test_company_reference_renders_for_links_but_not_for_company_context_fields() -> None:
     files = {
-        "references/company-context.md": "Website: {{ assets.website_url }}",
+        "references/company-context.md": "{{ profile.company_links[0].url }}",
         "references/visual-identity.md": "Visual identity",
     }
-    _body, rendered = render_brand_skill({}, {"website_url": "https://example.com"}, _default("", files))
-    assert rendered == {"references/company-context.md": "Website: https://example.com"}
+    context_only = {"company_name": "Acme", "overview": "Acme builds things"}
+    _body, rendered = render_brand_skill(context_only, {"website_url": "https://example.com"}, _default("", files))
+    assert rendered == {}
+    links = {"company_links": [{"label": "Docs", "url": "https://example.com/docs"}]}
+    _body, rendered = render_brand_skill(links, {}, _default("", files))
+    assert rendered == {"references/company-context.md": "https://example.com/docs"}
 
 
 def test_visual_reference_renders_for_visual_data_without_company_reference() -> None:

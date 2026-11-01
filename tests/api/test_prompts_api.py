@@ -577,6 +577,7 @@ def prompt_api_harness(monkeypatch):
                         can_duplicate=block_type == "static",
                         can_change_placement=block_type == "static",
                     ),
+                    target_agents=[],
                 )
             )
         return items
@@ -595,7 +596,7 @@ def prompt_api_harness(monkeypatch):
             db_prompt_blocks=db_prompt_blocks,
         )
 
-    def _get_default_prompt_config(catalog: list[PromptBlockCatalogItem]) -> dict[str, list[str]]:
+    def _get_default_prompt_config(catalog: list[PromptBlockCatalogItem], *, agent_name: str) -> dict[str, list[str]]:
         return {"block_ids": [item.id for item in catalog if item.enabled and item.capabilities.can_remove]}
 
     def _get_configurable_dynamic_block_ids(
