@@ -31,6 +31,7 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
+from framework.tools.result_bounding import tool_result_budget_chars
 from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
@@ -264,6 +265,7 @@ async def test_get_youtube_transcript_largest_page_is_cached_and_readable_throug
                 user_id=_USER_ID,
                 agent_id="MainAgent",
                 conversation_id=conversation.id,
+                result_budget_chars=tool_result_budget_chars("anthropic/claude-sonnet-4-5"),
             )
             events = [
                 event async for event in get_cached_result.get().run({"cache_id": cached["cache_id"]}, runtime=runtime)
