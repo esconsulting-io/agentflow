@@ -1975,7 +1975,7 @@
         "user_message": "List my Slack channels.",
         "reference_response": "Return the two fixture channels: general (C001) and sales (C002).",
         "reference_tool_calls": [
-          "list_slack_channels"
+          "search_slack_conversations"
         ]
       }
     ]

@@ -494,6 +494,8 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
             "message_search",
             "message_send",
             "reactions_write",
+            "users_read_email",
+            "im_write",
         ),
         fields=(),
         agent_bindings=(

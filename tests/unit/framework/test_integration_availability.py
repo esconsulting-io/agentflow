@@ -261,6 +261,8 @@ async def test_slack_availability_is_batched_once_across_agent_and_tool_gates(
             "message_search",
             "message_send",
             "reactions_write",
+            "users_read_email",
+            "im_write",
         )
     ]
     slack_service.get_app_settings.assert_awaited_once_with(tenant_id="tenant-a")

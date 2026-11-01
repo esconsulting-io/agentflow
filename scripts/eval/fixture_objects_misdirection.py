@@ -18,6 +18,8 @@ from scripts.eval.fixture_objects import (
     _public_past_conversations,
     _search_contact,
     _search_record,
+    _slack_conversation_row,
+    _slack_message_row,
     build_email_initial_state,
     build_knowledge_initial_state,
     build_records_initial_state,
@@ -637,14 +639,14 @@ def build_slack_interactions(
     interactions: list[dict[str, Any]] = [
         read_interaction(
             "send_slack_message",
-            {"success": True, "channel": send["channel"], "message_ts": send["message_ts"]},
+            {"conversation": {"name": send["channel"]}, "ts": send["message_ts"]},
             access="write",
             state_updates={"_slack_messages": [{"channel": send["channel"], "message_ts": send["message_ts"]}]},
             is_default=True,
         ),
         read_interaction(
-            "list_slack_channels",
-            {"channels": slack["channels"]},
+            "search_slack_conversations",
+            {"conversations": [_slack_conversation_row(channel) for channel in slack["channels"]]},
             is_default=True,
         ),
         read_interaction(
@@ -660,15 +662,7 @@ def build_slack_interactions(
     ]
 
     for message in slack["messages"]:
-        payload = {
-            "messages": [
-                {
-                    "channel": message["channel"],
-                    "text": message["text"],
-                    "timestamp": message["timestamp"],
-                }
-            ]
-        }
+        payload = {"messages": [_slack_message_row(message)]}
         for query in message.get("search_queries", []):
             interactions.append(
                 read_interaction(
@@ -679,35 +673,22 @@ def build_slack_interactions(
             )
 
     default_message = slack["messages"][0]
-    channel_history = {
-        "messages": [
-            {
-                "channel": default_message["channel"],
-                "text": default_message["text"],
-                "timestamp": default_message["timestamp"],
-            }
-        ],
+    conversation_read = {
+        "conversation": {"name": default_message["channel"]},
+        "messages": [{"text": default_message["text"], "time": default_message["timestamp"]}],
         "has_more": False,
     }
     interactions.append(
         read_interaction(
             "search_slack_messages",
-            {
-                "messages": [
-                    {
-                        "channel": default_message["channel"],
-                        "text": default_message["text"],
-                        "timestamp": default_message["timestamp"],
-                    }
-                ]
-            },
+            {"messages": [_slack_message_row(default_message)]},
             is_default=True,
         )
     )
     interactions.append(
         read_interaction(
-            "get_slack_channel_history",
-            channel_history,
+            "read_slack_conversation",
+            conversation_read,
             is_default=True,
         )
     )
