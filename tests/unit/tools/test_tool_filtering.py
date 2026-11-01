@@ -182,7 +182,7 @@ class TestAgentSelectedToolResolution:
         for name, tool_id in (
             ("search_web", "search-web-123"),
             ("send_slack_message", "send-slack-456"),
-            ("list_tasks", "list-tasks-789"),
+            ("search_tasks", "search-tasks-789"),
         ):
             self._register_tool(name, tool_id)
 
@@ -228,13 +228,13 @@ class TestAgentSelectedToolResolution:
         cached = self.agent.tool_definitions
         try:
             register_tool_runtime_policy("test.runtime", disabled_tools={"search_web"})
-            for selected in (None, ["search_web", "list_tasks"], ["search-web-123", "list-tasks-789"]):
+            for selected in (None, ["search_web", "search_tasks"], ["search-web-123", "search-tasks-789"]):
                 definitions = self.agent._resolve_selected_tool_definitions(selected)
                 names = [entry["function"]["name"] for entry in definitions]
-                expected = ["send_slack_message", "list_tasks"] if selected is None else ["list_tasks"]
+                expected = ["send_slack_message", "search_tasks"] if selected is None else ["search_tasks"]
                 assert sorted(names) == sorted(expected)
             assert sorted(entry["function"]["name"] for entry in cached) == [
-                "list_tasks",
+                "search_tasks",
                 "search_web",
                 "send_slack_message",
             ]
@@ -289,7 +289,7 @@ class TestAgentSelectedToolResolution:
         assert self.agent._tool_names_from_definitions(filtered) == {
             "search_web",
             "send_slack_message",
-            "list_tasks",
+            "search_tasks",
         }
 
     @pytest.mark.asyncio
@@ -356,7 +356,7 @@ class TestAgentSelectedToolResolution:
         assert self.agent._tool_names_from_definitions(tools) == {
             "search_web",
             "send_slack_message",
-            "list_tasks",
+            "search_tasks",
         }
 
     def test_preserves_tool_definition_identity_when_runtime_filter_removes_nothing(self):
@@ -459,7 +459,7 @@ class TestAgentSelectedToolResolution:
         assert self.agent._tool_names_from_definitions(tools) == {
             "search_web",
             "send_slack_message",
-            "list_tasks",
+            "search_tasks",
         }
 
     def test_fixture_mode_keeps_delegated_agents_in_the_catalog(self):
@@ -498,9 +498,9 @@ class TestAgentSelectedToolResolution:
         assert visible == {"wait_until"}
 
     def test_resolves_selected_tool_ids_to_runtime_names(self):
-        resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks"])
+        resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "search_tasks"])
 
-        assert resolved_names == {"send_slack_message", "list_tasks"}
+        assert resolved_names == {"send_slack_message", "search_tasks"}
 
     @pytest.mark.parametrize(
         ("resource_type", "role", "name", "resource_id"),
