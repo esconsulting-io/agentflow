@@ -1,0 +1,69 @@
+---
+description: Advanced chat chart and table options beyond the core forms — donut, scatter, bubble and heatmap charts, log axes, value formats, table row keys, metric tone, split/carousel layout, and repairing view-tag feedback.
+agents:
+  - MainAgent
+tags:
+  - charts
+  - tables
+  - ui
+---
+
+# Rich UI: advanced options
+
+The core prompt already covers `line_chart`, `bar_chart` (`group_key`, `stacked`, `horizontal`), `table` columns and
+`metric` totals, with `ref` or inline `rows`. This skill adds the rest. Every tag still takes exactly one data
+source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and takes at most 2,000 rows for charts.
+
+## More charts
+
+| Tag | label_key values | Attributes beyond `title`, `label_key`, `series` |
+|---|---|---|
+| `donut_chart` | nonempty strings | exactly one series; values ≥ 0 with a positive total; no nulls |
+| `scatter_chart` | numbers | `group_key` (≤ 8 groups, one series), `x_scale`/`y_scale="log"`, `x_label`, `y_label`, `value_format` |
+| `bubble_chart` | numbers | as scatter, plus required `size_key` (positive; area ∝ size) |
+| `heatmap_chart` | nonempty strings | `show_values="true"`, `value_format`; no nulls |
+| `sparkline` | — | `values="3,5,4,7"` only; no `ref` |
+
+`<donut_chart ref="cr_…" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' />`
+`<scatter_chart ref="cr_…" label_key="deals" group_key="region" y_scale="log" series='[{"key":"revenue","label":"Revenue"}]' />`
+
+- `value_format` (`number` | `percent`; percent takes ratios, 0.25 = 25%) applies only to scatter, bubble and heatmap.
+  No chart takes `format` or `currency`.
+- Log axes need strictly positive values. Never invent observations to align groups.
+- Null series values are gaps in line, bar, scatter and bubble charts and are rejected in donut, heatmap and metric.
+  Labels, group values and bubble sizes are never null.
+
+## Tables and metrics
+
+- `sortable` defaults to `true`, `searchable` to `false`; `caption` is a short note. `row_key` names a column of
+  unique nonempty strings. With inline `rows`, `columns` is required, rows are capped at 2,000, and each row needs a
+  unique `row_key` value (default `id`).
+- Numeric-format columns hold numbers or null; `currency` only goes with `format: "currency"`.
+- Metric `tone`: `neutral` | `positive` | `warning` | `critical`. `count` takes no `field`; other aggregates need a
+  numeric field without nulls over at most 2,000 rows. Metric is ref only.
+
+## Layout
+
+- `<split>` … `</split>`: exactly two views side by side, for A-vs-B.
+- `<carousel>` … `</carousel>`: 3+ related views, paged.
+
+## Attribute quoting
+
+- Wrap JSON attributes in single quotes. Values are entity-decoded before JSON parsing: inside a JSON string write a
+  double quote as `\"`, never `&quot;`; write an apostrophe as `&apos;`.
+- `<` and `>` inside quoted values are fine. An unbalanced quote leaves the tag open, and it is rejected.
+
+## Repairing validation feedback
+
+| Feedback | Fix |
+|---|---|
+| Unknown field | Use a column name exactly as it appears in the profile. |
+| Unsupported attribute | Use only the valid attributes the feedback lists. |
+| Repeated label_key value | Add `group_key` for long-format rows, or aggregate in the tool. |
+| Series differ by more than 50× | Put each measure in its own chart (one unit or scale per chart). |
+| Non-numeric series | Choose a numeric column, or move the field to `label_key` / `group_key`. |
+| Over 2,000 rows | Re-run the tool at a coarser grain or with fewer groups, then bind the new `cache_id`. |
+| Nulls in donut/heatmap/metric | Use a chart that shows gaps, or query with nulls filtered at the source. |
+| Not a cached result issued in this conversation | Re-run the source tool here and bind the `cache_id` it returns. |
+| Tag never closed | Close it with `/>` and fix unbalanced quotes. |
+| No data source | Add `ref` or inline `rows`. |

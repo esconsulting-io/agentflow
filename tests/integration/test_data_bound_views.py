@@ -1,0 +1,1370 @@
+"""Data-bound views end to end: a cached dataset renders in full while its rows stay out of model context.
+
+Every test drives real chat turns through ``/internal/evals/{agent_id}/chat`` against a live PostgreSQL
+tenant: the real MainAgent, tool executor, result cache, outbox-persisted tool_response parts, streaming
+view validation, history rebuild and the conversation dataset endpoint. Only the language model is
+scripted, so each test can state exactly what the model emitted and then inspect what the model was
+shown on the following call.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from decimal import Decimal
+import html
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+import tiktoken
+
+from agents import tool_defaults
+from app.endpoints import (  # noqa: F401 - internal_evals registers the internal chat route
+    conversations,
+    execution,
+    internal_evals,
+    shared as shared_endpoint,
+    skills as skills_endpoint,
+)
+from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.tool_context import set_tenant_context
+from framework.database.connection import get_database, tenant_context
+from framework.identity.principal import PrincipalRef
+from framework.services import ServiceRegistry
+from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_service import ConversationService
+from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.dataset_service import resolve_dataset
+from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
+from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.utils.mock_services import MockLLMService
+from tests.utils.real_data_factory import RealTestDataFactory
+from tools.dev_fixtures import sales as sales_fixture
+from tools.dev_fixtures.sales import (
+    REGIONS,
+    register_sales_fixture_tools,
+    sales_fixture_manifest,
+    sales_orders,
+    sales_timeseries,
+    sales_warehouse_summary,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+MANIFEST_PATH = Path(__file__).parents[1] / "fixtures" / "data_views" / "sales_fixture_manifest.json"
+CACHE_ID = re.compile(r"cr_[a-f0-9]{12}")
+FEEDBACK_MARKER = "could not be rendered and was not shown to the user"
+# Model-visible tool output must stay bounded no matter how many rows the dataset holds.
+TOOL_MESSAGE_BUDGET_CHARS = 12_000
+
+Script = Callable[[list[dict[str, Any]]], tuple[str | None, list[Any] | None]]
+
+
+def tool_call(name: str, arguments: dict[str, Any]) -> list[Any]:
+    return [
+        SimpleNamespace(
+            id=RealTestDataFactory.create_unique_id("call"),
+            function=SimpleNamespace(name=name, arguments=json.dumps(arguments)),
+        )
+    ]
+
+
+def tool_messages(messages: list[dict[str, Any]]) -> list[str]:
+    return [str(message.get("content")) for message in messages if message.get("role") == "tool"]
+
+
+def latest_cache_id(messages: list[dict[str, Any]]) -> str:
+    return CACHE_ID.findall(tool_messages(messages)[-1])[-1]
+
+
+def has_feedback(messages: list[dict[str, Any]]) -> bool:
+    return any(FEEDBACK_MARKER in str(message.get("content")) for message in messages)
+
+
+class ScriptedLLM(MockLLMService):
+    """Plays one scripted step per model call and records every request it receives."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.steps: list[Script] = []
+        self.requests: list[list[dict[str, Any]]] = []
+        self.last_tools: list[dict[str, Any]] = []
+
+    def _get_intelligent_response(self, messages, tools):
+        tool_names = {tool["function"]["name"] for tool in tools}
+        self.last_tools = tools
+        if "get_sales_timeseries" not in tool_names:
+            # Auxiliary model calls (titles, summaries) are not part of the scripted turn.
+            return "Sales review", None
+        self.requests.append(json.loads(json.dumps(messages, default=str)))
+        if not self.steps:
+            raise AssertionError("The scripted model was called more times than the test planned")
+        return self.steps.pop(0)(messages)
+
+
+async def _machine_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="auth0", issuer="https://tenant.auth0.test", subject="data-view-evals@clients", kind="service"
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
+        email="service-user",
+        tenant_name=os.environ["TENANT"],
+        name="data-view-evals",
+        auth0_client_id="data-view-evals",
+        token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE],
+    )
+
+
+@pytest.fixture
+async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # noqa: ARG001 - prerequisite gate
+    register_sales_fixture_tools()
+    monkeypatch.setattr(tool_defaults, "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", True)
+    register_runtime_catalog_modules()
+    db = await get_database()
+    await bootstrap_tenant(db)
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
+    llm = ScriptedLLM()
+    ServiceRegistry.register("llm_service", llm)
+    try:
+        previous_registry = shared_endpoint.get_agent_registry()
+    except RuntimeError:
+        previous_registry = None
+    shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
+
+    app = FastAPI()
+    app.include_router(execution.internal_router)
+    app.include_router(conversations.router, prefix="/api/v1")
+    app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    app.include_router(skills_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[skills_endpoint.get_current_user] = _machine_principal
+    created: list[str] = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
+        async def new_conversation() -> str:
+            response = await client.post(
+                "/api/v1/conversations", json={"agent_id": agent.id, "title": "Sales", "origin_type": "system_chat"}
+            )
+            assert response.status_code == 200, response.text
+            conversation_id = response.json()["conversation"]["id"]
+            created.append(conversation_id)
+            return conversation_id
+
+        async def streamed_turn(conversation_id: str, message: str, *steps: Script) -> list[dict[str, Any]]:
+            """Drive a turn through the streaming chat path the SPA uses and return its SSE events."""
+            llm.steps = list(steps)
+            events: list[dict[str, Any]] = []
+            async with client.stream(
+                "POST",
+                f"/internal/evals/{agent.id}/chat",
+                json={
+                    "message": message,
+                    "conversation_id": conversation_id,
+                    "message_id": RealTestDataFactory.create_unique_id("up"),
+                    "stream": True,
+                    "automated": False,
+                },
+            ) as response:
+                assert response.status_code == 200, await response.aread()
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        payload = line.removeprefix("data: ")
+                        if payload.startswith("{"):
+                            events.append(json.loads(payload))
+            assert not llm.steps, "the turn ended before every scripted model step ran"
+            return events
+
+        async def turn(conversation_id: str, message: str, *steps: Script) -> dict[str, Any]:
+            llm.steps = list(steps)
+            response = await client.post(
+                f"/internal/evals/{agent.id}/chat",
+                json={
+                    "message": message,
+                    "conversation_id": conversation_id,
+                    "message_id": RealTestDataFactory.create_unique_id("up"),
+                    "stream": False,
+                    "automated": False,
+                },
+            )
+            assert response.status_code == 200, response.text
+            assert not llm.steps, "the turn ended before every scripted model step ran"
+            return response.json()
+
+        async def dataset(conversation_id: str, cache_id: str, *, status: int = 200) -> dict[str, Any]:
+            response = await client.get(f"/api/v1/conversations/{conversation_id}/datasets/{cache_id}")
+            assert response.status_code == status, response.text
+            return response.json()
+
+        yield SimpleNamespace(
+            llm=llm,
+            new_conversation=new_conversation,
+            turn=turn,
+            streamed_turn=streamed_turn,
+            dataset=dataset,
+            client=client,
+        )
+    shared_endpoint.set_agent_registry(previous_registry)
+    set_tenant_context(os.environ["TENANT"])
+    for conversation_id in created:
+        await get_result_cache().clear_conversation(conversation_id)
+        await db.delete_conversation(conversation_id)
+
+
+async def agent_text(conversation_id: str) -> str:
+    parts = await ConversationService.get_conversation_parts(conversation_id, part_type="agent_text")
+    return "\n".join(part.content or "" for part in parts)
+
+
+VIEW_TAG = re.compile(
+    r"<(?:line_chart|bar_chart|donut_chart|scatter_chart|heatmap_chart|bubble_chart|table|metric) ref="
+    r"""(?:"[^"]*"|'[^']*'|[^"'>])*/>"""
+)
+
+
+def view_tags(text: str) -> list[str]:
+    return VIEW_TAG.findall(text)
+
+
+async def durable_tool_response(conversation_id: str, cache_id: str) -> None:
+    """Wait for the outbox to apply the tool_response part that durably holds the dataset."""
+    for _ in range(100):
+        parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+        if any((part.extra_metadata or {}).get("cached_tool_result", {}).get("cache_id") == cache_id for part in parts):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"tool_response part for {cache_id} was never persisted")
+
+
+def assert_no_rows_leak(text: str, rows: list[dict[str, Any]], *, numeric_key: str) -> None:
+    """No row values beyond the profile's bounded statistics/samples appear in ``text``.
+
+    The profile legitimately shows the first sample rows and the rows holding each column's
+    minimum and maximum, so the probe uses only rows outside those.
+    """
+    values = [row[numeric_key] for row in rows]
+    extremes = {min(values), max(values)}
+    hidden = [row for row in rows[5:] if row[numeric_key] not in extremes]
+    assert len(hidden) > 10, "the leak probe needs rows outside the profile samples"
+    for row in hidden[:: max(1, len(hidden) // 25)]:
+        assert f'"{numeric_key}": {row[numeric_key]}' not in text and f'"{numeric_key}":{row[numeric_key]}' not in text
+    assert "data='" not in text
+
+
+def fetch(name: str, **arguments: Any) -> Script:
+    return lambda _messages: (None, tool_call(name, arguments))
+
+
+def emit(render: Callable[[str], str]) -> Script:
+    """Emit text built around the cache_id of the most recent tool result."""
+    return lambda messages: (render(latest_cache_id(messages)), None)
+
+
+SERIES_REVENUE = 'series=\'[{"key":"revenue","label":"Revenue"}]\''
+
+
+def line_chart(cache_id: str) -> str:
+    return f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title="Weekly revenue 2025" />'
+
+
+# ---------------------------------------------------------------------------
+# Phase 0 + A1 + B1 + B5: the tag persists unexpanded; rows never re-enter model context
+# ---------------------------------------------------------------------------
+
+
+async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(harness):
+    weekly = sales_timeseries("week", "2025-01-01", "2025-12-31", "none", False)["rows"]
+    manifest = sales_fixture_manifest()
+    # The committed manifest the live run checks against is exactly what the fixture tool serves.
+    assert json.loads(MANIFEST_PATH.read_text()) == manifest
+    conversation_id = await harness.new_conversation()
+    emitted: list[str] = []
+
+    def chart(messages):
+        (tool_output,) = tool_messages(messages)
+        assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+        profile = json.loads(tool_output)["summary"]
+        # T3: the requested range is honoured exactly; both clipped boundary weeks are flagged.
+        assert profile["covered_range"] == {"start": "2025-01-01", "end": "2025-12-31"}
+        assert profile["partial_periods"] == ["2024-12-30", "2025-12-29"]
+        peak = next(column for column in profile["columns"] if column["name"] == "revenue")["max_row"]
+        tag = line_chart(latest_cache_id(messages))
+        emitted.append(tag)
+        return f"Weekly revenue peaked at {peak['revenue']} in the week of {peak['period']}.\n\n{tag}", None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales for the past year.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        chart,
+    )
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == emitted
+    assert_no_rows_leak(persisted, weekly, numeric_key="revenue")
+
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    dataset = await harness.dataset(conversation_id, cache_id)
+    assert dataset["rows"] == weekly
+    assert dataset["total_rows"] == 53 and dataset["truncated"] is False
+    assert dataset["tool_name"] == "get_sales_timeseries"
+    assert dataset["columns"] == [
+        {"name": "period", "type_family": "temporal"},
+        {"name": "revenue", "type_family": "numeric"},
+        {"name": "orders", "type_family": "numeric"},
+    ]
+    # Interior weeks match the manifest exactly; the clipped weeks sum to the exact calendar-year total.
+    assert dataset["partial_periods"] == {"column": "period", "values": ["2024-12-30", "2025-12-29"]}
+    for row in dataset["rows"][1:]:
+        assert manifest["weekly_revenue"][row["period"]] == row["revenue"]
+    assert sum(row["revenue"] for row in dataset["rows"]) == manifest["revenue_by_year"]["2025"]
+
+    await harness.turn(
+        conversation_id, "Thanks - what's our biggest region?", lambda _m: ("I will check regions next.", None)
+    )
+    follow_up = json.dumps(harness.llm.requests[-1])
+    assert cache_id in follow_up
+    assert_no_rows_leak(follow_up, weekly, numeric_key="revenue")
+
+
+# ---------------------------------------------------------------------------
+# A3: a 20k-row table; the model saw a bounded profile, the endpoint serves every row
+# ---------------------------------------------------------------------------
+
+
+async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harness):
+    orders = sales_orders("2024-01-01", "2025-12-31")["rows"]
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Show every order in a table.",
+        fetch("get_sales_orders", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'Here are all orders.\n\n<table ref="{cache_id}" searchable="true" />'),
+    )
+    (tool_output,) = tool_messages(harness.llm.requests[-1])
+    assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == [f'<table ref="{cache_id}" searchable="true" />']
+    assert_no_rows_leak(persisted, orders, numeric_key="revenue")
+    dataset = await harness.dataset(conversation_id, cache_id)
+    assert dataset["total_rows"] == len(dataset["rows"]) == 20_101
+    assert dataset["rows"] == orders
+
+    # The stream snapshot and the trace never load the full rows behind the cached summary.
+    await durable_tool_response(conversation_id, cache_id)
+    snapshot = await conversations._build_conversation_stream_snapshot(conversation_id, "data-view-evals")
+    (response_part,) = [part for part in snapshot["_parts"] if part["part_type"] == "tool_response"]
+    assert response_part["output_data"] is None
+    assert "SO-020101" not in json.dumps(snapshot["messages"], default=str)
+    trace = await get_conversation_trace(conversation_id)
+    assert "SO-020101" not in json.dumps(trace, default=str)
+
+
+# ---------------------------------------------------------------------------
+# A4: one cache id drives a chart, a table and a metric in one response
+# ---------------------------------------------------------------------------
+
+
+async def test_one_dataset_drives_chart_table_and_metric(harness):
+    manifest = sales_fixture_manifest()
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def three_views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                line_chart(cache_id),
+                f'<table ref="{cache_id}" columns=\'[{{"key":"period","label":"Week"}},'
+                f'{{"key":"revenue","label":"Revenue","format":"currency","currency":"USD"}}]\' />',
+                f'<metric ref="{cache_id}" label="2025 revenue" aggregate="sum" field="revenue" '
+                'format="currency" currency="USD" />',
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Chart monthly revenue, list the months in a table, and show the yearly total.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        three_views,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert sum(row["revenue"] for row in dataset["rows"]) == manifest["revenue_by_year"]["2025"]
+
+
+# ---------------------------------------------------------------------------
+# A6 + D1: invalid views go back to the agent, which repairs; nothing invalid is streamed or persisted
+# ---------------------------------------------------------------------------
+
+
+async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persisted(harness):
+    conversation_id = await harness.new_conversation()
+
+    def repair(messages):
+        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        assert "2000 rows" in feedback
+        return None, tool_call(
+            "get_sales_timeseries",
+            {"grain": "week", "start": "2024-01-01", "end": "2025-12-31", "group_by": "region_columns"},
+        )
+
+    # Attribute values are XML-escaped, exactly as the prompt teaches.
+    series = html.escape(json.dumps([{"key": name, "label": name} for name in REGIONS], ensure_ascii=False))
+    response = await harness.turn(
+        conversation_id,
+        "Plot daily sales by region.",
+        fetch("get_sales_timeseries", grain="day", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'Daily sales:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        repair,
+        emit(
+            lambda cache_id: (
+                f'Weekly by region:\n<line_chart ref="{cache_id}" label_key="period" series=\'{series}\' />'
+            )
+        ),
+    )
+    persisted = await agent_text(conversation_id)
+    assert "Daily sales" not in persisted and "Daily sales" not in json.dumps(response)
+    (tag,) = view_tags(persisted)
+    weekly_id = latest_cache_id(harness.llm.requests[-1])
+    assert weekly_id in tag
+    dataset = await harness.dataset(conversation_id, weekly_id)
+    assert dataset["total_rows"] == 105
+    assert [column["name"] for column in dataset["columns"]][1:] == list(REGIONS)
+
+
+async def test_unknown_field_and_chart_format_are_fed_back_before_any_view_is_shown(harness):
+    conversation_id = await harness.new_conversation()
+    seen_feedback: list[str] = []
+
+    def capture_then(script: Script) -> Script:
+        def step(messages):
+            seen_feedback.append(
+                next(str(m["content"]) for m in reversed(messages) if FEEDBACK_MARKER in str(m.get("content")))
+            )
+            return script(messages)
+
+        return step
+
+    profit = 'series=\'[{"key":"profit","label":"Profit"}]\''
+    await harness.turn(
+        conversation_id,
+        "Plot the profit column.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {profit} />'),
+        capture_then(
+            emit(
+                lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} format="currency" />'
+            )
+        ),
+        capture_then(
+            emit(
+                lambda cache_id: (
+                    "There is no profit column; revenue instead.\n"
+                    f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+                )
+            )
+        ),
+    )
+    assert "Unknown field 'profit'" in seen_feedback[0]
+    assert "value_format" in seen_feedback[1]
+    persisted = await agent_text(conversation_id)
+    (tag,) = view_tags(persisted)
+    assert "profit" not in tag and "format=" not in tag
+
+
+# ---------------------------------------------------------------------------
+# D3: adversarial labels are carried as data, never as markup
+# ---------------------------------------------------------------------------
+
+
+async def test_adversarial_region_labels_stay_data(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Compare regions.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(
+            lambda cache_id: (
+                f'<bar_chart ref="{cache_id}" label_key="region" {SERIES_REVENUE} title="Revenue by region" />\n'
+                f'<table ref="{cache_id}" />'
+            )
+        ),
+    )
+    persisted = await agent_text(conversation_id)
+    assert len(view_tags(persisted)) == 2
+    assert "<script>" not in persisted and "</table>" not in persisted and "東京" not in persisted
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert [row["region"] for row in dataset["rows"]] == list(REGIONS)
+    assert {row["region"]: row["revenue"] for row in dataset["rows"]} == sales_fixture_manifest()["revenue_by_region"]
+
+
+# ---------------------------------------------------------------------------
+# C2: the durable tool_response part serves the dataset after the cache row is gone
+# ---------------------------------------------------------------------------
+
+
+async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    before = await harness.dataset(conversation_id, cache_id)
+    await durable_tool_response(conversation_id, cache_id)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+
+    assert await harness.dataset(conversation_id, cache_id) == before
+    assert len(before["rows"]) == 24
+
+    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None))
+    assert view_tags(await agent_text(conversation_id))[-1] == bar
+
+
+# ---------------------------------------------------------------------------
+# D9 + D10: foreign, cross-tenant and fabricated ids never resolve
+# ---------------------------------------------------------------------------
+
+
+async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposable_processing_tenant):
+    source = await harness.new_conversation()
+    await harness.turn(
+        source,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    foreign_id = latest_cache_id(harness.llm.requests[-1])
+    source_rows = (await harness.dataset(source, foreign_id))["rows"]
+    await durable_tool_response(source, foreign_id)
+
+    target = await harness.new_conversation()
+    fabricated = "cr_0123456789ab"
+    for ref in (foreign_id, fabricated):
+
+        def explain(messages, ref=ref):
+            feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+            assert f"{ref} is not a cached result issued in this conversation" in feedback
+            return "I need to run the sales query in this conversation first.", None
+
+        await harness.turn(
+            target,
+            f"Chart {ref}.",
+            lambda _m, ref=ref: (f'<line_chart ref="{ref}" label_key="period" {SERIES_REVENUE} />', None),
+            explain,
+        )
+        await harness.dataset(target, ref, status=404)
+    assert view_tags(await agent_text(target)) == []
+    assert_no_rows_leak(json.dumps(harness.llm.requests[-1]), source_rows, numeric_key="revenue")
+    await harness.dataset(source, "cr_bad", status=404)
+
+    # Another tenant's database and cache scope never see the source conversation's dataset.
+    async with tenant_context(disposable_processing_tenant):
+        set_tenant_context(disposable_processing_tenant)
+        assert await resolve_dataset(source, foreign_id) is None
+    set_tenant_context(os.environ["TENANT"])
+
+
+async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
+    conversation_id = await harness.new_conversation()
+    set_tenant_context(os.environ["TENANT"])
+    cache = get_result_cache()
+    encoded = json.dumps({"items": [{"id": 1}]})
+    undeclared = await cache.store(
+        conversation_id, encoded, len(encoded), tool_name="list_records", tool_call_id="call_plain", ttl_seconds=60
+    )
+    await harness.dataset(conversation_id, undeclared, status=422)
+
+    # A declared dataset tool whose output violates its own schema is a 422, never a 500.
+    malformed = json.dumps({"columns": [{"name": "order_id", "type_family": "string"}]})
+    broken = await cache.store(
+        conversation_id,
+        malformed,
+        len(malformed),
+        tool_name="get_sales_orders",
+        tool_call_id="call_broken",
+        ttl_seconds=60,
+    )
+    detail = (await harness.dataset(conversation_id, broken, status=422))["detail"]
+    assert "Re-run get_sales_orders" in detail
+
+
+async def _tool_response_part(conversation_id: str, call_status: str) -> Any:
+    for _ in range(100):
+        parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+        if parts and parts[-1].status == call_status:
+            return parts[-1]
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"no {call_status} tool_response part was persisted")
+
+
+async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness):
+    """A cache id whose durable source was persisted as a client-bounded preview (before full rows were kept)."""
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await durable_tool_response(conversation_id, cache_id)
+    preview = {"truncated": True, "original_type": "dict", "preview": '{"rows": [', "omitted_chars": 400_000}
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_parts SET output_data = CAST(:output AS jsonb) "
+                "WHERE conversation_id = :conversation_id AND part_type = 'tool_response' "
+                "AND (extra_metadata -> 'cached_tool_result' ->> 'cache_id') = :cache_id"
+            ),
+            {"output": json.dumps(preview), "conversation_id": conversation_id, "cache_id": cache_id},
+        )
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+
+    def re_run(messages):
+        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        assert f"{cache_id} came from get_sales_timeseries before its rows were stored" in feedback
+        assert "Re-run get_sales_timeseries" in feedback
+        return "I need to re-run the sales query to chart it again.", None
+
+    bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
+    await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None), re_run)
+    assert bar not in await agent_text(conversation_id)
+    assert "Re-run get_sales_timeseries" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
+
+
+async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_response(harness):
+    migration_path = Path(__file__).parents[2] / "migrations" / "versions" / "0269_dataset_source_lookup.py"
+    spec = importlib.util.spec_from_file_location("migration_0269_dataset_source_lookup", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    await durable_tool_response(conversation_id, cache_id)
+    (part,) = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(CACHED_RESULTS_TABLE)
+            .where(CACHED_RESULTS_TABLE.c.id == cache_id)
+            .values(tool_name=None, tool_call_id=None)
+        )
+        await session.commit()
+    cache = get_result_cache()
+    assert await cache.get_source(conversation_id, cache_id) is None
+
+    async with db.async_session_factory() as session:
+        await session.execute(migration.BACKFILL_CACHE_PROVENANCE)
+        await session.commit()
+    source = await cache.get_source(conversation_id, cache_id)
+    assert source is not None
+    assert (source.tool_name, source.tool_call_id) == ("get_sales_timeseries", part.call_id)
+
+
+async def test_warehouse_decimal_money_and_averages_reach_the_dataset_endpoint_as_json_numbers(harness):
+    """Snowflake's DictCursor returns Decimal for scaled NUMBER columns: SUM of money and AVG."""
+    warehouse = sales_warehouse_summary("2024-01-01", "2024-03-31")
+    assert {type(record["revenue"]) for record in warehouse["records"]} == {Decimal}
+    assert {type(record["avg_order_value"]) for record in warehouse["records"]} == {Decimal}
+    expected = [
+        {
+            **record,
+            # An integral Decimal is an exact int; any other finite Decimal is the nearest double.
+            "revenue": int(record["revenue"]),
+            "avg_order_value": float(record["avg_order_value"]),
+        }
+        for record in warehouse["records"]
+    ]
+    assert all(not row["avg_order_value"].is_integer() for row in expected)
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Show Q1 2024 revenue and average order value by region.",
+        fetch("query_sales_warehouse", start="2024-01-01", end="2024-03-31"),
+        emit(lambda cache_id: f'<table ref="{cache_id}" />'),
+    )
+    cache_id = latest_cache_id(harness.llm.requests[-1])
+    assert view_tags(await agent_text(conversation_id)) == [f'<table ref="{cache_id}" />']
+
+    def assert_numbers(dataset: dict[str, Any]) -> None:
+        assert dataset["tool_name"] == "query_sales_warehouse" and dataset["truncated"] is False
+        assert dataset["rows"] == expected
+        for row in dataset["rows"]:
+            assert type(row["revenue"]) is int and type(row["orders"]) is int
+            assert type(row["avg_order_value"]) is float
+
+    assert_numbers(await harness.dataset(conversation_id, cache_id))
+    # The durable tool_response part serves the same numbers once the result cache row is gone.
+    await durable_tool_response(conversation_id, cache_id)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        await session.commit()
+    assert_numbers(await harness.dataset(conversation_id, cache_id))
+
+
+async def test_non_numeric_value_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {**orders, "rows": [{**row, "revenue": str(row["revenue"])} for row in orders["rows"]]}
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "numeric column 'revenue' holds" in tool_output and "finite JSON numbers or null" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        return "The order query returned malformed revenue values.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+
+
+async def test_dataset_violating_its_declared_schema_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {**orders, "rows": [{**row, "margin": 1} for row in orders["rows"]]}
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "get_sales_orders returned a result that violates its declared dataset schema" in tool_output
+        assert "undeclared columns: ['margin']" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
+        return "The order query failed, so I cannot list the orders.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"
+    assert_no_rows_leak(json.dumps(harness.llm.requests[-1]), orders["rows"], numeric_key="revenue")
+
+
+# ---------------------------------------------------------------------------
+# C6: below the root (depth > 0) view tags pass through unvalidated for the parent to render
+# ---------------------------------------------------------------------------
+
+
+async def test_sub_agent_stream_passes_ref_views_through_unvalidated(harness):
+    conversation_id = await harness.new_conversation()
+    # Unknown id and unknown field: a root stream would reject this; a sub-agent stream must not touch it.
+    tag = '<line_chart ref="cr_0123456789ab" label_key="period" series=\'[{"key":"profit","label":"Profit"}]\' />'
+    middleware = ArtifactMiddleware(
+        conversation_id, RealTestDataFactory.create_unique_id("msg"), expand_cache_refs=False
+    )
+    chunks = ["Sub-agent result:\n", tag[:9], tag[9:40], tag[40:], "\nCache reference: cr_0123456789ab"]
+    output = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
+    assert output == "".join(chunks)
+    assert middleware.generation_feedback is None
+
+
+# ---------------------------------------------------------------------------
+# One quote-aware tag grammar: quoted `<`/`>` parse; broken quoting fails closed and is repaired
+# ---------------------------------------------------------------------------
+
+
+async def test_angle_brackets_inside_quoted_attributes_parse_as_values(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" title="Weeks > $40k" '
+                'series=\'[{"key":"revenue","label":"Revenue <USD>"}]\' />',
+                f'<table ref="{cache_id}" columns=\'[{{"key":"orders","label":"Orders <5 days>"}}]\' />',
+            ]
+        )
+        return "Two views:\n" + "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Chart and list weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    assert view_tags(persisted) == tags
+    assert not any(FEEDBACK_MARKER in json.dumps(request) for request in harness.llm.requests)
+
+
+async def test_unbalanced_quote_fails_closed_and_the_repaired_view_is_shown(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        cache_id = latest_cache_id(messages)
+        return (
+            f'Q1 view:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1&apos;s\' />',
+            None,
+        )
+
+    response = await harness.turn(
+        conversation_id,
+        "Plot Q1.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-03-31"),
+        emit(
+            lambda cache_id: (
+                f'Broken view:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1\'s\' />'
+            )
+        ),
+        repair,
+    )
+    assert "tag never closed" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert "Broken view" not in persisted and "Broken view" not in json.dumps(response)
+    (tag,) = view_tags(persisted)
+    assert "Q1&apos;s" in tag
+
+
+async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_history(harness):
+    conversation_id = await harness.new_conversation()
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'Here it is:\n<line_chart ref="{cache_id}" label_key="per'),
+        lambda _messages: ("The chart could not be drawn; weekly revenue totals 2510490.", None),
+    )
+    persisted = await agent_text(conversation_id)
+    assert "<line_chart" not in persisted and "Here it is" not in persisted
+    await harness.turn(conversation_id, "Thanks.", lambda _m: ("You're welcome.", None))
+    # The system prompt teaches the tag; the replayed conversation must not contain it.
+    history = json.dumps([m for m in harness.llm.requests[-1] if m.get("role") != "system"])
+    assert "<line_chart" not in history and 'label_key=\\"per' not in history
+
+
+async def test_view_tag_inside_a_fenced_code_block_is_literal_text(harness):
+    conversation_id = await harness.new_conversation()
+    example = (
+        "Syntax example:\n```xml\n"
+        f'<line_chart ref="cr_0123456789ab" label_key="period" {SERIES_REVENUE} />\n'
+        "<table>\n```\nDone."
+    )
+    await harness.turn(conversation_id, "Show the chart syntax.", lambda _m: (example, None))
+    persisted = await agent_text(conversation_id)
+    assert '<line_chart ref="cr_0123456789ab"' in persisted and "<table>" in persisted
+    assert not any(FEEDBACK_MARKER in json.dumps(request) for request in harness.llm.requests)
+
+
+async def test_entity_quotes_inside_json_attributes_are_rejected_and_backslash_quotes_accepted(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    entity = 'series=\'[{"key":"revenue","label":"He said &quot;hi&quot;"}]\''
+    escaped = 'series=\'[{"key":"revenue","label":"He said \\"hi\\""}]\''
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f'<bar_chart ref="{latest_cache_id(messages)}" label_key="period" {escaped} />', None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly sales.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {entity} />'),
+        repair,
+    )
+    assert "series must be a complete JSON array" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert '\\"hi\\"' in tag
+
+
+async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    repaired = '<bar_chart title="Pipeline" x="Open,Won" y="12,8" />'
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f"Pipeline:\n{repaired}", None
+
+    response = await harness.turn(
+        conversation_id,
+        "Chart the pipeline.",
+        lambda _m: ('Pipeline:\n<bar_chart title="Pipeline" label_key="stage" />', None),
+        repair,
+    )
+    assert "<bar_chart> has no data source" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert repaired in persisted and 'label_key="stage"' not in persisted
+    assert 'label_key=\\"stage\\"' not in json.dumps(response)
+
+
+# ---------------------------------------------------------------------------
+# Prompt surface: a concise always-on rich-UI block, with the full grammar in the rich-ui skill
+# ---------------------------------------------------------------------------
+
+
+async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness):
+    conversation_id = await harness.new_conversation()
+    loaded: list[str] = []
+
+    def load(messages):
+        system = str(messages[0]["content"])
+        print(f"MAINAGENT_SYSTEM_PROMPT_TOKENS={len(tiktoken.get_encoding('o200k_base').encode(system))}")
+        assert "<name>rich-ui</name>" in system
+        return None, tool_call("load_skill", {"skill_name": "rich-ui"})
+
+    def answer(messages):
+        loaded.append(tool_messages(messages)[-1])
+        return "Ready to chart.", None
+
+    await harness.turn(conversation_id, "Make me a stacked bar chart.", load, answer)
+    assert "# Rich UI: advanced options" in loaded[0]
+
+    response = await harness.client.get("/api/v1/skills")
+    assert response.status_code == 200, response.text
+    (rich_ui,) = [skill for skill in response.json() if skill["name"] == "rich-ui"]
+    assert rich_ui["default_for_new_agent"] is True
+
+
+# ---------------------------------------------------------------------------
+# B2 + B3: cache ids in artifact tags become repair feedback, never a failed turn or an empty artifact
+# ---------------------------------------------------------------------------
+
+
+async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expected: str) -> None:
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        return f'Weekly sales:\n<table ref="{latest_cache_id(messages)}" />', None
+
+    response = await harness.turn(
+        conversation_id,
+        "Show weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f"Broken:\n{bad_tag(cache_id)}"),
+        repair,
+    )
+    assert expected in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert "Broken" not in persisted and "no longer available" not in persisted
+    assert len(view_tags(persisted)) == 1
+    assert "Broken" not in json.dumps(response)
+    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    assert artifacts == []
+
+
+async def test_cache_id_in_artifact_ref_is_fed_back_not_a_failed_turn(harness):
+    await _artifact_ref_is_repaired(
+        harness, lambda cache_id: f'<artifact ref="{cache_id}" />', "takes only art_… artifact ids"
+    )
+
+
+async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(harness):
+    await _artifact_ref_is_repaired(
+        harness,
+        lambda cache_id: f'<warehouse_query_result ref="{cache_id}" />',
+        "came from get_sales_timeseries",
+    )
+
+
+async def test_unknown_cache_id_in_artifact_type_is_fed_back_not_persisted_as_the_answer(harness):
+    await _artifact_ref_is_repaired(
+        harness,
+        lambda _cache_id: '<warehouse_query_result ref="cr_0123456789ab" />',
+        "cr_0123456789ab is not a live cached result in this conversation",
+    )
+
+
+async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def capture(script: Script) -> Script:
+        def step(messages):
+            feedback.append(
+                next(str(m["content"]) for m in reversed(messages) if FEEDBACK_MARKER in str(m.get("content")))
+            )
+            return script(messages)
+
+        return step
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales.",
+        fetch("get_sales_timeseries", grain="week", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" orientation="vertical" {SERIES_REVENUE} />'
+            )
+        ),
+        capture(
+            emit(lambda cache_id: f'<bar_chart ref="{cache_id}" rows=\'[]\' label_key="period" {SERIES_REVENUE} />')
+        ),
+        capture(emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
+    )
+    assert "<line_chart> does not support orientation" in feedback[0]
+    assert "group_key, label_key, series" in feedback[0]
+    assert "Remove rows/data" in feedback[1] and "group_key, horizontal, label_key, series, stacked" in feedback[1]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert tag.startswith("<bar_chart")
+
+
+# ---------------------------------------------------------------------------
+# B1: ui_core is in the default composition at the direct position only
+# ---------------------------------------------------------------------------
+
+
+async def test_ui_core_renders_for_direct_chat_and_not_for_delegated_agents(harness):
+    conversation_id = await harness.new_conversation()
+    seen: dict[str, Any] = {}
+
+    def delegate(messages):
+        system = str(messages[0]["content"])
+        seen["direct"] = system
+        print(f"MAINAGENT_SYSTEM_PROMPT_TOKENS={len(tiktoken.get_encoding('o200k_base').encode(system))}")
+        schema = next(t for t in harness.llm.last_tools if t["function"]["name"] == "DefaultSubAgent")
+        seen["schema"] = schema
+        required = schema["function"]["parameters"].get("required", [])
+        arguments = dict.fromkeys(required, "Summarise how revenue trends are usually charted.")
+        return None, tool_call("DefaultSubAgent", arguments)
+
+    def child(messages):
+        # The delegated DefaultSubAgent's model call comes next in the same turn.
+        seen["delegated"] = str(messages[0]["content"])
+        return "Revenue trends are usually charted weekly.", None
+
+    await harness.turn(
+        conversation_id, "Ask a sub-agent how revenue is charted.", delegate, child, lambda _m: ("Done.", None)
+    )
+    assert "<ui_core>" in seen["direct"]
+    assert "Data: every chart, table, and metric takes exactly one source" in seen["direct"]
+    assert seen["delegated"] != seen["direct"] and "<execution_protocol>" in seen["delegated"]
+    assert "<ui_core>" not in seen["delegated"]
+
+
+# ---------------------------------------------------------------------------
+# Run 2: group_key, duplicate labels, horizontal bars, requested range, final repair, partial periods
+# ---------------------------------------------------------------------------
+
+
+def _feedbacks(messages: list[dict[str, Any]]) -> list[str]:
+    return [str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))]
+
+
+async def test_group_key_splits_long_rows_on_line_and_bar_for_ref_and_inline(harness):
+    conversation_id = await harness.new_conversation()
+    inline_rows = html.escape(
+        json.dumps(
+            [
+                {"month": "Jan", "team": "A", "deals": 3},
+                {"month": "Jan", "team": "B", "deals": 5},
+                {"month": "Feb", "team": "A", "deals": 4},
+                {"month": "Feb", "team": "B", "deals": 6},
+            ]
+        ),
+        quote=False,
+    ).replace("'", "&apos;")
+    deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
+    tags: list[str] = []
+
+    def views(messages):
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+                f'<bar_chart ref="{cache_id}" label_key="period" group_key="region" stacked="true" {SERIES_REVENUE} />',
+                f'<line_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+                f'<bar_chart rows=\'{inline_rows}\' label_key="month" group_key="team" {deals} />',
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue by region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
+        views,
+    )
+    persisted = await agent_text(conversation_id)
+    for tag in tags:
+        assert tag in persisted
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+async def test_repeated_labels_without_group_key_are_rejected_with_a_group_key_hint(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return (
+            f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" group_key="region" {SERIES_REVENUE} />',
+            None,
+        )
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue by region.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        repair,
+    )
+    assert "repeated period value" in feedback[0] and "group_key" in feedback[0]
+    (tag,) = view_tags(await agent_text(conversation_id))
+    assert 'group_key="region"' in tag
+
+
+async def test_horizontal_is_a_bar_chart_option_only(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    bar = ""
+
+    def repair(messages):
+        nonlocal bar
+        feedback.extend(_feedbacks(messages))
+        bar = f'<bar_chart ref="{latest_cache_id(messages)}" label_key="region" horizontal="true" {SERIES_REVENUE} />'
+        return bar, None
+
+    await harness.turn(
+        conversation_id,
+        "Compare regions horizontally.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="region" horizontal="true" {SERIES_REVENUE} />'),
+        repair,
+    )
+    assert "<line_chart> does not support horizontal" in feedback[0]
+    assert view_tags(await agent_text(conversation_id)) == [bar]
+
+
+async def test_profile_states_requested_and_covered_range_and_endpoint_lists_partial_periods(harness):
+    conversation_id = await harness.new_conversation()
+    profiles: list[dict[str, Any]] = []
+
+    def chart(messages):
+        profiles.append(json.loads(tool_messages(messages)[-1])["summary"])
+        return f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />', None
+
+    await harness.turn(
+        conversation_id,
+        "Plot weekly sales from March 2025.",
+        fetch("get_sales_timeseries", grain="week", start="2025-03-05", end="2025-12-31"),
+        chart,
+    )
+    assert profiles[0]["requested_range"] == {"start": "2025-03-05", "end": "2025-12-31"}
+    assert profiles[0]["covered_range"] == {"start": "2025-03-05", "end": "2025-12-31"}
+    # T4: what the source holds overall is declared, never inferred from the query window.
+    assert profiles[0]["available_range"] == {"start": "2024-01-01", "end": "2025-12-31"}
+    weekly = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    # T3: both boundary weeks are clipped to the request and flagged, the first starting before it.
+    assert weekly["partial_periods"] == {"column": "period", "values": ["2025-03-03", "2025-12-29"]}
+    first = weekly["rows"][0]
+    assert first["period"] == "2025-03-03"
+    expected_first = sales_timeseries("day", "2025-03-05", "2025-03-09", "none", False)["rows"]
+    assert first["revenue"] == sum(row["revenue"] for row in expected_first)
+
+    await harness.turn(
+        conversation_id,
+        "And the orders?",
+        fetch("get_sales_orders", start="2025-12-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<table ref="{cache_id}" />'),
+    )
+    orders = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert orders["partial_periods"] is None
+
+
+async def test_last_repair_attempt_asks_for_an_explanation_and_the_turn_ends_with_it(harness):
+    conversation_id = await harness.new_conversation()
+    final_instruction: list[str] = []
+    impossible = 'series=\'[{"key":"region","label":"Region"}]\''
+    explanation = "I couldn't draw that bubble chart: region is text, so it cannot be a numeric series."
+
+    def explain(messages):
+        final_instruction.append(json.dumps(messages[-2:]))
+        return explanation, None
+
+    response = await harness.turn(
+        conversation_id,
+        "Bubble chart of region against revenue.",
+        fetch("get_sales_timeseries", grain="total", start="2024-01-01", end="2025-12-31", group_by="region"),
+        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
+        emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
+        explain,
+    )
+    assert "This is your last attempt" in final_instruction[0]
+    assert "explain why it could not be drawn" in final_instruction[0]
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and view_tags(persisted) == []
+    assert "couldn't create a valid result" not in json.dumps(response)
+
+
+async def test_view_repairs_running_out_stream_and_persist_an_explanation_not_an_error(harness):
+    """T1: the model keeps emitting an infeasible view after the last-attempt instruction (as the live run did)."""
+    conversation_id = await harness.new_conversation()
+    impossible = 'series=\'[{"key":"revenue","label":"Revenue"}]\''
+
+    def bubble(cache_id: str) -> str:
+        return (
+            f'Here is the chart:\n<bubble_chart ref="{cache_id}" label_key="orders" size_key="revenue" {impossible} />'
+        )
+
+    events = await harness.streamed_turn(
+        conversation_id,
+        "Make a bubble chart of 2025 monthly orders (x) versus revenue (y), with bubble size by revenue.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(bubble),
+        emit(bubble),
+        emit(bubble),
+    )
+    assert "This is your last attempt" in json.dumps(harness.llm.requests[-1])
+    assert not [event for event in events if event.get("type") == "error"]
+    streamed = "".join(str(event["content"]) for event in events if event.get("type") == "delta")
+    assert "I couldn't draw the requested bubble chart" in streamed
+
+    # After a reload the explanation is the persisted answer; no view tag or generic error remains.
+    persisted = await agent_text(conversation_id)
+    assert "I couldn't draw the requested bubble chart" in persisted
+    assert "size_key 'revenue' must differ from label_key and every series key" in persisted
+    assert view_tags(persisted) == []
+    messages = (await harness.client.get(f"/api/v1/conversations/{conversation_id}/messages")).json()["messages"]
+    assistant = [m for m in messages if m["role"] == "assistant"]
+    assert assistant and "I couldn't draw the requested bubble chart" in assistant[-1]["content"]
+
+
+async def test_series_of_very_different_magnitude_are_fed_back_as_separate_charts(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
+    orders = 'series=\'[{"key":"orders","label":"Orders"}]\''
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        cache_id = latest_cache_id(messages)
+        return (
+            f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />\n'
+            f'<line_chart ref="{cache_id}" label_key="period" {orders} />'
+        ), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue and orders.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {both} />'),
+        repair,
+    )
+    assert "differ by more than 50x" in feedback[0] and "separate charts" in feedback[0]
+    assert len(view_tags(await agent_text(conversation_id))) == 2
+
+
+async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harness, monkeypatch):
+    """The boundary checks numeric columns only; a malformed label reaching a ref view is author feedback."""
+    monthly = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)
+    broken_rows = [dict(row) for row in monthly["rows"]]
+    broken_rows[3]["period"] = [broken_rows[3]["period"]]
+    monkeypatch.setattr(sales_fixture, "sales_timeseries", lambda *_args: {**monthly, "rows": broken_rows})
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    explanation = "One month's period label is malformed, so I can't chart this result."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue for 2025.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(lambda cache_id: f'<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        explain,
+    )
+    assert "LineChart row label must be a nonempty string" in feedback[0]
+    persisted = await agent_text(conversation_id)
+    assert explanation in persisted and view_tags(persisted) == []
+
+
+async def test_inline_rows_with_an_integer_beyond_float_range_are_fed_back_for_repair(harness):
+    conversation_id = await harness.new_conversation()
+    huge = "1" + "0" * 400
+    rows = f'[{{"month":"Jan","revenue":{huge},"orders":1}},{{"month":"Feb","revenue":2,"orders":3}}]'
+    both = 'series=\'[{"key":"revenue","label":"Revenue"},{"key":"orders","label":"Orders"}]\''
+    feedback: list[str] = []
+    explanation = "January's revenue is not a finite number, so I can't chart it."
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return explanation, None
+
+    await harness.turn(
+        conversation_id,
+        "Chart this revenue and orders.",
+        lambda _messages: (f"<line_chart rows='{rows}' label_key=\"month\" {both} />", None),
+        explain,
+    )
+    assert "LineChart series revenue must be a finite number" in feedback[0]
+    assert explanation in await agent_text(conversation_id)
+
+
+async def test_integer_beyond_float_range_in_a_numeric_column_fails_the_tool_call(harness, monkeypatch):
+    orders = sales_orders("2024-01-01", "2024-03-31")
+    broken = {
+        **orders,
+        "rows": [{**row, "revenue": 10**400} if index == 2 else row for index, row in enumerate(orders["rows"])],
+    }
+    monkeypatch.setattr(sales_fixture, "sales_orders", lambda _start, _end: broken)
+    conversation_id = await harness.new_conversation()
+
+    def explain(messages):
+        (tool_output,) = tool_messages(messages)
+        assert "numeric column 'revenue' holds" in tool_output and "finite JSON numbers or null" in tool_output
+        assert CACHE_ID.search(tool_output) is None
+        return "The order query returned an out-of-range revenue value.", None
+
+    await harness.turn(
+        conversation_id,
+        "List Q1 2024 orders.",
+        fetch("get_sales_orders", start="2024-01-01", end="2024-03-31"),
+        explain,
+    )
+    part = await _tool_response_part(conversation_id, "failed")
+    assert part.output_data["error_type"] == "DatasetContractError"

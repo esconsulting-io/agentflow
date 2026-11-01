@@ -280,6 +280,7 @@ def artifact(
     default_export_format: ArtifactExportFormat | None = None,
     new_agent_order: int | None = None,
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
+    cache_ref_sources: Sequence[str] = (),
     content_attributes: Sequence[str] = (),
     description: str,
     agent: str | list[str] | None = None,
@@ -356,6 +357,10 @@ def artifact(
     ``cache_ref_normalizer`` optionally converts a cached tool result into the
     artifact's canonical content shape before a ``ref=\"cr_...\"`` tag is expanded.
     It must be synchronous and perform no I/O.
+
+    ``cache_ref_sources`` names the cached tools whose results this type
+    displays: a ``ref="cr_..."`` tag of this type expands only a cache entry one
+    of these tools produced, wherever that tool registers its summarizer.
 
     ``content_attributes`` declares XML attributes that belong in the parsed
     artifact content. Undeclared attributes remain transport metadata.
@@ -503,6 +508,10 @@ def artifact(
         raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_normalizer must be callable.")
     if cache_ref_normalizer is not None and inspect.iscoroutinefunction(cache_ref_normalizer):
         raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_normalizer must be synchronous.")
+    if isinstance(cache_ref_sources, str) or not all(
+        isinstance(source, str) and source for source in cache_ref_sources
+    ):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_sources must be a sequence of tool names.")
     validated_tool_actions: dict[str, ArtifactToolActionConfig] = {}
     managed_state_owners: dict[str, str] = {}
     for action_name, tool_action in (tool_actions or {}).items():
@@ -667,6 +676,7 @@ def artifact(
                 default_export_format=default_export_format,
                 new_agent_order=new_agent_order,
                 cache_ref_normalizer=cache_ref_normalizer,
+                cache_ref_sources=frozenset(cache_ref_sources),
                 content_attributes=validated_content_attributes,
             )
         )

@@ -228,6 +228,8 @@ UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "bubble_chart",
     "heatmap_chart",
     "sparkline",
+    # Ref-bound only: ``<metric ref="cr_…" …/>`` aggregates one field of a cached dataset.
+    "metric",
 }
 
 SELF_CLOSING_TAGS: set[str] = {

@@ -13,6 +13,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import re
 from typing import Annotated, Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
@@ -124,6 +125,7 @@ from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
@@ -142,6 +144,7 @@ from framework.services.goal_start_follow_up import (
 )
 from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.timeline_service import TimelineBuilder
+from framework.tools.datasets import DatasetColumn
 from framework.tools.result_cache import get_result_cache
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import (
@@ -556,6 +559,30 @@ class ConversationCachedResultItemsResponse(BaseModel):
     cache_id: str
     conversation_id: str
     items: Any
+
+
+_DATASET_CACHE_ID = re.compile(r"cr_[a-f0-9]{12}")
+
+
+class ConversationDatasetPartialPeriods(BaseModel):
+    column: str
+    values: list[str]
+
+
+class ConversationDatasetResponse(BaseModel):
+    """Every row of a view-bindable dataset, resolved from its durable tool_response part."""
+
+    cache_id: str
+    tool_name: str
+    tool_call_id: str
+    created_at: str = Field(description="ISO-8601 instant the dataset was cached.")
+    columns: list[DatasetColumn]
+    rows: list[dict[str, Any]]
+    total_rows: int
+    truncated: bool = Field(description="True only when the source tool itself reported truncating its rows.")
+    partial_periods: ConversationDatasetPartialPeriods | None = Field(
+        description="Label-column values the source tool reports as partial periods; null when it declares none."
+    )
 
 
 class ConversationTitleResponse(BaseModel):
@@ -1533,7 +1560,7 @@ async def _build_conversation_stream_snapshot(
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
         run_result_source,
         marker_source,
         ConversationService.list_runs(conversation_id, limit=None),
@@ -3024,6 +3051,44 @@ async def get_cached_result_items(
     return {"cache_id": cache_id, "conversation_id": conversation_id, "items": items}
 
 
+@router.get("/{conversation_id}/datasets/{cache_id}", response_model=ConversationDatasetResponse)
+async def get_conversation_dataset(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    cache_id: str = Path(..., description="The cached result ID a view binds"),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+):
+    """Return the full dataset behind a ref-bound view, durable beyond the result-cache TTL."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.user_id,
+    )
+    if _DATASET_CACHE_ID.fullmatch(cache_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    try:
+        resolved = await resolve_dataset(conversation_id, cache_id)
+    except DatasetUnavailableError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    return ConversationDatasetResponse(
+        cache_id=resolved.cache_id,
+        tool_name=resolved.tool_name,
+        tool_call_id=resolved.tool_call_id,
+        created_at=resolved.created_at.isoformat(),
+        columns=resolved.dataset.columns,
+        rows=resolved.dataset.rows,
+        total_rows=len(resolved.dataset.rows),
+        truncated=resolved.truncated,
+        partial_periods=(
+            ConversationDatasetPartialPeriods(
+                column=resolved.partial_periods.column, values=resolved.partial_periods.values
+            )
+            if resolved.partial_periods is not None
+            else None
+        ),
+    )
+
+
 @router.get(
     "/{conversation_id}/messages",
     response_model=ConversationMessageListResponse,
@@ -3258,7 +3323,9 @@ async def update_conversation_part_feedback(
         await _require_writable_agent_lab_conversation(conversation)
 
     db = await get_database()
-    conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+    conv_parts = await ConversationService.get_conversation_parts(
+        conversation_id, limit=None, omit_summarized_tool_output=True
+    )
     part = next((p for p in conv_parts if p.id == part_id), None)
     if part is None:
         raise HTTPException(status_code=404, detail=f"Conversation part {part_id} not found")
@@ -3308,7 +3375,9 @@ async def delete_conversation_messages_from_part(
         required_access_level="editor",
     )
 
-    conversation_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+    conversation_parts = await ConversationService.get_conversation_parts(
+        conversation_id, limit=None, omit_summarized_tool_output=True
+    )
     part = next((candidate for candidate in conversation_parts if candidate.id == part_id), None)
     if part is None or part.part_type != "user" or not _is_visible_flat_message_part(part):
         raise HTTPException(status_code=404, detail=f"Conversation message {part_id} not found")
@@ -3559,7 +3628,7 @@ async def get_conversation_llm_format(
     )
 
     conv_parts, llm_history = await asyncio.gather(
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
         Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None),
     )
     llm_messages = []
@@ -3939,7 +4008,7 @@ async def get_full_conversation(
             detail=f"Conversation not found: {conversation_id}",
         )
 
-    parts = await ConversationService.get_conversation_parts(conversation_id)
+    parts = await ConversationService.get_conversation_parts(conversation_id, omit_summarized_tool_output=True)
 
     conversation_summary = ConversationSummary(**_conversation_summary_payload(conversation)).model_copy(
         update={

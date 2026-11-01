@@ -786,6 +786,7 @@ class _InMemoryPartStore:
         root_call_id=None,
         extra_metadata_contains=None,
         include_replaced=False,
+        omit_summarized_tool_output=False,  # noqa: ARG002
         *,
         hydrate_trace_payloads=True,
     ):

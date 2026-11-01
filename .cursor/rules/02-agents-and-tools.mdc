@@ -309,6 +309,10 @@ Tool-result-backed artifacts declare summary concerns in one file: the `@artifac
 declares `cache="threshold"` or `cache="always"`; there are no registration-side cache thresholds or
 `cache_ref` / `summarizer` kwargs on `@tool`.
 
+An artifact type expands `<artifact_type ref="cr_..." />` only from the cached tools it names in
+`cache_ref_sources=("tool_a", "tool_b")`, wherever those tools register their summarizers; a cache id from any other
+tool is fed back to the agent.
+
 When cached tool output differs from an artifact's canonical content shape, declare a synchronous, no-I/O
 `cache_ref_normalizer=` on that artifact. Cache lookup and memoization remain middleware-owned; the artifact owns only
 the pure shape conversion applied before its `<artifact_type ref="cr_..." />` tag is expanded.

@@ -1718,10 +1718,15 @@ class ConversationService:
         root_call_id: str | None = None,
         extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
+        omit_summarized_tool_output: bool = False,
         *,
         hydrate_trace_payloads: bool = True,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
+
+        ``omit_summarized_tool_output`` leaves ``output_data`` unloaded (``None``)
+        on tool_response rows whose cached summary stands in for it, for readers
+        such as the timeline that render the summary instead of the full output.
 
         Canonical replay readers should rely on the unbounded default. Callers that
         want pagination must pass an explicit `limit` and `offset`.
@@ -1745,6 +1750,7 @@ class ConversationService:
             root_call_id=root_call_id,
             extra_metadata_contains=extra_metadata_contains,
             include_replaced=include_replaced,
+            omit_summarized_tool_output=omit_summarized_tool_output,
             hydrate_trace_payloads=hydrate_trace_payloads,
         )
 

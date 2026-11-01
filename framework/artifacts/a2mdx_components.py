@@ -18,7 +18,7 @@ from framework.attachments.policy import validate_attachment_file_id
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
-_ATTRIBUTES = {
+_ATTRIBUTES: dict[str, set[str]] = {
     "Audio": {"id", "label", "file"},
     "Video": {"id", "label", "file", "captions"},
     "Document": {"id", "label", "file"},
@@ -33,8 +33,8 @@ _ATTRIBUTES = {
     "Table": {"id", "columns", "rows", "row_key", "caption", "sortable", "searchable"},
     "Link": {"id", "label", "href"},
     "Accordion": {"id", "title", "open"},
-    "BarChart": {"id", "title", "rows", "series", "label_key", "stacked"},
-    "LineChart": {"id", "title", "rows", "series", "label_key"},
+    "BarChart": {"id", "title", "rows", "series", "label_key", "stacked", "group_key", "horizontal"},
+    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key"},
     "ScatterChart": {
         "id",
         "title",
@@ -88,6 +88,9 @@ _ATTRIBUTES = {
         "category_label",
     },
 }
+
+# Public read-only view of each component's accepted attributes.
+COMPONENT_ATTRIBUTES: dict[str, frozenset[str]] = {name: frozenset(names) for name, names in _ATTRIBUTES.items()}
 
 
 def resolve_component_value(value: str, data: dict[str, JsonValue]) -> JsonValue:
@@ -263,10 +266,8 @@ def _scalar(value: JsonValue, format_name: str, name: str) -> None:
         _number(value, name)
 
 
-def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
-    if "{{" in attributes["columns"] or "{{" in attributes.get("row_key", "id"):
-        raise ValueError("Table columns and row_key must be literal presentation metadata")
-    columns = _array(attributes["columns"], "Table.columns")
+def _table_column_contracts(raw_columns: str) -> list[tuple[str, str]]:
+    columns = _array(raw_columns, "Table.columns")
     if not columns or len(columns) > 20:
         raise ValueError("Table.columns must contain between 1 and 20 columns")
     keys: set[str] = set()
@@ -284,24 +285,60 @@ def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> N
             raise ValueError("Table column keys must be unique")
         keys.add(key)
         contracts.append((key, _format(column.get("format", "text"), column.get("currency"), "Table column")))
-    rows = _array(resolve_component_value(attributes["rows"], data), "Table.rows")
-    if len(rows) > 2000:
-        raise ValueError("Table.rows cannot contain more than 2000 rows")
-    row_key = attributes.get("row_key", "id")
+    return contracts
+
+
+def _validate_table_rows(rows: list[JsonValue], contracts: list[tuple[str, str]], row_key: str | None) -> None:
     ids: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("Table rows must be objects")
         for key, value in row.items():
             _scalar(value, "text", f"Table row {key}")
-        identity = _string(row.get(row_key), f"Table row {row_key}")
-        if identity in ids:
-            raise ValueError("Table row identities must be unique")
-        ids.add(identity)
+        if row_key is not None:
+            identity = _string(row.get(row_key), f"Table row {row_key}")
+            if identity in ids:
+                raise ValueError("Table row identities must be unique")
+            ids.add(identity)
         for key, format_name in contracts:
             if key not in row:
                 raise ValueError(f"Table row is missing column {key}")
             _scalar(row[key], format_name, f"Table row {key}")
+
+
+def _validate_table_flags(attributes: dict[str, str]) -> None:
+    if attributes.get("sortable", "true") not in {"true", "false"}:
+        raise ValueError("Table.sortable must be true or false")
+    if attributes.get("searchable", "false") not in {"true", "false"}:
+        raise ValueError("Table.searchable must be true or false")
+
+
+def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if "{{" in attributes["columns"] or "{{" in attributes.get("row_key", "id"):
+        raise ValueError("Table columns and row_key must be literal presentation metadata")
+    contracts = _table_column_contracts(attributes["columns"])
+    rows = _array(resolve_component_value(attributes["rows"], data), "Table.rows")
+    if len(rows) > 2000:
+        raise ValueError("Table.rows cannot contain more than 2000 rows")
+    _validate_table_rows(rows, contracts, attributes.get("row_key", "id"))
+
+
+def validate_table_view(attributes: dict[str, str], rows: list[JsonValue]) -> None:
+    """Validate a dataset-bound table with the Table cell and column contracts.
+
+    Dataset rows come from a cached tool result already bounded by the result
+    cache, and the table paginates, so the 2,000-row Table ceiling for
+    model-authored rows does not apply. ``columns`` defaults to every dataset
+    column and ``row_key`` is optional because datasets carry no synthetic ids.
+    """
+    unknown = set(attributes) - (_ATTRIBUTES["Table"] - {"id", "rows"})
+    if unknown:
+        raise ValueError(f"Table has unsupported attributes: {', '.join(sorted(unknown))}")
+    _validate_table_flags(attributes)
+    if "caption" in attributes:
+        _string(attributes["caption"], "Table.caption")
+    contracts = _table_column_contracts(attributes["columns"]) if "columns" in attributes else []
+    _validate_table_rows(rows, contracts, attributes.get("row_key"))
 
 
 def _numeric_rows(value: JsonValue, name: str) -> list[tuple[str, int | float]]:
@@ -619,7 +656,9 @@ def _validate_metric_aggregate(attributes: dict[str, str], data: dict[str, JsonV
         raise ValueError("Metric aggregate magnitude must remain finite")
 
 
-def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+def _validate_chart_series(
+    name: str, attributes: dict[str, str], data: dict[str, JsonValue], *, null_series_gaps: bool
+) -> None:
     if "{{" in attributes["series"] or "{{" in attributes.get("label_key", "label"):
         raise ValueError(f"{name} series and label_key must be literal presentation metadata")
     series = _array(attributes["series"], f"{name}.series")
@@ -647,19 +686,28 @@ def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str
         raise ValueError(f"{name}.show_values must be true or false")
     group_key = attributes.get("group_key")
     size_key = attributes.get("size_key")
-    for field_key in (group_key, size_key):
+    for field_name, field_key in (("group_key", group_key), ("size_key", size_key)):
         if field_key is not None:
-            _string(field_key, f"{name} field key")
+            _string(field_key, f"{name} {field_name}")
             if "{{" in field_key or field_key in keys or field_key == label_key:
-                raise ValueError(f"{name} field keys must be literal and distinct")
+                raise ValueError(
+                    f"{name} field keys must be literal and distinct: {field_name} {field_key!r} must differ "
+                    "from label_key and every series key"
+                )
     if group_key is not None and len(series) != 1:
         raise ValueError(f"{name}.group_key requires exactly one value series")
     if group_key is not None and group_key == size_key:
         raise ValueError(f"{name} group_key and size_key must be distinct")
     groups: set[str] = set()
+    # Line and bar charts draw one point per label (per group with group_key), so a repeated
+    # label would silently zigzag one series; reject it and point at group_key.
+    categorical = name in {"LineChart", "BarChart"}
+    seen_labels: set[tuple[str | None, str]] = set()
     for row in _record_rows(resolve_component_value(attributes["rows"], data), name):
+        group: str | None = None
         if group_key is not None:
-            groups.add(_string(row.get(group_key), f"{name} group value"))
+            group = _string(row.get(group_key), f"{name} group value")
+            groups.add(group)
             if len(groups) > 8:
                 raise ValueError(f"{name} cannot contain more than 8 groups")
         if size_key is not None and _number(row.get(size_key), f"{name} bubble size") <= 0:
@@ -671,10 +719,23 @@ def _validate_chart_series(name: str, attributes: dict[str, str], data: dict[str
             if attributes.get("x_scale") == "log" and x <= 0:
                 raise ValueError(f"{name} logarithmic x values must be positive")
         else:
-            _string(row[label_key], f"{name} row label")
+            label = _string(row[label_key], f"{name} row label")
+            if categorical:
+                identity = (group, label)
+                if identity in seen_labels:
+                    if group_key is None:
+                        raise ValueError(
+                            f"{name} has repeated {label_key} value {label!r}. Long-format rows need "
+                            "group_key naming the column that splits them into series (at most 8 groups, one "
+                            "series)."
+                        )
+                    raise ValueError(f"{name} repeats {label_key} value {label!r} within group {group!r}")
+                seen_labels.add(identity)
         for key in keys:
             if key not in row:
                 raise ValueError(f"{name} row is missing series {key}")
+            if row[key] is None and null_series_gaps:
+                continue
             y = _number(row[key], f"{name} series {key}")
             if attributes.get("y_scale") == "log" and y <= 0:
                 raise ValueError(f"{name} logarithmic y values must be positive")
@@ -721,8 +782,14 @@ def _validate_attachment_binding(name: str, binding: str, data: dict[str, JsonVa
     validate_attachment_file_id(_string(value["file_id"], f"{name}.file.file_id"))
 
 
-def validate_component_values(name: str, attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
-    """Reject invalid bindings before a definition or runtime instance is persisted."""
+def validate_component_values(
+    name: str, attributes: dict[str, str], data: dict[str, JsonValue], *, null_series_gaps: bool = False
+) -> None:
+    """Reject invalid bindings before a definition or runtime instance is persisted.
+
+    ``null_series_gaps`` accepts null series values as gaps on line, bar, scatter and bubble charts,
+    whose shared renderers draw them as gaps. Heatmaps, donuts and metric aggregates never accept nulls.
+    """
     allowed = _ATTRIBUTES.get(name)
     if allowed is None:
         return
@@ -843,10 +910,7 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
     elif name == "Input":
         form_input_definition(attributes, data)
     elif name == "Table":
-        if attributes.get("sortable", "true") not in {"true", "false"}:
-            raise ValueError("Table.sortable must be true or false")
-        if attributes.get("searchable", "false") not in {"true", "false"}:
-            raise ValueError("Table.searchable must be true or false")
+        _validate_table_flags(attributes)
         _validate_table(attributes, data)
     elif name == "Link":
         _string(resolve_component_value(attributes["label"], data), "Link.label")
@@ -896,10 +960,12 @@ def validate_component_values(name: str, attributes: dict[str, str], data: dict[
     elif name in {"BarChart", "LineChart", "ScatterChart", "BubbleChart", "HeatmapChart"} and "series" in attributes:
         if attributes.get("stacked", "false") not in {"true", "false"}:
             raise ValueError("BarChart.stacked must be true or false")
-        _validate_chart_series(name, attributes, data)
+        if attributes.get("horizontal", "false") not in {"true", "false"}:
+            raise ValueError("BarChart.horizontal must be true or false")
+        _validate_chart_series(name, attributes, data, null_series_gaps=null_series_gaps and name != "HeatmapChart")
     elif name in {"BarChart", "LineChart", "DonutChart"}:
-        if {"label_key", "stacked"} & attributes.keys():
-            raise ValueError(f"{name} label_key and stacked require series metadata")
+        if {"label_key", "stacked", "group_key", "horizontal"} & attributes.keys():
+            raise ValueError(f"{name} label_key, stacked, group_key and horizontal require series metadata")
         rows = _numeric_rows(resolve_component_value(attributes["rows"], data), name)
         if name == "DonutChart":
             values = [value for _, value in rows]

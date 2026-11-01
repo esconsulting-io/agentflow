@@ -13,6 +13,7 @@ import threading
 from typing import Any, Literal, NamedTuple
 
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.datasets import DatasetPeriods, parse_dataset, period_coverage, profile_dataset
 from framework.tools.result_cache import MAX_RESULT_CACHE_BYTES, get_result_cache
 from framework.tools.tool import get_full_tool_result
 
@@ -108,6 +109,24 @@ def summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
+def dataset_profile_summarizer(
+    *, items_key: str, columns_key: str, periods: DatasetPeriods | None = None
+) -> Callable[[Any], dict[str, Any]]:
+    """Shared model-facing summary for declared datasets: a bounded profile, never the rows.
+
+    With ``periods`` the profile also carries the covered date range and the
+    partial first/last periods the tool reports, so they are never read as lows or trends.
+    """
+
+    def summarize(result: Any) -> dict[str, Any]:
+        profile = profile_dataset(parse_dataset(result, items_key=items_key, columns_key=columns_key))
+        if periods is not None:
+            profile.update(period_coverage(result, periods))
+        return profile
+
+    return summarize
+
+
 def _summarize_deep_research(result: Any) -> dict[str, Any]:
     if not isinstance(result, dict):
         return {
@@ -176,6 +195,18 @@ class _CacheConfig(NamedTuple):
     ttl_seconds: int = DEFAULT_TTL_SECONDS
     minimum_items: int | None = None
     summary_completeness: Literal["complete", "lossy"] = "lossy"
+    columns_key: str | None = None
+    truncated_key: str | None = None
+    periods: DatasetPeriods | None = None
+
+
+class DatasetDeclaration(NamedTuple):
+    """Where a view-bindable tool result keeps its rows, column schema and truncation flag."""
+
+    items_key: str
+    columns_key: str
+    truncated_key: str | None
+    periods: DatasetPeriods | None
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
@@ -227,6 +258,9 @@ def register_cached_tool(
     items_key: str = "",
     minimum_items: int | None = None,
     summary_completeness: Literal["complete", "lossy"] = "lossy",
+    dataset_columns_key: str | None = None,
+    dataset_truncated_key: str | None = None,
+    dataset_periods: DatasetPeriods | None = None,
 ) -> None:
     """Wire a tool into the result-cache registry.
 
@@ -235,9 +269,24 @@ def register_cached_tool(
     the tool-result cache summary. The tool's ``cache=`` declaration owns
     when caching occurs; this registry owns only summary shape and retention.
 
+    ``dataset_columns_key`` declares the result a view-bindable dataset: rows
+    under ``items_key`` and a ``[{name, type_family}]`` column schema under this
+    key. Only declared datasets can back ``ref="cr_…"`` charts, tables and metrics;
+    the result is validated against that schema before it is cached.
+    ``dataset_truncated_key`` names the boolean the tool itself sets when it
+    truncated the rows it returned. ``dataset_periods`` declares period-grained rows and where the
+    tool reports covered, requested and partial periods.
+
+    Which artifact types may expand this tool's cache ids is declared by each
+    type's ``@artifact(cache_ref_sources=...)``, not by where this call lives.
+
     Raises on duplicate registration — two sources of truth for one tool's
     caching behaviour is a bug.
     """
+    if dataset_columns_key is not None and not items_key:
+        raise ValueError("dataset_columns_key requires the dataset rows items_key")
+    if (dataset_truncated_key is not None or dataset_periods is not None) and dataset_columns_key is None:
+        raise ValueError("dataset_truncated_key and dataset_periods require dataset_columns_key")
     if minimum_items is not None and (type(minimum_items) is not int or minimum_items < 1):
         raise ValueError("minimum_items must be a positive integer when provided")
     if tool_name in _REGISTRY:
@@ -251,8 +300,20 @@ def register_cached_tool(
         ttl_seconds=ttl_seconds,
         minimum_items=minimum_items,
         summary_completeness=summary_completeness,
+        columns_key=dataset_columns_key,
+        truncated_key=dataset_truncated_key,
+        periods=dataset_periods,
     )
     _apply_cached_result_description_hint_to_registered_tool(tool_name)
+
+
+def dataset_declaration(tool_name: str) -> DatasetDeclaration | None:
+    """The view-bindable dataset declared by ``tool_name``, or ``None`` when it declares none."""
+    ensure_artifact_result_summarizers_initialized()
+    config = _REGISTRY.get(tool_name)
+    if config is None or config.columns_key is None:
+        return None
+    return DatasetDeclaration(config.items_key, config.columns_key, config.truncated_key, config.periods)
 
 
 def _register_cached_result_description_hook() -> None:
@@ -300,6 +361,7 @@ async def cache_large_result(
     tool_name: str,
     conversation_id: str | None,
     *,
+    tool_call_id: str,
     mode: str,
 ) -> dict | None:
     """Cache a declared tool result according to its explicit cache mode."""
@@ -362,6 +424,8 @@ async def cache_large_result(
             conversation_id,
             encoded,
             encoded_byte_length,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
             items_key=config.items_key,
             ttl_seconds=config.ttl_seconds,
         )
@@ -420,6 +484,9 @@ __all__ = [
     "TTL_REALTIME",
     "apply_cached_result_description_hint",
     "cache_large_result",
+    "DatasetDeclaration",
+    "dataset_declaration",
+    "dataset_profile_summarizer",
     "ensure_artifact_result_summarizers_initialized",
     "register_cached_tool",
     "summarize_record_list",

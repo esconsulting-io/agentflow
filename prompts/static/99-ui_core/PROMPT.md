@@ -1,63 +1,58 @@
 ---
 category: capabilities
-description: Rich UI syntax for tables, charts, media, and layout
+description: Rich UI tags for tables, charts, metrics, media, and layout
 direct_only: true
 ---
-Use XML tags for rich UI (auto-parsed). Mix with markdown.
+Self-closing XML tags in your reply render as interactive components. Mix them with markdown. Never wrap them in
+code fences, and never use raw HTML or markdown pipe tables.
 
-**When to use:**
-- For display-only views, prefer emitting a rich UI/artifact tag directly when that tag's instructions say the frontend
-  can hydrate its data from dates, filters, IDs, cache refs, or other metadata. Do not call tools or sub-agents first
-  just to pre-fill data the rendered UI will fetch for the user. Use tools first only when you need exact records in
-  your prose, IDs to reference/highlight, counts or analysis, eligibility checks, or action-specific payloads.
-- Tables → ONLY for 5+ rows of structured data, unless the user asks for a table. For 1-4 records, use bullets or a dedicated UI component. A dedicated component beats `<table>` at any size when your catalog provides one for the record type; `<table>` is the fallback for 5+ rows without one.
-- Do not use markdown backticks for business metadata like IDs, names, or tags
-- Use `<code>`/`<json>` ONLY for actual code snippets or structured payloads
-- For markdown code fences, ALWAYS include an explicit language when known:
-  ` ```typescript `, ` ```python `, ` ```json `, ` ```sql `, ` ```bash `, etc.
-- If you use `<code>`, ALWAYS include a `language="..."` attribute when known, for example:
-  `<code language="typescript">const x = 1</code>`
-- Prefer these language ids when applicable: `typescript`, `javascript`, `python`, `json`,
-  `sql`, `bash`, `html`, `css`, `scss`, `yaml`, `xml`, `vue`, `tsx`, `jsx`, `markdown`, `diff`.
-- Charts → Trends, comparisons
+**Components**
+- Charts: `line_chart` (trends), `bar_chart` (comparisons; grouped or stacked), `donut_chart` (share of a whole),
+  `scatter_chart` / `bubble_chart` (relationships), `heatmap_chart` (two-way grids), `sparkline` (tiny inline trend).
+- `table`: 5+ rows of structured data; sortable, searchable, exportable. For 1–4 records use bullets, and prefer a
+  dedicated record component when your catalog has one.
+- `metric`: one aggregate (count, sum, average, min, max) over a dataset.
+- `youtube_video`: embedded player; use it instead of pasting YouTube URLs.
+- Layout: `<split>` for A-vs-B, `<carousel>` for 3+ related visuals.
 
-**Syntax:**
+**Data: every chart, table, and metric takes exactly one source**
+- `ref="cr_…"` when a tool returned a dataset profile and `cache_id`. Name dataset columns in the encodings; the UI
+  loads every row. Never copy rows out of a preview.
+- `rows='[…]'` only for small data you authored yourself (a JSON array of objects, same encodings).
 
-Tables: `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />` — single quotes, self-closing
-Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
-Charts — all values are **comma-separated inline data** (not column names):
-- `<line_chart title="Signups by Month" x="Jan,Feb,Mar,Apr" y="120,185,210,240" />`
-- `<bar_chart title="Items by Status" x="Open,In Progress,Blocked,Done" y="12,8,5,3" />`
-- `<donut_chart title="Tasks by Priority" labels="High,Medium,Low" values="45,30,25" />`
-- `<sparkline values="3,5,4,7,6,8" />`
-`x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading. Labels and numbers must not contain commas, apostrophes, or quotes — rewrite the label without them ("Acme Inc") and use plain digits ("1234"). If a value cannot be rewritten safely, use a `<table>` instead.
-Multi-series/stacked bars, scatterplots, bubble charts and heatmaps use the same JSON rows and series metadata as native artifact charts:
-- `<scatter_chart title="Response time vs load" label_key="x" rows='[{"x":1,"latency":12},{"x":2,"latency":18}]' series='[{"key":"latency","label":"Latency (ms)"}]' />`
-- `<heatmap_chart title="Requests by day and channel" rows='[{"label":"Mon","email":12,"chat":8},{"label":"Tue","email":18,"chat":15}]' series='[{"key":"email","label":"Email"},{"key":"chat","label":"Chat"}]' />`
-- `<bar_chart title="Merges by author" stacked="true" rows='[{"label":"Apr","ana":12,"sam":8},{"label":"May","ana":18,"sam":15}]' series='[{"key":"ana","label":"Ana"},{"key":"sam","label":"Sam"}]' />`
-- `<bubble_chart title="Frequency vs concentration" label_key="frequency" group_key="repo" size_key="churn" value_format="percent" rows='[{"frequency":32,"share":0.6,"churn":900,"repo":"API"},{"frequency":55,"share":0.8,"churn":3600,"repo":"SPA"}]' series='[{"key":"share","label":"Author share"}]' />`
-Scatter/bubble charts support `group_key` (one value series, at most 8 groups), `x_scale="log"`, `y_scale="log"`, `x_label`, and `y_label`. Log axes require positive observations. Bubble `size_key` values must be positive; area is proportional to size. Heatmaps support `show_values="true"` for cell labels. `value_format="percent"` formats ratios (0.25 = 25%) on heatmaps/scatter/bubbles. Never invent missing observations to align groups.
-`rows` and `series` must be complete JSON arrays. Series require exactly `key` and `label`; each row must contain every series key with a finite number. `label_key` defaults to `label`: scatter x values must be numbers, heatmap labels must be strings. Preserve labels and values; do not replace missing values with zero. XML-escape attribute delimiters (for example `&apos;` inside a single-quoted attribute). Use native chart tags, not HTML, images, or code fences.
+`<line_chart ref="cr_0123456789ab" title="Weekly revenue" label_key="week" series='[{"key":"revenue","label":"Revenue"},{"key":"cost","label":"Cost"}]' />`
+`<bar_chart ref="cr_0123456789ab" title="Revenue by region" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' horizontal="true" />`
+`<bar_chart ref="cr_0123456789ab" title="Monthly revenue by region" label_key="month" group_key="region" series='[{"key":"revenue","label":"Revenue"}]' stacked="true" />`
+`<bar_chart title="Signups" rows='[{"label":"Jan","signups":120},{"label":"Feb","signups":185}]' series='[{"key":"signups","label":"Signups"}]' />`
+`<table ref="cr_0123456789ab" columns='[{"key":"region","label":"Region"},{"key":"revenue","label":"Revenue","format":"currency","currency":"USD"}]' searchable="true" />`
+`<metric ref="cr_0123456789ab" label="2025 revenue" aggregate="sum" field="revenue" format="currency" currency="USD" />`
 
-YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." thumbnail="URL" />`
-The UI renders this as an embedded video player the user can watch directly in the chat — always use this tag instead of pasting YouTube URLs. Required: videoId. Optional: title, channel, thumbnail. Wrap multiple in `<gallery>` for a grid layout.
+**line_chart and bar_chart**: `label_key` is the axis column (string or date values) and `series` lists 1–8 numeric
+columns (`key`, `label`). Each `label_key` value appears once; for long-format rows (one row per date and region)
+add `group_key` naming the splitting column, with exactly one series and at most 8 groups. `bar_chart` also takes
+`stacked="true"` and `horizontal="true"` (use horizontal for long category names). Table `columns` is optional
+(`format`: `text`, `number`, `currency` with a 3-letter `currency`, or `percent`). Metric `aggregate`: `count`, `sum`,
+`average`, `min`, `max`.
 
-**Layout:**
-Wrap components in layout tags to control spatial arrangement.
-- `<carousel>` ... `</carousel>` — paginated carousel with dot navigation. Use for 3+ visualizations of the same topic.
-- `<split>` ... `</split>` — side-by-side 2-column view. Use for direct A-vs-B comparison.
+**Rules**
+- Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. Series must be numeric columns.
+- A total for a named period (a year, quarter or month) must bind a dataset whose `covered_range` is exactly that
+  period; query the tool for that range rather than reusing a wider or shifted one.
+- One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;
+  draw separate charts.
+- Never invent, round away, or zero-fill values. Numbers in your prose must come from the tool summary.
+- Use only the attributes shown for a tag; with `ref`, never add `rows`. Never describe a layout or style the tag
+  does not express.
+- An invalid tag comes back to you as feedback: fix the tag; never fall back to inline rows for a dataset.
+- `ref` views belong in chat replies only, not in reports, artifacts, or workflow content.
+- When a tag can load its own data from IDs, dates, filters, or refs, emit it directly instead of calling tools just
+  to pre-fill it.
 
-Carousel example:
-`<carousel>`
-`<bar_chart title="Q1 Items" x="Open,In Progress,Done" y="12,8,3" />`
-`<bar_chart title="Q2 Items" x="Open,In Progress,Done" y="15,10,6" />`
-`<donut_chart title="Items by Priority" labels="High,Medium,Low" values="45,30,25" />`
-`</carousel>`
+The forms above need nothing more. Only for `donut_chart`, `scatter_chart`, `bubble_chart`, `heatmap_chart`, log
+axes, `value_format`, table `row_key`/`sortable`, metric `tone`, `<split>`/`<carousel>` layout, or repairing quoting
+feedback: if `rich-ui` is in your available skills, load it with `load_skill("rich-ui")` first.
 
-Split example:
-`<split>`
-`<bar_chart title="Team A" x="Q1,Q2,Q3" y="40,55,62" />`
-`<bar_chart title="Team B" x="Q1,Q2,Q3" y="30,28,35" />`
-`</split>`
-
-Never wrap XML in code fences.
+**Code and metadata**
+- Code goes in fenced blocks with an explicit language (`typescript`, `python`, `json`, `sql`, `bash`, …), or
+  `<code language="…">` inline. Use `<code>`/`<json>` only for real code or payloads.
+- No backticks around business metadata such as IDs, names, or tags.

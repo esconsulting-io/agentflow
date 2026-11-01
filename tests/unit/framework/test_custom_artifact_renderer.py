@@ -953,7 +953,8 @@ def test_multi_series_charts_preserve_numeric_fields_and_validate_runtime_rows(n
     )
     assert definition.example_data == {"rows": [row]}
     validate_custom_artifact_component_data(source, {"rows": []})
-    validate_custom_artifact_component_data(source, {"rows": [row, {**row, "actual": 42}]})
+    second_label: JsonValue = 0.5 if name == "ScatterChart" else "October, 2026"
+    validate_custom_artifact_component_data(source, {"rows": [row, {**row, "label": second_label, "actual": 42}]})
     with pytest.raises(ValueError, match="finite number"):
         validate_custom_artifact_component_data(source, {"rows": [{**row, "target": "42"}]})
     with pytest.raises(ValueError, match="missing series target"):

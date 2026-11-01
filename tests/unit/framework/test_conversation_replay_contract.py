@@ -63,6 +63,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             root_call_id: str | None = None,
             extra_metadata_contains: dict[str, object] | None = None,
             include_replaced: bool = False,
+            omit_summarized_tool_output: bool = False,  # noqa: ARG002
             hydrate_trace_payloads: bool = True,
         ):
             captured["conversation_id"] = conversation_id

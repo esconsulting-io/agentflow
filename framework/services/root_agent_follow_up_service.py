@@ -57,7 +57,9 @@ async def remove_seed_part_from_history(
     Matches against the per-message ``_seq`` stamped by the history rebuilder.
     """
     seed_seq = None
-    parts = await ConversationService.get_conversation_parts(conversation_id, parent_call_id=None)
+    parts = await ConversationService.get_conversation_parts(
+        conversation_id, parent_call_id=None, omit_summarized_tool_output=True
+    )
     for part in parts:
         if part.id == seed_part_id:
             seed_seq = part.seq if isinstance(part.seq, int) else None
@@ -81,6 +83,7 @@ async def _seed_has_completed_root_text_response(conversation_id: str, seed_part
         conversation_id,
         parent_call_id=None,
         root_call_id=root_call_id,
+        omit_summarized_tool_output=True,
     )
     for part in parts:
         if getattr(part, "id", None) == getattr(seed_part, "id", None):

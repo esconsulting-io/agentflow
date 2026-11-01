@@ -43,7 +43,7 @@ class ReportContent(BaseModel):
                 if not isinstance(spec[key], str):
                     raise ValueError(f"Report chart {key} must be a string")
                 attributes[key] = spec[key]
-            for key in ("stacked", "show_values"):
+            for key in ("stacked", "horizontal", "show_values"):
                 if key not in spec:
                     continue
                 if not isinstance(spec[key], bool):
@@ -84,7 +84,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     {"type":"bubble","title":"Frequency vs share","rows":[{"x":32,"share":0.6,"size":25,"repo":"API"}],
      "series":[{"key":"share","label":"Author share"}],"label_key":"x","group_key":"repo","size_key":"size","value_format":"percent"}.
     Types are bar, scatter, bubble or heatmap. Fields and validation match the native inline/A2MDX chart contract.
-    Use stacked=true for stacked bars; show_values=true for annotated heatmaps; x_scale/y_scale="log" for positive
+    Use stacked=true for stacked bars; horizontal=true for horizontal bars (bar only); show_values=true for annotated heatmaps; x_scale/y_scale="log" for positive
     numeric axes. Percent values are ratios (0.25 = 25%). Grouping uses one value series and at most eight groups.
     Omit options to retain shared styling. Do not put inline XML tags inside the report.
     For other ApexCharts specs, each series uses {"name":"...","data":[...]} aligned to supplied categories.

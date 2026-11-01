@@ -69,6 +69,7 @@ DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
     "motion-html-canvas",
     "podcast-production",
     "report-preparation",
+    "rich-ui",
 )
 
 
