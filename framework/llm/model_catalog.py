@@ -41,6 +41,7 @@ from framework.billing.published_pricing_sources import (
 from framework.llm.model_registry import (
     GEMINI_REASONING_EFFORTS,
     NO_REASONING_CONTROLS,
+    REASONING_EFFORT_ORDER,
     REASONING_EFFORT_VALUES,
     SAMPLING_PARAMETER_NAMES,
     TEXT_VERBOSITY_VALUES,
@@ -1351,7 +1352,8 @@ def _openrouter_reasoning_capabilities(entry: dict[str, Any]) -> ReasoningCapabi
         ):
             raise ValueError("OpenRouter reasoning.supported_efforts must be a non-empty known-value list or null")
         effort_support = "allowlist"
-        supported_efforts = tuple(raw_efforts)
+        # OpenRouter lists efforts strongest-first; pickers render them in rank order.
+        supported_efforts = tuple(effort for effort in REASONING_EFFORT_ORDER if effort in raw_efforts)
 
     supports_max_tokens = raw_reasoning.get("supports_max_tokens")
     if supports_max_tokens is not None and not isinstance(supports_max_tokens, bool):

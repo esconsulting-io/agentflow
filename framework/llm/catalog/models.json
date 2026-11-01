@@ -1,7 +1,7 @@
 {
   "captured_at": "2026-10-09",
   "catalog_id": "agentflow-core-2026-10-09",
-  "content_sha256": "653baa9f2463d69ccb4c8319356a1597954b41e747d73c7e8368085bae2986ae",
+  "content_sha256": "3810a11d56263902405b679ade872464a383274ce03b935458d2a6d93e44d600",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -2805,12 +2805,12 @@
         "provider": "openrouter",
         "reasoning": {
           "default_effort": null,
-          "effort_support": "unknown",
+          "effort_support": "none",
           "provider_default_effort": null,
-          "state": "unsupported",
+          "state": "supported",
           "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2025-10-15",
@@ -2862,13 +2862,19 @@
         "name": "Anthropic Claude Opus 4.8",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "high",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-05-28",
@@ -2912,13 +2918,18 @@
         "name": "Anthropic Claude Sonnet 4.6",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "medium",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-02-17",
@@ -2971,12 +2982,12 @@
         "provider": "openrouter",
         "reasoning": {
           "default_effort": null,
-          "effort_support": "unknown",
+          "effort_support": "none",
           "provider_default_effort": null,
-          "state": "unsupported",
+          "state": "supported",
           "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-06-17",
@@ -3025,13 +3036,16 @@
         "name": "DeepSeek V4 Flash",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "high",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "high",
+            "xhigh"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-04-24",
@@ -3083,13 +3097,16 @@
         "name": "DeepSeek V4 Pro",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "high",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "high",
+            "xhigh"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-04-24",
@@ -3141,13 +3158,17 @@
         "name": "Google Gemini 3.1 Pro Preview",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "medium",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
           "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-02-19",
@@ -3199,13 +3220,18 @@
         "name": "Google Gemini 3.5 Flash",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "medium",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
+          "state": "mandatory",
+          "supported_efforts": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
           "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-05-19",
@@ -3370,13 +3396,19 @@
         "name": "Meta Muse Spark 1.1",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "medium",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
+          "state": "mandatory",
+          "supported_efforts": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
           "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-07-16",
@@ -3426,12 +3458,12 @@
         "provider": "openrouter",
         "reasoning": {
           "default_effort": null,
-          "effort_support": "unknown",
+          "effort_support": "none",
           "provider_default_effort": null,
-          "state": "unsupported",
+          "state": "supported",
           "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-05-31",
@@ -3596,13 +3628,17 @@
         "name": "MoonshotAI Kimi K3",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "max",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "low",
+            "high",
+            "max"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-07-16",
@@ -3709,13 +3745,19 @@
         "name": "OpenAI GPT-5.4",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "medium",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-03-05",
@@ -3767,13 +3809,19 @@
         "name": "OpenAI GPT-5.4 mini",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "medium",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-03-17",
@@ -3825,13 +3873,19 @@
         "name": "OpenAI GPT-5.4 nano",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "medium",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-03-17",
@@ -3884,12 +3938,12 @@
         "provider": "openrouter",
         "reasoning": {
           "default_effort": null,
-          "effort_support": "unknown",
+          "effort_support": "none",
           "provider_default_effort": null,
-          "state": "unsupported",
+          "state": "mandatory",
           "supported_efforts": [],
           "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2025-10-29",
@@ -3942,12 +3996,12 @@
         "provider": "openrouter",
         "reasoning": {
           "default_effort": null,
-          "effort_support": "unknown",
+          "effort_support": "none",
           "provider_default_effort": null,
-          "state": "unsupported",
+          "state": "supported",
           "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-07-21",
@@ -3997,13 +4051,13 @@
         "provider": "openrouter",
         "reasoning": {
           "default_effort": null,
-          "effort_support": "all",
+          "effort_support": "none",
           "provider_default_effort": null,
-          "state": "supported",
+          "state": "mandatory",
           "supported_efforts": [],
-          "supports_disabled": true,
+          "supports_disabled": false,
           "supports_enabled": true,
-          "supports_max_tokens": true
+          "supports_max_tokens": null
         },
         "released_at": "2025-07-25",
         "service_tier_cost_per_1k_tokens": null,
@@ -4055,12 +4109,12 @@
         "provider": "openrouter",
         "reasoning": {
           "default_effort": null,
-          "effort_support": "unknown",
+          "effort_support": "none",
           "provider_default_effort": null,
-          "state": "unsupported",
+          "state": "supported",
           "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-05-21",
@@ -4109,13 +4163,20 @@
         "name": "Thinking Machines Inkling",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "high",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-07-17",
@@ -4164,13 +4225,18 @@
         "name": "xAI Grok 4.3",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "low",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-05-15",
@@ -4222,13 +4288,16 @@
         "name": "Z.ai GLM 5.2",
         "provider": "openrouter",
         "reasoning": {
-          "default_effort": null,
-          "effort_support": "unknown",
+          "default_effort": "high",
+          "effort_support": "allowlist",
           "provider_default_effort": null,
-          "state": "unsupported",
-          "supported_efforts": [],
-          "supports_disabled": false,
-          "supports_enabled": false,
+          "state": "supported",
+          "supported_efforts": [
+            "high",
+            "xhigh"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
           "supports_max_tokens": null
         },
         "released_at": "2026-06-16",
