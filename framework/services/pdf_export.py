@@ -25,7 +25,7 @@ import base64
 import html as html_lib
 import io
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from bs4 import BeautifulSoup, Tag  # pyright: ignore[reportPrivateImportUsage]
 from xhtml2pdf import pisa
@@ -43,6 +43,9 @@ from framework.services.markdown_render import (
     render_markdown_to_html,
 )
 
+if TYPE_CHECKING:
+    from xhtml2pdf.context import pisaContext
+
 logger = get_logger()
 
 _DEFAULT_TITLE = "Report"
@@ -50,6 +53,7 @@ _DEFAULT_TITLE = "Report"
 # Conservative print stylesheet keeps the PDF readable with default fonts and
 # wraps long table cells. xhtml2pdf supports a subset of CSS; everything used
 # here is documented as supported.
+# Its CJK wrapping mode breaks long code lines by character; it does not add font coverage.
 _PDF_BASE_CSS = """
 @page { size: letter; margin: 0.75in; }
 body { font-family: Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.4; color: #1a1a1a; }
@@ -57,15 +61,24 @@ h1 { font-size: 22pt; margin: 0 0 14pt 0; }
 h2 { font-size: 17pt; margin: 18pt 0 8pt 0; }
 h3 { font-size: 14pt; margin: 14pt 0 6pt 0; }
 h4, h5, h6 { font-size: 12pt; margin: 12pt 0 4pt 0; }
+h1, h2, h3, h4, h5, h6 { -pdf-keep-with-next: true; }
 p { margin: 0 0 8pt 0; }
 ul, ol { margin: 0 0 8pt 18pt; }
 li { margin-bottom: 2pt; }
+.report-list { margin: 0 0 0 18pt; }
+.report-list-item { margin-bottom: 2pt; }
+.report-list-lead { -pdf-keep-with-next: true; }
+.footnote-item { margin: 0 0 8pt 18pt; }
 table { width: 100%; border-collapse: collapse; margin: 8pt 0; }
 th, td { border: 1px solid #888; padding: 4pt 6pt; vertical-align: top; }
 th { background-color: #efefef; font-weight: bold; }
+.report-code {
+  margin: 6pt 0;
+}
 pre {
-  background-color: #f4f4f4; padding: 6pt; border: 1px solid #ddd;
-  font-family: Courier, monospace; font-size: 9pt; white-space: pre-wrap;
+  background-color: #f4f4f4; margin: 0; padding: 0 6pt; border: 0;
+  font-family: Courier, monospace; font-size: 9pt; white-space: pre;
+  -pdf-word-wrap: CJK;
 }
 code { font-family: Courier, monospace; font-size: 9pt; }
 blockquote { border-left: 3px solid #888; margin: 6pt 0; padding-left: 10pt; color: #555; }
@@ -107,6 +120,9 @@ async def markdown_to_pdf(
     soup = BeautifulSoup(body_html, "html.parser")
     _strip_dangerous_tags(soup)
     _strip_external_css(soup)
+    _rewrite_code_blocks(soup)
+    _prepare_footnote_navigation(soup)
+    _prepare_list_markers(soup)
 
     file_ids = collect_referenced_file_ids(chart_specs, soup)
     image_bytes_by_id = await fetch_image_bytes_concurrent(
@@ -131,13 +147,51 @@ async def markdown_to_pdf(
     )
 
     buf = io.BytesIO()
-    result = pisa.CreatePDF(src=full_html, dest=buf, link_callback=_block_external_pdf_resources)
+    result = cast("pisaContext", pisa.CreatePDF(src=full_html, dest=buf, link_callback=_block_external_pdf_resources))
     if result.err:
         raise ToolError(
             f"Failed to render report PDF (xhtml2pdf reported {result.err} error(s)).",
             tool_name="markdown_to_pdf",
         )
     return buf.getvalue()
+
+
+def _prepare_list_markers(soup: BeautifulSoup) -> None:
+    """Keep Markdown markers through paragraph/inline resets and zero-based starts."""
+    for listing in soup.select('ol[data-report-list="markdown"], ul[data-report-list="markdown"]'):
+        ordered = listing.name == "ol"
+        number = int(get_string_attr(listing, "start", "1")) if ordered else 1
+        for item in listing.find_all("li", recursive=False):
+            first = next((child for child in item.contents if not isinstance(child, str) or child.strip()), None)
+            destination = first if isinstance(first, Tag) and first.name == "p" else item
+            destination.insert(0, f"{number}. " if ordered else "• ")
+            if destination is not item and destination.find_next_sibling() is not None:
+                destination["class"] = "report-list-lead"
+            item.name = "div"
+            item["class"] = "report-list-item"
+            number += 1
+        listing.name = "div"
+        listing["class"] = "report-list"
+        # Native xhtml2pdf list endings add a Spacer; div endings do not.
+        listing.insert_after(soup.new_tag("pdf:spacer", attrs={"height": "8pt"}))
+
+
+def _prepare_footnote_navigation(soup: BeautifulSoup) -> None:
+    """xhtml2pdf resolves named anchors, not the plugin's HTML id attributes."""
+    for reference in soup.select(".footnote-ref > a[id]"):
+        reference["name"] = get_string_attr(reference, "id")
+    for number, note in enumerate(soup.select("li.footnote-item[id]"), start=1):
+        paragraph = note.find("p", recursive=False)
+        destination = paragraph if paragraph is not None else note
+        destination.insert(0, f"{number}. ")
+        destination.insert(0, soup.new_tag("a", attrs={"name": get_string_attr(note, "id")}))
+        # xhtml2pdf loses list markers on multi-paragraph items. Print the
+        # note number explicitly while retaining each paragraph and destination.
+        note.name = "div"
+    for notes in soup.select("ol.footnotes-list"):
+        notes.name = "div"
+    for backlink in soup.select("a.footnote-backref"):
+        backlink.string = "Back"
 
 
 def _block_external_pdf_resources(uri: str, _rel: str) -> str | None:
@@ -184,8 +238,7 @@ def _strip_dangerous_tags(soup: BeautifulSoup) -> None:
     """Remove tags that can trigger external resource resolution or run code.
 
     The renderer's ``link_callback`` is the inner fence; this is the outer
-    one. ``markdown.markdown(transformed, extensions=["tables", "fenced_code"])``
-    does not normally produce these tags from CommonMark syntax — they only
+    one. The CommonMark renderer does not normally produce these tags from Markdown syntax — they only
     appear when the agent embeds raw HTML in the markdown body. Either
     source is treated as untrusted for the purposes of PDF rendering.
     """
@@ -210,6 +263,23 @@ def _strip_external_css(soup: BeautifulSoup) -> None:
         value = tag.get("style") or ""
         if isinstance(value, str) and _DANGEROUS_CSS_RE.search(value):
             del tag["style"]
+
+
+def _rewrite_code_blocks(soup: BeautifulSoup) -> None:
+    """Use separate preformatted lines: xhtml2pdf drops a space after an internal newline."""
+    for block in soup.find_all("pre"):
+        source = block.get_text()
+        wrapper = soup.new_tag("div", attrs={"class": "report-code"})
+        for line in source.removesuffix("\n").split("\n"):
+            rendered_line = soup.new_tag("pre")
+            if line:
+                rendered_line.string = line
+            else:
+                # An otherwise empty paragraph has zero height in xhtml2pdf.
+                rendered_line.string = "\u00a0"
+                rendered_line.append(soup.new_tag("br"))
+            wrapper.append(rendered_line)
+        block.replace_with(wrapper)
 
 
 def _detect_image_mime(image_bytes: bytes) -> str:

@@ -18,8 +18,11 @@ defends in two layers:
 
 import asyncio
 from collections.abc import Iterator
+import io
 import logging
+import re
 
+from pypdf import PdfReader
 import pytest
 
 from framework.services.pdf_export import (
@@ -29,6 +32,21 @@ from framework.services.pdf_export import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_pdf_code_preserves_line_breaks_indentation_and_repeated_spaces() -> None:
+    code = "def check():\n\n    return  0.75\n"
+    data = await markdown_to_pdf(f"```python\n{code}```")
+    text = "".join(page.extract_text(extraction_mode="layout") for page in PdfReader(io.BytesIO(data)).pages)
+    assert re.search(r"def check\(\):\n[ \t]*\n    return  0\.75(?:\n|$)", text)
+
+
+async def test_pdf_long_code_wraps_without_dropping_characters() -> None:
+    code = '    payload = "' + "x" * 200 + '"\n'
+    data = await markdown_to_pdf(f"```python\n{code}```")
+    text = "".join(page.extract_text() for page in PdfReader(io.BytesIO(data)).pages).replace("\u00a0", " ")
+    assert len(text.splitlines()) >= 2
+    assert text.replace("\n", "") == code.replace("\n", "")
 
 
 @pytest.fixture
@@ -238,3 +256,80 @@ async def test_detect_image_mime_short_input_does_not_raise() -> None:
     must not raise an IndexError."""
     assert _detect_image_mime(b"RIFF") == "image/png"
     assert _detect_image_mime(b"") == "image/png"
+
+
+@pytest.mark.parametrize("start", [0, 7])
+async def test_pdf_lists_preserve_markers_continuations_nesting_and_restarts(start: int) -> None:
+    md = (
+        f"{start}. **First** [evidence](https://example.com/evidence).\n\n"
+        "   First explanation.\n\n"
+        f"{start + 1}. Second.\n\n"
+        "   Second explanation.\n\n"
+        "   3. Nested first.\n   4. Nested second.\n\n"
+        f"{start + 2}. Third.\n\n## Restart\n\n3. Restart first.\n4. Restart second.\n\n"
+        "- Bullet first.\n\n  Bullet explanation.\n\n- Bullet second.\n"
+    )
+    reader = PdfReader(io.BytesIO(await markdown_to_pdf(md)))
+    lines = [line.strip() for page in reader.pages for line in page.extract_text().splitlines() if line.strip()]
+    assert lines == [
+        f"{start}. First evidence.",
+        "First explanation.",
+        f"{start + 1}. Second.",
+        "Second explanation.",
+        "3. Nested first.",
+        "4. Nested second.",
+        f"{start + 2}. Third.",
+        "Restart",
+        "3. Restart first.",
+        "4. Restart second.",
+        "\x7f Bullet first.",  # Built-in Helvetica encodes its bullet glyph at 0x7f.
+        "Bullet explanation.",
+        "\x7f Bullet second.",
+    ]
+    links = [ref.get_object()["/A"]["/URI"] for page in reader.pages for ref in page.get("/Annots", [])]
+    assert links == ["https://example.com/evidence"]
+
+
+async def test_pdf_keeps_a_list_marker_with_its_continuation_paragraph_at_a_page_break() -> None:
+    md = "Filler paragraph.\n\n" * 24 + (
+        "## Final checks\n\n- Review the evidence.\n\n"
+        "  This explanation belongs to the evidence item.\n\n- Complete the handoff.\n"
+    )
+    reader = PdfReader(io.BytesIO(await markdown_to_pdf(md)))
+    pages = [page.extract_text() for page in reader.pages]
+    assert len(pages) == 2
+    assert any(
+        all(
+            fragment in text
+            for fragment in ("Final checks", "Review the evidence.", "This explanation belongs to the evidence item.")
+        )
+        for text in pages
+    )
+
+
+async def test_pdf_footnotes_preserve_numbered_notes_and_resolvable_internal_links() -> None:
+    md = (
+        "## Heading[^review]\n\nRead **the review[^review]**.\n\n"
+        "| Evidence |\n| --- |\n| Regional[^other] |\n\n> Another note[^other].\n\n"
+        "Unresolved [^missing].\n\n```text\nLiteral [^review].\n```\n\n"
+        "[^other]: Independent evidence.\n\n"
+        "[^review]: Checked by Alex Reviewer.\n\n    A second paragraph with a [record](https://example.com/review).\n"
+    )
+    reader = PdfReader(io.BytesIO(await markdown_to_pdf(md)))
+    text = "\n".join(page.extract_text() for page in reader.pages)
+    assert "[1]" in text and "[2]" in text
+    assert "Unresolved [^missing]." in text
+    assert "Literal [^review]." in text
+    assert "Checked by Alex Reviewer." in text
+    assert "A second paragraph with a record." in text
+    assert re.search(r"Checked by Alex Reviewer\.\n[ \t]*A second paragraph", text)
+    assert re.search(r"(?:^|\n)1\.\s*Checked by Alex Reviewer", text)
+    assert re.search(r"(?:^|\n)2\.\s*Independent evidence", text)
+    assert text.count("Back") == 4
+    assert "■" not in text
+    annotations = [ref.get_object() for page in reader.pages for ref in page.get("/Annots", [])]
+    internal = [annotation for annotation in annotations if "/Dest" in annotation]
+    assert len(internal) == 8
+    assert all(annotation["/Dest"][0].get_object()["/Type"] == "/Page" for annotation in internal)
+    external = [annotation["/A"]["/URI"] for annotation in annotations if "/A" in annotation]
+    assert external == ["https://example.com/review"]

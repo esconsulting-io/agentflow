@@ -1,5 +1,5 @@
 # pyright: reportOptionalMemberAccess=false, reportGeneralTypeIssues=false
-"""Markdown to DOCX conversion using python-docx + beautifulsoup4 + markdown.
+"""Markdown to DOCX conversion using python-docx + BeautifulSoup + Markdown-it.
 
 All three are existing or lightweight dependencies — no system binaries needed.
 
@@ -12,7 +12,7 @@ see ``app/endpoints/attachments.py``). When a chart fence has no
 a placeholder paragraph makes the absence visible in the exported document
 rather than silently dropping the chart.
 
-Chart-fence regex, ``attachment://`` URI handling, and the concurrent fetcher
+Chart-fence parsing, ``attachment://`` URI handling, and the concurrent fetcher
 are shared with the PDF exporter via ``framework.services.markdown_render``.
 """
 
@@ -63,6 +63,37 @@ _SAFE_HYPERLINK_SCHEMES = ("http://", "https://", "mailto:", "tel:")
 _PICTURE_ERRORS = (InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError)
 
 
+class _DocxBookmarks:
+    """Map HTML destinations to Word-safe bookmark names within one export."""
+
+    def __init__(self, soup: BeautifulSoup) -> None:
+        self._targets: dict[str, tuple[int, str]] = {}
+        self._written: set[str] = set()
+        for node in soup.select("[id]"):
+            identity = get_string_attr(node, "id")
+            if identity and identity not in self._targets:
+                index = len(self._targets) + 1
+                self._targets[identity] = (index, f"report_anchor_{index}")
+
+    def add(self, node: Tag, paragraph: Paragraph) -> None:
+        for destination in (node, *node.parents):
+            identity = get_string_attr(destination, "id")
+            if identity not in self._targets or identity in self._written:
+                continue
+            index, name = self._targets[identity]
+            start = OxmlElement("w:bookmarkStart")
+            start.set(qn("w:id"), str(index))
+            start.set(qn("w:name"), name)
+            end = OxmlElement("w:bookmarkEnd")
+            end.set(qn("w:id"), str(index))
+            paragraph._p.extend([start, end])
+            self._written.add(identity)
+
+    def target(self, href: str) -> str | None:
+        destination = self._targets.get(href[1:]) if href.startswith("#") else None
+        return destination[1] if destination else None
+
+
 async def markdown_to_docx(
     md_text: str,
     title: str | None = None,
@@ -103,12 +134,13 @@ async def markdown_to_docx(
     file_ids = collect_referenced_file_ids(chart_specs, soup)
     image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant, conversation_id=conversation_id)
 
+    bookmarks = _DocxBookmarks(soup)
     doc = Document()
 
     if title:
         doc.add_heading(title, level=0)
 
-    _walk(soup, doc, None, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id)
+    _walk(soup, doc, None, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id, bookmarks=bookmarks)
 
     buf = io.BytesIO()
     doc.save(buf)
@@ -120,18 +152,19 @@ def _walk(
     doc: Document,
     paragraph: Paragraph | None,
     *,
+    bookmarks: _DocxBookmarks,
+    paragraph_style: str | None = None,
     chart_specs: list[dict[str, Any] | None],
     image_bytes_by_id: dict[str, bytes],
 ) -> None:
     """Recursively walk the HTML tree and build DOCX elements."""
     for child in node.children:
         if isinstance(child, NavigableString):
-            text = str(child)
-            if not text.strip():
-                continue
             if paragraph is None:
-                paragraph = doc.add_paragraph()
-            paragraph.add_run(text)
+                if not str(child).strip():
+                    continue
+                paragraph = cast("Paragraph", doc.add_paragraph(style=paragraph_style))
+            _append_inline(child, paragraph, bookmarks=bookmarks)
             continue
 
         if not isinstance(child, Tag):
@@ -140,7 +173,8 @@ def _walk(
         tag = child.name
 
         if tag in _HEADING_MAP:
-            doc.add_heading(_get_text(child), level=_HEADING_MAP[tag])
+            heading = doc.add_heading(level=_HEADING_MAP[tag])
+            _append_inline(child, heading, bookmarks=bookmarks)
             paragraph = None
 
         elif tag == CHART_SENTINEL_TAG:
@@ -152,63 +186,54 @@ def _walk(
             paragraph = None
 
         elif tag == "p":
-            paragraph = doc.add_paragraph()
-            _walk(child, doc, paragraph, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id)
+            paragraph = cast("Paragraph", doc.add_paragraph(style=paragraph_style))
+            bookmarks.add(child, paragraph)
+            _walk(
+                child, doc, paragraph, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id, bookmarks=bookmarks
+            )
             paragraph = None
 
         elif tag in ("ul", "ol"):
-            _add_list(child, doc, ordered=(tag == "ol"))
+            _add_list(child, doc, ordered=(tag == "ol"), bookmarks=bookmarks)
             paragraph = None
 
         elif tag == "table":
-            _add_table(child, doc)
+            _add_table(child, doc, bookmarks=bookmarks)
             paragraph = None
 
         elif tag == "pre":
             p = doc.add_paragraph()
-            run = p.add_run(_get_text(child))
+            bookmarks.add(child, p)
+            run = p.add_run(child.get_text())
             run.font.name = "Courier New"
             run.font.size = Pt(9)
             paragraph = None
 
         elif tag == "blockquote":
-            doc.add_paragraph(_get_text(child), style="Quote")
+            _walk(
+                child,
+                doc,
+                None,
+                chart_specs=chart_specs,
+                image_bytes_by_id=image_bytes_by_id,
+                bookmarks=bookmarks,
+                paragraph_style="Quote",
+            )
             paragraph = None
 
         elif tag == "hr":
-            doc.add_paragraph("_" * 50)
+            bookmarks.add(child, doc.add_paragraph("_" * 50))
             paragraph = None
 
-        elif tag in ("strong", "b"):
+        elif tag in ("strong", "b", "em", "i", "code", "a", "br", "sup"):
             if paragraph is None:
-                paragraph = doc.add_paragraph()
-            run = paragraph.add_run(_get_text(child))
-            run.bold = True
-
-        elif tag in ("em", "i"):
-            if paragraph is None:
-                paragraph = doc.add_paragraph()
-            run = paragraph.add_run(_get_text(child))
-            run.italic = True
-
-        elif tag == "code" and (not child.parent or child.parent.name != "pre"):
-            if paragraph is None:
-                paragraph = doc.add_paragraph()
-            run = paragraph.add_run(_get_text(child))
-            run.font.name = "Courier New"
-            run.font.size = Pt(9)
-
-        elif tag == "a":
-            if paragraph is None:
-                paragraph = cast("Paragraph", doc.add_paragraph())
-            _add_hyperlink(paragraph, _get_text(child), child.get("href"))
-
-        elif tag == "br":
-            if paragraph is not None:
-                paragraph.add_run("\n")
+                paragraph = cast("Paragraph", doc.add_paragraph(style=paragraph_style))
+            _append_inline(child, paragraph, bookmarks=bookmarks)
 
         else:
-            _walk(child, doc, paragraph, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id)
+            _walk(
+                child, doc, paragraph, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id, bookmarks=bookmarks
+            )
 
 
 def _embed_chart(
@@ -320,76 +345,111 @@ def _get_text(tag: Tag) -> str:
     return re.sub(r"\s+", " ", tag.get_text()).strip()
 
 
-def _add_list(list_tag: Tag, doc: Document, ordered: bool, level: int = 0) -> None:
-    """Add an ordered or unordered list using built-in DOCX list styles."""
+def _add_list(list_tag: Tag, doc: Document, ordered: bool, level: int = 0, *, bookmarks: _DocxBookmarks) -> None:
+    """Give each ordered list its own counter while reusing the built-in style."""
     styles = _NUMBER_STYLES if ordered else _BULLET_STYLES
-    style = styles[min(level, len(styles) - 1)]
+    style_level = min(level, len(styles) - 1)
+    style = styles[style_level]
+    continuation_style = f"List Continue {style_level + 1}" if style_level else "List Continue"
+    numbering_id = None
+    if ordered:
+        numbering = doc.part.numbering_part.element
+        template_num_id = doc.styles[style].element.pPr.numPr.numId.val
+        template = numbering.num_having_numId(template_num_id)
+        instance = numbering.add_num(template.abstractNumId.val)
+        instance.add_lvlOverride(0).add_startOverride(int(get_string_attr(list_tag, "start", "1")))
+        numbering_id = instance.numId
 
-    for li in list_tag.find_all("li", recursive=False):
-        paragraph: Paragraph | None = None
+    paragraph: Paragraph | None = None
+    has_inline_content = False
+    item_has_marker = False
+
+    def ensure_paragraph(item: Tag) -> Paragraph:
+        nonlocal paragraph, has_inline_content
+        if paragraph is None:
+            paragraph = cast("Paragraph", doc.add_paragraph(style=continuation_style if item_has_marker else style))
+            if numbering_id is not None and not item_has_marker:
+                num_pr = paragraph._p.get_or_add_pPr().get_or_add_numPr()
+                num_pr.get_or_add_ilvl().val = 0
+                num_pr.get_or_add_numId().val = numbering_id
+            bookmarks.add(item, paragraph)
+            has_inline_content = False
+        assert paragraph is not None
+        return paragraph
+
+    def finish_paragraph() -> None:
+        nonlocal paragraph, has_inline_content, item_has_marker
+        if paragraph is not None and not has_inline_content:
+            paragraph._element.getparent().remove(paragraph._element)
+        elif paragraph is not None:
+            item_has_marker = True
+        paragraph = None
         has_inline_content = False
 
-        def ensure_paragraph() -> Paragraph:
-            nonlocal paragraph, has_inline_content
-            if paragraph is None:
-                paragraph = cast("Paragraph", doc.add_paragraph(style=style))
-                has_inline_content = False
-            assert paragraph is not None
-            return paragraph
-
-        def close_empty_paragraph() -> None:
-            nonlocal paragraph, has_inline_content
-            if paragraph is not None and not has_inline_content:
-                paragraph._element.getparent().remove(paragraph._element)
-            paragraph = None
-            has_inline_content = False
-
+    for li in list_tag.find_all("li", recursive=False):
+        item_has_marker = False
         for child in li.children:
             if isinstance(child, NavigableString):
-                text = str(child)
-                if text.strip():
-                    ensure_paragraph().add_run(text)
+                # Block-tag layout newlines are not part of the visible list text.
+                text = str(child).strip("\n")
+                if text.strip() or (paragraph is not None and has_inline_content and text):
+                    ensure_paragraph(li).add_run(text)
                     has_inline_content = True
             elif isinstance(child, Tag) and child.name in ("ul", "ol"):
-                close_empty_paragraph()
-                _add_list(child, doc, ordered=(child.name == "ol"), level=level + 1)
+                finish_paragraph()
+                _add_list(child, doc, ordered=(child.name == "ol"), level=level + 1, bookmarks=bookmarks)
+            elif isinstance(child, Tag) and child.name == "p":
+                finish_paragraph()
+                current = ensure_paragraph(li)
+                has_inline_content = _append_inline(child, current, bookmarks=bookmarks)
+                finish_paragraph()
             elif isinstance(child, Tag):
-                has_inline_content = _append_inline(child, ensure_paragraph()) or has_inline_content
-        close_empty_paragraph()
+                has_inline_content = (
+                    _append_inline(child, ensure_paragraph(li), bookmarks=bookmarks) or has_inline_content
+                )
+        finish_paragraph()
 
 
-def _append_inline(node: Tag | NavigableString, paragraph: Paragraph) -> bool:
-    """Append inline HTML content to an existing paragraph."""
+def _append_inline(
+    node: Tag | NavigableString,
+    paragraph: Paragraph,
+    *,
+    bookmarks: _DocxBookmarks,
+    bold: bool = False,
+    italic: bool = False,
+    superscript: bool = False,
+) -> bool:
+    """Preserve inline formatting and note navigation across paragraphs, lists and cells."""
     if isinstance(node, NavigableString):
-        text = str(node)
-        if not text.strip():
+        text = re.sub(r"[ \t\r\n]+", " ", str(node))
+        if not text:
             return False
-        paragraph.add_run(text)
+        run = paragraph.add_run(text)
+        run.bold = True if bold else None
+        run.italic = True if italic else None
+        run.font.superscript = True if superscript else None
         return True
 
+    bookmarks.add(node, paragraph)
     tag = node.name
-    text = _get_text(node)
-
-    if tag in ("strong", "b"):
-        run = paragraph.add_run(text)
-        run.bold = True
-        return bool(text)
-
-    if tag in ("em", "i"):
-        run = paragraph.add_run(text)
-        run.italic = True
-        return bool(text)
+    bold = bold or tag in {"strong", "b"}
+    italic = italic or tag in {"em", "i"}
+    superscript = superscript or tag == "sup"
 
     if tag == "code":
+        text = node.get_text()
         run = paragraph.add_run(text)
         run.font.name = "Courier New"
         run.font.size = Pt(9)
+        run.bold = True if bold else None
+        run.italic = True if italic else None
         return bool(text)
-
     if tag == "a":
-        _add_hyperlink(paragraph, text, node.get("href"))
+        text = _get_text(node)
+        _add_hyperlink(
+            paragraph, text, node.get("href"), bookmarks=bookmarks, superscript=superscript, bold=bold, italic=italic
+        )
         return bool(text)
-
     if tag == "br":
         paragraph.add_run("\n")
         return True
@@ -397,12 +457,24 @@ def _append_inline(node: Tag | NavigableString, paragraph: Paragraph) -> bool:
     appended = False
     for child in node.children:
         if isinstance(child, Tag | NavigableString):
-            appended = _append_inline(child, paragraph) or appended
+            appended = (
+                _append_inline(child, paragraph, bookmarks=bookmarks, bold=bold, italic=italic, superscript=superscript)
+                or appended
+            )
     return appended
 
 
-def _add_hyperlink(paragraph: Paragraph, text: str, href: Any) -> None:
-    """Add a visibly-styled external hyperlink, or plain text for unsafe hrefs."""
+def _add_hyperlink(
+    paragraph: Paragraph,
+    text: str,
+    href: Any,
+    *,
+    bookmarks: _DocxBookmarks,
+    superscript: bool = False,
+    bold: bool = False,
+    italic: bool = False,
+) -> None:
+    """Keep external links and known in-document destinations navigable."""
     if not text:
         return
     if not isinstance(href, str):
@@ -410,16 +482,28 @@ def _add_hyperlink(paragraph: Paragraph, text: str, href: Any) -> None:
         return
 
     url = href.strip()
-    if not url.lower().startswith(_SAFE_HYPERLINK_SCHEMES):
+    target = bookmarks.target(url)
+    if target is None and not url.lower().startswith(_SAFE_HYPERLINK_SCHEMES):
         paragraph.add_run(text)
         return
 
-    rel_id = paragraph.part.relate_to(url, RT.HYPERLINK, is_external=True)
     hyperlink = OxmlElement("w:hyperlink")
-    hyperlink.set(qn("r:id"), rel_id)
+    if target is not None:
+        hyperlink.set(qn("w:anchor"), target)
+    else:
+        rel_id = paragraph.part.relate_to(url, RT.HYPERLINK, is_external=True)
+        hyperlink.set(qn("r:id"), rel_id)
 
     run = OxmlElement("w:r")
     run_props = OxmlElement("w:rPr")
+    if bold:
+        run_props.append(OxmlElement("w:b"))
+    if italic:
+        run_props.append(OxmlElement("w:i"))
+    if superscript:
+        align = OxmlElement("w:vertAlign")
+        align.set(qn("w:val"), "superscript")
+        run_props.append(align)
     color = OxmlElement("w:color")
     color.set(qn("w:val"), "0563C1")
     underline = OxmlElement("w:u")
@@ -437,12 +521,12 @@ def _add_hyperlink(paragraph: Paragraph, text: str, href: Any) -> None:
     paragraph._p.append(hyperlink)
 
 
-def _add_table(table_tag: Tag, doc: Document) -> None:
+def _add_table(table_tag: Tag, doc: Document, *, bookmarks: _DocxBookmarks) -> None:
     """Add an HTML table to the document."""
-    rows_data: list[list[str]] = []
+    rows_data: list[list[Tag]] = []
     for tr in table_tag.find_all("tr"):
         cells = tr.find_all(["th", "td"])
-        rows_data.append([_get_text(c) for c in cells])
+        rows_data.append(cells)
 
     if not rows_data:
         return
@@ -455,5 +539,6 @@ def _add_table(table_tag: Tag, doc: Document) -> None:
     table.style = "Table Grid"
 
     for i, row_data in enumerate(rows_data):
-        for j, cell_text in enumerate(row_data):
-            table.rows[i].cells[j].text = cell_text
+        for j, cell_tag in enumerate(row_data):
+            paragraph = table.rows[i].cells[j].paragraphs[0]
+            _append_inline(cell_tag, paragraph, bookmarks=bookmarks)

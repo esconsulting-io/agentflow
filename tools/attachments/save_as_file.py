@@ -16,8 +16,7 @@ import json
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
-
+from artifacts.saved_file.content import SavedFileResult
 from framework import ToolRuntimeContext
 from framework.artifacts.attachment_formats import (
     CACHE_FORMATS,
@@ -33,6 +32,7 @@ from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.services.artifact_service import ArtifactService
 
 logger = get_logger()
 
@@ -104,15 +104,6 @@ def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
     raise ToolError(f"Unrecognized ref prefix '{ref_prefix}'.", tool_name=_TOOL_NAME)
 
 
-class SavedFileResult(BaseModel):
-    """Compact return shape for the agent — drop straight into a draft attachment."""
-
-    file_id: str = Field(description="Attachment ID resolvable by the standard email/Slack send path.")
-    name: str = Field(description="Display filename, e.g. ``Quarterly Report.docx``.")
-    size: int = Field(description="Size of the saved bytes.")
-    content_type: str = Field(description="MIME type of the saved file.")
-
-
 @tool(
     name=_TOOL_NAME,
     label="Save As File",
@@ -120,7 +111,9 @@ class SavedFileResult(BaseModel):
         "Convert an existing artifact (art_xxx) or cached query result (cr_xxx) into a downloadable file_id. "
         "Use this immediately before drafting an outbound message when you want to attach an existing result. "
         "Use the export format shown for that reference in conversation context. "
-        "The returned {file_id, name} drops straight into <draft_email attachments=[...]>."
+        "The returned {file_id, name} drops straight into <draft_email attachments=[...]>. "
+        "To let the user download the file in chat, present the exact returned artifact_ids reference with "
+        '<artifact ref="art_xxx" />. Do not print the file metadata as JSON.'
     ),
     tags=["attachment", "export"],
     group="Agent Capabilities",
@@ -140,7 +133,7 @@ async def save_as_file(
         format: Output format supported by the referenced artifact or cached result.
 
     Returns:
-        ``{file_id, name, size, content_type}``.
+        ``{file_id, name, size, content_type, artifact_ids}``. Present the saved-file artifact reference for downloads.
     """
     if not isinstance(ref, str) or not ref:
         raise ToolError("ref is required (art_xxx or cr_xxx).", tool_name=_TOOL_NAME)
@@ -159,14 +152,18 @@ async def save_as_file(
     ):
         raise ToolError(f"{_TOOL_NAME} requires a conversation context.", tool_name=_TOOL_NAME)
     conversation_id = raw_conversation_id
+    message_id = runtime.conversation.message_id
+    if not isinstance(message_id, str) or not message_id or message_id != message_id.strip():
+        raise ToolError(f"{_TOOL_NAME} requires a message context.", tool_name=_TOOL_NAME)
 
     if ref.startswith("art_"):
-        return await materialize_artifact_attachment(
+        result = await materialize_artifact_attachment(
             artifact_id=ref,
             fmt=format,
             conversation_id=conversation_id,
             tenant=tenant,
         )
+        return await _present_saved_file(result, conversation_id=conversation_id, message_id=message_id)
     if ref.startswith("cr_"):
         content_bytes, filename, content_type = await _build_from_cache(ref, conversation_id, format)
         source = _source_tag("cr_", None, format)
@@ -199,7 +196,18 @@ async def save_as_file(
             "size": result["size"],
         },
     )
-    return SavedFileResult(**result).model_dump()
+    return await _present_saved_file(result, conversation_id=conversation_id, message_id=message_id)
+
+
+async def _present_saved_file(result: dict[str, Any], *, conversation_id: str, message_id: str) -> dict[str, Any]:
+    content = SavedFileResult(**result).model_dump()
+    artifact = await ArtifactService.create_artifact(
+        conversation_id=conversation_id,
+        artifact_type="saved_file",
+        content=content,
+        created_by_part_id=message_id,
+    )
+    return {**content, "artifact_ids": [artifact.id]}
 
 
 async def materialize_artifact_attachment(
@@ -279,8 +287,6 @@ async def _build_existing_artifact_file(
     if fmt != "mp3":
         return None
 
-    from framework.services.artifact_service import ArtifactService
-
     artifact = await ArtifactService.get_artifact(artifact_id)
     if not artifact:
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
@@ -324,7 +330,6 @@ async def _build_from_artifact(
     tenant: str,
 ) -> tuple[bytes, str, str, str]:
     """Resolve an art_xxx ref. Returns (bytes, filename, content_type, artifact_type)."""
-    from framework.services.artifact_service import ArtifactService
 
     artifact = await ArtifactService.get_artifact(artifact_id)
     if not artifact:

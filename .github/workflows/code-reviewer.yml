@@ -49,6 +49,8 @@ jobs:
           name: code-review-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: |
             .review/findings.json
+            .review/mira-result.json
             .review/summary.md
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7

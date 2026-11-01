@@ -48,7 +48,8 @@ dependencies = [
     "langchain_text_splitters",
     # GHSA-g5ff-637f-6q2m and CVE-2026-114612: proxy credential and privilege boundaries.
     "litellm==1.100.4",
-    "markdown>=3.5",
+    "markdown-it-py>=4.0,<5",
+    "mdit-py-plugins>=0.6.1,<0.7",
     "model2vec==0.8.2",
     "jsonschema[format-nongpl]>=4.23.0",
     "numpy>=2.0,<3.0",
