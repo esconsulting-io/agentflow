@@ -56,7 +56,6 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPES,
     ConversationData,
     ConversationPartData,
-    ConversationRunData,
 )
 from framework.database.migration_models import Conversation
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabProposal
@@ -70,21 +69,15 @@ from framework.services.agent_lab_conversations import (
     is_agent_lab_child_conversation,
     is_agent_lab_session_conversation,
 )
+from framework.services.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorization
 
 agent_lab_origin_migration = importlib.import_module("migrations.versions.0104_agent_lab_origin_types")
 
 
-def _assignment_snapshots(**counts: int) -> dict[str, ActiveAgentToolAssignments]:
-    return {
-        agent_id: ActiveAgentToolAssignments(
-            agent_id=agent_id,
-            agent_name=agent_id,
-            tool_fingerprints=tuple((f"tool-{index}", "") for index in range(count)),
-        )
-        for agent_id, count in counts.items()
-    }
+def _assignment_snapshots(**counts: int) -> dict[str, int]:
+    return counts
 
 
 @pytest.fixture(autouse=True)
@@ -92,10 +85,20 @@ def _canonical_assignment_reader(monkeypatch):
     async def fake_get_database():
         return SimpleNamespace()
 
-    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
+    async def fake_get_active_agent_tool_counts(_db, agent_ids=None):
         return _assignment_snapshots(**dict.fromkeys(agent_ids or [], 0))
 
+    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
+        return {
+            agent_id: ActiveAgentToolAssignments(agent_id=agent_id, agent_name=agent_id, tool_fingerprints=())
+            for agent_id in agent_ids or []
+        }
+
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", fake_get_database)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_active_agent_tool_counts",
+        fake_get_active_agent_tool_counts,
+    )
     monkeypatch.setattr(
         "app.endpoints.agent_lab.get_active_agent_tool_assignments",
         fake_get_active_agent_tool_assignments,
@@ -1574,8 +1577,8 @@ async def test_session_messages_preserves_observed_response_without_a_run(monkey
         AsyncMock(return_value=[observed_part]),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.list_runs",
-        AsyncMock(return_value=[]),
+        "app.endpoints.agent_lab.get_agent_lab_run_states",
+        AsyncMock(return_value={}),
     )
 
     messages, has_more = await _session_messages("conv_lab")
@@ -1616,8 +1619,8 @@ async def test_session_messages_reads_pre_candidate_target_lanes(monkeypatch):
         AsyncMock(return_value=[part]),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.list_runs",
-        AsyncMock(return_value=[]),
+        "app.endpoints.agent_lab.get_agent_lab_run_states",
+        AsyncMock(return_value={}),
     )
 
     messages, has_more = await _session_messages("conv_legacy_lab")
@@ -1809,30 +1812,14 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
             ],
         },
     )
-    database = SimpleNamespace(
-        list_conversation_runs=AsyncMock(
-            return_value=[
-                ConversationRunData(
-                    id="failed_run",
-                    conversation_id="conv_lane_main",
-                    message_id="labmsg_one_0",
-                    status=run_status,
-                    started_at=now,
-                    updated_at=now,
-                    completed_at=now,
-                    error_info=run_error,
-                ),
-            ]
-        )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_agent_lab_run_states",
+        AsyncMock(return_value={("conv_lane_main", "labmsg_one_0"): AgentLabRunState(run_status, run_error)}),
     )
     monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=[message_part]),
-    )
-    monkeypatch.setattr(
-        "framework.services.conversation_service.get_database",
-        AsyncMock(return_value=database),
     )
     schedule_title_generation = AsyncMock()
     monkeypatch.setattr(
@@ -1876,33 +1863,19 @@ async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispa
         ]
     ]
     list_runs = AsyncMock(
-        return_value=[
-            ConversationRunData(
-                id="run_failed",
-                conversation_id="conv_lane_main",
-                message_id="lane_failed",
-                status="failed",
-                started_at=now,
-                updated_at=now,
-                completed_at=now,
-                error_info={"error_message": "Provider rejected the request."},
+        return_value={
+            ("conv_lane_main", "lane_failed"): AgentLabRunState(
+                "failed", {"error_message": "Provider rejected the request."}
             ),
-            ConversationRunData(
-                id="run_queued",
-                conversation_id="conv_lane_main",
-                message_id="lane_queued",
-                status="queued",
-                started_at=now,
-                updated_at=now,
-            ),
-        ]
+            ("conv_lane_main", "lane_queued"): AgentLabRunState("queued", None),
+        }
     )
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=parts),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.list_runs",
+        "app.endpoints.agent_lab.get_agent_lab_run_states",
         list_runs,
     )
 
@@ -1914,9 +1887,7 @@ async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispa
     assert messages[0].lanes[0].error_info is None
     assert messages[2].lanes[0].error_info == {"error_message": "Provider rejected the request."}
     list_runs.assert_awaited_once_with(
-        "conv_lane_main",
-        message_ids=("lane_missing", "lane_queued", "lane_failed"),
-        limit=3,
+        {"conv_lane_main": ("lane_missing", "lane_queued", "lane_failed")},
     )
 
 
@@ -3119,29 +3090,16 @@ async def test_agent_lab_candidates_include_all_visible_agents_and_sub_agents(mo
         council_agent,
     ]
 
-    class FakeDatabase:
-        async def list_agents(self, *, limit, active_only):
-            assert limit is None
-            assert active_only is True
-            return agents
-
-    async def fake_get_database():
-        return FakeDatabase()
-
-    async def fake_display_name_overrides():
-        return {"Fresh Customer Agent": "Fresh Customer Agent Override"}
-
-    async def fake_parent_ids_by_child(_child_ids=None):
-        return {
-            "agent-research": ["agent-main", "agent-slack"],
-            "agent-custom-sub": ["agent-main"],
-        }
-
-    monkeypatch.setattr("app.endpoints.agent_lab.get_database", fake_get_database)
-    monkeypatch.setattr("app.endpoints.agent_lab.get_agent_display_name_overrides", fake_display_name_overrides)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.SubAgentService.list_active_parent_ids_by_child",
-        fake_parent_ids_by_child,
+        "app.endpoints.agent_lab.load_agent_lab_candidate_data",
+        AsyncMock(
+            return_value=AgentLabCandidateData(
+                agents,
+                {"agent-research": "agent-main", "agent-custom-sub": "agent-main"},
+                dict.fromkeys((agent.id for agent in agents), 0),
+                {"Fresh Customer Agent": "Fresh Customer Agent Override"},
+            )
+        ),
     )
     monkeypatch.setattr("app.endpoints.agent_lab._internal_system_sub_agent_names", lambda: {"ModelCouncilAgent"})
 
@@ -3438,7 +3396,7 @@ async def test_list_agent_lab_sessions_keeps_deleted_candidate_with_zero_tool_co
         AsyncMock(return_value=1),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.get_active_agent_tool_assignments",
+        "app.endpoints.agent_lab.get_active_agent_tool_counts",
         AsyncMock(return_value={}),
     )
 

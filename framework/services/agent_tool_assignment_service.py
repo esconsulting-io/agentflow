@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 from sqlalchemy import text
 
+from framework.extensions.contributions import extension_contribution_registry
 from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
 from framework.utils.db_session import session_scope
 
@@ -259,3 +260,29 @@ async def require_active_agent_tools(
         )
     if unavailable:
         raise AgentToolAuthorityError(unavailable)
+
+
+async def get_active_agent_tool_counts(
+    db: Any, agent_ids: Collection[str] | None = None, *, session: Any | None = None
+) -> dict[str, int]:
+    """Count catalog-visible active direct tools without loading execution-policy payloads."""
+    requested_ids = list(agent_ids) if agent_ids is not None else None
+    if requested_ids == []:
+        return {}
+    hidden_tool_names = sorted(extension_contribution_registry.hidden_catalog_tool_names())
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
+            text("""
+                SELECT a.id, count(t.id) AS tool_count
+                FROM agents a
+                LEFT JOIN agent_tools at ON at.agent_id = a.id AND at.is_active = true
+                LEFT JOIN tools t
+                  ON t.id = at.tool_id AND t.is_active = true AND t.name <> ALL(CAST(:hidden_tool_names AS text[]))
+                WHERE a.is_active = true
+                  AND (CAST(:agent_ids AS text[]) IS NULL OR a.id = ANY(CAST(:agent_ids AS text[])))
+                GROUP BY a.id
+            """),
+            {"agent_ids": requested_ids, "hidden_tool_names": hidden_tool_names},
+        )
+        rows = result.all()
+    return {row.id: row.tool_count for row in rows}
