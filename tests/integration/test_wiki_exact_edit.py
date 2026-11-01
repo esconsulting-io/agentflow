@@ -14,7 +14,7 @@ async def test_native_exact_edit_preserves_surroundings_and_rejects_a_competing_
     owner = f"wiki-edit-{uuid4().hex}"
     content = "## Staging\n  Run checks.\n## Production\n  Run checks.\n東京 — 09:00\n"
     original = await upsert_wiki_page(owner, "runbook.md", content)
-    with pytest.raises(ValueError, match="multiple times"):
+    with pytest.raises(ValueError, match="appears 2 times"):
         await edit_wiki_page(
             owner, original.path, "Run checks.", "Record checks.", expected_updated_at=original.updated_at
         )

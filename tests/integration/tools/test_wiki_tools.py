@@ -55,12 +55,13 @@ async def test_load_wiki_reads_lists_and_searches(tenant: Tenant) -> None:
     await tenant.seed_page("projects/globex.md", "# Globex\nRenewal is in May.")
     await tenant.seed_page("projects/initech.md", "# Initech\nNo renewal yet.")
 
-    assert (
-        tool_result(await tenant.run(load_wiki, {}))
-        == f"path: home.md\nupdated_at: {_ts(home['updated_at'])}\n\n{home['content']}"
+    assert tool_result(await tenant.run(load_wiki, {})) == (
+        f"path: home.md\nupdated_at: {_ts(home['updated_at'])}\n"
+        f"offset: 0\ntotal_chars: {len(home['content'])}\nnext_offset: null\n\n{home['content']}"
     )
     assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"})) == (
-        f"path: projects/acme.md\nupdated_at: {_ts(acme['updated_at'])}\n\n{acme['content']}"
+        f"path: projects/acme.md\nupdated_at: {_ts(acme['updated_at'])}\n"
+        f"offset: 0\ntotal_chars: {len(acme['content'])}\nnext_offset: null\n\n{acme['content']}"
     )
 
     first = tool_result(await tenant.run(load_wiki, {"action": "list", "path": "projects", "limit": 2}))
@@ -459,3 +460,66 @@ async def test_wiki_storage_failure_and_missing_identity_are_typed(tenant: Tenan
         anonymous = ToolRuntimeContext(execution=ToolExecutionContext(call_id="call-anonymous-wiki"))
         events = [event async for event in load_wiki.get().run({}, runtime=anonymous)]
     assert error_summary(tool_error(events)) == ("MISSING_CONTEXT", "load_wiki requires an authenticated user.", False)
+
+
+async def test_load_wiki_pages_exact_text_and_rejects_a_changed_page(tenant: Tenant, monkeypatch) -> None:
+    """Fails when paged reads do not reassemble the exact page, a page that changed between pages is served, or a
+    page the tool-result budget would truncate is returned instead of asking for a smaller max_chars."""
+    content = "## 東京\n  Keep indentation.\n" * 700
+    page = await tenant.seed_page("notes/tokyo.md", content)
+
+    fragments: list[str] = []
+    offset = 0
+    token: str | None = None
+    while True:
+        arguments: dict[str, Any] = {"action": "read", "path": "notes/tokyo.md", "offset": offset}
+        if token is not None:
+            arguments["expected_updated_at"] = token
+        result = tool_result(await tenant.run(load_wiki, arguments))
+        header, fragment = result.split("\n\n", 1)
+        fields = dict(line.split(": ", 1) for line in header.splitlines())
+        assert fields["path"] == "notes/tokyo.md"
+        assert fields["offset"] == str(offset)
+        assert fields["total_chars"] == str(len(content))
+        fragments.append(fragment)
+        token = fields["updated_at"]
+        if fields["next_offset"] == "null":
+            break
+        offset = int(fields["next_offset"])
+    assert "".join(fragments) == content
+    assert token == _ts(page["updated_at"])
+
+    missing_token = tool_error(
+        await tenant.run(load_wiki, {"action": "read", "path": "notes/tokyo.md", "offset": 4096})
+    )
+    assert error_summary(missing_token) == (
+        "VALIDATION_ERROR",
+        "expected_updated_at is required for subsequent read pages.",
+        False,
+    )
+
+    await tenant.run(write_wiki, {"path": "notes/tokyo.md", "content": "# Replaced", "expected_updated_at": token})
+    changed = tool_error(
+        await tenant.run(
+            load_wiki, {"action": "read", "path": "notes/tokyo.md", "offset": 4096, "expected_updated_at": token}
+        )
+    )
+    assert error_summary(changed) == (
+        "VALIDATION_ERROR",
+        "Wiki page changed; restart at offset=0 without expected_updated_at.",
+        False,
+    )
+
+    import tools.wiki.wiki_tools as wiki_tools_module
+
+    monkeypatch.setattr(wiki_tools_module, "MIN_TOOL_RESULT_BUDGET_CHARS", 256)
+    await tenant.seed_page("notes/wide.md", "東京" * 500)
+    too_wide = tool_error(await tenant.run(load_wiki, {"action": "read", "path": "notes/wide.md", "max_chars": 500}))
+    assert error_summary(too_wide) == (
+        "VALIDATION_ERROR",
+        "Wiki page exceeds the tool-result budget; request smaller max_chars.",
+        False,
+    )
+    narrow = tool_result(await tenant.run(load_wiki, {"action": "read", "path": "notes/wide.md", "max_chars": 32}))
+    assert "next_offset: 32" in narrow
+    assert narrow.split("\n\n", 1)[1] == ("東京" * 500)[:32]
