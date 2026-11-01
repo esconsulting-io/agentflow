@@ -359,6 +359,14 @@ async def _build_from_artifact(
             bytes_, name, ctype = await _build_report_pdf(content, tenant=tenant, conversation_id=conversation_id)
         else:
             bytes_, name, ctype = await _build_report_docx(content, tenant=tenant, conversation_id=conversation_id)
+    elif artifact_type == "spreadsheet":
+        from framework.spreadsheets.export import workbook_xlsx
+
+        try:
+            bytes_ = workbook_xlsx(content)
+        except ValueError as exc:
+            raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
+        name, ctype = f"{_slugify(content['title'])}.xlsx", _XLSX_CONTENT_TYPE
     elif fmt == "html":
         bytes_, name, ctype = _build_html_artifact(content, fallback_title=_fallback_title(artifact_type))
     elif artifact_type in {"records_table", "warehouse_query_result"}:

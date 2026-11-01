@@ -657,7 +657,9 @@ async def update_artifact_content(
 @router.get("/{artifact_id}/download")
 async def download_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    output_format: Literal["docx", "pdf"] = Query("docx", alias="format", description="Export format"),
+    output_format: Annotated[
+        Literal["docx", "pdf", "xlsx"], Query(alias="format", description="Export format")
+    ] = "docx",
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     artifact = await _require_artifact(artifact_id)
@@ -668,6 +670,21 @@ async def download_artifact(
     )
 
     content = artifact.content if isinstance(artifact.content, dict) else {}
+    if output_format == "xlsx":
+        from framework.spreadsheets.export import XLSX_CONTENT_TYPE, workbook_xlsx
+
+        if artifact.artifact_type != "spreadsheet":
+            raise HTTPException(status_code=400, detail="XLSX export requires a spreadsheet artifact")
+        try:
+            export_bytes = workbook_xlsx(content)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Spreadsheet has no valid calculated snapshot") from exc
+        return Response(
+            content=export_bytes,
+            media_type=XLSX_CONTENT_TYPE,
+            headers={"Content-Disposition": 'attachment; filename="workbook.xlsx"'},
+        )
+
     markdown = content.get("content")
     title = str(content.get("title") or "Report")
 
