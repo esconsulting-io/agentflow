@@ -293,6 +293,9 @@ class FakeAgent:
         self.last_conversation_history = None
         self.last_request_context = None
 
+    async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:
+        return frozenset()
+
     def list_tools(self):
         return []
 
