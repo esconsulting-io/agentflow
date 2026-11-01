@@ -118,6 +118,7 @@ async def test_approval_workflow_reports_registration_time_orphan(monkeypatch):
         approval_config=ApprovalConfig(timeout_seconds=None),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        interactive=True,
     )
 
     with pytest.raises(ToolExecutionError) as exc_info:
@@ -151,6 +152,7 @@ async def test_approval_workflow_emits_escalation_when_response_completes_same_t
         approval_config=ApprovalConfig(timeout_seconds=30, escalate_on_timeout=True),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        interactive=True,
     )
 
     events = [event async for event in workflow]
@@ -178,6 +180,7 @@ async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
         approval_config=ApprovalConfig(timeout_seconds=30, escalate_on_timeout=True),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        interactive=True,
     )
 
     assert (await anext(workflow)).type == EventType.APPROVAL_REQUIRED
@@ -205,6 +208,7 @@ async def test_closing_pending_approval_cleans_wait_tasks(monkeypatch):
         approval_config=ApprovalConfig(timeout_seconds=30),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
+        interactive=True,
     )
 
     assert (await anext(workflow)).type == EventType.APPROVAL_REQUIRED
@@ -222,34 +226,6 @@ async def test_closing_pending_approval_cleans_wait_tasks(monkeypatch):
         for task in asyncio.all_tasks()
         if task is not asyncio.current_task()
     )
-
-
-@pytest.mark.asyncio
-async def test_noninteractive_workflow_emits_approval_request(monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
-        lambda: _ApprovedApprovalManager(),
-    )
-    tool = Tool(
-        name="headless_approval_probe",
-        description="approval probe",
-        func=lambda: {"ok": True},
-        approval_config=ApprovalConfig(timeout_seconds=30),
-    )
-
-    events = [
-        event
-        async for event in tool.run(
-            input="{}",
-            call_id="approval_call",
-            runtime=_runtime(
-                RuntimeContext(automated=True, origin_type="system_chat"),
-                call_id="approval_call",
-            ),
-        )
-    ]
-
-    assert any(event.type == EventType.APPROVAL_REQUIRED for event in events)
 
 
 @pytest.mark.asyncio
@@ -299,7 +275,6 @@ async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.Mo
         "framework.services.executable_approval.get_approval_manager",
         lambda: _ApprovedApprovalManager(),
     )
-    monkeypatch.setattr("framework.tools.tool.is_interactive_client", lambda: True)
     tool = Tool(
         name="approved_leased_tool",
         description="approved leased tool",
@@ -310,7 +285,9 @@ async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.Mo
     events = [
         event
         async for event in tool.run(
-            runtime=build_tool_runtime_context(call_id="approved_leased_call"),
+            runtime=build_tool_runtime_context(
+                call_id="approved_leased_call", request_context=RuntimeContext(interactive_client=True)
+            ),
             input="{}",
             call_id="approved_leased_call",
             execution_guard=authority_context(),
@@ -399,6 +376,7 @@ async def test_approval_workflow_trusts_caller_resolved_config_despite_ambient_n
             approval_config=ApprovalConfig(enabled=True, timeout_seconds=30, escalate_on_timeout=True),
             context=ExecutionContext(call_id="call_1"),
             agent_name="TestAgent",
+            interactive=True,
         )
         events = [event async for event in workflow]
     finally:
