@@ -37,6 +37,19 @@ _sessions: dict[tuple[str, str], _FixtureSession] = {}
 _sessions_lock = asyncio.Lock()
 
 
+def _argument_differences(expected: dict[str, Any], actual: dict[str, Any]) -> str:
+    """Name each argument whose value differs, as ``name expected <json>, got <json>`` (``absent`` when missing)."""
+
+    def render(arguments: dict[str, Any], name: str) -> str:
+        return json.dumps(arguments[name], sort_keys=True) if name in arguments else "absent"
+
+    return "; ".join(
+        f"{name} expected {render(expected, name)}, got {render(actual, name)}"
+        for name in sorted(expected.keys() | actual.keys())
+        if name not in expected or name not in actual or expected[name] != actual[name]
+    )
+
+
 class FixtureDispatchError(ToolExecutionError):
     """A fail-closed fixture matching or policy error."""
 
@@ -1077,7 +1090,8 @@ async def dispatch_fixture_tool(
                 )
             if expected.arguments != arguments:
                 raise FixtureDispatchError(
-                    f"Arguments for fixture tool {tool_name!r} did not match the ordered interaction.",
+                    f"Arguments for fixture tool {tool_name!r} did not match ordered interaction "
+                    f"{session.next_interaction}: {_argument_differences(expected.arguments, arguments)}.",
                     tool_name=tool_name,
                     error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
                     details={

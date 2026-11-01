@@ -9,7 +9,7 @@ import re
 from time import monotonic
 from typing import Annotated, Any, Iterator, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from config.settings import (
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
@@ -27,12 +27,16 @@ from framework.services.goal_workflow_primitives import (
     request_goal_workflow_primitive,
 )
 from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog
+from framework.tools.clean_validation import AppliesWhen, ToolArgumentModel
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.validation import validate_exact_string
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 DurationUnit = Literal["seconds", "minutes", "hours", "days"]
 WaitType = Literal["timer", "date", "event"]
+_TIMER_WAIT = AppliesWhen("wait_type", ("timer",), required=True)
+_DATE_WAIT = AppliesWhen("wait_type", ("date",), required=True)
+_EVENT_WAIT = AppliesWhen("wait_type", ("event",), required=True)
 
 _MAX_WAIT_BRANCHES = 8
 _MAX_WAIT_BRANCHES_WITH_CHECK_IN = _MAX_WAIT_BRANCHES + 1
@@ -66,23 +70,23 @@ WaitTypeInput = Annotated[
     Field(description="Wait mode: timer, date, or event. Each mode has its own required fields."),
 ]
 WaitDurationValue = Annotated[
-    int,
-    Field(ge=1, description="Required only for timer waits. Positive duration value paired with duration_unit."),
+    int | None,
+    Field(default=None, ge=1, description="Positive duration value paired with duration_unit."),
+    _TIMER_WAIT,
 ]
 WaitDurationUnit = Annotated[
     DurationUnit | None,
-    Field(default=None, description="Required only for timer waits. One of seconds, minutes, hours, or days."),
+    Field(default=None, description="One of seconds, minutes, hours, or days."),
+    _TIMER_WAIT,
 ]
 TargetDateInput = Annotated[
     str | None,
     Field(
         default=None,
         min_length=1,
-        description=(
-            "Required only for date waits. Future RFC3339 datetime with timezone, for example "
-            "2026-07-10T09:00:00-04:00."
-        ),
+        description="Future RFC3339 datetime with timezone, for example 2026-07-10T09:00:00-04:00.",
     ),
+    _DATE_WAIT,
 ]
 EventId = Annotated[
     str | None,
@@ -95,6 +99,7 @@ EventId = Annotated[
             "slack.message_posted. Use this single field for event waits; do not split it into source/event_type."
         ),
     ),
+    _EVENT_WAIT,
 ]
 JsonObjectInput = Annotated[
     dict[str, Any] | None,
@@ -105,22 +110,28 @@ EventFilterInput = Annotated[
     Field(
         default=None,
         description=(
-            "Required and non-empty only for event waits. Structured filter evaluated against ingested workflow event "
-            "payloads. Use list_goal_wait_events for available fields and default filters."
+            "Non-empty structured filter evaluated against ingested workflow event payloads. Use "
+            "list_goal_wait_events for available fields and default filters."
         ),
     ),
+    _EVENT_WAIT,
 ]
+_CHECK_IN_DESCRIPTION = (
+    "Optional seconds before the automatic reassessment branch fires for external waits. "
+    "Defaults to the tenant goal check-in setting."
+)
 CheckInAfterSeconds = Annotated[
     int | None,
     Field(
         default=None,
         ge=1,
-        description=(
-            "Optional seconds before the automatic reassessment branch fires for external waits. "
-            "Defaults to the tenant goal check-in setting. Do not pass this when any wait_for_any branch is a "
-            "timer/date branch."
-        ),
+        description=f"{_CHECK_IN_DESCRIPTION} Do not pass this when any wait_for_any branch is a timer/date branch.",
     ),
+]
+EventWaitCheckInAfterSeconds = Annotated[
+    int | None,
+    Field(default=None, ge=1, description=_CHECK_IN_DESCRIPTION),
+    AppliesWhen("wait_type", ("event",)),
 ]
 CatalogEventId = Annotated[
     str | None,
@@ -133,16 +144,8 @@ CatalogEventId = Annotated[
 ]
 
 
-class WaitBranchInput(BaseModel):
-    """One semantic branch in a goal wait race.
-
-    Mode requirements:
-    - timer: duration_value and duration_unit.
-    - date: target_date as a future RFC3339 datetime with timezone, for example 2026-07-10T09:00:00-04:00.
-    - event: event_id and event_filter from list_goal_wait_events.
-    """
-
-    model_config = ConfigDict(extra="forbid")
+class WaitBranchInput(ToolArgumentModel):
+    """One semantic branch in a goal wait race."""
 
     id: str = Field(
         min_length=1,
@@ -154,31 +157,11 @@ class WaitBranchInput(BaseModel):
     wait_type: WaitType = Field(
         description="Branch mode: timer, date, or event. Each mode has its own required fields."
     )
-    duration_value: int | None = Field(
-        default=None,
-        ge=1,
-        description="Required only when wait_type is timer. Positive duration value.",
-    )
-    duration_unit: DurationUnit | None = Field(
-        default=None,
-        description="Required only when wait_type is timer. One of seconds, minutes, hours, or days.",
-    )
-    target_date: str | None = Field(
-        default=None,
-        min_length=1,
-        description=(
-            "Required only when wait_type is date. Future RFC3339 datetime with timezone, for example "
-            "2026-07-10T09:00:00-04:00."
-        ),
-    )
+    duration_value: WaitDurationValue = None
+    duration_unit: WaitDurationUnit = None
+    target_date: TargetDateInput = None
     event_id: EventId = None
-    event_filter: dict[str, Any] | None = Field(
-        default=None,
-        description=(
-            "Required and non-empty only when wait_type is event. Structured filter evaluated against ingested "
-            "workflow event payloads. Use list_goal_wait_events for available fields and default filters."
-        ),
-    )
+    event_filter: EventFilterInput = None
 
 
 WaitBranchList = Annotated[
@@ -187,11 +170,7 @@ WaitBranchList = Annotated[
 ]
 
 
-def _event_id_pair(value: str | None, *, field_name: str, tool_name: str, required: bool) -> tuple[str, str] | None:
-    if value is None:
-        if required:
-            raise _tool_error(tool_name, f"{field_name} is required for event waits")
-        return None
+def _event_id_pair(value: str, *, field_name: str, tool_name: str) -> tuple[str, str]:
     exact = validate_exact_string(value, field_name=field_name, tool_name=tool_name)
     parts = exact.split(".")
     if len(parts) != 2 or any(not part or part == "*" for part in parts):
@@ -280,7 +259,7 @@ async def _wait_event_catalog(
         validate_exact_string(event_id, field_name="event_id", tool_name=tool_name) if event_id is not None else None
     )
     if exact_event_id is not None:
-        _event_id_pair(exact_event_id, field_name="event_id", tool_name=tool_name, required=True)
+        _event_id_pair(exact_event_id, field_name="event_id", tool_name=tool_name)
     catalog = (
         _wait_event_catalog_response(await fetch_workflow_event_catalog(tool_name=tool_name))
         if active_fixture_set() is not None
@@ -461,22 +440,7 @@ def _duration_ms(value: int, unit: DurationUnit, *, field_name: str, tool_name: 
     return ms
 
 
-def _duration_pair(
-    value: int | None,
-    unit: DurationUnit | None,
-    *,
-    field_name: str,
-    tool_name: str,
-) -> tuple[int, DurationUnit]:
-    if value is None or unit is None:
-        raise _tool_error(tool_name, f"{field_name} requires value and unit")
-    _duration_ms(value, unit, field_name=field_name, tool_name=tool_name)
-    return value, unit
-
-
-def _future_rfc3339_datetime(value: str | None, field_name: str, tool_name: str) -> str:
-    if value is None:
-        raise _tool_error(tool_name, f"{field_name} is required for date waits")
+def _future_rfc3339_datetime(value: str, field_name: str, tool_name: str) -> str:
     exact = validate_exact_string(value, field_name=field_name, tool_name=tool_name)
     if not _RFC3339_DATETIME_RE.match(exact):
         raise _tool_error(tool_name, f"{field_name} must be an RFC3339 datetime with timezone")
@@ -847,19 +811,18 @@ def _wait_config(
     event_filter: dict[str, Any] | None,
     tool_name: str,
 ) -> dict[str, Any]:
+    # AppliesWhen on wait_until and WaitBranchInput guarantees exactly the selected mode's fields are present.
     config: dict[str, Any] = {"waitType": wait_type}
     if wait_type == "timer":
-        value, unit = _duration_pair(duration_value, duration_unit, field_name="duration", tool_name=tool_name)
-        config.update({"durationValue": value, "durationUnit": unit})
+        assert duration_value is not None and duration_unit is not None
+        _duration_ms(duration_value, duration_unit, field_name="duration", tool_name=tool_name)
+        config.update({"durationValue": duration_value, "durationUnit": duration_unit})
     elif wait_type == "date":
+        assert target_date is not None
         config["targetDate"] = _future_rfc3339_datetime(target_date, "target_date", tool_name)
     elif wait_type == "event":
-        exact_source, exact_event_type = _event_id_pair(
-            event_id,
-            field_name="event_id",
-            tool_name=tool_name,
-            required=True,
-        )
+        assert event_id is not None
+        exact_source, exact_event_type = _event_id_pair(event_id, field_name="event_id", tool_name=tool_name)
         config["source"] = exact_source
         config["eventType"] = exact_event_type
         config["eventFilter"] = _non_empty_json_object(event_filter, "event_filter", tool_name)
@@ -1093,12 +1056,12 @@ async def delay(
 async def wait_until(
     purpose: Purpose,
     wait_type: WaitTypeInput,
-    duration_value: WaitDurationValue | None = None,
+    duration_value: WaitDurationValue = None,
     duration_unit: WaitDurationUnit = None,
     target_date: TargetDateInput = None,
     event_id: EventId = None,
     event_filter: EventFilterInput = None,
-    check_in_after_seconds: CheckInAfterSeconds = None,
+    check_in_after_seconds: EventWaitCheckInAfterSeconds = None,
     metadata: JsonObjectInput = None,
     *,
     runtime: ToolRuntimeContext,
@@ -1119,7 +1082,6 @@ async def wait_until(
     primitive: GoalWorkflowPrimitiveType = "wait_until"
     request_config = config
     request_metadata = _json_object(metadata, "metadata", tool_name)
-    notices: list[str] = []
     if _should_add_check_in_branch(config):
         check_in_seconds = _check_in_after_seconds(check_in_after_seconds, tool_name=tool_name)
         primitive = "wait_for_any"
@@ -1133,10 +1095,6 @@ async def wait_until(
         request_metadata["requestedPrimitive"] = tool_name
         request_metadata["autoCheckIn"] = True
         request_metadata["autoCheckInSeconds"] = check_in_seconds
-    elif check_in_after_seconds is not None:
-        ignored_seconds = _check_in_after_seconds(check_in_after_seconds, tool_name=tool_name)
-        request_metadata["ignoredCheckInAfterSeconds"] = ignored_seconds
-        notices.append("check_in_after_seconds ignored because this wait already has a scheduled timer/date fire.")
     await _validate_event_wait_fields(request_config, tool_name=tool_name)
     return await _request_primitive(
         primitive=primitive,
@@ -1149,7 +1107,6 @@ async def wait_until(
         snapshot=snapshot,
         metadata=request_metadata,
         expected_event=expected_event,
-        notices=notices,
     )
 
 

@@ -46,6 +46,7 @@ from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
+from framework.tools.clean_validation import AppliesWhen
 
 logger = get_logger()
 
@@ -86,6 +87,7 @@ ParentMessageMode = Literal["send_and_continue", "send_and_wait"]
 ProgressQuestion = Annotated[str | None, Field(max_length=_PROGRESS_QUESTION_MAX_CHARS)]
 ParentMessage = Annotated[str, Field(min_length=1, max_length=_MESSAGE_MAX_CHARS)]
 MessageWaitTimeout = Annotated[float, Field(gt=0, le=_MESSAGE_WAIT_MAX_SECONDS)]
+SendAndWaitTimeout = Annotated[MessageWaitTimeout | None, AppliesWhen("mode", ("send_and_wait",))]
 BackgroundTaskId = Annotated[
     str,
     Field(description="The task_id returned by the delegation tool result."),
@@ -588,7 +590,7 @@ async def message_sub_agent(
     task_id: BackgroundTaskId,
     message: ParentMessage,
     mode: MessageMode = "send",
-    timeout_seconds: MessageWaitTimeout | None = None,
+    timeout_seconds: SendAndWaitTimeout = None,
     continue_after_reply: bool = True,
     *,
     runtime: ToolRuntimeContext,
@@ -607,7 +609,7 @@ async def message_sub_agent(
         message: The message content to send to the sub-agent.
         mode: "send" to return after the message is saved, or
             "send_and_wait" to wait for the next assistant message in the sub-agent scope.
-        timeout_seconds: Optional wait timeout for mode="send_and_wait".
+        timeout_seconds: Optional wait timeout in seconds.
         continue_after_reply: Whether a reply to this message should be treated
             as an intermediate parent-message response rather than terminal task
             completion.
@@ -809,7 +811,7 @@ async def _persist_child_message_in_scope(
 async def message_parent(
     message: ParentMessage,
     mode: ParentMessageMode = "send_and_continue",
-    timeout_seconds: MessageWaitTimeout | None = None,
+    timeout_seconds: SendAndWaitTimeout = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -826,7 +828,7 @@ async def message_parent(
         message: The message content to send to the parent agent.
         mode: "send_and_continue" to wake the parent and keep working, or
             "send_and_wait" to block until the parent replies and return the reply.
-        timeout_seconds: Optional wait timeout for mode="send_and_wait".
+        timeout_seconds: Optional wait timeout in seconds.
     """
     message = _require_parent_message(message)
     mode = _require_parent_message_mode(mode)

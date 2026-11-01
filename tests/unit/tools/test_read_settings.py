@@ -10,7 +10,7 @@ import pytest
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import clear_context, set_auth_principal, set_knowledge_bases
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.settings_service import DEFAULT_SETTINGS, SETTINGS_SECTION_MODELS
@@ -418,11 +418,47 @@ async def test_inactive_agents_are_not_readable(
         )
 
 
+async def test_schema_states_which_scope_each_selector_applies_to() -> None:
+    """Fails when the provider-facing read_settings schema stops stating the scope agent_id/sections/paths need."""
+    properties = read_settings_module.read_settings.get().get_tool_definition()["function"]["parameters"]["properties"]
+
+    assert {name: properties[name]["description"] for name in ("scope", "agent_id", "sections", "paths")} == {
+        "scope": "Select current-user application settings or active-agent configuration.",
+        "agent_id": (
+            "Exact active-agent ID. Agent scope defaults to the executing agent ID. "
+            "Only valid when scope is 'agent'; otherwise omit it or pass null."
+        ),
+        "sections": (
+            "One to three exact section names. Omit with paths. "
+            "Only valid when scope is one of 'user', 'agent'; otherwise omit it or pass null."
+        ),
+        "paths": (
+            "One to eight exact paths learned from a prior section read. Omit with sections. "
+            "Only valid when scope is one of 'user', 'agent'; otherwise omit it or pass null."
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"agent_id": _AGENT_ID},
+        {"sections": ["general"]},
+        {"paths": ["general.showReasoning"]},
+        {"scope": "user", "agent_id": _AGENT_ID},
+    ],
+)
+async def test_selectors_outside_their_scope_are_rejected_at_the_tool_boundary(arguments: dict[str, object]) -> None:
+    """Fails when a selector without its scope gets past argument validation (mocked eval tools included)."""
+    with pytest.raises(ToolValidationError) as exc_info:
+        read_settings_module.read_settings.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
+
+
 @pytest.mark.parametrize(
     ("scope", "agent_id", "sections", "paths", "error"),
     [
-        (None, None, ["general"], None, "Select scope"),
-        ("user", _AGENT_ID, None, None, "agent_id is only valid for the agent scope"),
         ("user", None, ["general"], ["general.showReasoning"], "either sections or paths"),
         ("user", None, [], None, "sections must contain between 1 and 3 items"),
         ("user", None, ["general", "general"], None, "sections must not contain duplicates"),

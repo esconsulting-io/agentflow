@@ -258,6 +258,115 @@ async def test_continue_checkpoint_allows_waiting_goal_without_active_continuati
     assert response["status"] == "in_progress"
 
 
+async def test_checkpoint_goal_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_goal_feature(monkeypatch)
+    updated = _snapshot("waiting").model_copy(
+        update={"goal": _snapshot("waiting").goal.model_copy(update={"version": 4})}
+    )
+    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
+    monkeypatch.setattr(lifecycle.GoalService, "list_continuations", AsyncMock(return_value=[]))
+    record_checkpoint = AsyncMock(return_value=updated)
+    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
+    evidence = {
+        "source_type": "tool_result",
+        "source_id": "send_email",
+        "summary": "The email send requires user approval before continuing.",
+    }
+
+    response = await checkpoint_goal(
+        outcome="ask_user",
+        summary="The email is drafted and needs approval.",
+        status_message="Waiting for approval to send the drafted email.",
+        attention_marker_kind="needs_approval",
+        evidence=[evidence],
+        criterion_updates=[
+            {
+                "criterion_id": "gcrit_1",
+                "status": "in_progress",
+                "note": "Drafted; send approval is still pending.",
+                "evidence": [evidence],
+                "metadata": {"phase": "approval"},
+            }
+        ],
+        **_runtime_kwargs(),
+    )
+
+    record_checkpoint.assert_awaited_once()
+    checkpoint = record_checkpoint.await_args.args[1]
+    assert checkpoint.outcome == "ask_user"
+    assert checkpoint.evidence[0].source_type == "tool_result"
+    assert checkpoint.criterion_updates[0].criterion_id == "gcrit_1"
+    assert checkpoint.criterion_updates[0].metadata == {"phase": "approval"}
+    assert response["status"] == "waiting"
+
+
+def test_checkpoint_goal_schema_states_attention_marker_applies_only_to_ask_user() -> None:
+    """Fails when the provider-facing attention_marker_kind property stops stating the outcome it needs."""
+    parameters = checkpoint_goal.get().get_tool_definition()["function"]["parameters"]
+
+    assert parameters["properties"]["attention_marker_kind"] == {
+        "enum": ["needs_approval", "needs_reply", "needs_review"],
+        "type": ["string", "null"],
+        "default": None,
+        "description": "Only valid when outcome is 'ask_user'; otherwise omit it or pass null.",
+    }
+
+
+def test_checkpoint_goal_rejects_attention_marker_outside_ask_user_at_the_tool_boundary() -> None:
+    """Fails when a non-ask_user checkpoint carrying attention_marker_kind gets past argument validation.
+
+    Before AppliesWhen the rule lived only in GoalCheckpoint, after the active-goal lookup, so mocked
+    eval-environment tools (which never run the tool body) accepted it.
+    """
+    arguments = {
+        "outcome": "block",
+        "status_message": "Blocked on CRM access.",
+        "attention_marker_kind": "needs_approval",
+    }
+
+    with pytest.raises(ToolValidationError) as exc_info:
+        checkpoint_goal.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
+
+
+async def test_complete_goal_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_goal_feature(monkeypatch)
+    updated = _snapshot("completed").model_copy(
+        update={"goal": _snapshot("completed").goal.model_copy(update={"version": 4})}
+    )
+    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("blocked")))
+    monkeypatch.setattr(lifecycle.GoalService, "list_continuations", AsyncMock(return_value=[]))
+    record_checkpoint = AsyncMock(return_value=updated)
+    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
+    evidence = {
+        "source_type": "conversation_part",
+        "source_id": "msg_1",
+        "summary": "Justin replied and the user said no follow-up is needed.",
+    }
+
+    response = await complete_goal(
+        summary="Justin replied, and no follow-up is needed.",
+        evidence=[evidence],
+        criterion_updates=[
+            {
+                "criterion_id": "gcrit_1",
+                "status": "satisfied",
+                "evidence": [evidence],
+            }
+        ],
+        **_runtime_kwargs(),
+    )
+
+    record_checkpoint.assert_awaited_once()
+    checkpoint = record_checkpoint.await_args.args[1]
+    assert checkpoint.outcome == "complete"
+    assert checkpoint.evidence[0].source_id == "msg_1"
+    assert checkpoint.criterion_updates[0].criterion_id == "gcrit_1"
+    assert checkpoint.criterion_updates[0].evidence[0].summary == evidence["summary"]
+    assert response["status"] == "completed"
+
+
 @pytest.mark.parametrize("tool_name", ["complete_goal", "checkpoint_goal"])
 async def test_completion_tools_surface_zero_criteria_as_non_retryable_validation_error(
     monkeypatch: pytest.MonkeyPatch,

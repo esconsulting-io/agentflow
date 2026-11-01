@@ -23,6 +23,7 @@ from framework.services.settings_service import (
     SettingsDocument,
     get_settings_service,
 )
+from framework.tools.clean_validation import AppliesWhen
 
 _TOOL_NAME = "read_settings"
 _MAX_SECTION_SELECTORS = 3
@@ -225,13 +226,9 @@ def _validate_selectors(
     is_tenant_admin: bool,
 ) -> tuple[tuple[SettingsSectionName, ...], tuple[str, ...]]:
     if scope is None:
-        if agent_id is not None or sections is not None or paths is not None:
-            raise ToolError("Select scope before providing agent_id, sections, or paths.", tool_name=_TOOL_NAME)
         return (), ()
 
-    if scope == "user" and agent_id is not None:
-        raise ToolError("agent_id is only valid for the agent scope.", tool_name=_TOOL_NAME)
-    if scope == "agent" and agent_id is not None:
+    if agent_id is not None:
         _validate_agent_id(agent_id)
     if sections is not None and paths is not None:
         raise ToolError("Provide either sections or paths, not both.", tool_name=_TOOL_NAME)
@@ -475,9 +472,9 @@ async def _read_agent_values(agent_id: str, paths: tuple[str, ...]) -> ReadAgent
 )
 async def read_settings(
     scope: SettingsScopeName | None = None,
-    agent_id: AgentId | None = None,
-    sections: SettingsSectionSelectors | None = None,
-    paths: SettingPathSelectors | None = None,
+    agent_id: Annotated[AgentId | None, AppliesWhen("scope", ("agent",))] = None,
+    sections: Annotated[SettingsSectionSelectors | None, AppliesWhen("scope", ("user", "agent"))] = None,
+    paths: Annotated[SettingPathSelectors | None, AppliesWhen("scope", ("user", "agent"))] = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> ReadSettingsResult:

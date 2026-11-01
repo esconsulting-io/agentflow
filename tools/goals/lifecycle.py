@@ -35,6 +35,7 @@ from framework.goals.models import (
 )
 from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
 from framework.services.goal_service import ActiveGoalConflictError, GoalNotFoundError, GoalService, GoalServiceError
+from framework.tools.clean_validation import AppliesWhen
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 ObjectiveInput = Annotated[str, Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)]
@@ -506,7 +507,7 @@ async def checkpoint_goal(
     status_message: OptionalSummaryInput = None,
     criterion_updates: list[GoalCriterionCheckpointUpdate] | None = None,
     evidence: list[GoalEvidenceInput] | None = None,
-    attention_marker_kind: GoalAttentionMarkerKind | None = None,
+    attention_marker_kind: Annotated[GoalAttentionMarkerKind | None, AppliesWhen("outcome", ("ask_user",))] = None,
     metadata: JsonObjectInput = None,
     *,
     runtime: ToolRuntimeContext,

@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, patch
 
+from pydantic import ValidationError
 import pytest
 
 from framework.database.base import ArtifactData
@@ -245,20 +246,6 @@ async def test_plan_not_found_raises_tool_error():
         )
 
 
-async def test_missing_step_id_raises_tool_error():
-    plan = _make_plan(version=1)
-
-    with (
-        _patch_get(plan),
-        pytest.raises(ToolError, match="step_id is required"),
-    ):
-        await _run_update(
-            artifact_id=_ART_ID,
-            updates=[{"operation": "complete_step"}],
-            **_KWARGS,
-        )
-
-
 async def test_step_not_found_raises_tool_error():
     plan = _make_plan(version=1)
 
@@ -332,6 +319,90 @@ async def test_update_plan_rejects_invalid_plan_version_payload(version):
         )
 
 
+async def test_update_plan_schema_states_which_operations_each_step_field_applies_to() -> None:
+    """Fails when the provider-facing update_plan item schema stops stating per-operation field rules."""
+    items = plan_update_module.update_plan.get().get_tool_definition()["function"]["parameters"]["properties"][
+        "updates"
+    ]["items"]
+
+    assert items == {
+        "additionalProperties": False,
+        "description": "An agent-facing plan update operation.",
+        "properties": {
+            "operation": {
+                "enum": ["add_step", "update_step", "remove_step", "move_step", "start_step", "complete_step"],
+                "type": "string",
+            },
+            "step_id": {
+                "maxLength": 64,
+                "pattern": "^step_\\d+$",
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "Required when operation is one of 'update_step', 'remove_step', 'move_step', 'start_step', "
+                    "'complete_step'; otherwise omit it or pass null."
+                ),
+            },
+            "step_content": {
+                "maxLength": 1000,
+                "type": ["string", "null"],
+                "default": None,
+                "description": (
+                    "Required when operation is one of 'add_step', 'update_step'; otherwise omit it or pass null."
+                ),
+            },
+            "new_index": {
+                "type": ["integer", "null"],
+                "default": None,
+                "description": (
+                    "Only valid when operation is one of 'add_step', 'move_step'; otherwise omit it or pass null."
+                ),
+            },
+        },
+        "required": ["operation"],
+        "type": "object",
+    }
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"operation": "complete_step"},
+        {"operation": "move_step", "new_index": 0},
+        {"operation": "add_step"},
+        {"operation": "update_step", "step_id": "step_1"},
+        {"operation": "complete_step", "step_id": "step_1", "new_index": 0},
+        {"operation": "remove_step", "step_id": "step_1", "step_content": "Unused"},
+    ],
+)
+async def test_update_plan_rejects_inapplicable_step_fields_at_the_tool_boundary(update: dict[str, object]) -> None:
+    """Fails when a step update missing its operation's field, or carrying another operation's, passes validation.
+
+    Mocked eval-environment tools never run the tool body, so this boundary is the only enforcement there.
+    """
+    with pytest.raises(ToolValidationError) as exc_info:
+        plan_update_module.update_plan.get().validate_parameters({"artifact_id": _ART_ID, "updates": [update]})
+
+    assert [(error["field"], error["error_type"]) for error in exc_info.value.details["validation_errors"]] == [
+        ("updates.0", "value_error")
+    ]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"operation": "set_status", "step_id": "step_1"},
+        {"operation": "update_step", "step_id": "step_1", "step_content": "Edited", "status": "completed"},
+    ],
+)
+async def test_user_step_update_rejects_inapplicable_status(update: dict[str, object]) -> None:
+    """Fails when a user plan op without its set_status status, or with a stray status, validates."""
+    with pytest.raises(ValidationError) as exc_info:
+        UserStepUpdate.model_validate(update)
+
+    assert [(error["loc"], error["type"]) for error in exc_info.value.errors()] == [((), "value_error")]
+
+
 async def test_update_plan_rejects_blank_step_content():
     plan = _make_plan(version=1)
 
@@ -366,21 +437,6 @@ async def test_set_status_in_progress_leaves_other_in_progress_steps_untouched()
         steps, UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_2", status=StepStatus.IN_PROGRESS)
     )
     assert {s["id"]: s["status"] for s in result} == {"step_1": "in_progress", "step_2": "in_progress"}
-
-
-async def test_set_status_requires_status():
-    steps = [{"id": "step_1", "content": "First", "status": "pending", "order": 0}]
-    with pytest.raises(ToolError, match="status is required for set_status"):
-        plan_update_module._apply_update(steps, UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_1"))
-
-
-async def test_status_field_rejected_on_non_set_status_operation():
-    steps = [{"id": "step_1", "content": "First", "status": "pending", "order": 0}]
-    with pytest.raises(ToolError, match="status is not valid for update_step"):
-        plan_update_module._apply_update(
-            steps,
-            UserStepUpdate(operation=PlanOperation.UPDATE_STEP, step_id="step_1", status=StepStatus.COMPLETED),
-        )
 
 
 async def test_apply_update_missing_target_raises_step_not_found():
@@ -539,20 +595,6 @@ async def test_move_step_without_new_index_raises_tool_error():
         )
 
 
-async def test_move_step_missing_step_id_raises_tool_error():
-    plan = _make_plan(version=1)
-
-    with (
-        _patch_get(plan),
-        pytest.raises(ToolError, match="step_id is required for move_step"),
-    ):
-        await _run_update(
-            artifact_id=_ART_ID,
-            updates=[{"operation": "move_step", "new_index": 0}],
-            **_KWARGS,
-        )
-
-
 async def test_add_step_with_new_index_inserts_mid_plan():
     plan = _make_plan(version=1)
     updated = _make_plan(version=2)
@@ -574,20 +616,6 @@ async def test_add_step_with_new_index_inserts_mid_plan():
     assert inserted["content"] == "Inserted"
     assert inserted["status"] == "pending"
     assert is_plan_steps_payload(written_steps)
-
-
-async def test_new_index_rejected_on_non_positional_operation():
-    plan = _make_plan(version=1)
-
-    with (
-        _patch_get(plan),
-        pytest.raises(ToolError, match="new_index is not valid for complete_step"),
-    ):
-        await _run_update(
-            artifact_id=_ART_ID,
-            updates=[{"operation": "complete_step", "step_id": "step_1", "new_index": 0}],
-            **_KWARGS,
-        )
 
 
 async def test_start_step_leaves_other_in_progress_steps_untouched():

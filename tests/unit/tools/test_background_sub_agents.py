@@ -8,7 +8,7 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import ScopeRef
@@ -36,6 +36,46 @@ def _isolate_conversation_wake_budget(monkeypatch):
         "increment_conversation_wake_count",
         AsyncMock(return_value=1),
     )
+
+
+@pytest.mark.parametrize(
+    ("tool", "modes"),
+    [
+        (background_sub_agents.message_parent, ["send_and_continue", "send_and_wait"]),
+        (background_sub_agents.message_sub_agent, ["send", "send_and_wait"]),
+    ],
+)
+def test_message_tool_schema_states_timeout_applies_only_to_send_and_wait(tool, modes: list[str]) -> None:
+    """Fails when the provider-facing message-tool schema stops stating which mode timeout_seconds belongs to."""
+    properties = tool.get().get_tool_definition()["function"]["parameters"]["properties"]
+
+    assert properties["mode"]["enum"] == modes
+    assert properties["timeout_seconds"] == {
+        "exclusiveMinimum": 0,
+        "maximum": 300.0,
+        "type": ["number", "null"],
+        "default": None,
+        "description": (
+            "Optional wait timeout in seconds. Only valid when mode is 'send_and_wait'; otherwise omit it or pass null."
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (background_sub_agents.message_parent, {"message": "Status?", "timeout_seconds": 30}),
+        (background_sub_agents.message_sub_agent, {"task_id": "task_1", "message": "Status?", "timeout_seconds": 30}),
+    ],
+)
+def test_message_tool_rejects_timeout_without_send_and_wait_at_the_tool_boundary(
+    tool, arguments: dict[str, Any]
+) -> None:
+    """Fails when timeout_seconds on a non-waiting send gets past argument validation (it was silently ignored)."""
+    with pytest.raises(ToolValidationError) as exc_info:
+        tool.get().validate_parameters(arguments)
+
+    assert [error["error_type"] for error in exc_info.value.details["validation_errors"]] == ["value_error"]
 
 
 def _runtime() -> ToolRuntimeContext:

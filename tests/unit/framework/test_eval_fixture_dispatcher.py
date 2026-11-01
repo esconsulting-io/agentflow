@@ -164,6 +164,12 @@ async def test_argument_mismatch_and_exhaustion_fail_closed():
         input={"action": "read", "path": "wrong.md"},
     )
     assert mismatch[-1].content["error_type"] == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    # The model only sees the message text, so it must name the differing argument with both values.
+    assert mismatch[-1].content["error_message"] == (
+        "Arguments for fixture tool 'load_wiki' did not match ordered interaction 0: "
+        'path expected "projects/launch.md", got "wrong.md".'
+    )
+    assert mismatch[-1].content["error_info"]["details"]["actual_arguments"]["path"] == "wrong.md"
 
     await _events(
         tool,

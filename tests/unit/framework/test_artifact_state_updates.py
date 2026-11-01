@@ -2372,7 +2372,7 @@ async def test_apply_plan_ops_returns_plain_validation_message(monkeypatch: pyte
     with pytest.raises(UserPlanOpError) as exc_info:
         await ArtifactService.apply_plan_ops_for_user(
             artifact_id="art_1",
-            updates=[UserStepUpdate(operation=PlanOperation.ADD_STEP)],
+            updates=[UserStepUpdate(operation=PlanOperation.ADD_STEP, step_content="   ")],
             updated_by_part_id="user_1",
             user_id="user_1",
         )

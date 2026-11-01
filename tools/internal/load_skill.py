@@ -19,6 +19,7 @@ from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.services.brand_profile_service import render_runtime_brand_skill
 from framework.skills import Skill, filter_skills_for_runtime, get_skill, list_skills
+from framework.tools.clean_validation import AppliesWhen
 
 SkillLoadAction = Literal["read", "list", "search"]
 SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
@@ -95,7 +96,7 @@ async def load_skill(
     skill_name: SkillName,
     file_path: SkillFilePath | None = None,
     action: SkillLoadAction = "read",
-    query: SkillSearchQuery | None = None,
+    query: Annotated[SkillSearchQuery | None, AppliesWhen("action", ("search",), required=True)] = None,
 ) -> str:
     """
     Load skill content by catalog name with filesystem-like access.
@@ -108,7 +109,7 @@ async def load_skill(
             - read: Load a file's content (body if file_path omitted).
             - list: List all files in the skill (or a subdirectory if file_path given).
             - search: Search file contents for a query string.
-        query: Search term for action="search". Required when action is "search".
+        query: Search term, without leading or trailing whitespace.
     """
     inputs = {"skill_name": skill_name, "file_path": file_path, "action": action, "query": query}
 
@@ -152,26 +153,9 @@ async def load_skill(
             is_retryable=False,
             inputs=inputs,
         )
-    if action == "search":
-        if (
-            not isinstance(query, str)
-            or not query
-            or query != query.strip()
-            or len(query) > MAX_SKILL_SEARCH_QUERY_CHARS
-        ):
-            raise ToolError(
-                message=(
-                    "query is required for action='search', must have no leading/trailing whitespace, "
-                    f"and cannot exceed {MAX_SKILL_SEARCH_QUERY_CHARS} characters"
-                ),
-                tool_name="load_skill",
-                error_type="SKILL_LOAD_ERROR",
-                is_retryable=False,
-                inputs=inputs,
-            )
-    elif query is not None:
+    if query is not None and query != query.strip():
         raise ToolError(
-            message="query is only valid when action='search'.",
+            message="query must have no leading/trailing whitespace.",
             tool_name="load_skill",
             error_type="SKILL_LOAD_ERROR",
             is_retryable=False,
