@@ -31,8 +31,6 @@ CACHED_RESULT_DESCRIPTION_HINT = (
     "use get_cached_result(cache_id=...) only when the preview is insufficient; "
     "oversized results return {tool_name, summary, summary_completeness, cache_error}."
 )
-DEEP_RESEARCH_SUMMARY_CHARS = 2400
-DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT = 8
 
 
 def _json_length_reaches(obj: Any, limit: int) -> bool:
@@ -108,31 +106,18 @@ def summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def _summarize_deep_research(result: Any) -> dict[str, Any]:
-    if not isinstance(result, dict):
-        return {
-            "title": "Deep research result",
-            "answer_preview": "",
-            "total_sources": 0,
-            "sources": [],
-        }
-    sources = result.get("sources")
-    source_rows = sources if isinstance(sources, list) else []
-    summary = result.get("summary")
-    answer_preview = summary[:DEEP_RESEARCH_SUMMARY_CHARS] if isinstance(summary, str) else ""
-    if isinstance(summary, str) and len(summary) > DEEP_RESEARCH_SUMMARY_CHARS:
-        answer_preview += "... [truncated]"
-    summarized = {
+def _summarize_deep_research(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep the cited report and the [n] -> url mapping; drop per-source snippets and the query log."""
+    sources = result["sources"]
+    return {
         "title": "Deep research result",
-        "answer_preview": answer_preview,
-        "total_sources": len(source_rows),
-        "sources": source_rows[:DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT],
+        "summary": result["summary"],
+        "completion_reason": result["completion_reason"],
+        "iterations_used": result["iterations_used"],
+        "confidence_score": result["confidence_score"],
+        "total_sources": len(sources),
+        "sources": [{"n": source["n"], "title": source["title"], "url": source["url"]} for source in sources],
     }
-    for key in ("iterations_used", "confidence_score"):
-        value = result.get(key)
-        if value is not None:
-            summarized[key] = value
-    return summarized
 
 
 def _summarize_youtube_transcript(result: dict) -> dict:

@@ -3,7 +3,6 @@ from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 import random
-import re
 import time
 from typing import Annotated, Any, NoReturn
 from urllib.parse import urlparse
@@ -12,7 +11,6 @@ import httpx
 from pydantic import Field
 
 from framework import tool
-from framework.artifacts.markers import scan_markdown_code_state
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
@@ -29,6 +27,7 @@ from framework.models.enums import RetryStrategy
 from framework.security.redaction import redact_text
 from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import TTL_REALTIME
+from framework.utils.markdown import numbered_citation_markers
 from tools.research.validation import require_int_range
 
 logger = get_logger()
@@ -84,7 +83,6 @@ SearchWebLimit = Annotated[
 ]
 SearchWebResultCount = Annotated[int, Field(ge=1, le=MAX_SEARCH_WEB_RESULTS)]
 
-_CITATION_MARKER_RE = re.compile(r"\[(\d+)\]")
 
 _http_clients_by_loop: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
 
@@ -256,11 +254,16 @@ async def search_web_text(
     return _build_search_web_text_result(query, response, num_results=num_results)
 
 
+async def require_search_web_configured() -> None:
+    """Raise the ``CONFIGURATION_ERROR`` ``search_web_text`` would raise, without searching, when no key resolves."""
+    await _resolve_perplexity_api_key(_get_search_tenant_id())
+
+
 def _build_search_web_result(query: str, response: PerplexitySearchResponse, *, limit: int) -> dict[str, Any]:
     sources_by_index = {source.index: source for source in response.sources}
     selected: list[PerplexitySource] = []
     selected_indexes: set[int] = set()
-    citation_markers = _synthesis_citation_markers(response.synthesis or "")
+    citation_markers = numbered_citation_markers(response.synthesis or "")
     cited_indexes = [int(marker.group(1)) for marker in citation_markers]
     for index in [*cited_indexes, *sources_by_index]:
         if len(selected) >= limit:
@@ -304,26 +307,6 @@ def _build_search_web_result(query: str, response: PerplexitySearchResponse, *, 
     if synthesis is None and not sources:
         result["no_results_reason"] = "no_results_found"
     return result
-
-
-def _synthesis_citation_markers(synthesis: str) -> list[re.Match[str]]:
-    markers: list[re.Match[str]] = []
-    fence_char: str | None = None
-    fence_length = inline_length = cursor = 0
-    for marker in _CITATION_MARKER_RE.finditer(synthesis):
-        fence_char, fence_length, inline_length = scan_markdown_code_state(
-            synthesis[cursor : marker.start()], fence_char, fence_length, inline_length
-        )
-        cursor = marker.end()
-        backslashes = 0
-        while marker.start() > backslashes and synthesis[marker.start() - backslashes - 1] == "\\":
-            backslashes += 1
-        if fence_char is not None or inline_length or backslashes % 2:
-            continue
-        if synthesis[marker.end() : marker.end() + 1] == "(":
-            continue  # A Markdown link label carries its own destination.
-        markers.append(marker)
-    return markers
 
 
 def _build_search_web_text_result(

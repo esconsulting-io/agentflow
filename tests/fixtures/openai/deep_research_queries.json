@@ -1,0 +1,35 @@
+{
+  "id": "chatcmpl-EUyfrKRHKbvPYTucojq37odbyT0gF",
+  "object": "chat.completion",
+  "created": 1791051779,
+  "model": "gpt-5.4-mini-2026-03-17",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"queries\":[\"latest stable PostgreSQL release official announcement site:postgresql.org\",\"What is the current stable version of PostgreSQL and where is it announced official release notes\",\"PostgreSQL recent release announcement stable version news\"]}",
+        "refusal": null,
+        "annotations": []
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 110,
+    "completion_tokens": 64,
+    "total_tokens": 174,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "audio_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 6,
+      "audio_tokens": 0,
+      "accepted_prediction_tokens": 0,
+      "rejected_prediction_tokens": 0
+    }
+  },
+  "service_tier": "default",
+  "system_fingerprint": null
+}

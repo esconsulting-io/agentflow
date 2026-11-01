@@ -205,11 +205,13 @@ async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
             captured["ttl_seconds"] = ttl_seconds
             return CachedResultRef(cache_id="cr_deepresearch", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
 
+    summary = "Answer [1]. " + ("x" * 12_000)
     deep_research_result = {
         "type": "deep_research_result",
-        "summary": "Answer. " + ("x" * 12_000),
+        "summary": summary,
         "sources": [
             {
+                "n": 1,
                 "title": "Source A",
                 "url": "https://example.com/a",
                 "date": "2026-07-01",
@@ -217,9 +219,10 @@ async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
                 "query": "agentflow",
             }
         ],
-        "iterations_used": 3,
         "confidence_score": 0.91,
-        "research_metadata": {"total_findings": 1},
+        "iterations_used": 3,
+        "search_queries_tried": ["agentflow"],
+        "completion_reason": "quality_threshold_met",
     }
 
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
@@ -233,30 +236,14 @@ async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
     assert cached["cache_id"] == "cr_deepresearch"
     assert captured["items_key"] == "sources"
     assert captured["ttl_seconds"] == result_summarizers.TTL_METADATA
-    assert cached["summary"]["total_sources"] == 1
-    assert cached["summary"]["sources"] == deep_research_result["sources"]
-    assert "content" not in cached["summary"]["sources"][0]
-    assert "detailed_findings" not in cached["summary"]
-    assert "citations" not in cached["summary"]
-    assert "research_metadata" not in cached["summary"]
-    assert cached["summary"]["answer_preview"].endswith("... [truncated]")
-
-
-def test_deep_research_summary_handles_non_dict_input() -> None:
-    assert result_summarizers._summarize_deep_research(None) == {
+    assert cached["summary"] == {
         "title": "Deep research result",
-        "answer_preview": "",
-        "total_sources": 0,
-        "sources": [],
-    }
-
-
-def test_deep_research_summary_handles_empty_dict_input() -> None:
-    assert result_summarizers._summarize_deep_research({}) == {
-        "title": "Deep research result",
-        "answer_preview": "",
-        "total_sources": 0,
-        "sources": [],
+        "summary": summary,
+        "completion_reason": "quality_threshold_met",
+        "iterations_used": 3,
+        "confidence_score": 0.91,
+        "total_sources": 1,
+        "sources": [{"n": 1, "title": "Source A", "url": "https://example.com/a"}],
     }
 
 
