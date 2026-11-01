@@ -51,6 +51,7 @@ from framework.services import ServiceRegistry
 from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
+from framework.utils.single_flight_cache import SingleFlightTtlCache
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import search_web as search_web_module
@@ -287,12 +288,17 @@ async def perplexity() -> AsyncIterator[RecordedPerplexity]:
     previous = search_web_module._http_clients_by_loop.get(loop)
     client = httpx.AsyncClient(transport=httpx.MockTransport(recorded.handle))
     search_web_module._http_clients_by_loop[loop] = client
-    search_web_module._search_response_cache.clear()
+    previous_cache = search_web_module._search_responses
+    search_web_module._search_responses = SingleFlightTtlCache(
+        name="search_web",
+        max_entries=search_web_module.SEARCH_RESPONSE_CACHE_MAX_ENTRIES,
+        ttl_seconds=search_web_module.SEARCH_RESPONSE_CACHE_TTL_SECONDS,
+    )
     try:
         yield recorded
     finally:
         await client.aclose()
-        search_web_module._search_response_cache.clear()
+        search_web_module._search_responses = previous_cache
         if previous is None:
             search_web_module._http_clients_by_loop.pop(loop, None)
         else:
