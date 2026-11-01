@@ -83,6 +83,8 @@ class ToolClientContext:
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     mcp_use_user_credential: bool = False
     eval_fixture_set: str | None = None
+    timezone: str | None = None
+    """The requesting user's IANA timezone (``RuntimeContext.user_timezone``); None for runs that sent none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +171,7 @@ class ToolRuntimeSnapshot:
             tool_approval_policies=(
                 {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
             ),
+            user_timezone=self.client.timezone,
             budget_context=self.budget_context,
             memory_policy=self.memory_policy.model_dump() if self.memory_policy is not None else None,
         )
@@ -189,6 +192,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "goal_autonomy",
         "browser_location",
         "tool_approval_policies",
+        "user_timezone",
         "budget_context",
         "memory_policy",
         "mcp_use_user_credential",
@@ -275,6 +279,7 @@ def _project_request_context(
             browser_location=browser_location,
             tool_approval_policies=approval_policies,
             mcp_use_user_credential=mcp_use_user_credential,
+            timezone=request.user_timezone,
         ),
         request.budget_context,
         MemoryPolicy.model_validate(request.memory_policy) if request.memory_policy is not None else None,

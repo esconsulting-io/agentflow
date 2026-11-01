@@ -164,6 +164,7 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
             browser_location={"pathname": "/accounts/1"},
             tool_approval_policies={"always": ["search_records"]},
             user_email="must-not-be-queued@example.com",
+            user_timezone="America/New_York",
             budget_context=tenant_budget_context("tenant-a"),
         ),
         mcp_use_user_credential=True,
@@ -183,9 +184,11 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
         "goal_mode_active",
         "browser_location",
         "tool_approval_policies",
+        "user_timezone",
         "budget_context",
         "mcp_use_user_credential",
     }
+    assert restored.client.timezone == "America/New_York"
     assert restored.budget_context == tenant_budget_context("tenant-a")
     assert "user_email" not in str(payload)
 
