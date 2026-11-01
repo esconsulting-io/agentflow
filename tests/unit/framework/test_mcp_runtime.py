@@ -243,7 +243,7 @@ async def test_disconnected_assigned_tools_offer_one_connection_capability_witho
         selected_definitions=selected,
         visible_names=set(),
         user_id="user",
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(interactive_client=True),
     )
     assert len(prompts) == 1
     assert prompts[0]["function"]["name"] == f"connect_mcp_{server.id.replace('-', '')}"
@@ -261,7 +261,7 @@ async def test_disconnected_assigned_tools_offer_one_connection_capability_witho
             selected_definitions=selected,
             visible_names=set(),
             user_id="user",
-            request_context=RuntimeContext(),
+            request_context=RuntimeContext(interactive_client=True),
         )
         == prompts
     )
@@ -273,7 +273,7 @@ async def test_disconnected_assigned_tools_offer_one_connection_capability_witho
             selected_definitions=selected,
             visible_names=set(),
             user_id="user",
-            request_context=RuntimeContext(),
+            request_context=RuntimeContext(interactive_client=True),
         )
         == []
     )
@@ -308,7 +308,12 @@ async def test_connection_capability_emits_auth_details_and_rechecks_disabled_se
     monkeypatch.setattr(McpService, "get_runtime_credential", credential)
     prompt = McpConnectionPromptTool(server, assigned_tool_name="provider_search")
     context = ExecutionContext(call_id="connect", tenant_id="agentflow")
-    runtime = build_tool_runtime_context(call_id="connect", tenant_id="agentflow", user_id="user")
+    runtime = build_tool_runtime_context(
+        call_id="connect",
+        tenant_id="agentflow",
+        user_id="user",
+        request_context=RuntimeContext(interactive_client=True),
+    )
     with pytest.raises(ToolExecutionError) as error:
         await prompt._execute_with_retry({}, context, runtime=runtime)
     assert error.value.error_type == "MCP_AUTH_REQUIRED", str(error.value)
@@ -359,7 +364,7 @@ async def test_connection_dispatch_rechecks_original_assignment_through_executio
         selected_definitions=manager.get_openai_tools(),
         visible_names=set(),
         user_id="user",
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(interactive_client=True),
     )
     prompt_name = prompts[0]["function"]["name"]
     row = SimpleNamespace(
@@ -409,12 +414,22 @@ async def test_connection_dispatch_rechecks_original_assignment_through_executio
     call = {"id": "connect-call", "type": "function", "function": {"name": prompt_name, "arguments": "{}"}}
     if authority != "active":
         with pytest.raises(AgentToolAuthorityError) as error:
-            _ = [event async for event in executor.execute([call], context)]
+            _ = [
+                event
+                async for event in executor.execute(
+                    [call], context, request_context=RuntimeContext(interactive_client=True)
+                )
+            ]
         assert error.value.tool_names == (provider.name,)
         credential.assert_not_awaited()
         assert session.reads == 1
     else:
-        events = [event async for event in executor.execute([call], context)]
+        events = [
+            event
+            async for event in executor.execute(
+                [call], context, request_context=RuntimeContext(interactive_client=True)
+            )
+        ]
         auth_errors = [event for event in events if event.type == EventType.ERROR]
         assert len(auth_errors) == 1, [(event.type, event.content) for event in events]
         assert auth_errors[0].content["error_type"] == "MCP_AUTH_REQUIRED"
