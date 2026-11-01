@@ -434,7 +434,12 @@ async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persi
         conversation_id,
         "Plot daily sales by region.",
         fetch("get_sales_timeseries", grain="day", start="2024-01-01", end="2025-12-31", group_by="region"),
-        emit(lambda cache_id: f'Daily sales:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'),
+        # A ref-bound bar chart keeps the 2,000-row chart limit (only ref line charts lift it).
+        emit(
+            lambda cache_id: (
+                f'Daily sales:\n<bar_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />'
+            )
+        ),
         repair,
         emit(
             lambda cache_id: (
@@ -1295,6 +1300,134 @@ async def test_series_of_very_different_magnitude_are_fed_back_as_separate_chart
     )
     assert "differ by more than 50x" in feedback[0] and "separate charts" in feedback[0]
     assert len(view_tags(await agent_text(conversation_id))) == 2
+
+
+# ---------------------------------------------------------------------------
+# Long series: a ref-bound line chart has no row ceiling; every other chart and inline rows keep 2,000
+# ---------------------------------------------------------------------------
+
+
+async def test_ref_line_chart_binds_a_long_hourly_series_and_the_endpoint_returns_every_row(harness):
+    hourly = sales_timeseries("hour", "2024-01-01", "2025-12-31", "none", False)["rows"]
+    assert len(hourly) == 17_544
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def chart(messages):
+        tags.append(f'<line_chart ref="{latest_cache_id(messages)}" label_key="period" {SERIES_REVENUE} />')
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Plot hourly revenue for the last two years.",
+        fetch("get_sales_timeseries", grain="hour", start="2024-01-01", end="2025-12-31"),
+        chart,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["total_rows"] == len(dataset["rows"]) == 17_544
+    assert dataset["rows"] == hourly
+    # The manifest's incident spikes are their day's peak hour and the outage hours are near zero, so a
+    # downsampled chart can be checked for keeping them.
+    manifest = json.loads(MANIFEST_PATH.read_text())
+    revenue = {row["period"]: row["revenue"] for row in dataset["rows"]}
+    for spike in manifest["hourly_spikes"]:
+        day = [value for period, value in revenue.items() if period.startswith(spike[:10])]
+        assert revenue[spike] == max(day)
+    for hour in manifest["hourly_outage"]:
+        assert revenue[hour] < 0.05 * max(v for p, v in revenue.items() if p.startswith(hour[:10]))
+
+
+async def test_ref_line_chart_with_group_key_binds_long_rows(harness):
+    conversation_id = await harness.new_conversation()
+    tags: list[str] = []
+
+    def chart(messages):
+        cache_id = latest_cache_id(messages)
+        tags.append(f'<line_chart ref="{cache_id}" label_key="period" group_key="region" {SERIES_REVENUE} />')
+        return tags[-1], None
+
+    await harness.turn(
+        conversation_id,
+        "Plot hourly revenue by region for January.",
+        fetch("get_sales_timeseries", grain="hour", start="2025-01-01", end="2025-01-31", group_by="region"),
+        chart,
+    )
+    assert view_tags(await agent_text(conversation_id)) == tags
+    dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
+    assert dataset["total_rows"] == 31 * 24 * len(REGIONS)
+
+
+async def test_inline_rows_over_the_chart_limit_are_rejected(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    # Compact JSON: the scripted model streams one delta per whitespace-separated word.
+    rows = json.dumps([{"label": f"p{index}", "value": index} for index in range(2001)], separators=(",", ":"))
+    small = json.dumps([{"label": "a", "value": 1}, {"label": "b", "value": 2}], separators=(",", ":"))
+    value = 'series=\'[{"key":"value","label":"Value"}]\''
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return f"<line_chart rows='{small}' {value} />", None
+
+    await harness.turn(
+        conversation_id,
+        "Chart these points.",
+        lambda _m: (f"<line_chart rows='{rows}' {value} />", None),
+        repair,
+    )
+    assert "cannot contain more than 2000 rows" in feedback[0]
+    (tag,) = re.findall(r"<line_chart rows=[^>]*/>", await agent_text(conversation_id))
+    assert '"label":"a"' in tag
+
+
+async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harness):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+    tags: list[str] = []
+
+    def capture(script: Script) -> Script:
+        def step(messages):
+            feedback.append(_feedbacks(messages)[-1])
+            return script(messages)
+
+        return step
+
+    def accepted(messages):
+        feedback.append(_feedbacks(messages)[-1])
+        cache_id = latest_cache_id(messages)
+        tags.extend(
+            [
+                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" currency="USD" '
+                f"{SERIES_REVENUE} />",
+                f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="JPY" '
+                f"{SERIES_REVENUE} />",
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Plot monthly revenue in dollars.",
+        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+        emit(
+            lambda cache_id: (
+                f'<line_chart ref="{cache_id}" label_key="period" value_format="currency" {SERIES_REVENUE} />'
+            )
+        ),
+        capture(
+            emit(
+                lambda cache_id: (
+                    f'<bar_chart ref="{cache_id}" label_key="period" value_format="currency" currency="XYZ" '
+                    f"{SERIES_REVENUE} />"
+                )
+            )
+        ),
+        accepted,
+    )
+    assert 'value_format="currency" requires currency' in feedback[0]
+    assert "'XYZ' is not an ISO 4217 currency code" in feedback[1]
+    assert view_tags(await agent_text(conversation_id)) == tags
 
 
 async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harness, monkeypatch):

@@ -815,7 +815,9 @@ class ArtifactMiddleware:
         else:
             try:
                 title, spec = parse_view_attributes(view, attribute_text)
-                validate_view_spec(view, title, spec, resolved.dataset.rows, resolved.dataset.columns)
+                validate_view_spec(
+                    view, title, spec, resolved.dataset.rows, resolved.dataset.columns, bound_by_ref=True
+                )
             except ValueError as exc:
                 issue = str(exc)
             else:
@@ -1140,6 +1142,15 @@ class ArtifactMiddleware:
         5. Partial tags at buffer end (keep buffering)
         """
         if self._pending_partial_tag_is_waiting():
+            return ""
+        # A long unbuffered tag (inline rows, table columns) arrives over many deltas. While its
+        # quote-aware end is still missing, resume the incremental scan instead of re-running the
+        # whole-buffer passes below on every delta, which would make a long tag quadratic.
+        if (
+            self._held_unbuffered_opener() is not None
+            and len(self.buffer) <= MAX_UNBUFFERED_TAG_CHARS
+            and self._unbuffered_tag_end() == -1
+        ):
             return ""
 
         self._reject_model_authored_artifact_markers()

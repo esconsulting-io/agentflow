@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from babel.numbers import list_currencies
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_diagram import DiagramGraph
@@ -18,6 +19,9 @@ from framework.attachments.policy import validate_attachment_file_id
 _BINDING = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
+# Row ceiling for model-authored rows and every chart except a ref-bound line chart, whose renderer
+# downsamples long series itself; those are bounded only by the result-cache size cap.
+CHART_ROW_LIMIT = 2000
 _ATTRIBUTES: dict[str, set[str]] = {
     "Audio": {"id", "label", "file"},
     "Video": {"id", "label", "file", "captions"},
@@ -33,8 +37,19 @@ _ATTRIBUTES: dict[str, set[str]] = {
     "Table": {"id", "columns", "rows", "row_key", "caption", "sortable", "searchable"},
     "Link": {"id", "label", "href"},
     "Accordion": {"id", "title", "open"},
-    "BarChart": {"id", "title", "rows", "series", "label_key", "stacked", "group_key", "horizontal"},
-    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key"},
+    "BarChart": {
+        "id",
+        "title",
+        "rows",
+        "series",
+        "label_key",
+        "stacked",
+        "group_key",
+        "horizontal",
+        "value_format",
+        "currency",
+    },
+    "LineChart": {"id", "title", "rows", "series", "label_key", "group_key", "value_format", "currency"},
     "ScatterChart": {
         "id",
         "title",
@@ -47,6 +62,7 @@ _ATTRIBUTES: dict[str, set[str]] = {
         "x_label",
         "y_label",
         "value_format",
+        "currency",
     },
     "BubbleChart": {
         "id",
@@ -61,9 +77,10 @@ _ATTRIBUTES: dict[str, set[str]] = {
         "x_label",
         "y_label",
         "value_format",
+        "currency",
     },
-    "HeatmapChart": {"id", "title", "rows", "series", "label_key", "show_values", "value_format"},
-    "DonutChart": {"id", "title", "rows"},
+    "HeatmapChart": {"id", "title", "rows", "series", "label_key", "show_values", "value_format", "currency"},
+    "DonutChart": {"id", "title", "rows", "value_format", "currency"},
     "Threshold": {"id", "label", "rows", "min", "max", "step", "initial", "format", "currency"},
     "Tabs": {"id", "label", "initial"},
     "Tab": {"id", "title"},
@@ -318,8 +335,8 @@ def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> N
         raise ValueError("Table columns and row_key must be literal presentation metadata")
     contracts = _table_column_contracts(attributes["columns"])
     rows = _array(resolve_component_value(attributes["rows"], data), "Table.rows")
-    if len(rows) > 2000:
-        raise ValueError("Table.rows cannot contain more than 2000 rows")
+    if len(rows) > CHART_ROW_LIMIT:
+        raise ValueError(f"Table.rows cannot contain more than {CHART_ROW_LIMIT} rows")
     _validate_table_rows(rows, contracts, attributes.get("row_key", "id"))
 
 
@@ -341,10 +358,12 @@ def validate_table_view(attributes: dict[str, str], rows: list[JsonValue]) -> No
     _validate_table_rows(rows, contracts, attributes.get("row_key"))
 
 
-def _numeric_rows(value: JsonValue, name: str) -> list[tuple[str, int | float]]:
+def _numeric_rows(
+    value: JsonValue, name: str, *, row_limit: int | None = CHART_ROW_LIMIT
+) -> list[tuple[str, int | float]]:
     rows = _array(value, f"{name}.rows")
-    if len(rows) > 2000:
-        raise ValueError(f"{name}.rows cannot contain more than 2000 rows")
+    if row_limit is not None and len(rows) > row_limit:
+        raise ValueError(f"{name}.rows cannot contain more than {row_limit} rows")
     validated = []
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"label", "value"}:
@@ -578,10 +597,10 @@ def _validate_kanban(attributes: dict[str, str], data: dict[str, JsonValue]) -> 
             raise ValueError("Kanban card column must match a declared column")
 
 
-def _record_rows(value: JsonValue, name: str) -> list[dict[str, JsonValue]]:
+def _record_rows(value: JsonValue, name: str, *, row_limit: int | None = CHART_ROW_LIMIT) -> list[dict[str, JsonValue]]:
     rows = _array(value, f"{name}.rows")
-    if len(rows) > 2000:
-        raise ValueError(f"{name}.rows cannot contain more than 2000 rows")
+    if row_limit is not None and len(rows) > row_limit:
+        raise ValueError(f"{name}.rows cannot contain more than {row_limit} rows")
     records: list[dict[str, JsonValue]] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -656,8 +675,34 @@ def _validate_metric_aggregate(attributes: dict[str, str], data: dict[str, JsonV
         raise ValueError("Metric aggregate magnitude must remain finite")
 
 
+# ISO 4217 codes (current and historical) from the CLDR data Babel ships.
+_CURRENCY_CODES = frozenset(list_currencies())
+
+
+def _validate_value_format(name: str, attributes: dict[str, str]) -> None:
+    """Charts share one value format: number, percent (ratios) or currency with an ISO 4217 code."""
+    value_format = attributes.get("value_format", "number")
+    if value_format not in {"number", "percent", "currency"}:
+        raise ValueError(f"{name}.value_format must be number, percent, or currency")
+    currency = attributes.get("currency")
+    if value_format == "currency":
+        if currency is None:
+            raise ValueError(f'{name} value_format="currency" requires currency, an ISO 4217 code such as USD')
+        if currency not in _CURRENCY_CODES:
+            raise ValueError(
+                f"{name}.currency {currency!r} is not an ISO 4217 currency code (for example USD, EUR, JPY)"
+            )
+    elif currency is not None:
+        raise ValueError(f'{name}.currency is only allowed with value_format="currency"')
+
+
 def _validate_chart_series(
-    name: str, attributes: dict[str, str], data: dict[str, JsonValue], *, null_series_gaps: bool
+    name: str,
+    attributes: dict[str, str],
+    data: dict[str, JsonValue],
+    *,
+    null_series_gaps: bool,
+    row_limit: int | None,
 ) -> None:
     if "{{" in attributes["series"] or "{{" in attributes.get("label_key", "label"):
         raise ValueError(f"{name} series and label_key must be literal presentation metadata")
@@ -677,8 +722,7 @@ def _validate_chart_series(
         keys.add(key)
         labels.add(label)
     numeric_x = name in {"ScatterChart", "BubbleChart"}
-    if attributes.get("value_format", "number") not in {"number", "percent"}:
-        raise ValueError(f"{name}.value_format must be number or percent")
+    _validate_value_format(name, attributes)
     for axis in ("x", "y"):
         if attributes.get(f"{axis}_scale", "linear") not in {"linear", "log"}:
             raise ValueError(f"{name}.{axis}_scale must be linear or log")
@@ -703,7 +747,7 @@ def _validate_chart_series(
     # label would silently zigzag one series; reject it and point at group_key.
     categorical = name in {"LineChart", "BarChart"}
     seen_labels: set[tuple[str | None, str]] = set()
-    for row in _record_rows(resolve_component_value(attributes["rows"], data), name):
+    for row in _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit):
         group: str | None = None
         if group_key is not None:
             group = _string(row.get(group_key), f"{name} group value")
@@ -783,12 +827,18 @@ def _validate_attachment_binding(name: str, binding: str, data: dict[str, JsonVa
 
 
 def validate_component_values(
-    name: str, attributes: dict[str, str], data: dict[str, JsonValue], *, null_series_gaps: bool = False
+    name: str,
+    attributes: dict[str, str],
+    data: dict[str, JsonValue],
+    *,
+    null_series_gaps: bool = False,
+    row_limit: int | None = CHART_ROW_LIMIT,
 ) -> None:
     """Reject invalid bindings before a definition or runtime instance is persisted.
 
     ``null_series_gaps`` accepts null series values as gaps on line, bar, scatter and bubble charts,
     whose shared renderers draw them as gaps. Heatmaps, donuts and metric aggregates never accept nulls.
+    ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``).
     """
     allowed = _ATTRIBUTES.get(name)
     if allowed is None:
@@ -962,11 +1012,18 @@ def validate_component_values(
             raise ValueError("BarChart.stacked must be true or false")
         if attributes.get("horizontal", "false") not in {"true", "false"}:
             raise ValueError("BarChart.horizontal must be true or false")
-        _validate_chart_series(name, attributes, data, null_series_gaps=null_series_gaps and name != "HeatmapChart")
+        _validate_chart_series(
+            name,
+            attributes,
+            data,
+            null_series_gaps=null_series_gaps and name != "HeatmapChart",
+            row_limit=row_limit,
+        )
     elif name in {"BarChart", "LineChart", "DonutChart"}:
         if {"label_key", "stacked", "group_key", "horizontal"} & attributes.keys():
             raise ValueError(f"{name} label_key, stacked, group_key and horizontal require series metadata")
-        rows = _numeric_rows(resolve_component_value(attributes["rows"], data), name)
+        _validate_value_format(name, attributes)
+        rows = _numeric_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit)
         if name == "DonutChart":
             values = [value for _, value in rows]
             if any(value < 0 for value in values) or not values or not 0 < sum(values) < math.inf:

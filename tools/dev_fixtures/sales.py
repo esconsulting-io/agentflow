@@ -40,7 +40,7 @@ _SEED = 20261024
 _BASE = (1200, 950, 700, 1500, 1100)
 _WEEKDAY_LIFT = (0, 50, 80, 60, 120, 200, -150)
 
-Grain = Literal["day", "week", "month", "total"]
+Grain = Literal["hour", "day", "week", "month", "total"]
 GroupBy = Literal["none", "region", "region_columns"]
 TIMESERIES_TOOL_NAME = "get_sales_timeseries"
 ORDERS_TOOL_NAME = "get_sales_orders"
@@ -78,6 +78,58 @@ def _daily_orders(region_index: int, day: date) -> list[int]:
     cuts = sorted(rng.sample(range(1, revenue), count - 1))
     bounds = [0, *cuts, revenue]
     return [bounds[i + 1] - bounds[i] for i in range(count)]
+
+
+# Hourly behaviour. Each region-day total is redistributed across its 24 hours, so every coarser grain keeps
+# its exact totals; only the within-day shape is synthetic. Regions trade in different time zones, so their
+# business-hours peaks are offset; weekends are flatter with a later, smaller peak.
+_REGION_HOUR_OFFSET = (0, 1, 3, -2, 8)
+# (date, hour) -> weight multiplier: incident spikes and one short outage, applied to every region.
+HOURLY_SPIKES: tuple[tuple[date, int], ...] = (
+    (date(2024, 3, 14), 14),
+    (date(2024, 7, 4), 19),
+    (date(2024, 11, 29), 10),
+    (date(2025, 2, 11), 9),
+    (date(2025, 9, 22), 15),
+)
+HOURLY_OUTAGE: tuple[date, tuple[int, ...]] = (date(2025, 6, 3), (13, 14, 15))
+_SPIKE_MULTIPLIER = 7.0
+_OUTAGE_MULTIPLIER = 0.01
+
+
+def _hour_weights(region_index: int, day: date) -> list[float]:
+    rng = random.Random(_SEED * 13 + region_index * 100_000 + (day - FIXTURE_START).days)
+    weekend = day.weekday() >= 5
+    weights = []
+    for hour in range(24):
+        local = (hour + _REGION_HOUR_OFFSET[region_index]) % 24
+        if weekend:
+            shape = 0.2 + 0.6 * math.exp(-(((local - 14) / 4.0) ** 2)) + 0.3 * math.exp(-(((local - 20) / 2.0) ** 2))
+        else:
+            shape = (
+                0.08
+                + math.exp(-(((local - 11) / 2.6) ** 2))
+                + 0.75 * math.exp(-(((local - 16) / 2.4) ** 2))
+                + 0.2 * math.exp(-(((local - 20) / 1.8) ** 2))
+            )
+        weight = shape * (0.9 + 0.2 * rng.random())
+        if (day, hour) in HOURLY_SPIKES:
+            weight *= _SPIKE_MULTIPLIER
+        if day == HOURLY_OUTAGE[0] and hour in HOURLY_OUTAGE[1]:
+            weight *= _OUTAGE_MULTIPLIER
+        weights.append(weight)
+    return weights
+
+
+def _split_by_hour(total: int, region_index: int, day: date) -> list[int]:
+    """Split one region-day amount into 24 deterministic hourly parts that sum to it exactly."""
+    weights = _hour_weights(region_index, day)
+    scale = total / sum(weights)
+    parts = [int(weight * scale) for weight in weights]
+    remainders = sorted(range(24), key=lambda hour: weights[hour] * scale - parts[hour], reverse=True)
+    for hour in remainders[: total - sum(parts)]:
+        parts[hour] += 1
+    return parts
 
 
 def _period(day: date, grain: Grain, start: date, end: date) -> str:
@@ -121,6 +173,16 @@ def sales_timeseries(grain: Grain, start: str, end: str, group_by: GroupBy, edge
     periods: list[str] = []
     for day in _days():
         if not first <= day <= last:
+            continue
+        if grain == "hour":
+            hours = [f"{day.isoformat()}T{hour:02d}:00" for hour in range(24)]
+            periods.extend(hours)
+            for region_index in range(len(REGIONS)):
+                hourly_revenue = _split_by_hour(_daily_revenue(region_index, day), region_index, day)
+                hourly_orders = _split_by_hour(len(_daily_orders(region_index, day)), region_index, day)
+                for hour, period in enumerate(hours):
+                    revenue[(period, region_index)] += hourly_revenue[hour]
+                    orders[(period, region_index)] += hourly_orders[hour]
             continue
         period = _period(day, grain, first, last)
         if not periods or periods[-1] != period:
@@ -213,6 +275,15 @@ def sales_orders(start: str, end: str) -> dict[str, Any]:
     }
 
 
+def _hourly_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    top = max(rows, key=lambda row: row["revenue"])
+    return {
+        "row_count": len(rows),
+        "total_revenue": sum(row["revenue"] for row in rows),
+        "peak_hour": {"period": top["period"], "revenue": top["revenue"]},
+    }
+
+
 def _warehouse_column(name: str, warehouse_type: str, family: str, scale: int | None) -> dict[str, Any]:
     return {
         "name": name,
@@ -294,9 +365,13 @@ def sales_fixture_manifest() -> dict[str, Any]:
         "peak_week": peak(weekly),
         "peak_month": peak(monthly),
         "weekly_partial_periods": sales_timeseries("week", *full, "none", False)["partial_periods"],
+        "hourly_2025_q1": _hourly_summary(sales_timeseries("hour", "2025-01-01", "2025-03-31", "none", False)["rows"]),
+        "hourly_spikes": [f"{day.isoformat()}T{hour:02d}:00" for day, hour in HOURLY_SPIKES],
+        "hourly_outage": [f"{HOURLY_OUTAGE[0].isoformat()}T{hour:02d}:00" for hour in HOURLY_OUTAGE[1]],
         "row_counts": {
             "day": len(daily),
             "day_by_region": len(daily) * len(REGIONS),
+            "hour": len(daily) * 24,
             "week": len(weekly),
             "month": len(monthly),
             "orders": len(orders),
@@ -318,7 +393,7 @@ async def get_sales_timeseries(
     either end are clipped to it and listed in partial_periods.
 
     Args:
-        grain: Time bucket: day, week (labelled by its Monday), month (YYYY-MM), or total.
+        grain: Time bucket: hour (YYYY-MM-DDTHH:00), day, week (labelled by its Monday), month (YYYY-MM), or total.
         start: First date to include, YYYY-MM-DD.
         end: Last date to include, YYYY-MM-DD.
         group_by: none for all regions combined; region for one row per period and region; region_columns

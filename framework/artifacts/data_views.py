@@ -17,6 +17,7 @@ from typing import Literal
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_components import (
+    CHART_ROW_LIMIT,
     COMPONENT_ATTRIBUTES as _A2MDX_ATTRIBUTES,
     validate_component_values,
     validate_table_view,
@@ -65,13 +66,15 @@ def validate_inline_view(view: str, attribute_text: str) -> None:
         raise ValueError("rows must be a JSON array of objects")
     names = list(dict.fromkeys(key for row in rows for key in row))
     title, spec = _typed_spec(attributes)
-    validate_view_spec(view, title, spec, rows, [DatasetColumn(name=name, type_family=None) for name in names])
+    validate_view_spec(
+        view, title, spec, rows, [DatasetColumn(name=name, type_family=None) for name in names], bound_by_ref=False
+    )
 
 
 def view_attribute_names(view: str) -> frozenset[str]:
     """Presentation attributes a ref-bound view accepts, besides ``ref`` and ``title``."""
     if view == "donut_chart":
-        return frozenset({"label_key", "series"})
+        return frozenset({"label_key", "series", "value_format", "currency"})
     allowed = _A2MDX_ATTRIBUTES[VIEW_COMPONENTS[view]] - {"id", "rows", "title"}
     return allowed - {"value"} if view == "metric" else allowed
 
@@ -184,18 +187,24 @@ def validate_view_spec(
     spec: dict[str, JsonValue],
     rows: list[dict[str, JsonValue]],
     columns: list[DatasetColumn],
+    *,
+    bound_by_ref: bool,
 ) -> None:
-    """Validate a view spec against its dataset with the A2MDX component contracts."""
+    """Validate a view spec against its dataset with the A2MDX component contracts.
+
+    A ref-bound line chart has no row ceiling beyond the result-cache size cap, because its renderer
+    downsamples long series; every other chart, and any inline rows, keeps ``CHART_ROW_LIMIT``.
+    """
     dataset = parse_dataset(
         {"rows": rows, "columns": [column.model_dump() for column in columns]}, items_key="rows", columns_key="columns"
     )
     reserved = RESERVED_SPEC_KEYS & spec.keys()
     if reserved:
         raise ValueError(f"A ref-bound view takes its data only from ref; remove: {', '.join(sorted(reserved))}")
-    if view in _CHARTS and {"format", "currency"} & spec.keys():
+    if view in _CHARTS and "format" in spec:
         raise ValueError(
-            'Charts ignore format/currency; remove them. Use value_format="number" or "percent" on '
-            "scatter_chart, bubble_chart or heatmap_chart; format/currency apply only to table columns and metric."
+            'Charts take value_format="number", "percent" or "currency" (with currency="USD" or another ISO 4217 '
+            "code), not format; format applies only to table columns and metric."
         )
     valid = view_attribute_names(view)
     unknown = sorted(spec.keys() - valid)
@@ -234,11 +243,19 @@ def validate_view_spec(
         if not isinstance(label_key, str) or not isinstance(value_key, str):
             raise ValueError("A ref-bound donut_chart needs label_key and exactly one series")
         slices = [{"label": row.get(label_key), "value": row.get(value_key)} for row in rows]
-        donut_attributes = {"rows": "{{/rows}}", **({"title": title} if title is not None else {})}
+        donut_attributes = {
+            "rows": "{{/rows}}",
+            **({"title": title} if title is not None else {}),
+            **{key: attributes[key] for key in ("value_format", "currency") if key in attributes},
+        }
         validate_component_values(component, donut_attributes, {"rows": slices})
         return
     validate_component_values(
-        component, {**attributes, "rows": "{{/rows}}"}, {"rows": rows}, null_series_gaps=view in _NULL_GAP_CHARTS
+        component,
+        {**attributes, "rows": "{{/rows}}"},
+        {"rows": rows},
+        null_series_gaps=view in _NULL_GAP_CHARTS,
+        row_limit=None if bound_by_ref and view == "line_chart" else CHART_ROW_LIMIT,
     )
     # After the component contracts, so every compared series value is already a finite number.
     if view in _SHARED_AXIS_CHARTS:

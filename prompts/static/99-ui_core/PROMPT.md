@@ -30,12 +30,15 @@ code fences, and never use raw HTML or markdown pipe tables.
 **line_chart and bar_chart**: `label_key` is the axis column (string or date values) and `series` lists 1–8 numeric
 columns (`key`, `label`). Each `label_key` value appears once; for long-format rows (one row per date and region)
 add `group_key` naming the splitting column, with exactly one series and at most 8 groups. `bar_chart` also takes
-`stacked="true"` and `horizontal="true"` (use horizontal for long category names). Table `columns` is optional
+`stacked="true"` and `horizontal="true"` (use horizontal for long category names). Any chart takes `value_format="currency"`
+with `currency="USD"` (or another ISO 4217 code), or `value_format="percent"` for ratios. Table `columns` is optional
 (`format`: `text`, `number`, `currency` with a 3-letter `currency`, or `percent`). Metric `aggregate`: `count`, `sum`,
 `average`, `min`, `max`.
 
 **Rules**
-- Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. Series must be numeric columns.
+- Charts take at most 2,000 rows: aggregate in the tool (grain, group_by) first. A `line_chart` bound by `ref` is the
+  exception: it may bind a long series directly, so aggregate it only when the question needs a coarser grain.
+  Series must be numeric columns.
 - A total for a named period (a year, quarter or month) must bind a dataset whose `covered_range` is exactly that
   period; query the tool for that range rather than reusing a wider or shifted one.
 - One unit or scale per chart: never put measures of very different size (revenue and order counts) on one axis;
@@ -49,7 +52,7 @@ add `group_key` naming the splitting column, with exactly one series and at most
   to pre-fill it.
 
 The forms above need nothing more. Only for `donut_chart`, `scatter_chart`, `bubble_chart`, `heatmap_chart`, log
-axes, `value_format`, table `row_key`/`sortable`, metric `tone`, `<split>`/`<carousel>` layout, or repairing quoting
+axes, table `row_key`/`sortable`, metric `tone`, `<split>`/`<carousel>` layout, or repairing quoting
 feedback: if `rich-ui` is in your available skills, load it with `load_skill("rich-ui")` first.
 
 **Code and metadata**

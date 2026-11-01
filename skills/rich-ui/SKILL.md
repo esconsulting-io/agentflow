@@ -12,7 +12,8 @@ tags:
 
 The core prompt already covers `line_chart`, `bar_chart` (`group_key`, `stacked`, `horizontal`), `table` columns and
 `metric` totals, with `ref` or inline `rows`. This skill adds the rest. Every tag still takes exactly one data
-source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and takes at most 2,000 rows for charts.
+source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and takes at most 2,000 rows for charts (a ref-bound
+`line_chart` has no row cap).
 
 ## More charts
 
@@ -27,8 +28,8 @@ source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and t
 `<donut_chart ref="cr_…" label_key="region" series='[{"key":"revenue","label":"Revenue"}]' />`
 `<scatter_chart ref="cr_…" label_key="deals" group_key="region" y_scale="log" series='[{"key":"revenue","label":"Revenue"}]' />`
 
-- `value_format` (`number` | `percent`; percent takes ratios, 0.25 = 25%) applies only to scatter, bubble and heatmap.
-  No chart takes `format` or `currency`.
+- `value_format` (`number` | `percent` | `currency`) works on every chart; percent takes ratios (0.25 = 25%) and
+  `currency` needs `currency="USD"` (an ISO 4217 code). Charts never take `format`.
 - Log axes need strictly positive values. Never invent observations to align groups.
 - Null series values are gaps in line, bar, scatter and bubble charts and are rejected in donut, heatmap and metric.
   Labels, group values and bubble sizes are never null.
@@ -62,7 +63,7 @@ source, `ref="cr_…"` or `rows='[…]'`, uses only the attributes listed, and t
 | Repeated label_key value | Add `group_key` for long-format rows, or aggregate in the tool. |
 | Series differ by more than 50× | Put each measure in its own chart (one unit or scale per chart). |
 | Non-numeric series | Choose a numeric column, or move the field to `label_key` / `group_key`. |
-| Over 2,000 rows | Re-run the tool at a coarser grain or with fewer groups, then bind the new `cache_id`. |
+| Over 2,000 rows | Re-run the tool at a coarser grain or with fewer groups, then bind the new `cache_id`; a long time series can use a ref-bound `line_chart`. |
 | Nulls in donut/heatmap/metric | Use a chart that shows gaps, or query with nulls filtered at the source. |
 | Not a cached result issued in this conversation | Re-run the source tool here and bind the `cache_id` it returns. |
 | Tag never closed | Close it with `/>` and fix unbalanced quotes. |
