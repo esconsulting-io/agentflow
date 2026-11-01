@@ -2219,7 +2219,8 @@ class TestUnbufferedStreamingTags:
             second = await middleware.process_chunk(source[split:])
             tail = await middleware.flush()
             assert first + second + tail == source, f"split={split}"
-            if split >= len("Before <chart "):
+            # ``<chart `` alone is held one delta while it can still become ``<chart ref="cr_…" />``.
+            if split > len("Before <chart "):
                 assert first == source[:split], f"buffered chart at split={split}"
 
     @pytest.mark.asyncio
