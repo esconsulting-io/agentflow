@@ -7,6 +7,7 @@ exercise tag stripping, title extraction, and the script/style scrub.
 
 from __future__ import annotations
 
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -21,8 +22,11 @@ from framework.attachments.parsers import (
     TextParser,
     get_parser,
 )
+from framework.models.enums import FileType
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_LEGACY_XLS_FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "attachments" / "legacy_workbook.xls"
 
 
 @pytest.mark.asyncio
@@ -269,3 +273,19 @@ async def test_pdf_parser_closes_document_when_page_parsing_fails(monkeypatch, t
         await PDFParser().parse(str(tmp_path / "broken.pdf"))
 
     assert document.closed is True
+
+
+@pytest.mark.asyncio
+async def test_xls_parser_reads_legacy_workbook() -> None:
+    result = await get_parser(str(_LEGACY_XLS_FIXTURE)).parse(str(_LEGACY_XLS_FIXTURE))
+
+    assert result["structured"] == {"sheets": ["Legacy Sales"]}
+    assert "EMEA" in result["text"]
+    assert "1250" in result["text"]
+    assert "APAC" in result["text"]
+    assert "980" in result["text"]
+
+
+def test_filetype_enum_includes_legacy_excel() -> None:
+    assert FileType.is_supported(".xls")
+    assert ".xls" in FileType.get_supported_extensions()
