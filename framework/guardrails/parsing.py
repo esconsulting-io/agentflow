@@ -12,15 +12,27 @@ from framework.llm.response_formats import strict_json_schema
 _WHOLE_JSON_FENCE = re.compile(r"```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```", re.IGNORECASE)
 
 
-def build_policy_native_messages(*, policy: str, user_text: str) -> list[dict[str, str]]:
+def build_policy_native_messages(*, guardrail_id: str, policy: str, user_text: str) -> list[dict[str, str]]:
     return [
-        {"role": "system", "content": f"{policy}\n\nReasoning: high"},
+        {
+            "role": "system",
+            "content": (
+                f"{policy}\n\nThe active guardrail ID is {json.dumps(guardrail_id)}. "
+                "triggered_guardrail_ids must contain only that ID for a non-clear verdict, "
+                "or be empty for state=0.\n\nReasoning: high"
+            ),
+        },
         {"role": "user", "content": user_text},
     ]
 
 
-def build_guardrail_verdict_response_format(active_ids: tuple[str, ...]) -> dict[str, Any]:
-    """Build the exact structured-output contract for one guardrail evaluation."""
+def build_guardrail_verdict_response_format() -> dict[str, Any]:
+    """Reuse one provider grammar; validate active policy IDs against each result.
+
+    Policy sets change with cadence, tenant and agent. Encoding them in the
+    schema forces providers to compile a new grammar for each combination.
+    The prompt owns the active IDs and the verdict parser enforces membership.
+    """
     return strict_json_schema(
         "guardrail_verdict",
         properties={
@@ -29,8 +41,8 @@ def build_guardrail_verdict_response_format(active_ids: tuple[str, ...]) -> dict
             "evidence": {"type": ["string", "null"], "description": "Null or empty string when state is 0."},
             "triggered_guardrail_ids": {
                 "type": "array",
-                "items": {"type": "string", "enum": list(active_ids)},
-                "description": "Empty array when state is 0.",
+                "items": {"type": "string"},
+                "description": "Only IDs from the active guardrail policies. Empty array when state is 0.",
             },
         },
         required=["state", "label", "evidence", "triggered_guardrail_ids"],
