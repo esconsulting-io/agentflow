@@ -10,7 +10,7 @@ from typing import Any
 
 import litellm
 
-from framework.budget.providers import tenant_budget_context
+from framework.extensions.budget_context import resolve_budget_primary_context
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
     GUARDRAIL_POLICY_NATIVE_MODELS,
@@ -37,6 +37,8 @@ from framework.llm.litellm_service import (
 from framework.llm.model_registry import supports_json_schema_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.plugins.contracts import AuthPrincipal
+from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe
@@ -55,6 +57,19 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
         raise ValueError("guardrail_id is invalid")
     if not supports_json_schema_response_format(model):
         raise ValueError(f"Guardrail model {model!r} must support strict JSON-schema responses")
+    # A settings probe belongs to the tenant, not the caller's selected account.
+    # Resolve its configured funder explicitly; ambient chat funding is unrelated.
+    budget_context = await resolve_budget_primary_context(
+        principal=AuthPrincipal(
+            provider=DEFAULT_PROVIDER_ID,
+            issuer="agentflow-guardrail-probe",
+            subject=SYSTEM_USAGE_AGENT_NAME,
+            principal_type="service",
+            tenant_name=tenant,
+        ),
+        tenant_name=tenant,
+        scope_path=None,
+    )
     tenant_service = get_tenant_llm_service()
     try:
         credentials = await tenant_service.resolve_litellm_credentials(tenant, model)
@@ -69,7 +84,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
     started = time.perf_counter()
     usage_context = LLMUsageContext(
         agent_name=SYSTEM_USAGE_AGENT_NAME,
-        budget_context=tenant_budget_context(tenant),
+        budget_context=budget_context,
     )
 
     response_format = build_guardrail_verdict_response_format()
