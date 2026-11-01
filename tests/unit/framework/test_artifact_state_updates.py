@@ -126,6 +126,7 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
         db,
         "archived_custom_artifact",
         {"title": "Current", "url": "/agent/c"},
+        conversation_id="conv_contract",
     )
     assert valid == {"title": "Current", "url": "/agent/c"}
 
@@ -134,6 +135,7 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
             db,
             "archived_custom_artifact",
             {"title": "Current"},
+            conversation_id="conv_contract",
         )
     assert "keys must match" in exc.value.errors[0]["msg"]
 
@@ -142,6 +144,7 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
             db,
             "archived_custom_artifact",
             {"title": "Current", "url": "javascript:alert(1)"},
+            conversation_id="conv_contract",
         )
     assert "Link.href must be HTTPS or a same-origin absolute path" in exc.value.errors[0]["msg"]
 

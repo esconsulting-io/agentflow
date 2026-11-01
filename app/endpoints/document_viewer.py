@@ -307,6 +307,7 @@ async def get_attachment_document_view(
     current_user: AuthenticatedPrincipal,
     file_id: str | None,
     agent_id: str | None = None,
+    artifact_id: str | None = None,
 ) -> dict[str, Any]:
     """Fetch an uploaded attachment through the canonical viewer shape."""
     normalized_file_id = _required_query_value(file_id, "file_id")
@@ -317,7 +318,9 @@ async def get_attachment_document_view(
         agent = await get_active_agent_catalog_entry(normalized_agent_id)
         agent_scope_id = _resolve_agent_db_id(agent, normalized_agent_id)
 
-    metadata = await get_authorized_attachment_metadata(normalized_file_id, current_user)
+    metadata = await get_authorized_attachment_metadata(
+        normalized_file_id, current_user, artifact_id=_optional_query_value(artifact_id, "artifact_id")
+    )
 
     if agent_scope_id and metadata.get("agent_id") != agent_scope_id:
         raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
@@ -361,6 +364,7 @@ async def get_document_viewer(
     ] = None,
     file_id: Annotated[str | None, Query(description="Attachment file ID when source=attachment")] = None,
     agent_id: Annotated[str | None, Query(description="Optional agent scope when source=attachment")] = None,
+    artifact_id: Annotated[str | None, Query(description="Owning artifact context when source=attachment")] = None,
 ):
     """Fetch the canonical text or native-file preview metadata for a supported source."""
     if source == "knowledge_base":
@@ -375,4 +379,5 @@ async def get_document_viewer(
         current_user=current_user,
         file_id=file_id,
         agent_id=agent_id,
+        artifact_id=artifact_id,
     )

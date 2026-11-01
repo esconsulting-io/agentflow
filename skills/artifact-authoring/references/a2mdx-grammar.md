@@ -76,7 +76,11 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
   `tone="neutral"|"positive"|"warning"|"critical"|"info"`. Inline content goes inside the tag.
 - `Markdown` — sanitized Markdown rendered as a formatted content block.
 - `Divider` — horizontal rule.
-- `Image` — nonempty string `src`, optional string `alt`, and `fit="contain"|"cover"` (default contain). Image is a leaf; put captions beside it.
+- `Image` — exactly one of nonempty string `src` or `file="{{/photo}}"` binding an object with exactly a canonical `file_id`. File references must be persisted in example_data and runtime content and require string `alt`. URL images accept optional string `alt` (empty for decorative images), and `fit="contain"|"cover"` (default `contain`). These attributes can bind to data. Contain keeps the complete image visible within the height limit; use cover only for deliberate cropping. Sources support HTTPS, same-origin paths, or raster data URLs (PNG/JPEG/GIF/WebP); protocol-relative and SVG data URLs are unsupported. Image is a leaf: put captions in a separate Text component. A failed load shows an image-unavailable message with Retry; changing the source also retries the image.
+- `Video` — authenticated native video player with optional supplied WebVTT caption tracks; see Video below.
+- `Document` — an authenticated file row with Preview in the existing document viewer and Download.
+- `File` — an authenticated download row for any supported attachment format.
+- `Audio` — authenticated native audio player. Required `label` and `file="{{/recording}}"`; see Audio below.
 - `Button` — optional `variant="primary"|"secondary"|"ghost"`. An explicit literal `action="copy"` enables copying:
   required nonempty `label` and string `value` (literal or `{{/key}}` binding). Values are copied exactly, including
   spaces, tabs, line breaks and Unicode; an empty string is valid. Copy buttons are leaves: no child text/components.
@@ -459,3 +463,85 @@ restrict runtime node/edge shapes to its own fields. Root data keys and unrelate
 
 The shared viewer provides pan, zoom, Fit diagram, node selection, and keyboard-accessible full node details.
 These are local view interactions. It does not edit the graph or external systems, parse Mermaid, or export files.
+
+## Audio
+
+Use an existing attachment with a real canonical UUID, available to the conversation. The bound object must have
+exactly one key, `file_id`. Put it in `example_data` and every runtime payload, even if `@data` also declares it;
+attachment access checks use persisted content. Do not invent an ID or use a remote URL or blob URL.
+
+```a2mdx
+@surface recording-review catalog=basic
+@root
+<Column id="review">
+  <Audio id="recording" label="{{/title}}" file="{{/recording}}" />
+  <Accordion id="transcript" title="Transcript">
+    <Markdown id="words">{{/transcript}}</Markdown>
+  </Accordion>
+</Column>
+```
+
+The corresponding data is `{ "title": "Review recording", "recording": { "file_id": "<real attachment UUID>" },
+"transcript": "The supplied transcript." }`. Audio is a leaf: no children or child text. A label may bind to data.
+Native controls provide playback, seeking and volume, with no autoplay. Failed downloads and unsupported recordings
+show a local retry action. Playback and seeking do not modify saved data or invoke an agent. Codec support follows
+the browser; uploading a file does not transcode it. Add supplied transcript text with Markdown/Accordion instead of
+claiming automatic transcription. Use the native Video component for video recordings.
+
+
+## Video and supplied captions
+
+```a2mdx
+@surface video-review catalog=basic
+@root
+<Column id="review">
+  <Video id="recording" label="{{/title}}" file="{{/recording}}" captions="{{/captions}}" />
+  <Accordion id="transcript" title="Transcript">
+    <Markdown id="words">{{/transcript}}</Markdown>
+  </Accordion>
+</Column>
+```
+
+`recording` is exactly `{ "file_id": "<real attachment UUID>" }`. Optional `captions` is a bound array; each track
+has required `file_id`, `language`, `label`, and optional boolean `default` (false when omitted; applies when the track is initially mounted). Use real WebVTT
+attachments and supplied text only. The `language` syntax is 2–3 lowercase letters followed by zero or more
+hyphen-separated 2–8 character alphanumeric subtags (`en`, `en-US`, `ja`, `zh-Hant-TW`). Underscores and spaces are
+rejected rather than normalized. At most eight tracks; file IDs and labels must be unique; at most one default.
+An empty array means no supplied captions. Omit the captions attribute entirely when no track data is needed.
+
+File and caption bindings must appear in example_data and runtime content, not only source @data. Video is a leaf;
+put supplied transcripts, descriptions and chapter notes in sibling Markdown/Accordion components. The player
+contains the full video aspect ratio within the artifact width and height limit, supports native playback,
+seeking, volume, fullscreen and caption selection, and never autoplays. Failed captions show retry without hiding
+playback. No remote URLs, arbitrary HTML, event handlers, automatic transcription, translation or transcoding.
+
+Attachment metadata is checked before a complete media artifact is saved. Image files support JPG/JPEG/PNG/WebP;
+Audio supports MP3/WAV/OGG/M4A; Video supports MP4/WebM; supplied captions require VTT. Runtime references must belong
+to the current conversation, even if a type example used a file from another conversation. Never copy sample file
+IDs as if they granted access. Reusable type examples must reference existing tenant files of a compatible type.
+If validation reports an unavailable or incompatible reference, correct that field using a real uploaded/generated
+file and retry. Do not present rejected content or claim a save before success. Browser codec/decode and transport
+failures can still occur; metadata validation does not transcode files or prove that stored bytes are decodable.
+
+
+## Document and File
+
+Both require a nonblank `label` and `file="{{/document}}"` binding to exactly
+`{"file_id":"<canonical attachment UUID>"}` in example_data and runtime content. They are leaf components.
+Use real uploaded or generated files; never fabricate file IDs or supply URLs. File references must belong to
+this chat at runtime. A label may bind to a string, and a revision may replace the referenced file.
+
+```a2mdx
+@surface document-review catalog=basic
+@root
+<Column id="review">
+  <Document id="brief" label="{{/label}}" file="{{/brief}}" />
+  <File id="download" label="Supporting recording" file="{{/recording}}" />
+</Column>
+```
+
+Document accepts PDF, DOCX, XLSX, CSV, TXT, MD, JSON and HTML attachments. Preview opens the shared viewer;
+Word preserves supported formatting, spreadsheets show the first sheet, and PDF retains page navigation.
+File accepts every supported attachment extension, including media. Both download the original bytes using
+the server's original filename. Neither reads all referenced files automatically on render. Put descriptions
+and other authored content in sibling components. Preview and download do not change artifact content.

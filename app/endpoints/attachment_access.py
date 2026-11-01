@@ -15,7 +15,7 @@ from framework.attachments import (
     validate_attachment_file_id,
 )
 from framework.attachments.ingestion import get_attachment_metadata_by_ids
-from framework.attachments.metadata import metadata_conversation_id
+from framework.attachments.metadata import attachment_belongs_to_conversation, metadata_conversation_id
 from framework.database.connection import get_database, tenant_context
 from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import get_accessible_conversation_ids, require_conversation_access
@@ -31,13 +31,12 @@ def _metadata_value(metadata: dict[str, Any], key: str) -> Any | None:
 
 
 def _metadata_matches_conversation(metadata: dict[str, Any], conversation_id: str) -> bool:
-    row_conversation_id = metadata.get("conversation_id")
-    if row_conversation_id:
-        return isinstance(row_conversation_id, str) and row_conversation_id == conversation_id
-
     nested = metadata.get("metadata")
-    nested_conversation_id = nested.get("conversation_id") if isinstance(nested, dict) else None
-    return bool(isinstance(nested_conversation_id, str) and nested_conversation_id == conversation_id)
+    return attachment_belongs_to_conversation(
+        conversation_id,
+        row_conversation_id=metadata.get("conversation_id"),
+        metadata_conversation_id=nested.get("conversation_id") if isinstance(nested, dict) else None,
+    )
 
 
 def attachment_uploader_id(metadata: dict[str, Any]) -> str | None:
@@ -88,8 +87,14 @@ async def require_attachment_access(metadata: dict[str, Any], current_user: Auth
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
 
-async def get_authorized_attachment_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> dict[str, Any]:
+async def get_authorized_attachment_metadata(
+    file_id: str, current_user: AuthenticatedPrincipal, *, artifact_id: str | None = None
+) -> dict[str, Any]:
     """Fetch attachment metadata and verify the caller can see it before content reads."""
+    if artifact_id is not None:
+        return await require_attachment_access_via_artifact(
+            file_id=file_id, artifact_id=artifact_id, current_user=current_user
+        )
     file_id = _require_unpadded_id(file_id, field_name="file_id")
     metadata = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
     if not metadata:

@@ -8,12 +8,12 @@ Handles file upload, processing, and management for agent conversations.
 import os
 import shutil
 import tempfile
-from typing import Any, Literal, overload
+from typing import Annotated, Any, Literal, overload
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.endpoints.attachment_access import (
@@ -74,6 +74,16 @@ class AttachmentResponse(BaseModel):
     processing_error_code: str | None = None
     processing_error: str | None = None
     content_preview_truncated: bool = False
+
+
+class AttachmentFileMetadataResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str
+    original_name: str
+    file_type: str
+    file_size: int
+    content_type: str | None
 
 
 def _attachment_response(metadata: dict[str, Any]) -> AttachmentResponse:
@@ -234,7 +244,7 @@ async def upload_attachment(
     Upload and process file attachment for agent conversation.
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supports the document, image, audio, video, and WebVTT extensions declared by FileType.
     """
 
     conversation_id = _validate_conversation_id(conversation_id, required=True)
@@ -536,7 +546,7 @@ async def upload_universal_attachment(
     Upload and process file attachment universally (not tied to specific agent).
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supports the document, image, audio, video, and WebVTT extensions declared by FileType.
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
 
@@ -681,6 +691,23 @@ async def list_universal_attachments(
 
 
 # Universal attachment details (no agent requirement)
+@universal_router.get("/{file_id}/metadata", response_model=AttachmentFileMetadataResponse)
+async def get_universal_attachment_file_metadata(
+    file_id: Annotated[str, Path(description="The attachment file ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    artifact_id: Annotated[str | None, Query(description="Owning artifact context for attachment access")] = None,
+) -> AttachmentFileMetadataResponse:
+    """Read display metadata without loading or parsing stored file content."""
+    metadata = await get_authorized_attachment_metadata(file_id, current_user, artifact_id=artifact_id)
+    return AttachmentFileMetadataResponse(
+        file_id=metadata["file_id"],
+        original_name=metadata["original_name"],
+        file_type=metadata["file_type"],
+        file_size=metadata["file_size"],
+        content_type=metadata.get("content_type"),
+    )
+
+
 @universal_router.get("/{file_id}")
 async def get_universal_attachment_details(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
@@ -726,9 +753,10 @@ async def get_universal_attachment_details(
 async def get_universal_attachment_content(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
+    artifact_id: Annotated[str | None, Query(description="Owning artifact context for attachment access")] = None,
 ):
     """Get full text content of an attachment for preview."""
-    return await get_attachment_document_view(current_user=current_user, file_id=file_id)
+    return await get_attachment_document_view(current_user=current_user, file_id=file_id, artifact_id=artifact_id)
 
 
 @universal_router.get("/{file_id}/excerpt", response_model=AttachmentExcerptResponse)

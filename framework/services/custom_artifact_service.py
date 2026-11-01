@@ -9,14 +9,17 @@ from pydantic import ValidationError
 from sqlalchemy import select, update
 
 from framework.artifacts.a2mdx_diagram import DiagramGraph
+from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftState,
+    a2mdx_asset_references,
     component_data_contracts,
 )
+from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database.connection import get_async_session, get_current_tenant
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.plugins.contracts import ScopeRef
@@ -50,6 +53,14 @@ def build_custom_artifact_mdx_teaching_prompt(
 
     example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
     contracts = component_data_contracts(mdx_source)
+    asset_contract = (
+        "Image, Audio, Video and caption file references must use real attachments uploaded or generated in the "
+        "current conversation, with a compatible file type. Example file IDs do not grant access in another chat. "
+        "The server rejects unavailable or incompatible references before saving. Correct the reported file fields "
+        "and retry; do not present rejected content or claim a save.\n"
+        if a2mdx_asset_references(mdx_source, example_data)
+        else ""
+    )
     calendar_keys = contracts.get("Calendar", set())
     row_contract = ""
     if calendar_keys:
@@ -120,6 +131,7 @@ outside any explicit row contracts below. Use only information supported by the 
 If a required value is unavailable, do not
 emit the artifact; explain what is missing instead of inventing a value.
 {row_contract}
+{asset_contract}
 
 Never emit or copy `<artifact-marker ...>` from conversation history: it is a server transport marker, not
 creation syntax. Do not use a self-closing tag. New creation must not include `ref`, `artifact_id`, `type`,
@@ -181,6 +193,17 @@ async def finalize_custom_artifact_draft(
             definition = CustomArtifactDefinition.model_validate(draft.content)
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
+
+        try:
+            await validate_a2mdx_assets(
+                session,
+                a2mdx_asset_references(definition.mdx.source, dict(definition.example_data)),
+                artifact_type=CUSTOM_ARTIFACT_DRAFT_TYPE,
+                conversation_id=None,
+                path_prefix="example_data",
+            )
+        except ArtifactContentValidationError as exc:
+            raise CustomArtifactDraftInvalidError(exc.feedback) from exc
 
         if creation_scope_path:
             await require_catalog_owner_writes(session)
