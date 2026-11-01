@@ -15,8 +15,10 @@ from framework.budget.providers import tenant_budget_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import budget_context as extensions
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from framework.services import conversation_title_store
 from framework.services.conversation_service import ConversationData
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.services.conversation_title_store import TitleState
 from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -36,11 +38,21 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
         ),
     )
     monkeypatch.setattr("framework.services.conversation_title_service.get_tenant_id", lambda: "tenant-a")
-    monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.get_conversation", AsyncMock(return_value=None)
-    )
-    persist = AsyncMock()
-    monkeypatch.setattr("framework.services.conversation_service.ConversationService.update_conversation", persist)
+    # Titles are read and published through the durable title store; stub it so the test stays off the database.
+    written: list[str] = []
+
+    async def _read_state(conversation_id: str):
+        return None, TitleState(mode="auto")
+
+    async def _write_generated_title(conversation_id: str, title: str, *, user_seq=None, claim_token=None) -> bool:
+        written.append(title)
+        return True
+
+    monkeypatch.setattr(conversation_title_store, "read_state", _read_state)
+    monkeypatch.setattr(conversation_title_store, "write_generated_title", _write_generated_title)
+    monkeypatch.setattr(conversation_title_store, "claim_refresh", AsyncMock(return_value="claim-token"))
+    monkeypatch.setattr(conversation_title_store, "release_refresh", AsyncMock())
+    monkeypatch.setattr(conversations, "read_state", _read_state)
     monkeypatch.setattr(
         "framework.services.tenant_llm_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
@@ -90,7 +102,9 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     original = tenant_budget_context("tenant-a")
     with budget_context_scope(original):
         if surface == "auto":
-            execution._schedule_auto_title_if_needed(prepared, conversation=conversation)
+            execution._schedule_auto_title_if_needed(
+                prepared, conversation=conversation, user_settings={"general": {"titleRegenerationInterval": 5}}
+            )
             assert get_current_budget_context() is original
             await asyncio.gather(*tasks)
         else:
@@ -151,4 +165,4 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
                 resolve.assert_awaited_once()
         assert get_current_budget_context() is original
     assert observed == [canonical_budget_subject_key(context)]
-    persist.assert_awaited_once_with("conv_budget_title", title="Welcome phrase")
+    assert written == ["Welcome phrase"]
