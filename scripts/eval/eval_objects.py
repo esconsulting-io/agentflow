@@ -1887,7 +1887,7 @@ def build_knowledge_interactions(
             ),
             read_interaction(
                 "save_memory",
-                f"Memory updated. id={shorthand_memory_id}",
+                f"Memory saved. id={shorthand_memory_id}",
                 access="write",
                 match_query_contains="rdx",
                 match_arguments={"memory_id": shorthand_memory_id},
