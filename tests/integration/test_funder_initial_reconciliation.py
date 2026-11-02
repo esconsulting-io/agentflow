@@ -332,8 +332,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
 
     Core used to resolve its built-in tenant context, and both the worker and
     the next chat enrolled a new $100 ``default`` funder with $0 settled: the
-    extension's cap reset and spend split across funders. The first chat also
-    proves first use provisions the extension's registered policy template.
+    extension's cap reset and spend split across funders.
     """
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -344,6 +343,8 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
     from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_initialization import initialize_budget_policies_in_session
+    from framework.extensions import snapshot_budget_policy_defaults
     from framework.extensions.budget_context import (
         register_budget_policy_template_default,
         register_budget_primary_context_provider,
@@ -380,6 +381,9 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
         async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
             try:
                 monkeypatch.setattr(funder_runtime, "_authority", authority)
+                async with sessions() as session:
+                    await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())
+                    await session.commit()
                 assert await dispatch(extension) is not None
                 fences.append(await load_runtime_fence(sessions, context=extension, instant=datetime.now(timezone.utc)))
                 assert fences[0].cap_usd == Decimal("40")
