@@ -117,8 +117,10 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     # The council is an internal tool implementation, not a normal delegated
     # worker. Keep its catalog exactly aligned with its read-only prompt;
     # knowledge-base tools come from KB-capability convergence once a KB is
-    # assigned to it.
-    "ModelCouncilAgent": frozenset({"get_url_context", "search_web"}),
+    # assigned to it. ``get_cached_result`` is part of that read-only surface:
+    # ``get_url_context`` can exceed the tool-result budget, and the truncated
+    # preview envelope names ``get_cached_result`` as the way to read the rest.
+    "ModelCouncilAgent": frozenset({"get_cached_result", "get_url_context", "search_web"}),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",

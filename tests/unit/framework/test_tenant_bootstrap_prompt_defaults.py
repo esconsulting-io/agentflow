@@ -136,7 +136,7 @@ class _FakeAgentLookupSession:
     async def execute(self, stmt, params):
         sql = str(stmt)
         if (
-            "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, retrieval_mode, "
+            "SELECT is_system_agent, extra_metadata AS metadata, llm_config, enable_reflection, retrieval_mode, "
             "max_reflection_attempts, reflection_model, reflection_criteria FROM agents" not in sql
         ):
             raise AssertionError(f"Unexpected SQL: {sql}")

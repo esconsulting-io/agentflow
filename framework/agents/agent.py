@@ -123,7 +123,7 @@ from framework.llm.litellm_service import (
 from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningEffortValue,
-    configured_llm_reasoning,
+    agent_turn_reasoning,
     normalize_supported_model_id,
 )
 from framework.llm.response_formats import (
@@ -236,8 +236,8 @@ _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
 )
 _TURN_BUDGET_WARNING_CONTENT = (
     f"Budget note: at most {TURN_BUDGET_WARNING_REMAINING_TURNS} tool-calling turns remain for this request. "
-    "Prioritize completing the user's core ask; batch any remaining independent "
-    "tool calls into this turn, then deliver the answer."
+    "Prioritize completing the core of the request; batch any remaining independent "
+    "tool calls into this turn, then deliver your reply."
 )
 
 
@@ -1797,16 +1797,16 @@ class Agent(PromptMixin, Executable):
             llm_config["temperature"] = params.temperature
         if params.max_tokens is not None:
             llm_config["max_tokens"] = params.max_tokens
-        # AgentConfig still accepts the legacy ``reasoning_effort`` key at its
-        # authoring/read boundary. Convert it once before the run state is built
-        # so the execution pipeline has one semantic reasoning contract. The
+        # The request's reasoning applies to the agent the caller runs: the
+        # chat agent of a user turn, never its delegated children (they receive
+        # only an explicit tool value). Without one, the agent's configured
+        # intent wins, else the effective model's catalog default. The
         # prompt-cache pre-warm resolves the same helper so it warms the prefix
         # this turn reads.
-        configured_reasoning = configured_llm_reasoning(llm_config)
-        if params.reasoning is not None:
-            llm_config["reasoning"] = params.reasoning
-        elif configured_reasoning is not None:
-            llm_config["reasoning"] = configured_reasoning
+        turn_model = resolved_tenant_model.model if resolved_tenant_model is not None else llm_config["model"]
+        llm_config["reasoning"] = (
+            params.reasoning if params.reasoning is not None else agent_turn_reasoning(llm_config, turn_model)
+        )
         llm_config.pop("reasoning_effort", None)
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")
@@ -1889,6 +1889,7 @@ class Agent(PromptMixin, Executable):
             "reasoning": request_reasoning,
             "include_reasoning": request_include_reasoning,
             "reasoning_summary": params.reasoning_summary,
+            "show_reasoning": params.show_reasoning,
             "response_metadata": response_metadata,
             "tenant_id": get_tenant_id(),
             "service_tier": get_chat_service_tier(),
@@ -3567,6 +3568,7 @@ class Agent(PromptMixin, Executable):
         reasoning_effort: ReasoningEffortValue | None = None,
         include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
+        show_reasoning: bool | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
@@ -3650,6 +3652,7 @@ class Agent(PromptMixin, Executable):
                 reasoning=reasoning,
                 include_reasoning=include_reasoning,
                 reasoning_summary=reasoning_summary,
+                show_reasoning=show_reasoning,
                 tool_choice=tool_choice,
                 enable_reflection=enable_reflection,
                 selected_tools=selected_tools,
@@ -3967,6 +3970,7 @@ class Agent(PromptMixin, Executable):
         reasoning_summary: str | None,
         reasoning: ReasoningConfig | None = None,
         include_reasoning: bool | None = None,
+        show_reasoning: bool | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
@@ -4410,6 +4414,7 @@ class Agent(PromptMixin, Executable):
             reasoning=reasoning,
             include_reasoning=include_reasoning,
             reasoning_summary=reasoning_summary,
+            show_reasoning=show_reasoning,
             tool_choice=tool_choice,
             response_format=validated_response_format,
         )

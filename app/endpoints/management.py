@@ -74,7 +74,11 @@ from framework.integrations.availability import (
     get_tool_integration_availability,
 )
 from framework.integrations.tool_dependencies import integration_dependency_payload
-from framework.llm.model_registry import apply_llm_config_update, background_reasoning_for_model
+from framework.llm.model_registry import (
+    apply_llm_config_update,
+    background_reasoning_for_model,
+    require_tenant_owned_system_agent_llm_config_update,
+)
 from framework.mcp.service import McpService
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import AgentInfo
@@ -1239,18 +1243,28 @@ async def _apply_agent_config_updates(
     if existing_agent is None:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
-    if existing_agent.is_system_agent and not is_main_agent(existing_agent):
-        allowed_system_fields = {
-            "kb_retrieval_options",
-            "memory_policy",
-            "retrieval_mode",
-            "enable_reflection",
-            "max_reflection_attempts",
-            "reflection_model",
-            "reflection_criteria",
-        }
-        if config_update.model_fields_set - allowed_system_fields:
-            raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
+    if existing_agent.is_system_agent:
+        if not is_main_agent(existing_agent):
+            allowed_system_fields = {
+                "kb_retrieval_options",
+                "memory_policy",
+                "retrieval_mode",
+                "enable_reflection",
+                "max_reflection_attempts",
+                "reflection_model",
+                "reflection_criteria",
+                "llm_config",
+            }
+            if config_update.model_fields_set - allowed_system_fields:
+                raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
+        if config_update.llm_config is not None:
+            try:
+                require_tenant_owned_system_agent_llm_config_update(
+                    existing_agent.llm_config,
+                    config_update.llm_config,
+                )
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     mention_type_keys_was_set = "mention_type_keys" in config_update.model_fields_set
     prompt_chips_was_set = "prompt_chips" in config_update.model_fields_set

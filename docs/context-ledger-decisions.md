@@ -273,13 +273,15 @@ evidence, not a substitute for the governed production rollback signal.
 
 ### C2: reasoning display
 
-Do not enable `thinking.display` by default. Three live Opus 4.8 calls per arm
-showed median first-text latency increasing from 1.468 seconds (`omitted`) to
-2.966 seconds (`summarized`), while the summarized arm exposed 57-105
-reasoning characters per response. `showReasoning` is currently a presentation
-preference, not authorization to collect and persist new provider-generated
-reasoning. The TTFT rollback criterion fired and the governance contract is
-unsettled, so no request-path change is justified.
+The persisted `showReasoning` preference governs Anthropic's provider-side
+thinking display just as it governs the OpenAI timeline (the existing default
+preference remains enabled). For direct Anthropic models, the runtime preserves the selected `reasoning_effort` and sends
+`thinking.display="summarized"` when the preference is enabled, or
+`"omitted"` when it is disabled. This controls visibility and streaming
+latency only; it does not enable thinking or change the model's reasoning
+effort. The preference is applied at the authenticated execution boundary, and
+the existing timeline filters the resulting reasoning events consistently with
+OpenAI.
 
 ### C3: clear old thinking
 
@@ -296,8 +298,10 @@ off.
 
 - C1 is implemented with its governed rollback counter; rollout still requires
   environment policy confirmation and production task-quality observation.
-- C2 remains off because both the TTFT rollback trigger and the data-governance
-  ambiguity were observed.
+- C2's summarized display is now preference-controlled per the persisted
+  `showReasoning` setting; the earlier TTFT observation remains a documented
+  visibility/latency tradeoff, while the provider-generated summary avoids
+  exposing raw hidden reasoning.
 - C3 remains off because the pinned streaming client drops `applied_edits`.
 - Tool search/deferred loading remains an integration spike. The pinned
   transport currently normalizes provider tool calls into shapes that the
@@ -308,6 +312,7 @@ off.
 ## Sources
 
 - [Anthropic compaction](https://platform.claude.com/docs/en/build-with-claude/compaction)
+- [Anthropic extended thinking display](https://platform.claude.com/docs/en/build-with-claude/thinking)
 - [OpenAI Responses compaction](https://developers.openai.com/api/reference/java/resources/responses/methods/compact)
 - [OpenAI model and reasoning guidance](https://developers.openai.com/api/docs/guides/latest-model)
 - [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching)

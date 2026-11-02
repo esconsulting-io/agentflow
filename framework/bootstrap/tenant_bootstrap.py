@@ -25,7 +25,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.llm.model_registry import build_llm_config
+from framework.llm.model_registry import (
+    TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
+    ReasoningNotSupportedError,
+    build_llm_config,
+    configured_llm_reasoning,
+    get_model_spec,
+    resolve_reasoning,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.observability.metrics import safe_increment
@@ -133,6 +140,45 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
 _TENANT_OWNED_AGENT_METADATA_KEYS = ("require_approval",)
 
 
+def _merge_tenant_owned_llm_config(name: str, agent_data: dict[str, Any], existing_llm_config: Any) -> None:
+    """Carry the tenant's reasoning choice onto the code-owned ``llm_config``.
+
+    Reasoning is tenant-owned on system agents; every other key converges from
+    code. A saved choice the code-owned model can no longer honour is dropped
+    with a warning so the agent falls back to that model's default rather than
+    failing every turn.
+    """
+    if not isinstance(existing_llm_config, dict):
+        return
+    tenant_owned = {
+        key: value
+        for key, value in existing_llm_config.items()
+        if key in TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS and value is not None
+    }
+    if not tenant_owned:
+        return
+    merged = {
+        **{
+            key: value
+            for key, value in agent_data["llm_config"].items()
+            if key not in TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
+        },
+        **tenant_owned,
+    }
+    model = merged["model"]
+    try:
+        reasoning = configured_llm_reasoning(merged)
+        if reasoning is not None:
+            resolve_reasoning(reasoning, get_model_spec(model))
+        agent_data["llm_config"] = build_llm_config(merged)
+    except (ReasoningNotSupportedError, ValueError) as exc:
+        logger.warning(
+            f"Dropped saved reasoning for system agent '{name}': not valid for code-owned model '{model}'",
+            event="tenant_bootstrap.system_agent_reasoning_dropped",
+            data={"agent_name": name, "model": model, "saved": tenant_owned, "error": str(exc)},
+        )
+
+
 def _merge_existing_agent_metadata(agent_data: dict[str, Any], existing: Any) -> None:
     desired_metadata = agent_data.get("metadata")
     if not isinstance(desired_metadata, dict):
@@ -151,7 +197,7 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, retrieval_mode, "
+                "SELECT is_system_agent, extra_metadata AS metadata, llm_config, enable_reflection, retrieval_mode, "
                 "max_reflection_attempts, reflection_model, reflection_criteria "
                 "FROM agents WHERE lower(name) = lower(:name)"
             ),
@@ -248,14 +294,15 @@ async def _upsert_system_agents(db: Any) -> int:
 
         if existing:
             _merge_existing_agent_metadata(agent_data, existing)
-            # Reflection is tenant-owned after the system agent is first
-            # materialized. Bootstrap continues converging code-owned fields,
-            # but must not undo user choices made in Agent Configuration.
+            # Reflection and reasoning are tenant-owned after the system agent
+            # is first materialized. Bootstrap continues converging code-owned
+            # fields, but must not undo user choices made in Agent Configuration.
             agent_data["enable_reflection"] = existing.enable_reflection
             agent_data["retrieval_mode"] = existing.retrieval_mode
             agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
             agent_data["reflection_model"] = existing.reflection_model
             agent_data["reflection_criteria"] = existing.reflection_criteria
+            _merge_tenant_owned_llm_config(name, agent_data, existing.llm_config)
         await db.upsert_agent(agent_data)
         upserted += 1
 

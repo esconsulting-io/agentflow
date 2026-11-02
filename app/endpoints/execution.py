@@ -153,7 +153,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
-from framework.llm.model_registry import cheapest_supported_reasoning, configured_llm_reasoning, get_model_spec
+from framework.llm.model_registry import agent_turn_reasoning, cheapest_supported_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 
@@ -368,6 +368,7 @@ def _build_runtime_kwargs(
     request: Any,
     *,
     user_id: str,
+    show_reasoning: bool | None = None,
     include_capability_overrides: bool = False,
     include_llm_overrides: bool = False,
 ) -> dict[str, Any]:
@@ -378,6 +379,8 @@ def _build_runtime_kwargs(
         include_llm_overrides=include_llm_overrides,
     )
     kwargs["user_id"] = user_id
+    if show_reasoning is not None:
+        kwargs["show_reasoning"] = show_reasoning
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
@@ -2781,10 +2784,10 @@ async def _prewarm_agent_cache_impl(
     if provider == "anthropic" and target_spec is not None and target_spec.thinking_mechanism == "adaptive":
         # Adaptive-thinking models key the tools+system cache on the thinking
         # effort, so a warm at any other effort writes a cache the real turn
-        # never reads. Warm with the reasoning the agent's turn will send
-        # (``None`` lets the LLM service apply the model default, as the turn
-        # does). A per-message composer override still misses this warm.
-        warm_reasoning = configured_llm_reasoning(agent.config.llm_config)
+        # never reads. Warm with the reasoning the agent's turn will send: its
+        # configured intent, else the effective model's catalog default. A
+        # per-message composer override still misses this warm.
+        warm_reasoning = agent_turn_reasoning(agent.config.llm_config, target_model)
     else:
         # Anthropic budget-thinking models keep the tools+system cache across
         # thinking changes but reject thinking with ``max_tokens=0``, so they
@@ -3295,6 +3298,7 @@ async def _chat_with_agent_impl(
                     kwargs = _build_runtime_kwargs(
                         request,
                         user_id=current_user.user_id,
+                        show_reasoning=user_settings["general"]["showReasoning"],
                         include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
@@ -3557,6 +3561,7 @@ async def _chat_with_agent_impl(
         kwargs = _build_runtime_kwargs(
             request,
             user_id=current_user.user_id,
+            show_reasoning=user_settings["general"]["showReasoning"],
             include_capability_overrides=True,
             include_llm_overrides=True,
         )

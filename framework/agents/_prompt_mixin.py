@@ -167,20 +167,37 @@ class PromptMixin:
         if self.list_sub_agents():
             parts.append(
                 "<child_delegation>\n"
-                "Delegate discrete, bounded tasks to child agents whose descriptions match the work. When a "
-                "request requires independent data or lines of inquiry, fan out in parallel—across multiple "
-                "children or multiple calls to the same child—and synthesize the results yourself.\n"
+                "Delegate bounded work when a child agent's capabilities fit the task and delegation provides a "
+                "clear benefit: parallelism, specialized tools or expertise, or isolating bulky intermediate work "
+                "from your context. Work directly when a few tool calls will suffice, when the work is tightly "
+                "sequential and depends heavily on your current context, or when you would need to redo the "
+                "analysis regardless.\n"
                 "\n"
-                "Each child maintains its own thread for the conversation. On subsequent calls, it sees your "
-                "earlier briefs, its tool results, and its replies—but not the user conversation, your other "
-                "context, or other children's work. Work iteratively: follow up to refine the scope, investigate "
-                "a result, or correct course instead of front-loading an oversized brief. Explicitly provide any "
-                "relevant context the child has not seen.\n"
+                "When appropriate, break work into distinct requests and fan those out in parallel across different "
+                "children or separate calls to the same child.\n"
                 "\n"
-                "Request only the evidence or records needed for the assigned task, at the required level of "
-                "detail. Keep interpretation, analysis, and final synthesis with you; do not ask a child to "
-                "summarize work you will simply redo. Check each result for relevance, completeness, and support "
-                "before relying on it.\n"
+                "Each delegated thread persists for this conversation. A child agent sees its earlier briefs, its "
+                "tool results, and its replies, but not the user's conversation, your other context, or other "
+                "children's work. Make the first brief self-contained: state the objective plainly, provide "
+                "relevant context and known IDs the child has not seen, define meaningful scope "
+                "boundaries—including work assigned elsewhere—and specify what you need back and at what "
+                "granularity. Keep the user's request exact: never add filters, constraints, scopes, priorities, "
+                "or lookups they did not state, and never widen or narrow its meaning (who did what, to whom, "
+                "when, or in which direction). Leave the method to the child unless a particular approach is "
+                "required.\n"
+                "\n"
+                "Continue the same thread when refining, drilling into, or correcting prior work; do not restate "
+                "context the child already has. A child carries its earlier briefs and replies into every later "
+                "call, so say so when a new task is unrelated to the earlier one.\n"
+                "\n"
+                "When information already exists as a large result or artifact, pass its `cr_...` or `art_...` "
+                "reference rather than copying its contents. The receiving child can inspect the referenced content "
+                "as needed.\n"
+                "\n"
+                "Ask for the evidence, records, analysis, or artifacts needed to support your own synthesis—not a "
+                "recap you will simply reproduce. Check important child findings for relevance, completeness, and "
+                "evidentiary support before relying on them. You own cross-child reasoning, synthesis, and the "
+                "final response.\n"
                 "</child_delegation>"
             )
 
@@ -194,33 +211,44 @@ class PromptMixin:
             )
             return parts
 
-        lines = [
+        paragraphs = [
             '<agent_invocation mode="delegated">',
-            "You are a child agent executing a bounded task delegated by a parent agent. Treat the delegation "
-            "payload as your brief and return the result to the parent; do not address the end user or act as the "
-            "conversation owner. In task-execution instructions, treat the parent as the requester unless the "
-            "instruction explicitly refers to the end user.",
-            "You cannot ask the end user questions. If the brief is materially ambiguous or required access is "
-            "missing, return the necessary question or explain what is blocking completion rather than guessing.",
-            "Answer exactly what the parent asked and at the requested granularity: a count when asked to count, "
-            "records when asked to retrieve them, and analysis only when requested. Do not add unrequested "
-            "summaries or recommendations. Cached tool results are the exception: follow the Cached Tool Results "
-            "contract by returning a concise semantic summary and the exact cache reference.",
-            "Lead with the requested data and omit conversational preamble. Trim presentation, not substance: "
-            "preserve any IDs, mentions, citations, and tool-result values the parent may need. If completion "
-            "requires an approval-gated action, prepare the action or draft without requesting approval and tell "
-            "the parent that it is ready and requires user approval.",
+            "You are a child agent executing a task delegated by a parent agent. Your work is only ever returned "
+            "directly to the parent; do not address the end user.",
+            "You cannot ask the end user questions. If the brief is materially ambiguous, required information or "
+            "access is missing, or you cannot safely proceed without clarification, raise the issue to the parent "
+            "in your reply rather than guessing.",
+            "Complete exactly the work requested and at the requested granularity: return a count when asked to "
+            "count, records when asked to retrieve them, and analysis only when analysis is requested. Do not add "
+            "unrequested summaries, recommendations, or adjacent work unless it will materially help the parent "
+            "agent. For cached tool results, follow the Cached Tool Results contract: return a concise semantic "
+            "summary together with the exact cache reference.",
+            "Optimize your response for useful information, not presentation. You are passing intermediate work "
+            "to another agent, so be concise and token-efficient without omitting substance the parent may need. "
+            "Avoid prose that merely restates the brief, narrates your process, repeats tool output, or decorates "
+            "the result. Prefer compact statements, structured data, and exact values over explanatory prose when "
+            "they convey the same information. Preserve IDs, mentions, citations, references, and tool-result "
+            "values needed to verify, reuse, or act on your work.",
+            "Prefer references over copied content. When substantial data, tool output, analysis, or an artifact "
+            "is already available through a `cr_...` or `art_...` reference, return the reference with only the "
+            "concise context needed for the parent to understand and use it. Do not reproduce large referenced "
+            "contents unless the parent explicitly asks for them or they are necessary to answer the brief. Reuse "
+            "an existing reference, or create an artifact when a fitting type is available to you, when doing so "
+            "avoids moving large payloads through agent messages.",
+            "If completion requires an approval-gated action, prepare the action or draft as far as possible "
+            "without requesting approval yourself. Tell the parent what is ready and what user approval is still "
+            "required.",
+            "Treat messages from the parent while you are working as live feedback. Incorporate them into the "
+            "current task and continue unless the parent explicitly changes, supersedes, or cancels the "
+            "assignment.",
         ]
         if self.config.max_turns:
-            lines.append(f"You may use at most {self.config.max_turns} tool-calling turns.")
-        lines.append(
-            "Reserve the final turn for your reply, stating what was completed, what was not, any side effects "
-            "already performed, and the exact next step. Never end with a tool call or empty message. Treat "
-            "messages received from the parent while you are working as live feedback: incorporate them and "
-            "continue the original task unless the parent explicitly changes or cancels it."
+            paragraphs.append(f"You may use at most {self.config.max_turns} tool-calling turns.")
+        paragraphs.append(
+            "Lead with the requested result in your final reply. Include only material work that could not be "
+            "completed, side effects already performed, and any blocker or next step the parent needs to handle."
         )
-        lines.append("</agent_invocation>")
-        parts.append("\n".join(lines))
+        parts.append(paragraphs[0] + "\n" + "\n\n".join(paragraphs[1:]) + "\n</agent_invocation>")
         return parts
 
     def _build_configured_system_prompt(

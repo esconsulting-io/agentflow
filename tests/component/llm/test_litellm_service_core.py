@@ -36,6 +36,7 @@ from framework.llm.model_registry import (
     ReasoningCapabilities,
     ReasoningConfig,
     ReasoningNotSupportedError,
+    ResponsesAPIRequiredError,
     background_reasoning_for_model,
     get_model_spec,
 )
@@ -399,6 +400,39 @@ async def test_create_chat_completion_requires_model(service):
             model="",
             temperature=0.7,
         )
+
+
+@pytest.mark.asyncio
+async def test_responses_only_model_is_rejected_before_budget_or_provider_dispatch(service):
+    """Chat Completions must fail explicitly before any billable work starts."""
+    from framework.llm import litellm_service
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4.20-multi-agent-0309")),
+        ),
+        patch(
+            "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+            new=AsyncMock(return_value=_resolved_credentials({})),
+        ),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ) as reserve,
+        patch.object(litellm_service.litellm, "acompletion", new=AsyncMock()) as acompletion,
+        pytest.raises(ResponsesAPIRequiredError, match="must be called through the Responses API"),
+    ):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="xai/grok-4.20-multi-agent-0309",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-a",
+        )
+
+    reserve.assert_not_awaited()
+    acompletion.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -18,9 +18,12 @@ from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
+from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.extensions.contributions import ExtensionModelPricingProvenance
+
+logger = get_logger()
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
@@ -94,6 +97,14 @@ class ReasoningNotSupportedError(ValueError):
     actionable model-policy problem instead of an opaque ``internal_error``.
     The message is user-facing: name the model and the supported alternative.
     """
+
+
+class ResponsesAPIRequiredError(ValueError):
+    """A model that cannot be sent through the Chat Completions API."""
+
+    def __init__(self, model: str) -> None:
+        self.model = model
+        super().__init__(f"Model '{model}' must be called through the Responses API")
 
 
 ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -281,6 +292,9 @@ class ModelSpec:
     # but never budget-clamps. None: reasoning_effort passes through
     # without request reshaping.
     thinking_mechanism: Literal["budget", "adaptive"] | None = None
+    # Some models, such as xAI multi-agent, are not valid Chat Completions
+    # targets. Callers must use ``create_response`` for those models.
+    requires_responses_api: bool = field(default=False, kw_only=True)
     # Explicit provider support for each configurable sampling parameter. An
     # empty set is fail-closed: missing or malformed catalog metadata cannot
     # turn an unproven provider parameter into an allowed request.
@@ -494,6 +508,58 @@ def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig |
     if legacy_effort is not None:
         return ReasoningConfig.from_legacy(legacy_effort)
     return None
+
+
+def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> ReasoningConfig:
+    """The reasoning intent an agent turn sends when its request carries none.
+
+    The agent's configured intent wins. Without one, the turn uses the effective
+    model's catalog ``default_effort`` -- the same value every client renders as
+    the agent's default -- through ``mode="enabled"``, so a model inherited from a
+    parent run override resolves its own default. Models that publish no default
+    effort keep ``omitted`` (provider default). An explicitly stored
+    ``mode="omitted"`` still means provider default.
+
+    A default is never allowed to produce a request the provider rejects: on a
+    budget-thinking model whose ``max_tokens`` cannot exceed the default
+    effort's thinking budget, the turn sends no reasoning and logs why.
+    ``max_tokens`` is never raised to make room.
+    """
+    configured = configured_llm_reasoning(llm_config)
+    if configured is not None:
+        return configured
+    spec = get_model_spec(model)
+    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
+    if (
+        spec is None
+        or capabilities is None
+        or capabilities.state not in {"supported", "mandatory"}
+        or not capabilities.supports_enabled
+        or capabilities.default_effort is None
+    ):
+        return ReasoningConfig()
+    max_tokens = llm_config.get("max_tokens")
+    thinking_budget = _REASONING_BUDGET_TOKENS.get(capabilities.default_effort)
+    if (
+        spec.thinking_mechanism == "budget"
+        and isinstance(max_tokens, int)
+        and thinking_budget is not None
+        and max_tokens <= thinking_budget
+    ):
+        logger.warning(
+            f"Agent turn on '{model}' sends no reasoning: max_tokens={max_tokens} cannot exceed the "
+            f"{thinking_budget}-token thinking budget of the default effort '{capabilities.default_effort}'",
+            event="llm.default_reasoning_skipped",
+            data={
+                "model": model,
+                "reason": "max_tokens_below_thinking_budget",
+                "max_tokens": max_tokens,
+                "default_effort": capabilities.default_effort,
+                "thinking_budget_tokens": thinking_budget,
+            },
+        )
+        return ReasoningConfig()
+    return ReasoningConfig(mode="enabled")
 
 
 @dataclass(frozen=True)
@@ -748,6 +814,12 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
         "response_format",
     }
 )
+# The ``llm_config`` keys a tenant owns on a system agent. Bootstrap converges
+# every other key from code on each start, so only these are editable there.
+TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset(
+    {"reasoning", "reasoning_effort", "include_reasoning"}
+)
+
 
 # Curated initial selection for new tenants. Existing tenants keep their saved
 # selection; adding a catalog entry does not grant access automatically.
@@ -841,6 +913,7 @@ _STATIC_BOOLEAN_FIELDS = frozenset(
         "supports_json_schema_response_format",
         "supports_prompt_caching",
         "top_p_max_inclusive",
+        "requires_responses_api",
     }
 )
 _STATIC_NUMBER_FIELDS = frozenset({"default_temperature", "min_temperature", "max_temperature"})
@@ -1158,6 +1231,7 @@ def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], 
         if spec.reasoning is not None
         and spec.reasoning.state in {"supported", "mandatory"}
         and spec.provider != OPENROUTER_PROVIDER_ID
+        and spec.reasoning.effort_support in {"allowlist", "all"}
         and (
             spec.reasoning.default_effort is None
             or (
@@ -1848,6 +1922,27 @@ def validate_llm_config_update(
     if update.get("top_p") is not None and "model" in update:
         validate_top_p_capability(update.get("model"), field_name=field_name)
     return update
+
+
+def require_tenant_owned_system_agent_llm_config_update(current: Mapping[str, Any], update: Mapping[str, Any]) -> None:
+    """Reject a system agent ``llm_config`` patch that changes a code-owned value.
+
+    Only reasoning is tenant-owned on a system agent; bootstrap converges every
+    other key from code. A key the patch echoes with its current value changes
+    nothing, so a client that sends the whole config back with only reasoning
+    edited is accepted.
+    """
+    changed = sorted(
+        key
+        for key, value in update.items()
+        if key not in TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS and value != current.get(key)
+    )
+    if changed:
+        raise PermissionError(
+            "System agent llm_config only accepts reasoning changes "
+            f"({', '.join(sorted(TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS))}); "
+            f"code-owned keys cannot be edited: {', '.join(changed)}"
+        )
 
 
 def apply_llm_config_update(

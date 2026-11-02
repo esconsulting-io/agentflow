@@ -233,6 +233,55 @@ async def test_adaptive_effort_sent_and_sampling_params_dropped(service, model, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("show_reasoning", [True, False])
+async def test_show_reasoning_sets_adaptive_thinking_display(service, show_reasoning):
+    params = await _complete_and_capture_params(
+        service,
+        model="anthropic/claude-opus-4-8",
+        temperature=0.7,
+        max_tokens=8192,
+        reasoning_effort="high",
+        show_reasoning=show_reasoning,
+    )
+
+    assert params["thinking"] == {"type": "adaptive", "display": "summarized" if show_reasoning else "omitted"}
+    assert params["output_config"]["effort"] == "high"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("show_reasoning", [True, False])
+async def test_show_reasoning_sends_budget_thinking_natively_with_display(service, show_reasoning):
+    params = await _complete_and_capture_params(
+        service,
+        model="anthropic/claude-sonnet-4-20250514",
+        temperature=0.7,
+        max_tokens=8192,
+        reasoning_effort="high",
+        show_reasoning=show_reasoning,
+    )
+
+    assert params["thinking"]["type"] == "enabled"
+    assert params["thinking"]["budget_tokens"] >= 1024
+    assert params["thinking"]["display"] == ("summarized" if show_reasoning else "omitted")
+    assert "reasoning_effort" not in params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["anthropic/claude-sonnet-4-20250514", "anthropic/claude-opus-4-8"])
+async def test_show_reasoning_does_not_enable_disabled_anthropic_thinking(service, model):
+    params = await _complete_and_capture_params(
+        service,
+        model=model,
+        temperature=0.7,
+        reasoning_effort="none",
+        show_reasoning=True,
+    )
+
+    assert params.get("thinking") in (None, {"type": "disabled"})
+    assert "display" not in (params.get("thinking") or {})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ANTHROPIC_ADAPTIVE_XHIGH_MODELS)
 async def test_adaptive_xhigh_sent_on_opus_4_7_plus(service, model):
     params = await _complete_and_capture_params(

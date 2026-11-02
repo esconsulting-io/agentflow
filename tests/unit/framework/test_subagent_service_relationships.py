@@ -847,14 +847,14 @@ async def test_update_system_sub_agent_accepts_exact_resource_snapshot(fake_data
 
 
 @pytest.mark.parametrize(
-    "updates",
+    ("updates", "message"),
     [
-        {"description": "Tenant override"},
-        {"llm_config": {"model": "openai/gpt-5.4-mini"}},
+        ({"description": "Tenant override"}, "Cannot edit system agent configuration"),
+        ({"llm_config": {"model": "openai/gpt-5.4-mini"}}, "code-owned keys cannot be edited: model"),
     ],
 )
-async def test_update_system_sub_agent_rejects_configuration_updates(fake_database, updates):
-    with pytest.raises(PermissionError, match="Cannot edit system agent configuration"):
+async def test_update_system_sub_agent_rejects_configuration_updates(fake_database, updates, message):
+    with pytest.raises(PermissionError, match=message):
         await SubAgentService.update_sub_agent("child", updates)
 
     assert fake_database.updates == []

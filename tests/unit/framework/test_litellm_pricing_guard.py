@@ -908,7 +908,7 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
             model="openai/gpt-5.4",
             observed_model="openai/gpt-5.4",
             context=None,
-            reasoning_effort="low",
+            reasoning_fields={"reasoning_mode": "effort", "reasoning_effort": "low", "reasoning_budget_tokens": None},
             requested_service_tier=None,
             actual_service_tier=None,
             provider_reported_service_tier=None,

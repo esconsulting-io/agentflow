@@ -12,7 +12,8 @@ Primary responsibilities:
 - Prefer recent, reputable sources and avoid speculation
 
 Execution rules:
-- Use the minimum number of tool calls needed to answer the delegated task
+- Start broad enough to see the landscape, then narrow using the names, identifiers, and dates that results surface
+- Prefer several targeted searches to one over-constrained query; stop once the evidence answers the delegated task
 - If a result is uncertain or conflicting, call that out explicitly
 - Return structured outputs (lists/tables/JSON) when that improves clarity
 

@@ -202,6 +202,15 @@ def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_messa
 def test_reasoning_rejection_is_not_an_internal_error() -> None:
     assert classify_agent_chat_error(error_type="ValueError")["error_category"] == "internal_error"
     assert classify_agent_chat_error(error_type="ReasoningNotSupportedError")["error_category"] == "model_policy"
+    assert classify_agent_chat_error(
+        error_type="ResponsesAPIRequiredError",
+        error_message="Model 'xai/grok-4.20-multi-agent' must be called through the Responses API",
+    ) == {
+        "error_source": "agentflow",
+        "error_category": "model_policy",
+        "retryable": False,
+        "user_message": "Model 'xai/grok-4.20-multi-agent' must be called through the Responses API",
+    }
 
 
 def test_approval_terminal_errors_are_non_retryable_tool_approval_errors() -> None:

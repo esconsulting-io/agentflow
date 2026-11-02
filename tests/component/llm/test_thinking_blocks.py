@@ -56,6 +56,13 @@ def test_signature_arriving_with_final_text_chunk_is_folded():
     ]
 
 
+def test_signature_without_summary_is_preserved_for_hidden_thinking_replay():
+    buffer, pending = _fold([[{"type": "thinking", "thinking": "", "signature": "sig_hidden"}]])
+
+    assert buffer == [{"type": "thinking", "thinking": "", "signature": "sig_hidden"}]
+    assert pending == []
+
+
 def test_redacted_blocks_emitted_as_is_and_flush_pending_text():
     buffer, pending = _fold(
         [

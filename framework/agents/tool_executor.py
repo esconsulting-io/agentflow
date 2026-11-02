@@ -2523,7 +2523,7 @@ class ToolExecutor:
                     "top_p": batch.params.top_p,
                     "frequency_penalty": batch.params.frequency_penalty,
                     "presence_penalty": batch.params.presence_penalty,
-                    "reasoning": batch.params.reasoning.model_dump() if batch.params.reasoning else None,
+                    "show_reasoning": batch.params.show_reasoning,
                 }
             )
         else:
@@ -3041,6 +3041,7 @@ class ToolExecutor:
             "presence_penalty": batch.params.presence_penalty,
             "reasoning": sa_reasoning,
             "include_reasoning": sa_include_reasoning,
+            "show_reasoning": batch.params.show_reasoning,
             "voice": sa_voice_override,
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
@@ -3078,6 +3079,7 @@ class ToolExecutor:
             "presence_penalty": batch.params.presence_penalty,
             "reasoning": sa_reasoning.model_dump() if sa_reasoning else None,
             "include_reasoning": sa_include_reasoning,
+            "show_reasoning": batch.params.show_reasoning,
             "voice": sa_voice_override,
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,

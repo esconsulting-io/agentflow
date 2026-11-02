@@ -510,7 +510,7 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
             tool_calls=tool_calls,
             context=context,
             content="",
-            params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="low")),
+            params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="low"), show_reasoning=False),
         )
     ]
 
@@ -518,6 +518,7 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
     assert sub.run_kwargs["reasoning"] == ReasoningConfig(mode="effort", effort="high")
     assert sub.run_kwargs["include_reasoning"] is False
     assert "reasoning_effort" not in sub.run_kwargs
+    assert sub.run_kwargs["show_reasoning"] is False
     assert sub.run_kwargs["verbosity"] == "low"
     request_context = sub.run_kwargs.get("request_context")
     assert isinstance(request_context, RuntimeContext)

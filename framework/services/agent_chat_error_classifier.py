@@ -94,6 +94,7 @@ PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 # verbatim rather than replaced by canned wording — but it must never reach the
 # user as a bare ``internal_error``.
 REASONING_ERROR_TYPE = "ReasoningNotSupportedError"
+RESPONSES_API_REQUIRED_ERROR_TYPE = "ResponsesAPIRequiredError"
 
 # Error types whose root cause is "the request no longer fits the model's
 # context window." ``HistoryBudgetExceeded`` is the agent's own pre-flight
@@ -305,7 +306,13 @@ def _category_from_error(
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
     if (
-        error_type in {"TenantModelPolicyError", "tenant_model_policy_violation", REASONING_ERROR_TYPE}
+        error_type
+        in {
+            "TenantModelPolicyError",
+            "tenant_model_policy_violation",
+            REASONING_ERROR_TYPE,
+            RESPONSES_API_REQUIRED_ERROR_TYPE,
+        }
         or error_type in _MODEL_PRICING_USER_MESSAGES
     ):
         return "model_policy"
@@ -453,6 +460,10 @@ def classify_agent_chat_error(
         result["user_message"] = _CHARGE_UNKNOWN_USER_MESSAGE
     elif effective_error_type == REASONING_ERROR_TYPE and (reasoning_message := _clean_string(effective_error_message)):
         result["user_message"] = reasoning_message
+    elif effective_error_type == RESPONSES_API_REQUIRED_ERROR_TYPE and (
+        transport_message := _clean_string(effective_error_message)
+    ):
+        result["user_message"] = transport_message
     if clean_provider:
         result["provider"] = clean_provider
     if clean_model:

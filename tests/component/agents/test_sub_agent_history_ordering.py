@@ -943,6 +943,7 @@ class TestInitialSeqPropagation:
                 frequency_penalty=0.2,
                 presence_penalty=-0.2,
                 reasoning={"mode": "effort", "effort": "low"},
+                show_reasoning=False,
                 voice="professional",
                 style="step-by-step",
                 verbosity="high",
@@ -957,6 +958,7 @@ class TestInitialSeqPropagation:
         assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty") == -0.2
         assert SeqCapturingBatchSub.captured_kwargs.get("reasoning") == ReasoningConfig(mode="effort", effort="low")
         assert "reasoning_effort" not in SeqCapturingBatchSub.captured_kwargs
+        assert SeqCapturingBatchSub.captured_kwargs.get("show_reasoning") is False
         assert SeqCapturingBatchSub.captured_kwargs.get("verbosity") == "high"
         request_context = SeqCapturingBatchSub.captured_kwargs.get("request_context")
         assert isinstance(request_context, RuntimeContext)

@@ -26,6 +26,7 @@ from framework.llm.model_registry import (
     apply_llm_config_update,
     build_llm_config,
     normalize_supported_model_id,
+    require_tenant_owned_system_agent_llm_config_update,
     validate_json_schema_model_id,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -655,8 +656,11 @@ class SubAgentService:
             "artifact_ids",
             "guardrail_ids",
             "tool_approval_overrides",
+            "llm_config",
         }:
             raise PermissionError("Cannot edit system agent configuration")
+        if agent.is_system_agent and updates.get("llm_config") is not None:
+            require_tenant_owned_system_agent_llm_config_update(agent.llm_config, updates["llm_config"])
 
         original_metadata = dict(agent.metadata or {})
         kb_update_requested = "kb_ids" in updates

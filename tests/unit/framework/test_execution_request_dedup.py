@@ -462,6 +462,18 @@ def _build_request(
     return exec_mod.BaseAgentRequest(**request_data)
 
 
+def test_build_runtime_kwargs_carries_show_reasoning_setting():
+    request = _build_request(exec_mod)
+
+    kwargs = exec_mod._build_runtime_kwargs(
+        request,
+        user_id="test-user",
+        show_reasoning=False,
+    )
+
+    assert kwargs["show_reasoning"] is False
+
+
 def _patch_common_chat_dependencies(
     monkeypatch,
     exec_mod,

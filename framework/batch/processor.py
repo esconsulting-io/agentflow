@@ -1620,6 +1620,12 @@ def _optional_bool_from_payload(value: Any, field_name: str) -> bool:
     return value
 
 
+def _nullable_bool_from_payload(value: Any, field_name: str) -> bool | None:
+    if value is not None and type(value) is not bool:
+        raise ValueError(f"{field_name} must be a boolean when provided")
+    return value
+
+
 def _delegated_started_at_from_payload(value: Any) -> datetime | None:
     """Decode the delegating dispatcher's delegated-query instant.
 
@@ -1956,6 +1962,7 @@ async def process_async_job(
                     if request_payload.get("include_reasoning") is not None
                     else None
                 ),
+                show_reasoning=_nullable_bool_from_payload(request_payload.get("show_reasoning"), "show_reasoning"),
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
                 verbosity=request_payload.get("verbosity"),
@@ -4033,6 +4040,7 @@ async def process_sub_agent_job(
     presence_penalty: float | None = None,
     reasoning: ReasoningConfig | dict[str, Any] | None = None,
     include_reasoning: bool | None = None,
+    show_reasoning: bool | None = None,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
@@ -4074,6 +4082,7 @@ async def process_sub_agent_job(
             "presence_penalty": presence_penalty,
             "reasoning": reasoning,
             "include_reasoning": include_reasoning,
+            "show_reasoning": show_reasoning,
             "voice": voice,
             "style": style,
             "verbosity": verbosity,

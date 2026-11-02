@@ -53,7 +53,7 @@ import os
 import random
 import re
 import time
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Literal, TypedDict, cast
 from urllib.parse import urlparse
 import uuid
@@ -186,6 +186,7 @@ from framework.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
     ReasoningConfig,
     ReasoningNotSupportedError,
+    ResponsesAPIRequiredError,
     encode_openrouter_reasoning,
     encode_openrouter_reasoning_visibility,
     get_canonical_model_id,
@@ -442,6 +443,28 @@ _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _RESERVATION_CEILING_PRICING_VERSION = "budget-reservation-ceiling"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
+
+
+def _reasoning_intent_fields(reasoning: ReasoningConfig, sent_effort: str | None) -> dict[str, Any]:
+    """The reasoning one dispatch sent: the intent's mode, the wire effort, and any token budget.
+
+    ``reasoning_mode`` separates an explicit effort (``effort``) from a model
+    default (``enabled``) and an opt-out (``disabled`` / ``omitted``), which the
+    wire effort alone cannot. Usage events, APM spans and LLMObs carry the same
+    fields so one query answers "did this agent reason, and how much".
+    """
+    return {
+        "reasoning_mode": reasoning.mode,
+        "reasoning_effort": sent_effort,
+        "reasoning_budget_tokens": reasoning.reasoning_budget_tokens,
+    }
+
+
+_OMITTED_REASONING_FIELDS: Mapping[str, Any] = MappingProxyType(_reasoning_intent_fields(ReasoningConfig(), None))
+
+
+def _reasoning_span_tags(reasoning_fields: Mapping[str, Any]) -> dict[str, str]:
+    return {f"llm.{key}": str(value) for key, value in reasoning_fields.items() if value is not None}
 
 
 def _sent_reasoning_effort(params: Mapping[str, Any]) -> str | None:
@@ -5545,7 +5568,42 @@ def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
     that patch it) share one entry point for future parameter coercions.
     """
     normalized = dict(params)
-    normalized["temperature"] = normalize_temperature_for_model(model_name, normalized.get("temperature"))
+    normalized["temperature"] = _dispatch_temperature(model_name, normalized.get("temperature"))
+    return normalized
+
+
+_LOGGED_OUT_OF_RANGE_TEMPERATURES: set[tuple[str, float]] = set()
+
+
+def _dispatch_temperature(model_name: str, temperature: float | None) -> float:
+    """The temperature dispatched for ``model_name``, warning when a configured value is not honoured.
+
+    A temperature outside the model's allowed range is replaced by the nearest
+    allowed value; on a fixed-temperature model that means the configured value
+    is dropped entirely. The warning is logged once per model and value and
+    counted on every call.
+    """
+    normalized = normalize_temperature_for_model(model_name, temperature)
+    if temperature is not None and normalized != temperature:
+        spec = get_model_spec(model_name)
+        allowed_range = [spec.min_temperature, spec.max_temperature] if spec is not None else None
+        key = (model_name, float(temperature))
+        if key not in _LOGGED_OUT_OF_RANGE_TEMPERATURES:
+            _LOGGED_OUT_OF_RANGE_TEMPERATURES.add(key)
+            logger.warning(
+                f"Configured temperature {temperature} is outside the allowed range {allowed_range} for model "
+                f"'{model_name}'; it is not applied (dispatching {normalized}).",
+                event="llm.temperature_dropped",
+                data={
+                    "model": model_name,
+                    "configured_temperature": temperature,
+                    "dispatched_temperature": normalized,
+                    "allowed_range": allowed_range,
+                },
+            )
+        from framework.observability.metrics import safe_increment
+
+        safe_increment("llm.temperature_dropped", tags=[f"provider:{_provider_tag_for_model(model_name)}"])
     return normalized
 
 
@@ -5675,7 +5733,7 @@ def fold_thinking_delta(
             if text:
                 pending_text.append(text)
             signature = block.get("signature")
-            if signature and pending_text:
+            if signature:
                 buffer.append(
                     {
                         "type": "thinking",
@@ -6517,7 +6575,7 @@ class LiteLLMService:
         model: str,
         observed_model: str,
         context: Any,
-        reasoning_effort: str | None,
+        reasoning_fields: Mapping[str, Any],
         requested_service_tier: str | None,
         actual_service_tier: str | None,
         provider_reported_service_tier: str | None,
@@ -6732,7 +6790,7 @@ class LiteLLMService:
                     metadata={
                         "operation": llmobs_operation,
                         "stream": True,
-                        "reasoning_effort": reasoning_effort,
+                        **reasoning_fields,
                         **_provider_usage_metadata(provider_usage),
                         **response_metadata["_provider_response_metadata"],
                     },
@@ -6768,7 +6826,7 @@ class LiteLLMService:
                     output_tokens=tokens.output_tokens,
                     total_tokens=total_tokens,
                     cost=total_cost or 0.0,
-                    reasoning_effort=reasoning_effort,
+                    reasoning_effort=reasoning_fields["reasoning_effort"],
                     label="streaming",
                     cache_read_tokens=tokens.cache_read_tokens,
                     cache_creation_tokens=tokens.cache_creation_tokens,
@@ -6873,6 +6931,7 @@ class LiteLLMService:
         first_token_time: float | None,
         stream_start: float,
         accounting: _StreamAccountingResult,
+        reasoning_fields: Mapping[str, Any],
     ) -> None:
         if llmobs_span is None:
             return
@@ -6901,10 +6960,12 @@ class LiteLLMService:
                         "model_name": model,
                         "model_provider": llmobs_model_provider,
                         "operation": llmobs_operation,
+                        **reasoning_fields,
                     },
                     metrics=build_metrics(
                         input_tokens=accounting.input_tokens,
                         output_tokens=accounting.output_tokens,
+                        reasoning_tokens=int(accounting.reasoning_tokens or 0),
                         total_cost=accounting.total_cost,
                         input_cost=accounting.input_cost,
                         output_cost=accounting.output_cost,
@@ -6914,6 +6975,7 @@ class LiteLLMService:
                         "llm.model": model,
                         "llm.stream": str(stream),
                         "llm.operation": llmobs_operation,
+                        **_reasoning_span_tags(reasoning_fields),
                     },
                 )
         finally:
@@ -6937,6 +6999,7 @@ class LiteLLMService:
         first_token_time: float | None,
         stream_start: float,
         accounting: _StreamAccountingResult,
+        reasoning_fields: Mapping[str, Any],
         provider_chunk_count: int,
         emitted_chunk_count: int,
         adapter_processing_seconds: float,
@@ -6959,6 +7022,7 @@ class LiteLLMService:
                 first_token_time=first_token_time,
                 stream_start=stream_start,
                 accounting=accounting,
+                reasoning_fields=reasoning_fields,
             )
             _set_diagnostic_fields(
                 response_metadata,
@@ -6993,7 +7057,7 @@ class LiteLLMService:
         context,
         stream: bool,
         request_start=None,
-        reasoning_effort: str | None = None,
+        reasoning_fields: Mapping[str, Any] = _OMITTED_REASONING_FIELDS,
         response_metadata: dict | None = None,
         span: Any | None = None,
         span_cm: Any | None = None,
@@ -7087,7 +7151,7 @@ class LiteLLMService:
             operation=llmobs_operation,
             effective_model=model,
             service_tier=service_tier,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=reasoning_fields["reasoning_effort"],
             stream=True,
         )
 
@@ -7329,7 +7393,7 @@ class LiteLLMService:
                         observed_model=observed_model,
                         requested_model=requested_model,
                         context=context,
-                        reasoning_effort=reasoning_effort,
+                        reasoning_fields=reasoning_fields,
                         requested_service_tier=service_tier,
                         actual_service_tier=observed_service_tier,
                         provider_reported_service_tier=provider_reported_service_tier,
@@ -7368,6 +7432,7 @@ class LiteLLMService:
                     if span is not None:
                         span.set_tag("llm.input_tokens", accounting.input_tokens)
                         span.set_tag("llm.output_tokens", accounting.output_tokens)
+                        span.set_tag("llm.reasoning_tokens", int(accounting.reasoning_tokens or 0))
                         if accounting.total_cost is not None:
                             span.set_tag("llm.cost", accounting.total_cost)
                         if first_token_time is not None:
@@ -7393,6 +7458,7 @@ class LiteLLMService:
                     first_token_time=first_token_time,
                     stream_start=stream_start,
                     accounting=accounting,
+                    reasoning_fields=reasoning_fields,
                     provider_chunk_count=provider_chunk_count,
                     emitted_chunk_count=emitted_chunk_count,
                     adapter_processing_seconds=adapter_processing_seconds,
@@ -7729,6 +7795,7 @@ class LiteLLMService:
         _model_pricing_checked: bool = False,
         response_metadata: ResponseMetadata | None = None,
         _on_provider_dispatch: Callable[[], None] | None = None,
+        show_reasoning: bool | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -7807,6 +7874,8 @@ class LiteLLMService:
         # selected from execution position.
         _ = execution_role
         target_spec = get_model_spec(target_model)
+        if target_spec is not None and target_spec.requires_responses_api:
+            raise ResponsesAPIRequiredError(target_model)
         _validate_tool_support(target_model, tools)
         tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
         if reasoning is not None and reasoning_effort is not None:
@@ -8063,6 +8132,16 @@ class LiteLLMService:
                 f"reasoning output visibility is an OpenRouter control; model '{target_model}' does not support it"
             )
 
+        # ``thinking.display`` is visibility only: the persisted showReasoning
+        # preference picks summarized or omitted thinking text on direct
+        # Anthropic models without changing whether or how hard the model
+        # reasons. It rides on a thinking object the decision already sends.
+        anthropic_thinking_display: dict[str, str] = (
+            {"display": "summarized" if show_reasoning else "omitted"}
+            if show_reasoning is not None and target_spec is not None and target_spec.provider == "anthropic"
+            else {}
+        )
+
         # The resolver is the only semantic owner. OpenRouter receives its
         # unified object; existing direct-provider adapters retain their
         # legacy field only after the same decision has accepted the intent.
@@ -8094,7 +8173,7 @@ class LiteLLMService:
             if reasoning_config.mode == "disabled":
                 litellm_params["thinking"] = {"type": "disabled"}
             elif reasoning_decision.effective_effort is not None:
-                litellm_params["thinking"] = {"type": "adaptive"}
+                litellm_params["thinking"] = {"type": "adaptive", **anthropic_thinking_display}
                 litellm_params["output_config"] = {"effort": reasoning_decision.effective_effort}
             if response_format is not None and response_format.get("type") == "json_schema":
                 # Unknown Claude IDs otherwise fall through to LiteLLM's
@@ -8103,11 +8182,16 @@ class LiteLLMService:
                 native_format = AnthropicConfig().map_response_format_to_anthropic_output_format(response_format)
                 litellm_params.pop("response_format")
                 litellm_params.setdefault("output_config", {})["format"] = native_format
-        elif thinking_budget is not None and reasoning_config.mode == "budget":
+        elif thinking_budget is not None and (reasoning_config.mode == "budget" or anthropic_thinking_display):
             # Anthropic/Bedrock is the one direct provider with a native token
             # budget; send the caller's exact budget instead of rounding it
-            # into an effort bucket.
-            litellm_params["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+            # into an effort bucket. An effort's mapped budget goes out the
+            # same way when a display preference must ride on it.
+            litellm_params["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": thinking_budget,
+                **anthropic_thinking_display,
+            }
         elif reasoning_decision.effective_effort is not None:
             litellm_params["reasoning_effort"] = reasoning_decision.effective_effort
         elif (
@@ -8223,7 +8307,10 @@ class LiteLLMService:
             sent_reasoning_effort = "none"
         elif native_thinking.get("type") == "adaptive":
             sent_reasoning_effort = litellm_params.get("output_config", {}).get("effort")
+        elif native_thinking.get("type") == "enabled" and reasoning_config.mode != "budget":
+            sent_reasoning_effort = reasoning_decision.effective_effort
         sent_reasoning = litellm_params.get("reasoning")
+        reasoning_fields = _reasoning_intent_fields(reasoning_config, sent_reasoning_effort)
         sent_thinking_mechanism = (
             target_spec.thinking_mechanism
             if sent_reasoning_effort and sent_reasoning_effort != "none" and target_spec is not None
@@ -8299,6 +8386,7 @@ class LiteLLMService:
             "llm.stream": str(stream),
             "llm.operation": operation_type,
         }
+        _llm_span_tags.update(_reasoning_span_tags(reasoning_fields))
         if sent_thinking_mechanism is not None:
             _llm_span_tags["llm.thinking_mechanism"] = sent_thinking_mechanism
         if omitted_sampling_params and sampling_params_omission_reason is not None:
@@ -8333,7 +8421,9 @@ class LiteLLMService:
             "model_provider": _cc_model_provider,
             "stream": stream,
             "operation": "chat_completion",
+            **reasoning_fields,
         }
+        _cc_llmobs_tags.update(_reasoning_span_tags(reasoning_fields))
         if sent_thinking_mechanism is not None:
             _cc_llmobs_tags["llm.thinking_mechanism"] = sent_thinking_mechanism
             _cc_llmobs_metadata["thinking_mechanism"] = sent_thinking_mechanism
@@ -8491,7 +8581,7 @@ class LiteLLMService:
                                 context,
                                 stream,
                                 request_start,
-                                reasoning_effort=_sent_reasoning_effort(litellm_params),
+                                reasoning_fields=reasoning_fields,
                                 response_metadata=response_metadata,
                                 span=_llm_span,
                                 span_cm=_llm_span_cm,
@@ -8828,7 +8918,7 @@ class LiteLLMService:
                                 metadata={
                                     "operation": "chat_completion",
                                     "stream": False,
-                                    "reasoning_effort": _sent_reasoning_effort(litellm_params),
+                                    **reasoning_fields,
                                     **_provider_usage_metadata(usage),
                                     **_provider_response_metadata(result),
                                 },
@@ -8910,6 +9000,7 @@ class LiteLLMService:
                                 metrics=build_metrics(
                                     input_tokens=input_tokens,
                                     output_tokens=output_tokens,
+                                    reasoning_tokens=reasoning_tokens,
                                     total_cost=cost if cost else None,
                                     input_cost=input_cost_val,
                                     output_cost=output_cost_val,
@@ -8934,6 +9025,7 @@ class LiteLLMService:
                     }
                     _llm_span.set_tag("llm.input_tokens", input_tokens)
                     _llm_span.set_tag("llm.output_tokens", output_tokens)
+                    _llm_span.set_tag("llm.reasoning_tokens", reasoning_tokens)
                     _llm_span.set_tag("llm.total_cost", cost)
                     nonstream_histograms["llm.input_tokens"] = input_tokens
                     nonstream_histograms["llm.output_tokens"] = output_tokens
@@ -9935,6 +10027,7 @@ class LiteLLMService:
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
         _resolved_model: ResolvedTenantModel | None = None,
+        show_reasoning: bool | None = None,
     ) -> Any:
         """
         Create a response via litellm.aresponses() for native chaining providers.
@@ -10071,6 +10164,7 @@ class LiteLLMService:
                 history_windowed=history_windowed,
                 reasoning=reasoning_config,
                 include_reasoning=include_reasoning,
+                show_reasoning=show_reasoning,
                 tenant_id=tenant_id,
                 service_tier=service_tier,
                 execution_role=execution_role,
@@ -10207,7 +10301,7 @@ class LiteLLMService:
                 ]
 
             if temperature is not None:
-                temperature = normalize_temperature_for_model(target_model, temperature)
+                temperature = _dispatch_temperature(target_model, temperature)
 
             spec = get_model_spec(target_model)
             supported_sampling_params = spec.supported_sampling_params if spec is not None else frozenset()
@@ -10420,6 +10514,7 @@ class LiteLLMService:
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
         sent_reasoning_effort = _sent_reasoning_effort(params)
+        reasoning_fields = _reasoning_intent_fields(reasoning_config, sent_reasoning_effort)
 
         # Capture the provider request before provider output can advance the
         # conversation. The snapshot is durable for root and delegated calls.
@@ -10471,6 +10566,7 @@ class LiteLLMService:
             reasoning_summary=reasoning_summary,
             tag_operation="responses_api",
         )
+        llmobs_tags.update(_reasoning_span_tags(reasoning_fields))
         _set_diagnostic_fields(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -10708,7 +10804,7 @@ class LiteLLMService:
                                 metadata={
                                     "operation": "responses_api",
                                     "stream": False,
-                                    "reasoning_effort": sent_reasoning_effort,
+                                    **reasoning_fields,
                                     **_provider_usage_metadata(usage),
                                     **_provider_response_metadata(result),
                                 },
@@ -10763,6 +10859,7 @@ class LiteLLMService:
                     _resp_span.set_tag("llm.completion_seconds", request_duration)
                     _resp_span.set_tag("llm.input_tokens", input_tokens)
                     _resp_span.set_tag("llm.output_tokens", output_tokens)
+                    _resp_span.set_tag("llm.reasoning_tokens", reasoning_tokens)
                     if total_cost is not None:
                         _resp_span.set_tag("llm.cost", total_cost)
 
@@ -10798,10 +10895,12 @@ class LiteLLMService:
                                     "model_name": target_model,
                                     "model_provider": llmobs_model_provider,
                                     "operation": "responses_api",
+                                    **reasoning_fields,
                                 },
                                 metrics=build_metrics(
                                     input_tokens=input_tokens,
                                     output_tokens=output_tokens,
+                                    reasoning_tokens=reasoning_tokens,
                                     total_cost=total_cost,
                                     input_cost=input_cost,
                                     output_cost=output_cost,
@@ -11100,7 +11199,7 @@ class LiteLLMService:
                             context,
                             stream,
                             request_start,
-                            reasoning_effort=sent_reasoning_effort,
+                            reasoning_fields=reasoning_fields,
                             response_metadata=response_metadata,
                             span=_resp_span,
                             span_cm=_resp_span_cm,

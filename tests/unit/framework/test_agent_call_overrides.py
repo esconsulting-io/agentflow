@@ -276,7 +276,8 @@ async def test_per_call_model_and_generation_config_reaches_request():
     assert call["model"] == "openai/gpt-5.4-mini"
     assert call["temperature"] == 0.0
     assert call["max_tokens"] == 1024
-    assert call["reasoning"] is None
+    # No request or configured reasoning: the per-call model's catalog default.
+    assert call["reasoning"] == ReasoningConfig(mode="enabled")
     assert "reasoning_effort" not in call
     assert call["reasoning_summary"] is None
     assert call["execution_role"] == "agent"

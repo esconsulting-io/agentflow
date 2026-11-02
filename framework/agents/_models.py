@@ -289,6 +289,7 @@ class LLMCallOverrides:
     # flag. Supplying it for any other provider's model is rejected at dispatch.
     include_reasoning: bool | None = None
     reasoning_summary: str | None = None
+    show_reasoning: bool | None = None
     tool_choice: str | dict[str, Any] | None = None
     response_format: dict[str, Any] | None = None
 

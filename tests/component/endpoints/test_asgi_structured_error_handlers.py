@@ -8,6 +8,7 @@ from starlette.requests import Request
 
 import app.asgi as asgi
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
+from framework.llm.model_registry import ReasoningNotSupportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.tenant_llm_service import TenantModelPolicyError
 
@@ -158,6 +159,24 @@ async def test_tenant_model_policy_handler_preserves_response_body_and_retryable
     assert response.status_code == 403
     assert response.body == _expected_body_bytes(expected_body)
     assert expected_body["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_reasoning_not_supported_handler_returns_structured_422_with_resolver_message():
+    response = await asgi.reasoning_not_supported_handler(
+        _request("/api/v1/llm/chat"),
+        ReasoningNotSupportedError("Model 'openai/gpt-4.1' cannot prove support for explicit reasoning controls"),
+    )
+
+    expected_body = {
+        "error": "reasoning_not_supported",
+        "error_source": "agentflow",
+        "error_category": "model_policy",
+        "retryable": False,
+        "message": "Model 'openai/gpt-4.1' cannot prove support for explicit reasoning controls",
+    }
+    assert response.status_code == 422
+    assert response.body == _expected_body_bytes(expected_body)
 
 
 @pytest.mark.asyncio

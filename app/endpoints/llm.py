@@ -58,6 +58,8 @@ from framework.llm.model_registry import (
     LLMGenerationConfig,
     ReasoningConfig,
     ReasoningEffortValue,
+    ReasoningNotSupportedError,
+    ResponsesAPIRequiredError,
     background_reasoning_for_model,
     get_agentflow_model_catalog_ids,
     get_model_access_catalog_ids,
@@ -160,6 +162,7 @@ class GenerationConfigValidationResponse(BaseModel):
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
+_LLM_MODEL_CAPABILITY_ERRORS = (ReasoningNotSupportedError, ResponsesAPIRequiredError)
 LLMChatHelper: TypeAlias = Literal[
     AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
     AgentFlowLLMHelper.WELCOME_INTRO,
@@ -525,6 +528,15 @@ async def llm_chat(
                 context=usage_context,
                 _resolved_model=resolved,
             )
+        except _LLM_MODEL_CAPABILITY_ERRORS as e:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error_code": "model_capability_error",
+                    "message": str(e),
+                    "agent_id": agent_id,
+                },
+            ) from e
         except _LLM_ENDPOINT_ERRORS as e:
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
             total_ms = (time.perf_counter() - handler_start) * 1000.0
@@ -622,6 +634,15 @@ async def llm_chat(
                 context=usage_context,
                 _resolved_model=resolved,
             )
+        except _LLM_MODEL_CAPABILITY_ERRORS as e:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error_code": "model_capability_error",
+                    "message": str(e),
+                    "agent_id": agent_id,
+                },
+            ) from e
         except _LLM_ENDPOINT_ERRORS as e:
             logger.warning(
                 "LLM chat stream setup failed",

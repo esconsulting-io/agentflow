@@ -1,7 +1,7 @@
 {
   "captured_at": "2026-10-27",
   "catalog_id": "agentflow-core-2026-10-27",
-  "content_sha256": "03e52bfcbababf3ea693314622f4ba5c0a906dfe93f6ccc20a713d0d2715d7bd",
+  "content_sha256": "d069434e36befeea16d34eac22fa5fca91b33e99131e5901cfd9a2d07a95d269",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -41,6 +41,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-06-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -97,6 +98,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-01",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [
           "5m",
@@ -163,6 +165,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-10-15",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -232,6 +235,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-10-07",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [
           "5m",
@@ -297,6 +301,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-06-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -354,6 +359,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-08-05",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -419,6 +425,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-05-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -481,6 +488,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-11-24",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -545,6 +553,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-02-05",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -610,6 +619,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-04-16",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -670,6 +680,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-28",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -726,6 +737,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-24",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -782,6 +794,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [
           "5m",
@@ -848,6 +861,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-05-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -913,6 +927,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-09-29",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -977,6 +992,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-02-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1040,6 +1056,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-06-30",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -1096,6 +1113,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-28",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [
           "5m",
@@ -1155,6 +1173,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2024-10-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [
           "5m"
@@ -1215,6 +1234,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2024-10-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1278,6 +1298,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-02-24",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [
           "5m"
@@ -1345,6 +1366,7 @@
           "supports_max_tokens": true
         },
         "released_at": "2025-05-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [
           "5m"
@@ -1410,6 +1432,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-06-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1473,6 +1496,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-07-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1541,6 +1565,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-06-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1604,6 +1629,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-12-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1667,6 +1693,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-03",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1732,6 +1759,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-02-19",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1795,6 +1823,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-19",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -1855,6 +1884,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-07-21",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": {
           "batch": {
             "cache_write": null,
@@ -1937,6 +1967,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-02",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": {
           "batch": {
             "cache_write": null,
@@ -2034,6 +2065,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-05",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2101,6 +2133,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2168,6 +2201,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2241,6 +2275,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-04-23",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2311,6 +2346,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-04-23",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2384,6 +2420,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2454,6 +2491,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2524,6 +2562,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2600,6 +2639,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-03",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": {
           "flex": {
             "cache_write": "0.00625",
@@ -2686,6 +2726,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-22",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": {
           "flex": {
             "cache_write": "0.0000625",
@@ -2771,6 +2812,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-29",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": {
           "flex": {
             "cache_write": "0.00125",
@@ -2838,6 +2880,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-10-15",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -2902,6 +2945,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-28",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
@@ -2957,6 +3001,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-02-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3015,6 +3060,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-06-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3073,6 +3119,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-04-24",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3134,6 +3181,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-04-24",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3201,6 +3249,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-02-19",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3264,6 +3313,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-19",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3319,6 +3369,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-03-12",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3377,6 +3428,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2024-12-06",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3441,6 +3493,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-16",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3496,6 +3549,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-31",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3551,6 +3605,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-08-01",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3609,6 +3664,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-12-01",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3671,6 +3727,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-16",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3737,6 +3794,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-05",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3801,6 +3859,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3865,6 +3924,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3923,6 +3983,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-10-29",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -3981,6 +4042,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-21",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4036,6 +4098,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-07-25",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4094,6 +4157,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-21",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4156,6 +4220,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-07-17",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4221,6 +4286,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-15",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4282,6 +4348,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-06-16",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4337,6 +4404,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-04-03",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4398,6 +4466,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-04-03",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4456,6 +4525,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-07-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4514,6 +4584,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-11-19",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4572,6 +4643,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2025-11-19",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4617,20 +4689,17 @@
         "name": "Grok 4.20",
         "provider": "xai",
         "reasoning": {
-          "default_effort": "low",
-          "effort_support": "allowlist",
+          "default_effort": null,
+          "effort_support": "none",
           "provider_default_effort": null,
           "state": "supported",
-          "supported_efforts": [
-            "low",
-            "medium",
-            "high"
-          ],
+          "supported_efforts": [],
           "supports_disabled": false,
-          "supports_enabled": true,
+          "supports_enabled": false,
           "supports_max_tokens": null
         },
         "released_at": "2026-03-10",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4686,6 +4755,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4734,20 +4804,17 @@
         "name": "Grok 4.20 0309 Reasoning",
         "provider": "xai",
         "reasoning": {
-          "default_effort": "low",
-          "effort_support": "allowlist",
+          "default_effort": null,
+          "effort_support": "none",
           "provider_default_effort": null,
           "state": "supported",
-          "supported_efforts": [
-            "low",
-            "medium",
-            "high"
-          ],
+          "supported_efforts": [],
           "supports_disabled": false,
-          "supports_enabled": true,
+          "supports_enabled": false,
           "supports_max_tokens": null
         },
         "released_at": "2026-03-09",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4811,6 +4878,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-10",
+        "requires_responses_api": true,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4871,6 +4939,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-09",
+        "requires_responses_api": true,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4926,6 +4995,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-03-10",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -4986,6 +5056,7 @@
           "supports_max_tokens": null
         },
         "released_at": "2026-05-15",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
@@ -5061,6 +5132,7 @@
           "supports_max_tokens": false
         },
         "released_at": "2026-09-21",
+        "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": {
           "batch": {
             "cache_write": null,
