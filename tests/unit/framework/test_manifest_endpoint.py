@@ -405,3 +405,23 @@ def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:
             "automated_runs": True,
         },
     ]
+
+
+@pytest.mark.parametrize("path", ["/agents/{name}/manifest", "/agents/by-id/{agent_id}/manifest"])
+def test_manifest_reads_bind_catalog_scope_and_admit_the_agent_chat_scope(path: str) -> None:
+    from app.endpoints.catalog_scope import get_catalog_inspection_principal
+    from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+    from app.middleware.auth0_middleware import get_current_principal
+
+    (route,) = [route for route in manifest_endpoint.router.routes if route.path == path]
+
+    def walk(dependant):
+        yield dependant
+        for child in dependant.dependencies:
+            yield from walk(child)
+
+    chain = list(walk(route.dependant))
+    assert any(dependant.call is get_catalog_inspection_principal for dependant in chain)
+    principal_reads = [dependant for dependant in chain if dependant.call is get_current_principal]
+    assert principal_reads
+    assert all(MACHINE_AGENT_CHAT_SCOPE in dependant.oauth_scopes for dependant in principal_reads)
