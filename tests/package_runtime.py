@@ -15,6 +15,8 @@ from alembic.script import ScriptDirectory
 import config
 import framework
 from framework.bootstrap.startup import get_application
+from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.migrations import build_migration_plan
 from framework.skills.defaults import load_skill_defaults
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
@@ -39,6 +41,8 @@ async def verify(*, source: bool) -> None:
     skills = {skill.name: skill for skill in load_skill_defaults(strict=True)}
     assert skills["brand"].is_templated, "The installed brand skill must retain its Jinja template"
     assert "html-template-registry" in skills
+    register_builtin_eval_environments()
+    assert eval_environment_registry.names() == ("core", "demo", "misdirection")
 
     with tempfile.TemporaryDirectory() as directory:
         materialize_sandbox_bundle(bundle_dir=directory, source="export function ping() { return 'ok'; }")

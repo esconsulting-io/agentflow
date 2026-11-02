@@ -158,6 +158,8 @@ include = [
     "config*",
     "catalog_migrations*",
     "content_packs*",
+    "eval_datasets*",
+    "eval_environments*",
     "framework*",
     "knowledge_bases*",
     "migrations*",
@@ -173,6 +175,8 @@ exclude = ["tests*"]
 [tool.setuptools.package-data]
 config = ["*.json", "*.yaml"]
 content_packs = ["**/*.md", "**/*.yaml", "**/*.j2"]
+eval_datasets = ["local/core.json", "local/demo_smoke.json", "local/misdirection_15.json"]
+eval_environments = ["*/ENVIRONMENT.json"]
 artifacts = ["**/*.md", "**/*.py"]
 tools = ["internal/html_canvas_design/*.md", "internal/html_canvas_design/*.txt"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
