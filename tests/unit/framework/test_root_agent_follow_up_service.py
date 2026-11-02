@@ -68,7 +68,13 @@ def test_duplicate_conversation_part_classifier_only_absorbs_primary_key_conflic
 
 
 @pytest.mark.asyncio
-async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
+@pytest.mark.parametrize(
+    ("conversation_run_id", "caller_guardrail_run_id"),
+    [(None, None), (None, "run_foreign"), ("run_existing", "run_foreign")],
+)
+async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
+    conversation_run_id, caller_guardrail_run_id
+):
     fake_agent = _FakeAgent()
 
     with (
@@ -110,6 +116,8 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
             trigger_display="Choice Card: choice selected",
             call_id_prefix="artifact_follow_up",
             extra_metadata={"artifact_id": "art_123"},
+            conversation_run_id=conversation_run_id,
+            run_kwargs={"guardrail_run_id": caller_guardrail_run_id},
         )
 
     assert result.seed_part_id == "msg_seed"
@@ -142,6 +150,8 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
     assert "conversation_history_seq_map" not in run_kwargs
     assert run_kwargs["history_preloaded"] is True
     assert run_kwargs["user_id"] == "auth0|user_123"
+    # Guardrail audits link to the run the follow-up owns, never a caller-supplied one.
+    assert run_kwargs["guardrail_run_id"] == conversation_run_id
 
 
 @pytest.mark.asyncio

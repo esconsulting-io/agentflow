@@ -245,6 +245,8 @@ async def trigger_agent_follow_up(
             if "user_id" in run_options:
                 raise ValueError("run_kwargs cannot include user_id; pass run_user_id instead.")
             run_options["history_preloaded"] = True
+            # Guardrail audits belong to the run this follow-up records its events under.
+            run_options["guardrail_run_id"] = conversation_run_id
             if seed_started_at is not None:
                 run_options["user_turn_started_at"] = seed_started_at
             if effective_user_id is not None:
