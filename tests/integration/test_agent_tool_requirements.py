@@ -303,8 +303,12 @@ async def test_planning_is_optional_and_its_updater_follows_assignment_lifecycle
     assert "update_plan" not in await assignments(db, root)
     await db.assign_tool_to_agent(root, await tool_id(db, "update_plan"))
     await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
-    await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
-    assert (await assignments(db, root))["update_plan"].assignment_source == "user"
+    # An explicitly selected updater includes the plan artifact, whose producer is the planning tool.
+    with pytest.raises(RequiredToolError, match="Artifact: draft_plan"):
+        await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
+    rows = await assignments(db, root)
+    assert rows["planning"].is_active is True
+    assert rows["update_plan"].assignment_source == "user"
 
 
 async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_implicit_chain(state):
@@ -992,8 +996,10 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
             await session.execute(text("UPDATE tools SET is_active=false WHERE id=CAST(:id AS uuid)"), {"id": search})
             await session.commit()
 
-        with pytest.raises(ToolError, match="Unable to update agent settings"):
+        # A disabled required tool is a non-retryable invalid selection that names the tool.
+        with pytest.raises(ToolError, match="Required tools are missing or disabled: search_web") as rejected:
             await edit([skill["id"]], description="must roll back")
+        assert rejected.value.error_type == "INVALID_SETTING_VALUE"
         assert (await db.get_agent(root)).description == before
         assert await db.get_skills(root) == []
         async with db.async_session_factory() as session:
@@ -1187,8 +1193,14 @@ async def test_single_removal_of_an_included_playbook_conflicts_and_full_saves_k
         await db.unassign_skill(root, planning_skill_id)
     assert planning_skill_id in await db.get_skills(root)
 
-    await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
-    assert await db.unassign_skill(root, planning_skill_id) is True
+    # The explicit playbook requires the planning tool as well, so the pair is removed by one full save.
+    with pytest.raises(RequiredToolError, match="Skill: planning"):
+        await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
+    async with db.async_session_factory() as session:
+        await db.replace_agent_assignments_in_session(session, root, tool_ids=[], skill_ids=[])
+        await session.commit()
+    assert planning_skill_id not in await db.get_skills(root)
+    assert "planning" not in {name for name, row in (await assignments(db, root)).items() if row.is_active}
 
     retained_id, added_id = uuid4(), uuid4()
     async with db.async_session_factory() as session:
