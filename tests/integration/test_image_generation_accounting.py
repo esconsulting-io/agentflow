@@ -12,7 +12,7 @@ from PIL import Image
 import pytest
 import sqlalchemy as sa
 
-from config.settings import settings
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, settings
 from framework.budget import funder_runtime
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import image_generation_service as images
@@ -211,6 +211,8 @@ async def test_image_model_settings_inherit_override_clear_and_enforce_provider_
     from framework.services.tenant_llm_service import TenantLLMService
 
     service = TenantLLMService()
+    # Active agents keep the default chat model selected, so the availability edits must retain it.
+    agent_model = DEFAULT_AGENT_LLM_CONFIG["model"]
     keys = {"google": "google-test-only"}
     monkeypatch.setattr(service, "_get_platform_api_key", AsyncMock(side_effect=lambda provider: keys.get(provider)))
     monkeypatch.setattr(images, "get_tenant_llm_service", lambda: service)
@@ -227,7 +229,12 @@ async def test_image_model_settings_inherit_override_clear_and_enforce_provider_
     await service.set_model_availability(
         processing_tenant,
         disabled_providers=[],
-        enabled_models=["gemini/gemini-3.8-flash", "gemini/gemini-3.1-flash-image", "openai/gpt-image-1.5"],
+        enabled_models=[
+            agent_model,
+            "gemini/gemini-3.8-flash",
+            "gemini/gemini-3.1-flash-image",
+            "openai/gpt-image-1.5",
+        ],
         updated_by="admin",
     )
     # A Google-only tenant can use the shared tool without an OpenAI key.
@@ -255,7 +262,7 @@ async def test_image_model_settings_inherit_override_clear_and_enforce_provider_
     await service.set_model_availability(
         processing_tenant,
         disabled_providers=[],
-        enabled_models=["gemini/gemini-3.8-flash", "openai/gpt-image-1.5"],
+        enabled_models=[agent_model, "gemini/gemini-3.8-flash", "openai/gpt-image-1.5"],
         updated_by="admin",
     )
     with pytest.raises(images.ImageGenerationError, match="disabled or not allowed"):
