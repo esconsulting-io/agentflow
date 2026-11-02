@@ -268,6 +268,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     get_encryption_service.cache_clear()
     bot = SlackIntegrationService(bot_id=uuid.uuid4())
     agent_id, conversation_id, image_id, text_id = (str(uuid.uuid4()) for _ in range(4))
+    # The processing tenant outlives each case; a workspace of its own keeps the relink below from leaking.
+    team_id = f"T{uuid.uuid4().hex[:12].upper()}"
     async with get_async_session() as session:
         session.add(Agent(id=agent_id, name=f"Output agent {agent_id}"))
         await session.commit()
@@ -303,14 +305,14 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     )
     await bot.save_installation(
         tenant_id=processing_tenant,
-        slack_team_id="TOUTPUT",
+        slack_team_id=team_id,
         bot_token="xoxb-test-only",
         app_id="AOUTPUT",
         installed_by_user_id="test-admin",
     )
     await bot.upsert_user_link(
         tenant_id=processing_tenant,
-        slack_team_id="TOUTPUT",
+        slack_team_id=team_id,
         slack_user_id="UAUTHOR",
         principal_id=canonical_test_user_id("author"),
         email="author@example.test",
@@ -378,7 +380,7 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     delivery = file_delivery.SlackResponseDelivery(
         tenant_id=processing_tenant,
         bot_id=bot.bot_id,
-        team_id="TOUTPUT",
+        team_id=team_id,
         channel_id="COUTPUT",
         thread_ts=None,
         user_id="UAUTHOR",
@@ -463,9 +465,17 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         }
     ]
     assert http_uploads == [("/upload/image.png", b"png"), ("/upload/notes.txt", b"txt")]
+    # Relinking the Slack user to another principal requires removing the old link first (#1066).
+    author_link = await bot.find_user_link_by_slack_user(
+        tenant_id=processing_tenant, slack_team_id=team_id, slack_user_id="UAUTHOR"
+    )
+    assert author_link is not None
+    assert await bot.deactivate_user_link(
+        tenant_id=processing_tenant, link_id=author_link.id, updated_by_user_id=canonical_test_user_id("admin")
+    )
     await bot.upsert_user_link(
         tenant_id=processing_tenant,
-        slack_team_id="TOUTPUT",
+        slack_team_id=team_id,
         slack_user_id="UAUTHOR",
         principal_id=canonical_test_user_id("other"),
         email="other@example.test",
