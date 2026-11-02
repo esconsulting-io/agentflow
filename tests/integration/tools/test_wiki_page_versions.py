@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from pathlib import Path
+import importlib
 from typing import Any
 
-from alembic import command
-from alembic.config import Config
-from alembic.script import ScriptDirectory
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 import pytest
+import sqlalchemy as sa
 
 from framework.database.connection import tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -48,7 +48,6 @@ pytestmark = [
 _UNPARTITIONED = WikiScopePartition(None)
 _OTHER_PARTITION = "external:account:other"
 _AGENT_ID = "agent-wiki-history"
-_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _ts(value: datetime) -> str:
@@ -367,14 +366,21 @@ async def test_retention_caps_page_history_and_purges_expired_versions(tenant: T
 
 async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant: Tenant) -> None:
     """Fails when the tenant migration does not create wiki_page_versions with its op check and indexes, or cannot be
-    downgraded and re-applied."""
+    downgraded and re-applied. The revision's own steps run on the head schema: the chain cannot be walked back past
+    the irreversible 0300_agent_lab_candidate_response_contract."""
     provisioner = TenantProvisioner()
-    url = provisioner._build_connection_url(tenant.name, drivername="postgresql").render_as_string(hide_password=False)
-    config = Config(str(_ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(_ROOT / "migrations"))
-    config.attributes["database_url"] = url
-    revision = ScriptDirectory.from_config(config).get_revision("0280_wiki_page_versions")
-    assert revision is not None and isinstance(revision.down_revision, str)
+    url = provisioner._build_connection_url(tenant.name, drivername="postgresql+psycopg").render_as_string(
+        hide_password=False
+    )
+    migration = importlib.import_module("migrations.versions.0280_wiki_page_versions")
+
+    def run_step(step: Any) -> None:
+        engine = sa.create_engine(url)
+        try:
+            with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+                step()
+        finally:
+            engine.dispose()
 
     async def schema() -> tuple[list[Any], list[Any], list[Any]]:
         columns = await tenant.sql(
@@ -415,7 +421,7 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
             "updated_at, op) VALUES (gen_random_uuid(), 'u', 'p', 'a.md', 'x', now(), now(), 'moved')"
         )
 
-    await asyncio.to_thread(command.downgrade, config, revision.down_revision)
+    await asyncio.to_thread(run_step, migration.downgrade)
     assert await schema() == ([], [], [])
-    await asyncio.to_thread(command.upgrade, config, "head")
+    await asyncio.to_thread(run_step, migration.upgrade)
     assert await schema() == (columns, indexes, checks)

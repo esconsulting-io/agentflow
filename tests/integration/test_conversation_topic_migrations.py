@@ -6,12 +6,12 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
 import psycopg
 import pytest
 from sqlalchemy import Engine, event
 
 from framework.database.tenant_provisioning import TenantProvisioner
+from tests.fixtures.migration_rollback import REVERSIBLE_HEAD
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,11 +70,9 @@ async def test_topic_upgrade_keeps_writes_available_and_can_resume(invalid_index
                 assert connection.execute(
                     "SELECT indisvalid FROM pg_index WHERE indexrelid='conversation_topic_eligible_idx'::regclass"
                 ).fetchone() == (False,)
-        await asyncio.to_thread(command.upgrade, config, "head")
+        await asyncio.to_thread(command.upgrade, config, REVERSIBLE_HEAD)
         with psycopg.connect(url) as connection:
-            assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
-                ScriptDirectory.from_config(config).get_current_head(),
-            )
+            assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (REVERSIBLE_HEAD,)
             assert connection.execute("SELECT color FROM conversation_topics WHERE id='other'").fetchone() == (
                 "#616161",
             )
@@ -103,7 +101,7 @@ async def test_topic_downgrade_drops_unused_schema_but_keeps_paid_work_evidence(
     config.set_main_option("script_location", str(ROOT / "migrations"))
     config.attributes["database_url"] = url
     try:
-        await asyncio.to_thread(command.upgrade, config, "head")
+        await asyncio.to_thread(command.upgrade, config, REVERSIBLE_HEAD)
         # Nothing classified yet: later migrations' rollback tests must be able to pass through.
         await asyncio.to_thread(command.downgrade, config, "0244_maintenance_claim_scope_partition")
         with psycopg.connect(url) as connection:
@@ -117,7 +115,7 @@ async def test_topic_downgrade_drops_unused_schema_but_keeps_paid_work_evidence(
                 .find("conversation_topics")
                 == -1
             )
-        await asyncio.to_thread(command.upgrade, config, "head")
+        await asyncio.to_thread(command.upgrade, config, REVERSIBLE_HEAD)
         with psycopg.connect(url) as connection:
             connection.execute("INSERT INTO conversations(id) VALUES ('topic-evidence')")
             connection.execute(

@@ -4,6 +4,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
+from tests.fixtures.migration_rollback import REVERSIBLE_HEAD
 from tests.integration.test_execution_charge_persistence_postgres import (
     _disposable_database,
     _insert_usage,
@@ -23,7 +24,7 @@ async def test_populated_upgrade_and_rollback_preserve_history_without_inventing
             with engine.begin() as conn:
                 _insert_usage(conn, key="historical", **_receipt_charge_fields())
                 before = conn.execute(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u")).scalar_one()
-            status, output = await _run_alembic(url, "upgrade", "head")
+            status, output = await _run_alembic(url, "upgrade", REVERSIBLE_HEAD)
             assert status == 0, output
             with engine.begin() as conn:
                 assert conn.execute(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u")).scalar_one() == before
