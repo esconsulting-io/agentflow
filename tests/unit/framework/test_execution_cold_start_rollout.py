@@ -788,6 +788,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
             memory_policy=MemoryPolicy(),
             kb_retrieval_options=KBRetrievalOptions(),
             retrieval_mode="both",
+            llm_config={"model": "openai/gpt-5.5"},
         )
         _db_agent_id: str | None = None
 

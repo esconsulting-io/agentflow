@@ -99,6 +99,7 @@ class _FakeAgent:
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
+            llm_config={"model": "openai/gpt-5.5"},
         )
 
         self._db_agent_id: str | None = None
