@@ -17,6 +17,8 @@ from framework import tool
 from framework.agents import history_rebuilder
 from framework.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
+    HYDRATION_TTL_USER_TURNS,
+    EvictionOutcome,
     evict_stale_tool_results,
 )
 from framework.context_usage import build_context_usage_snapshot
@@ -142,6 +144,37 @@ def test_eviction_after_three_real_user_turns(tool_name):
     evict_stale_tool_results(history)
 
     _assert_stub(history[2]["content"], tool_name=tool_name, call_id=call_id)
+
+
+def test_a_result_is_newly_evicted_on_exactly_one_turn_start_pass():
+    """Each turn rebuilds history from the durable originals and re-evicts; only the pass
+    on which a result crosses the TTL may report it as new, or the response chain would be
+    dropped (and full history re-sent) on every later turn."""
+    tool_name = "retrieval"
+    payload = _big_payload(tool_name)
+
+    def rebuilt(later_user_turns: int) -> list[dict]:
+        return [
+            _user("first request"),
+            _assistant_with_tool_call(tool_name),
+            _tool_message(tool_name, content=payload),
+            *(_user(f"request {turn}") for turn in range(later_user_turns)),
+        ]
+
+    outcomes = [
+        evict_stale_tool_results(rebuilt(turns))
+        for turns in (HYDRATION_TTL_USER_TURNS - 1, HYDRATION_TTL_USER_TURNS, HYDRATION_TTL_USER_TURNS + 1)
+    ]
+    assert outcomes == [
+        EvictionOutcome(evicted=0, newly_evicted=0, newly_evicted_chars=0),
+        EvictionOutcome(evicted=1, newly_evicted=1, newly_evicted_chars=len(payload)),
+        EvictionOutcome(evicted=1, newly_evicted=0, newly_evicted_chars=0),
+    ]
+
+    # A pass that opens no real user turn (mid-turn, or a replayed system event) sees
+    # the ages the previous pass already saw.
+    mid_turn = [*rebuilt(HYDRATION_TTL_USER_TURNS), _assistant_with_tool_call(tool_name, call_id="call_2")]
+    assert evict_stale_tool_results(mid_turn) == EvictionOutcome(evicted=1, newly_evicted=0, newly_evicted_chars=0)
 
 
 def test_research_sub_agent_defaults_to_evictable():

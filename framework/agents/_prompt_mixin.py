@@ -513,7 +513,7 @@ class PromptMixin:
             return system_messages
 
         if response_chain is not None:
-            await response_chain.invalidate_for_prompt_change()
+            await response_chain.invalidate("prompt_changed")
 
         runtime_blocks = dict(request_context.runtime_prompt_blocks)
         if refreshed:

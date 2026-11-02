@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import Mapping
 import contextlib
 from functools import cached_property
-from typing import Any
+from typing import Any, Literal
 
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
@@ -356,15 +356,20 @@ class ResponseChainManager:
                     data={**self._log_data(), "error": str(clear_error)},
                 )
 
-    async def invalidate_for_prompt_change(self) -> None:
-        """Drop provider-side continuation state after the prompt changes.
+    def chained_response_id(self) -> str | None:
+        """The id the next request would chain from, or ``None`` when it sends full history."""
+        return self.prepare_metadata().get("previous_response_id")
 
-        A ``previous_response_id`` continuation includes the provider's prior
-        system prompt. If live memory changes that prompt during a tool loop,
-        continuing the chain would silently send the model stale instructions.
-        The next call must rebuild from the current conversation and prompt.
+    async def invalidate(self, reason: Literal["prompt_changed", "history_evicted"]) -> None:
+        """Drop provider-side continuation state so the next call sends full history.
+
+        ``prompt_changed``: a ``previous_response_id`` continuation includes the
+        provider's prior system prompt; if live memory changes that prompt during a
+        tool loop, continuing the chain would silently send stale instructions.
+        ``history_evicted``: eviction rewrote local history, but the provider still
+        stores (and bills) the evicted payloads while the chain holds.
         """
-        self._record_chain_fallback("prompt_changed")
+        self._record_chain_fallback(reason)
         self._clear_response_metrics()
         if not self._is_root:
             return
@@ -373,6 +378,6 @@ class ResponseChainManager:
             await self._clear_persisted_id()
         except (ConnectionError, RuntimeError, OSError) as exc:
             logger.warning(
-                "Failed to clear last_response_id after prompt change",
-                data={**self._log_data(), "error": str(exc), "reason": "prompt_changed"},
+                f"Failed to clear last_response_id ({reason})",
+                data={**self._log_data(), "error": str(exc), "reason": reason},
             )

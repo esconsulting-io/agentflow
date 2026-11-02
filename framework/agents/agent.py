@@ -4240,8 +4240,9 @@ class Agent(PromptMixin, Executable):
         # Shrink stale hydrated tool payloads before the turn-start tail fit,
         # matching the mid-turn path in ``ToolExecutor.execute``. This is
         # idempotent, so a later mid-turn pass safely skips already-stubbed
-        # results.
-        evict_stale_tool_results(context.conversation_history)
+        # results. Only this pass follows a real user turn, so only its outcome
+        # can report a newly aged-out result.
+        eviction = evict_stale_tool_results(context.conversation_history)
 
         async def _manage_memory(*, trace_parent_call_id: str | None = None):
             if resolved_max_turns <= 0:
@@ -4319,6 +4320,25 @@ class Agent(PromptMixin, Executable):
                         task.cancel()
                 await asyncio.gather(load_task, memory_task, return_exceptions=True)
                 raise
+
+        # Eviction rewrote the local history, but a provider that chains turns
+        # server-side still holds the payload and bills it on every request. Give the
+        # chain up so the next request sends the slimmed history in full and the
+        # provider stores that instead. This runs after ``load()`` so it cannot race
+        # it re-reading the persisted id, and only when a result aged out on this
+        # turn's pass -- dropping a chain every turn costs far more than it reclaims.
+        if eviction.newly_evicted and response_chain.chained_response_id():
+            await response_chain.invalidate("history_evicted")
+            logger.info(
+                "Dropped the response chain so newly evicted tool results leave the provider's stored state",
+                event="agent.response_chain_dropped_for_eviction",
+                data={
+                    "conversation_id": context.conversation_id,
+                    "response_chain_scope": scoped_state_key,
+                    "newly_evicted_results": eviction.newly_evicted,
+                    "evicted_chars": eviction.newly_evicted_chars,
+                },
+            )
 
         max_reflection_attempts = self.config.max_reflection_attempts
         effective_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection

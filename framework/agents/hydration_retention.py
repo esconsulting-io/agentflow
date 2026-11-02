@@ -9,11 +9,17 @@ repeats their values drifts the moment one is tuned. The underlying source
 (cache row, skill table, KB index, file) is unchanged, so the model can re-fetch
 on demand. The audit trail (``conversation_parts`` and the timeline UI) is never
 mutated.
+
+Rewriting the local history is only half of the saving on a provider that chains turns
+server-side: the payload also has to leave the provider's stored state.
+``EvictionOutcome.newly_evicted`` counts the results that aged out on this pass, and
+``Agent._do`` drops the response chain once for them, so the next request sends the
+slimmed history in full and the provider stores that instead.
 """
 
 from collections.abc import Iterable, Mapping
 import json
-from typing import Any
+from typing import Any, NamedTuple
 
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.database.connection import get_current_tenant
@@ -92,9 +98,22 @@ def _counts_as_user_turn(message: dict[str, Any]) -> bool:
     return not ConversationMemoryManager._is_system_event_message(message)
 
 
+class EvictionOutcome(NamedTuple):
+    """What one eviction pass did.
+
+    ``newly_evicted`` counts only the results that crossed the TTL on this pass. Every
+    pass re-evicts what it evicted before -- each turn rebuilds history from the durable
+    originals -- so this is the only count that says the model's view just changed.
+    """
+
+    evicted: int
+    newly_evicted: int
+    newly_evicted_chars: int
+
+
 def evict_stale_tool_results(
     history: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> EvictionOutcome:
     """Rewrite evictable tool-response payloads separated from the tail by
     ``HYDRATION_TTL_USER_TURNS`` or more user turns. The list is mutated in
     place; the matching message dicts are replaced with new dicts so callers
@@ -108,9 +127,20 @@ def evict_stale_tool_results(
     tools and sub-agents are checked.
     """
     if not history:
-        return history
+        return EvictionOutcome(0, 0, 0)
 
     tenant_id = get_current_tenant()
+    # Ages advance only on a real user turn, and ``Agent._do`` appends that turn
+    # immediately before calling here. So when history ends on one, a result at exactly
+    # ``HYDRATION_TTL_USER_TURNS`` crossed the TTL on this pass and an older one crossed
+    # it on an earlier pass; when it does not, every age is what the previous pass
+    # already saw and nothing is new. Calling something new when it is not costs a
+    # full-history request every turn, so anything unproven counts as not new.
+    last_message = history[-1]
+    clock_advanced = isinstance(last_message, dict) and _counts_as_user_turn(last_message)
+    evicted = 0
+    newly_evicted = 0
+    newly_evicted_chars = 0
 
     user_turn_suffix_counts = [0] * len(history)
     running = 0
@@ -154,6 +184,10 @@ def evict_stale_tool_results(
             artifact_ids = tool_result_artifact_ids(serialized_payload)
         payload_size_bytes = len(content.encode("utf-8"))
         history[idx] = {**message, "content": _build_stub(tool_name, call_id, artifact_ids=artifact_ids)}
+        evicted += 1
+        if clock_advanced and user_turns_after == HYDRATION_TTL_USER_TURNS:
+            newly_evicted += 1
+            newly_evicted_chars += len(content)
         safe_increment(
             "context_ledger.events",
             tags=["decision:eviction", "outcome:applied"],
@@ -173,4 +207,4 @@ def evict_stale_tool_results(
         }
         logger.info("Evicting stale tool-result hydration from history", data=log_data)
 
-    return history
+    return EvictionOutcome(evicted, newly_evicted, newly_evicted_chars)
