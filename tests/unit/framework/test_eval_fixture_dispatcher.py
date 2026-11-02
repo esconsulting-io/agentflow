@@ -1196,7 +1196,7 @@ async def test_core_fixture_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Amazon Web Services market position"},
     )
-    assert aws["results"][0]["title"] == "AWS remains the largest cloud infrastructure provider"
+    assert aws["sources"][0]["citation"]["title"] == "AWS remains the largest cloud infrastructure provider"
 
     empty = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

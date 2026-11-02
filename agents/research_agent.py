@@ -15,7 +15,8 @@ and only reply.
 
 How to research:
 1. Identify which key questions still lack well-sourced answers.
-2. Search to close those gaps: `search_web` for the open web, `retrieval` for the tenant's knowledge bases. Short \
+2. Search to close those gaps: `search_web` for the open web, and `retrieval` for the tenant's knowledge bases \
+when a knowledge base is assigned to you. Short \
 queries (under five words) work best. Never repeat an exact query; vary the phrasing instead. Broaden queries when \
 results are sparse.
 3. Read promising sources in full with `get_url_context`. Search snippets are easy to take out of context; do not \
