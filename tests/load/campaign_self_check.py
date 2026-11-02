@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 
+import httpx
 import psutil
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -56,6 +57,8 @@ class CampaignStandIn:
 
     async def handle(self, request: Request) -> Response:
         self.requests += 1
+        if request.headers.get("Authorization") == "Bearer expired:token":
+            return JSONResponse({"error": "expired credential"}, status_code=401)
         tenant, user = request.headers.get("Authorization", "").removeprefix("Bearer ").split(":")
         # The controlled bearer contract deliberately refuses header impersonation and wrong-tenant credentials.
         if tenant != request.headers.get("snc-tenant") or request.headers.get("snc-userid"):
@@ -188,7 +191,93 @@ def check_campaign_acceptance(checks: Checks) -> None:
     )
 
 
+def check_short_lived_credentials(checks: Checks) -> None:
+    """Five-minute sessions work without weakening expiry or fixture cleanup."""
+    from tests.load.campaign import stage_plan
+
+    server = CampaignStandIn()
+    server.start()
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            credential = root / "credential.py"
+            credential.write_text(
+                "import json,time\n"
+                "print(json.dumps({'token':'alpha:user_a','tenant':'alpha','user_id':'user_a',"
+                "'scope_key':'tenant:alpha','expires_at':int(time.time())+300}))\n"
+            )
+            config = Campaign.model_validate(
+                {
+                    "base_url": server.base_url,
+                    "environment": "self-check",
+                    "deployed_commit": "a" * 40,
+                    "image_digest": "self-check",
+                    "duration_seconds": 30,
+                    "drain_seconds": 10,
+                    "profiles": ["read_path"],
+                    "seed_conversations": 1,
+                    "max_chat_turns": 0,
+                    "tenants": [
+                        {
+                            "name": "alpha",
+                            "agent_id": "agent-alpha",
+                            "actors": [{"name": "user_a", "credential_command": [sys.executable, str(credential)]}],
+                        }
+                    ],
+                }
+            )
+            for name, duration in (("short", 30), ("too-long", 300)):
+                target = root / name
+                target.mkdir()
+                api = CampaignAPI(config.model_copy(update={"duration_seconds": duration}), target, uuid.uuid4().hex)
+                before = server.requests
+                try:
+                    if duration == 300:
+                        rejected = False
+                        try:
+                            api.prepare()
+                        except RuntimeError:
+                            rejected = True
+                        checks.expect(
+                            "unsupported token lifetime fails before fixture requests",
+                            rejected and server.requests == before,
+                        )
+                        continue
+                    prepared = api.prepare()
+                    try:
+                        plan = stage_plan(api, prepared, {"tenants": ["alpha"], "profile": "read_path", "id": "short"})
+                        checks.expect(
+                            "five-minute machine sessions admit a thirty-second stage",
+                            plan["tenants"][0]["actors"][0]["token"] == "alpha:user_a",
+                        )
+                    except RuntimeError as error:
+                        checks.expect("five-minute machine sessions admit a thirty-second stage", False, str(error))
+                    key = ("alpha", "user_a")
+                    api.credentials[key] = api.credentials[key].model_copy(
+                        update={"token": "expired:token", "expires_at": 0}
+                    )
+                    try:
+                        created = api.create(*key)
+                        checks.expect(
+                            "fixture preparation renews an expired session without changing its owner",
+                            created["user_id"] == "user_a",
+                        )
+                    except (RuntimeError, httpx.HTTPError) as error:
+                        checks.expect(
+                            "fixture preparation renews an expired session without changing its owner",
+                            False,
+                            type(error).__name__,
+                        )
+                finally:
+                    checks.expect("short-lived credential fixtures remain removable", api.cleanup()["remaining"] == 0)
+    finally:
+        server.server.should_exit = True
+        server.thread.join(timeout=10)
+        server.socket.close()
+
+
 def check_campaign(checks: Checks) -> None:
+    check_short_lived_credentials(checks)
     check_campaign_acceptance(checks)
     check_campaign_launch(checks)
     server = CampaignStandIn()
@@ -201,7 +290,7 @@ def check_campaign(checks: Checks) -> None:
                 "import json,os,time\n"
                 "tenant,actor=os.environ['LOAD_TENANT'],os.environ['LOAD_ACTOR']\n"
                 "print(json.dumps({'token':tenant+':'+actor,'tenant':tenant,'user_id':actor,"
-                "'scope_key':'tenant:'+tenant,'expires_at':int(time.time())+3600}))\n"
+                "'scope_key':'tenant:'+tenant,'expires_at':int(time.time())+300}))\n"
             )
             config = {
                 "base_url": server.base_url,
@@ -417,6 +506,7 @@ def check_campaign(checks: Checks) -> None:
             manifest.write_text(
                 json.dumps({**config, "profiles": ["chat"], "duration_seconds": 60, "max_chat_turns": 2000})
             )
+            server.seen.clear()
             child = subprocess.Popen(
                 [
                     sys.executable,
@@ -430,18 +520,19 @@ def check_campaign(checks: Checks) -> None:
                 stderr=subprocess.DEVNULL,
             )
             deadline = time.monotonic() + 45
-            while (
-                not list((root / "interrupted").glob("*/process.json"))
-                and child.poll() is None
-                and time.monotonic() < deadline
-            ):
+            while not server.seen and child.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
-            child.send_signal(signal.SIGINT)
+            # A durable PID receipt precedes child execution. This case must
+            # interrupt real load, not the launch/exec boundary covered below.
+            load_started = bool(server.seen) and child.poll() is None
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
             status = child.wait(timeout=30)
             interrupted = json.loads(next((root / "interrupted").glob("*/campaign.json")).read_text())
             checks.expect(
                 "interruption preserves partial evidence and cleans only campaign resources",
-                status == 1
+                load_started
+                and status == 1
                 and interrupted["status"] == "Interrupted"
                 and interrupted["cleanup"]["remaining"] == 0
                 and bool(interrupted["stages"]),

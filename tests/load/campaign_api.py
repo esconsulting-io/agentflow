@@ -16,6 +16,8 @@ from pydantic import ValidationError
 from tests.load.campaign_config import Campaign, Credential
 from tests.load.chat_events import COMPLETED, parse_events, turn_outcome
 
+CREDENTIAL_REQUEST_WINDOW_SECONDS = 150
+
 
 @contextmanager
 def campaign_lock(directory: Path):
@@ -87,6 +89,9 @@ class CampaignAPI:
     @contextmanager
     def client(self, tenant: str, actor: str):
         credential = self.credentials[(tenant, actor)]
+        if credential.expires_at <= time.time() + CREDENTIAL_REQUEST_WINDOW_SECONDS:
+            self.refresh_credentials([tenant], CREDENTIAL_REQUEST_WINDOW_SECONDS)
+            credential = self.credentials[(tenant, actor)]
         # The API authenticates the token and validates tenant selection. Never override the user id.
         with httpx.Client(
             base_url=self.config.base_url,
@@ -136,7 +141,11 @@ class CampaignAPI:
 
     def prepare(self) -> list[dict]:
         prepared = []
-        self.refresh_credentials([tenant.name for tenant in self.config.tenants], 150)
+        # Refuse an unsupported stage before creating any remote fixtures.
+        self.refresh_credentials(
+            [tenant.name for tenant in self.config.tenants],
+            self.config.duration_seconds + self.config.drain_seconds + CREDENTIAL_REQUEST_WINDOW_SECONDS,
+        )
         for tenant in self.config.tenants:
             actors = []
             for actor in tenant.actors:
@@ -191,7 +200,7 @@ class CampaignAPI:
         unavailable = set()
         for tenant in sorted({resource["tenant"] for resource in pending}):
             try:
-                self.refresh_credentials([tenant], 150)
+                self.refresh_credentials([tenant], CREDENTIAL_REQUEST_WINDOW_SECONDS)
             except RuntimeError:
                 unavailable.add(tenant)
         for resource in pending:
