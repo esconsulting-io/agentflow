@@ -121,7 +121,6 @@ async def test_run_goal_progress_follow_up_enforces_contract_when_judge_is_off(
     get_run = AsyncMock(return_value=None)
     get_conversation = AsyncMock(return_value=SimpleNamespace(agent_id="agent_1"))
     start_run = AsyncMock(return_value="run_1")
-    finish_run = AsyncMock()
     trigger_follow_up = AsyncMock(
         return_value=AgentFollowUpResult(
             seed_part_id=goal_progress_follow_up_part_id("goal_1", 2),
@@ -134,7 +133,6 @@ async def test_run_goal_progress_follow_up_enforces_contract_when_judge_is_off(
     monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_run_by_root_call_id", get_run)
     monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_conversation", get_conversation)
     monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", start_run)
-    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     monkeypatch.setattr(goal_turn_review.GoalService, "has_event_idempotency_key", review_lookup)
@@ -172,7 +170,6 @@ async def test_run_goal_progress_follow_up_enforces_contract_when_judge_is_off(
     # the user turn, so a rebuild of that turn cannot drop it.
     assert list(request_context.runtime_prompt_blocks) == [GOAL_MODE_PROMPT_BLOCK_NAME]
     assert request_context.user_prompt_reminder_blocks == []
-    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
     review_lookup.assert_not_awaited()
     evaluator.assert_not_awaited()
     assert result is terminal_snapshot
@@ -219,7 +216,6 @@ async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
         AsyncMock(return_value=SimpleNamespace(agent_id="agent_1")),
     )
     monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", AsyncMock(return_value="run_1"))
-    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", AsyncMock())
     trigger_follow_up = AsyncMock(
         return_value=AgentFollowUpResult(
             seed_part_id=goal_progress_follow_up_part_id("goal_1", 2),
@@ -336,7 +332,6 @@ async def test_run_goal_progress_follow_up_passes_reason_key_metadata(
         AsyncMock(return_value=SimpleNamespace(agent_id="agent_1")),
     )
     monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", AsyncMock(return_value="run_1"))
-    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", AsyncMock())
     trigger_follow_up = AsyncMock(
         return_value=AgentFollowUpResult(
             seed_part_id=seed_part_id,
@@ -388,7 +383,6 @@ async def test_run_goal_progress_follow_up_enforces_contract_after_advisory_revi
         AsyncMock(return_value=SimpleNamespace(agent_id="agent_1")),
     )
     monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", AsyncMock(return_value="run_1"))
-    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", AsyncMock())
     trigger_follow_up = AsyncMock(
         return_value=AgentFollowUpResult(
             seed_part_id=goal_progress_follow_up_part_id("goal_1", 2),
@@ -432,7 +426,6 @@ async def test_run_goal_progress_follow_up_blocks_when_turn_contract_setup_fails
         AsyncMock(return_value=SimpleNamespace(agent_id="agent_1")),
     )
     monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", AsyncMock(return_value="run_1"))
-    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", AsyncMock())
     monkeypatch.setattr(
         goal_progress_follow_up,
         "trigger_agent_follow_up",
@@ -486,7 +479,6 @@ async def test_run_goal_progress_follow_up_uses_fresh_snapshot_when_tool_advance
         AsyncMock(return_value=SimpleNamespace(agent_id="agent_1")),
     )
     monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", AsyncMock(return_value="run_1"))
-    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", AsyncMock())
     monkeypatch.setattr(
         goal_progress_follow_up,
         "trigger_agent_follow_up",
@@ -521,11 +513,9 @@ async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fai
     snapshot = _snapshot()
     blocked_snapshot = _snapshot(status="blocked", version=3)
     create_progress_run = AsyncMock(side_effect=RuntimeError("database unavailable"))
-    finish_run = AsyncMock()
     record_checkpoint = AsyncMock(return_value=blocked_snapshot)
     warning = Mock()
     monkeypatch.setattr(goal_progress_follow_up, "_create_progress_run", create_progress_run)
-    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_progress_follow_up.logger, "warning", warning)
     _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
@@ -533,7 +523,6 @@ async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fai
     result = await run_goal_progress_follow_up(snapshot)
 
     assert result is blocked_snapshot
-    finish_run.assert_not_awaited()
     record_checkpoint.assert_awaited_once()
     goal_id, blocked_checkpoint = record_checkpoint.await_args.args
     assert goal_id == "goal_1"

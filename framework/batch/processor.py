@@ -2403,9 +2403,9 @@ async def process_goal_start_follow_up_job(
         busy_snapshot = await record_goal_start_busy_failure(snapshot)
         if busy_snapshot is None:
             raise RuntimeError("Goal start busy checkpoint was not recorded") from exc
-        from framework.services.agent_chat_runtime import finish_conversation_run_best_effort
+        from framework.services.agent_chat_runtime import settle_conversation_run
 
-        await finish_conversation_run_best_effort(
+        await settle_conversation_run(
             run_id=conversation_run_id,
             status="failed",
             error_info={"error_type": type(exc).__name__, "error_message": str(exc)},

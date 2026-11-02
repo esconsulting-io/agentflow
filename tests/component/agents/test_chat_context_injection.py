@@ -18,6 +18,7 @@ from framework.knowledge.knowledge_base import (
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.settings import user_settings_fixture
 
@@ -230,6 +231,10 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         _fake_resolve_requested_agent_knowledge_base_scope,
     )
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    # The stubbed conversation has no row; the run and its root turn are owned by the integration suite.
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-context"))
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
+    patch_root_turn_ownership(monkeypatch, exec_mod)
 
 
 def _stub_attachment_authz_seam(monkeypatch):

@@ -313,7 +313,7 @@ async def test_goal_start_job_blocks_and_fails_when_conflict_retries_are_exhaust
     monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
     monkeypatch.setattr(
-        "framework.services.agent_chat_runtime.finish_conversation_run_best_effort",
+        "framework.services.agent_chat_runtime.settle_conversation_run",
         finish_run,
     )
 

@@ -10,7 +10,7 @@ from framework.goals.prompt_json import json_for_goal_prompt
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
+from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
@@ -126,23 +126,12 @@ async def run_goal_progress_follow_up(
             data={"goal_id": current.goal.id, "error_type": type(exc).__name__},
             exc_info=True,
         )
-        if conversation_run_id is not None:
-            await finish_conversation_run_best_effort(
-                run_id=conversation_run_id,
-                status="failed",
-                error_info=error,
-            )
         return await _record_progress_failure(current, error)
 
+    # trigger_agent_follow_up settled the run under its root-turn lease.
     if follow_up.failed:
-        await finish_conversation_run_best_effort(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info=follow_up.error,
-        )
         return await _record_progress_failure(current, follow_up.error)
 
-    await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
     if follow_up.skipped:
         contract_root_call_id = root_call_id
     elif follow_up.root_call_id is None:

@@ -57,6 +57,13 @@ from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 logger = get_logger()
 
 
+async def _fence_root_turn(session: AsyncSession, conversation_id: str) -> None:
+    # Deferred because connection.py imports this database implementation.
+    from framework.services.conversation_root_turn_service import fence_current_root_turn
+
+    await fence_current_root_turn(session, conversation_id)
+
+
 class _ConversationPartsMixin:
     if TYPE_CHECKING:
         _FIELD_TO_COLUMN: dict[str, str]
@@ -456,6 +463,7 @@ class _ConversationPartsMixin:
     ) -> int:
         """Reserve seqs after clamping the counter to persisted parts."""
         self._validate_conversation_part_seq_block_size(block_size)
+        await _fence_root_turn(session, conversation_id)
 
         result = await session.execute(
             text(
@@ -538,6 +546,7 @@ class _ConversationPartsMixin:
         *,
         commit: bool,
     ) -> ConversationPartData:
+        await _fence_root_turn(session, part.conversation_id)
         db_part = self._conversation_part_model_from_data(part)
         session.add(db_part)
         await self._bump_conversation_activity_for_part(session, part)
@@ -596,6 +605,7 @@ class _ConversationPartsMixin:
         """Create a conversation part and link uploaded attachments atomically."""
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_turn(session, part.conversation_id)
                 result = await session.execute(
                     select(Attachment).where(Attachment.id.in_(attachment_ids)).with_for_update()
                 )
@@ -675,6 +685,7 @@ class _ConversationPartsMixin:
             if not db_part:
                 logger.debug(f"Conversation part {part_id} not found")
                 return None
+            await _fence_root_turn(active_session, db_part.conversation_id)
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": db_part.conversation_id},
@@ -798,6 +809,7 @@ class _ConversationPartsMixin:
             request_conversation_id = conversation_id_result.scalar_one_or_none()
             if request_conversation_id is None:
                 return None
+            await _fence_root_turn(active_session, request_conversation_id)
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": request_conversation_id},
@@ -1850,6 +1862,7 @@ class _ConversationPartsMixin:
         conversation_id: str,
         from_seq: int,
         *,
+        preserve_part_id: str | None = None,
         clear_metadata_keys: Sequence[str] = (),
     ) -> list[tuple[str, str | None]]:
         """Mark active parts at or above ``from_seq`` as replaced.
@@ -1884,6 +1897,7 @@ class _ConversationPartsMixin:
         try:
             replaced_parts: list[tuple[str, str | None]] = []
             async with self.async_session_factory() as session, session.begin():
+                await _fence_root_turn(session, conversation_id)
                 # Lock the conversations row first so concurrent regenerates
                 # AND in-flight part inserts on this conversation serialize
                 # against the cascade.
@@ -1899,6 +1913,7 @@ class _ConversationPartsMixin:
                          WHERE conversation_id = :conversation_id
                            AND seq >= :from_seq
                            AND replaced_at IS NULL
+                           AND id IS DISTINCT FROM CAST(:preserve_part_id AS varchar)
                         RETURNING id, call_id
                         """
                     ),
@@ -1906,6 +1921,7 @@ class _ConversationPartsMixin:
                         "now": now,
                         "conversation_id": conversation_id,
                         "from_seq": int(from_seq),
+                        "preserve_part_id": preserve_part_id,
                     },
                 )
                 replaced_parts = [
@@ -1953,6 +1969,7 @@ class _ConversationPartsMixin:
         """Soft-remove one internal part from the active conversation view."""
         try:
             async with self.async_session_factory() as session, session.begin():
+                await _fence_root_turn(session, conversation_id)
                 result = await session.execute(
                     text(
                         """

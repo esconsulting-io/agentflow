@@ -24,13 +24,13 @@ from __future__ import annotations
 
 from framework.database.connection import set_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.services.conversation_service import STALE_RUN_REAP_LIMIT, ConversationService
+from framework.services.conversation_service import ORPHANED_RUN_SWEEP_LIMIT, ConversationService
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 
 logger = get_logger()
 
 
-async def poll_tenant(tenant: str, *, limit: int = STALE_RUN_REAP_LIMIT) -> int:
+async def poll_tenant(tenant: str, *, limit: int = ORPHANED_RUN_SWEEP_LIMIT) -> int:
     """Sweep abandoned in-flight runs for a single tenant.
 
     Returns the number of conversations woken. Notifying is best-effort per
@@ -39,12 +39,12 @@ async def poll_tenant(tenant: str, *, limit: int = STALE_RUN_REAP_LIMIT) -> int:
     already committed.
     """
     set_current_tenant(tenant)
-    conversation_ids = await ConversationService.reap_stale_runs(limit=limit)
+    conversation_ids = await ConversationService.sweep_orphaned_runs(limit=limit)
     if not conversation_ids:
         return 0
 
     logger.warning(
-        f"Reaped stale conversation run(s) across {len(conversation_ids)} conversation(s) for tenant {tenant}",
+        f"Reaped orphaned conversation run(s) across {len(conversation_ids)} conversation(s) for tenant {tenant}",
         event="conversation.run.reaped",
         data={"tenant": tenant, "conversation_count": len(conversation_ids)},
     )

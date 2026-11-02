@@ -9,7 +9,7 @@ from framework.database.base import ConversationRunData
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_value
-from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
+from framework.services.agent_chat_runtime import settle_conversation_run, start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
@@ -97,7 +97,7 @@ async def run_goal_start_follow_up(
         goal_id=snapshot.goal.id,
     )
     if context is None:
-        await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
+        await settle_conversation_run(run_id=conversation_run_id, status="completed")
         return None
 
     await ensure_goal_background_run_slot(
@@ -106,7 +106,7 @@ async def run_goal_start_follow_up(
     )
     budget_checkpoint = await enforce_goal_background_turn_budget(context.snapshot, root_call_id=root_call_id)
     if budget_checkpoint is not None:
-        await finish_conversation_run_best_effort(run_id=conversation_run_id, status="cancelled")
+        await settle_conversation_run(run_id=conversation_run_id, status="cancelled")
         return budget_checkpoint
     try:
         follow_up = await trigger_agent_follow_up(
@@ -124,22 +124,11 @@ async def run_goal_start_follow_up(
             run_user_id=context.snapshot.goal.created_by_user_id,
         )
     except Exception as exc:  # noqa: BLE001 - goal startup failures should become visible goal state
-        error = error_payload_from_exception(exc)
-        await finish_conversation_run_best_effort(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info=error,
-        )
-        return await _record_follow_up_failure(snapshot, error)
+        return await _record_follow_up_failure(snapshot, error_payload_from_exception(exc))
+    # trigger_agent_follow_up settled the run under its root-turn lease.
     if follow_up.failed:
-        await finish_conversation_run_best_effort(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info=follow_up.error,
-        )
         return await _record_follow_up_failure(snapshot, follow_up.error)
     if follow_up.skipped:
-        await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
         return await _record_follow_up_failure(
             snapshot,
             {
@@ -148,20 +137,13 @@ async def run_goal_start_follow_up(
             },
         )
     if follow_up.root_call_id is None:
-        error = {
-            "error_type": "MissingRootCallId",
-            "error_message": "Goal start follow-up did not produce a root call id.",
-        }
-        await finish_conversation_run_best_effort(
-            run_id=conversation_run_id,
-            status="failed",
-            error_info=error,
-        )
         return await _record_follow_up_failure(
             snapshot,
-            error,
+            {
+                "error_type": "MissingRootCallId",
+                "error_message": "Goal start follow-up did not produce a root call id.",
+            },
         )
-    await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
     try:
         await review_goal_turn_best_effort(
             conversation_id=context.snapshot.goal.conversation_id,

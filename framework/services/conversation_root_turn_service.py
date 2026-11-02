@@ -1,11 +1,19 @@
-"""PostgreSQL root-turn authority. Transactions here must contain database work only."""
+"""PostgreSQL root-turn authority. Transactions here must contain database work only.
+
+One renewable owner per conversation runs root turns. Acquisition, renewal and
+release own short transactions; protected writers fence their own transaction
+against the bound owner, so an expired or replaced owner can never write.
+"""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
+import time
 import uuid
 
 from asyncpg import PostgresError
@@ -19,7 +27,7 @@ from framework.database.migration_models import ConversationRootTurnLease
 
 ROOT_TURN_LEASE_SECONDS = 60
 ROOT_TURN_RENEWAL_SECONDS = 20
-ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS = 960
+_FENCE_LOCK_TIMEOUT = "5s"
 _LEASE = ConversationRootTurnLease.__table__
 
 
@@ -44,6 +52,14 @@ class RootTurnAuthority:
             _require_identity(field)
         if not isinstance(self.owner_id, uuid.UUID) or type(self.generation) is not int or self.generation < 1:
             raise ValueError("RootTurnAuthority requires a UUID owner and positive integer generation")
+
+
+@dataclass(frozen=True)
+class RootTurnGrant:
+    """A successful acquisition; ``replaced_expired_owner`` means the previous owner died holding the turn."""
+
+    authority: RootTurnAuthority
+    replaced_expired_owner: bool
 
 
 def _require_identity(value: str) -> None:
@@ -78,6 +94,7 @@ def _authority_errors() -> Iterator[None]:
 
 
 async def _bound_transaction(session: AsyncSession) -> None:
+    """Bound a transaction this module owns end to end."""
     await session.execute(
         sa.text(
             "SELECT set_config('lock_timeout', '5s', true), "
@@ -87,16 +104,43 @@ async def _bound_transaction(session: AsyncSession) -> None:
     )
 
 
-async def _lock_root_turn_lease(session: AsyncSession, conversation_id: str) -> None:
-    await session.execute(
-        sa.select(_LEASE.c.conversation_id).where(_LEASE.c.conversation_id == conversation_id).with_for_update()
-    )
+# One statement bounds the lock wait, takes a shared row lock, evaluates expiry
+# after any wait, and restores the caller's lock_timeout. FOR SHARE blocks
+# takeover, renewal and release until the caller commits without serializing
+# the owner's own concurrent writers.
+_FENCE_SQL = sa.text(
+    """
+    SELECT
+        lease.owner_id = :owner_id
+            AND lease.generation = :generation
+            AND lease.attempt_id = :attempt_id
+            AND lease.expires_at > clock_timestamp() AS valid,
+        set_config('lock_timeout', bounded.previous, true) AS restored
+    FROM (
+        SELECT current_setting('lock_timeout') AS previous,
+               set_config('lock_timeout', :lock_timeout, true) AS applied
+    ) bounded
+    LEFT JOIN LATERAL (
+        SELECT owner_id, generation, attempt_id, expires_at
+        FROM conversation_root_turn_leases
+        WHERE conversation_id = :conversation_id AND bounded.applied IS NOT NULL
+        FOR SHARE
+    ) lease ON true
+    """
+)
 
 
-async def acquire_root_turn(conversation_id: str, attempt_id: str) -> RootTurnAuthority | None:
-    """Acquire once; return None when an unexpired owner already holds the turn."""
+async def acquire_root_turn(
+    conversation_id: str, attempt_id: str, *, run_id: str | None = None
+) -> RootTurnGrant | None:
+    """Acquire once; return None when an unexpired owner already holds the turn.
+
+    ``run_id`` binds the admitted run to the new generation in the same transaction.
+    """
     _require_identity(conversation_id)
     _require_identity(attempt_id)
+    if run_id is not None:
+        _require_identity(run_id)
     tenant = resolved_tenant_name()
     if tenant is None:
         raise ValueError("Root-turn acquisition requires a tenant")
@@ -126,10 +170,36 @@ async def acquire_root_turn(conversation_id: str, attempt_id: str) -> RootTurnAu
     with _authority_errors():
         async with get_async_session() as session, session.begin():
             await _bound_transaction(session)
+            # A rejected UPSERT still locks the conflicting row. Busy waiters must
+            # not queue those locks ahead of the current owner's fenced writes.
+            current = (
+                await session.execute(
+                    sa.select(
+                        _LEASE.c.owner_id.is_not(None),
+                        _LEASE.c.expires_at > sa.func.clock_timestamp(),
+                    ).where(_LEASE.c.conversation_id == conversation_id)
+                )
+            ).first()
+            if current is not None and current[0] and current[1]:
+                return None
             generation = await session.scalar(statement)
-    if generation is None:
-        return None
-    return RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant)
+            if generation is None:
+                return None
+            if run_id is not None:
+                bound = await session.scalar(
+                    sa.text(
+                        "UPDATE conversation_runs SET root_turn_generation=:generation "
+                        "WHERE id=:run_id AND conversation_id=:conversation_id "
+                        "AND status IN ('queued','running') RETURNING id"
+                    ),
+                    {"generation": generation, "run_id": run_id, "conversation_id": conversation_id},
+                )
+                if bound is None:
+                    raise RootTurnAuthorityLost("Root run is no longer executable")
+    return RootTurnGrant(
+        RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
+        replaced_expired_owner=current is not None and bool(current[0]),
+    )
 
 
 async def renew_root_turn(authority: RootTurnAuthority) -> None:
@@ -138,7 +208,12 @@ async def renew_root_turn(authority: RootTurnAuthority) -> None:
     with _authority_errors():
         async with get_async_session() as session, session.begin():
             await _bound_transaction(session)
-            await _lock_root_turn_lease(session, authority.conversation_id)
+            # Lock first so the expiry check below runs after any wait behind fenced writers.
+            await session.execute(
+                sa.select(_LEASE.c.conversation_id)
+                .where(_LEASE.c.conversation_id == authority.conversation_id)
+                .with_for_update()
+            )
             renewed = await session.scalar(
                 sa.update(_LEASE)
                 .where(
@@ -172,6 +247,139 @@ async def release_root_turn(authority: RootTurnAuthority) -> None:
                 raise RootTurnAuthorityLost("Root-turn owner was replaced or released")
 
 
+@dataclass
+class RootTurnLease:
+    """One renewable owner, shared by the tasks executing its root turn.
+
+    Tasks spawned under ``bind_root_turn`` inherit the lease. Once the owner
+    releases cleanly every inherited copy detaches, so work that outlives the
+    turn writes as an independent writer. Authority loss is never silent.
+    """
+
+    authority: RootTurnAuthority
+    valid_until: float
+    lost: BaseException | None = None
+    released: bool = False
+    owner_task: asyncio.Task | None = None
+
+    def check(self) -> None:
+        if self.lost is not None:
+            raise RootTurnAuthorityLost("Root-turn authority was lost") from self.lost
+        if time.monotonic() >= self.valid_until:
+            error = RootTurnAuthorityLost("Root-turn authority could not be verified before expiry")
+            self.revoke(error)
+            raise error
+
+    def revoke(self, error: BaseException) -> None:
+        if self.lost is not None or self.released:
+            return
+        self.lost = error
+        if self.owner_task is not None and self.owner_task is not asyncio.current_task() and not self.owner_task.done():
+            self.owner_task.cancel()
+
+
+_current_root_turn: ContextVar[RootTurnLease | None] = ContextVar("current_root_turn_authority", default=None)
+
+
+def current_root_turn() -> RootTurnLease | None:
+    lease = _current_root_turn.get()
+    if lease is None or lease.released:
+        return None
+    return lease
+
+
+def check_current_root_turn() -> None:
+    lease = current_root_turn()
+    if lease is not None:
+        lease.check()
+
+
+@contextmanager
+def bind_root_turn(lease: RootTurnLease) -> Iterator[None]:
+    """Bind in the consuming task, even when acquisition ran in a helper task.
+
+    Request resources can be handed to a detached execution task. Restore the
+    previous value rather than moving a ContextVar token between task contexts.
+    """
+    lease.check()
+    previous = current_root_turn()
+    if previous is not None and previous is not lease:
+        raise ValueError("A root task cannot own two conversation turns")
+    lease.owner_task = asyncio.current_task()
+    _current_root_turn.set(lease)
+    try:
+        yield
+    finally:
+        _current_root_turn.set(previous)
+
+
+@contextmanager
+def detached_root_turn() -> Iterator[None]:
+    """Write as an independent writer, outside any bound turn."""
+    token = _current_root_turn.set(None)
+    try:
+        yield
+    finally:
+        _current_root_turn.reset(token)
+
+
+async def fence_current_root_turn(session: AsyncSession, conversation_id: str) -> None:
+    """Fence the caller's transaction before a protected write to ``conversation_id``.
+
+    Repeated fences in one transaction share its row lock and validation.
+    Writers outside a bound turn (input admission, outbox, background children)
+    and writes to other conversations are independent and not fenced.
+    """
+    lease = current_root_turn()
+    if lease is None or conversation_id != lease.authority.conversation_id:
+        return
+    lease.check()
+    authority = lease.authority
+    transaction = session.sync_session.get_nested_transaction() or session.sync_session.get_transaction()
+    if transaction is not None and session.info.get("root_turn_fence") == (transaction, authority):
+        return
+    try:
+        await fence_root_turn_transaction(session, authority)
+    except (RootTurnAuthorityLost, RootTurnAuthorityUnavailable) as exc:
+        lease.revoke(exc)
+        raise
+    transaction = session.sync_session.get_nested_transaction() or session.sync_session.get_transaction()
+    session.info["root_turn_fence"] = (transaction, authority)
+
+
+async def fence_current_root_run(session: AsyncSession, run_id: str) -> None:
+    """Fence an ID-only run mutation when the run belongs to the bound conversation."""
+    if current_root_turn() is None:
+        return
+    conversation_id = await session.scalar(
+        sa.text("SELECT conversation_id FROM conversation_runs WHERE id=:run_id"),
+        {"run_id": run_id},
+    )
+    if conversation_id is not None:
+        await fence_current_root_turn(session, conversation_id)
+
+
+async def fence_root_turn_transaction(session: AsyncSession, authority: RootTurnAuthority) -> None:
+    """Validate and retain the exact authority fence until the caller commits."""
+    _require_authority(authority)
+    db = await get_database()
+    if session.bind is not db.engine:
+        raise ValueError("Root-turn guard requires the canonical tenant session")
+    with _authority_errors():
+        valid = await session.scalar(
+            _FENCE_SQL,
+            {
+                "conversation_id": authority.conversation_id,
+                "owner_id": authority.owner_id,
+                "generation": authority.generation,
+                "attempt_id": authority.attempt_id,
+                "lock_timeout": _FENCE_LOCK_TIMEOUT,
+            },
+        )
+    if not valid:
+        raise RootTurnAuthorityLost("Root-turn lease was expired or replaced")
+
+
 @asynccontextmanager
 async def guard_root_turn_transaction(session: AsyncSession, authority: RootTurnAuthority) -> AsyncIterator[None]:
     """Own one transaction on the caller's canonical tenant session; retain the fence through commit.
@@ -179,24 +387,9 @@ async def guard_root_turn_transaction(session: AsyncSession, authority: RootTurn
     Enter before touching protected rows. Do not commit, roll back, or await external work inside the guard.
     """
     _require_authority(authority)
-    db = await get_database()
-    if session.bind is not db.engine:
-        raise ValueError("Root-turn guard requires the canonical tenant session")
     if session.in_transaction():
         raise ValueError("Root-turn guard requires a session without an existing transaction")
     with _authority_errors():
         async with session.begin():
-            await _bound_transaction(session)
-            await _lock_root_turn_lease(session, authority.conversation_id)
-            # A separate statement evaluates wall-clock expiry AFTER the lease lock wait.
-            valid = await session.scalar(
-                sa.select(
-                    sa.exists().where(
-                        _matches(authority),
-                        _LEASE.c.expires_at > sa.func.clock_timestamp(),
-                    )
-                )
-            )
-            if not valid:
-                raise RootTurnAuthorityLost("Root-turn lease was expired or replaced")
+            await fence_root_turn_transaction(session, authority)
             yield

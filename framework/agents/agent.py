@@ -159,6 +159,7 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
+from framework.services.conversation_root_turn_service import check_current_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
@@ -3931,17 +3932,19 @@ class Agent(PromptMixin, Executable):
                 user_prompt=user_prompt,
                 is_delegated=context.parent_call_id is not None,
             )
-            for background_content, guardrails in background_groups:
-                fire_and_forget(
-                    self._evaluate_background_guardrails(
-                        content=background_content,
-                        guardrails=guardrails,
-                        stage="prompt",
-                        context=context,
-                        run_id=run_id,
-                    ),
-                    description=f"prompt-guardrails:{context.call_id}",
-                )
+            # Background evaluations outlive the turn, so they must not inherit its root-turn authority.
+            with detached_root_turn():
+                for background_content, guardrails in background_groups:
+                    fire_and_forget(
+                        self._evaluate_background_guardrails(
+                            content=background_content,
+                            guardrails=guardrails,
+                            stage="prompt",
+                            context=context,
+                            run_id=run_id,
+                        ),
+                        description=f"prompt-guardrails:{context.call_id}",
+                    )
         return plan
 
     async def _prepare_run(
@@ -4464,6 +4467,8 @@ class Agent(PromptMixin, Executable):
         conversation_part_ids_appended_as_continuations: set[str] = set()
 
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
+            # A turn that lost its root-turn authority must not start another model call.
+            check_current_root_turn()
             outcome = TurnOutcome.CONTINUE
             async with contextlib.aclosing(
                 self._run_turn(
@@ -4531,6 +4536,7 @@ class Agent(PromptMixin, Executable):
         if not ts.completed and run_state.turn_budget.is_exhausted(ts.turn):
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
+            check_current_root_turn()
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
             if ts.completed:
@@ -6182,16 +6188,18 @@ class Agent(PromptMixin, Executable):
         guardrails = run_state.guardrail_execution_plan.response_background
         if not guardrails:
             return
-        fire_and_forget(
-            self._evaluate_background_guardrails(
-                content=content,
-                guardrails=guardrails,
-                stage="response",
-                context=context,
-                run_id=run_state.guardrail_run_id,
-            ),
-            description=f"response-guardrails:{context.call_id}",
-        )
+        # The evaluation outlives the turn, so it must not inherit the turn's root-turn authority.
+        with detached_root_turn():
+            fire_and_forget(
+                self._evaluate_background_guardrails(
+                    content=content,
+                    guardrails=guardrails,
+                    stage="response",
+                    context=context,
+                    run_id=run_state.guardrail_run_id,
+                ),
+                description=f"response-guardrails:{context.call_id}",
+            )
 
     async def _finish_with_generation_failure_explanation(
         self,
