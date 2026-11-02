@@ -969,6 +969,7 @@ async def run_sub_agent_directly(
         kwargs = _build_runtime_kwargs(
             request,
             user_id=current_user.user_id,
+            show_reasoning=user_settings["general"]["showReasoning"],
             # Pass through capability overrides so the
             # sub-agent body's overrides reach the runtime (mirrors chat).
             include_capability_overrides=True,

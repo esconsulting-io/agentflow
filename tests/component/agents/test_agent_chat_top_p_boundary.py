@@ -17,6 +17,7 @@ import pytest
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.llm.litellm_service import LiteLLMService, _BudgetReservationBundle
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
@@ -138,3 +139,43 @@ async def test_agent_chat_forwards_top_p_for_an_affected_openai_responses_model(
     assert request_kwargs["model"] == "openai/gpt-5.5"
     assert request_kwargs["top_p"] == 0.8
     assert request_kwargs["_resolved_model"] is resolved_model
+
+
+@pytest.mark.asyncio
+async def test_agent_chat_forwards_show_reasoning_to_provider_request() -> None:
+    """The persisted showReasoning preference must reach the provider boundary unchanged."""
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = Agent(
+        name="AnthropicReasoningDisplayAgent",
+        llm_service=service,
+        llm_config={"model": "anthropic/claude-opus-4-8", "temperature": 1.0},
+        enable_reflection=False,
+        max_turns=1,
+    )
+
+    async def provider_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="ok", reasoning_content=None, tool_calls=None),
+                )
+            ],
+            model="anthropic/claude-opus-4-8",
+        )
+
+    with patch.object(service, "create_response", new=AsyncMock(return_value=provider_stream())) as agent_request:
+        async for _event, _payload in agent.chat(
+            messages=[{"role": "user", "content": "hi"}],
+            context=ExecutionContext(call_id="call_reasoning_display", root_call_id="call_reasoning_display"),
+            params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="high"), show_reasoning=False),
+            resolved_tenant_model=ResolvedTenantModel(
+                model="anthropic/claude-opus-4-8",
+                policy=TenantModelPolicy("platform", frozenset(), frozenset()),
+            ),
+            system_messages=[],
+        ):
+            pass
+
+    request_kwargs = agent_request.await_args.kwargs
+    assert request_kwargs["reasoning"] == ReasoningConfig(mode="effort", effort="high")
+    assert request_kwargs["show_reasoning"] is False

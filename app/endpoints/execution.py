@@ -349,6 +349,7 @@ def _build_runtime_kwargs(
     request: Any,
     *,
     user_id: str,
+    show_reasoning: bool | None = None,
     include_capability_overrides: bool = False,
     include_llm_overrides: bool = False,
 ) -> dict[str, Any]:
@@ -359,6 +360,8 @@ def _build_runtime_kwargs(
         include_llm_overrides=include_llm_overrides,
     )
     kwargs["user_id"] = user_id
+    if show_reasoning is not None:
+        kwargs["show_reasoning"] = show_reasoning
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
@@ -3101,6 +3104,7 @@ async def _chat_with_agent_impl(
                     kwargs = _build_runtime_kwargs(
                         request,
                         user_id=current_user.user_id,
+                        show_reasoning=user_settings["general"]["showReasoning"],
                         include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
@@ -3354,6 +3358,7 @@ async def _chat_with_agent_impl(
         kwargs = _build_runtime_kwargs(
             request,
             user_id=current_user.user_id,
+            show_reasoning=user_settings["general"]["showReasoning"],
             include_capability_overrides=True,
             include_llm_overrides=True,
         )

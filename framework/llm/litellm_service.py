@@ -5593,7 +5593,7 @@ def fold_thinking_delta(
             if text:
                 pending_text.append(text)
             signature = block.get("signature")
-            if signature and pending_text:
+            if signature:
                 buffer.append(
                     {
                         "type": "thinking",
@@ -7645,6 +7645,7 @@ class LiteLLMService:
         _model_pricing_checked: bool = False,
         response_metadata: ResponseMetadata | None = None,
         _on_provider_dispatch: Callable[[], None] | None = None,
+        show_reasoning: bool | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -7979,6 +7980,16 @@ class LiteLLMService:
                 f"reasoning output visibility is an OpenRouter control; model '{target_model}' does not support it"
             )
 
+        # ``thinking.display`` is visibility only: the persisted showReasoning
+        # preference picks summarized or omitted thinking text on direct
+        # Anthropic models without changing whether or how hard the model
+        # reasons. It rides on a thinking object the decision already sends.
+        anthropic_thinking_display: dict[str, str] = (
+            {"display": "summarized" if show_reasoning else "omitted"}
+            if show_reasoning is not None and target_spec is not None and target_spec.provider == "anthropic"
+            else {}
+        )
+
         # The resolver is the only semantic owner. OpenRouter receives its
         # unified object; existing direct-provider adapters retain their
         # legacy field only after the same decision has accepted the intent.
@@ -8010,7 +8021,7 @@ class LiteLLMService:
             if reasoning_config.mode == "disabled":
                 litellm_params["thinking"] = {"type": "disabled"}
             elif reasoning_decision.effective_effort is not None:
-                litellm_params["thinking"] = {"type": "adaptive"}
+                litellm_params["thinking"] = {"type": "adaptive", **anthropic_thinking_display}
                 litellm_params["output_config"] = {"effort": reasoning_decision.effective_effort}
             if response_format is not None and response_format.get("type") == "json_schema":
                 # Unknown Claude IDs otherwise fall through to LiteLLM's
@@ -8019,11 +8030,16 @@ class LiteLLMService:
                 native_format = AnthropicConfig().map_response_format_to_anthropic_output_format(response_format)
                 litellm_params.pop("response_format")
                 litellm_params.setdefault("output_config", {})["format"] = native_format
-        elif thinking_budget is not None and reasoning_config.mode == "budget":
+        elif thinking_budget is not None and (reasoning_config.mode == "budget" or anthropic_thinking_display):
             # Anthropic/Bedrock is the one direct provider with a native token
             # budget; send the caller's exact budget instead of rounding it
-            # into an effort bucket.
-            litellm_params["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+            # into an effort bucket. An effort's mapped budget goes out the
+            # same way when a display preference must ride on it.
+            litellm_params["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": thinking_budget,
+                **anthropic_thinking_display,
+            }
         elif reasoning_decision.effective_effort is not None:
             litellm_params["reasoning_effort"] = reasoning_decision.effective_effort
         elif (
@@ -9845,6 +9861,7 @@ class LiteLLMService:
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
         _resolved_model: ResolvedTenantModel | None = None,
+        show_reasoning: bool | None = None,
     ) -> Any:
         """
         Create a response via litellm.aresponses() for native chaining providers.
@@ -9981,6 +9998,7 @@ class LiteLLMService:
                 history_windowed=history_windowed,
                 reasoning=reasoning_config,
                 include_reasoning=include_reasoning,
+                show_reasoning=show_reasoning,
                 tenant_id=tenant_id,
                 service_tier=service_tier,
                 execution_role=execution_role,
