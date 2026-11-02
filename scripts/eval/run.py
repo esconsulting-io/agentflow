@@ -845,7 +845,7 @@ def _tsv_cell(value: str) -> str:
 def _write_tsv_header(path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(
-            "eval_id\trun_index\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\t"
+            "eval_id\trun_index\tagent_id\tagent_name\tquality_score\tttft_ms\tlatency_ms\tcost_usd\tstatus\tdescription\t"
             "root_agent_name\tturn_target_agent_name\tsub_agents_invoked\ttasks_invoked\n"
         )
 
@@ -898,12 +898,14 @@ def _prepare_output_files(
 
 def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
     with open(path, "a", encoding="utf-8") as f:
+        ttft_ms = f"{result.ttft_ms:.0f}" if result.ttft_ms is not None else ""
         f.write(
             f"{result.eval_id}_t{result.turn_index}\t"
             f"{result.run_index}\t"
             f"{result.agent_id}\t"
             f"{_tsv_cell(result.agent_name or '')}\t"
             f"0.000\t"
+            f"{ttft_ms}\t"
             f"{result.latency_ms:.0f}\t"
             f"{result.cost_usd:.6f}\t"
             f"{result.status}\t"
@@ -924,6 +926,7 @@ def _append_run_log(path: str, result: EvalRunResult) -> None:
         f.write(f"model: {result.model}\n")
         f.write(f"tag: {result.tag}\n")
         f.write(f"user: {result.user_message}\n")
+        f.write(f"ttft_ms: {result.ttft_ms if result.ttft_ms is not None else 'n/a'}\n")
         f.write(f"tools_called: {', '.join(result.tool_calls) or 'none'}\n")
         f.write(f"direct_tool_calls: {', '.join(result.direct_tool_calls) or 'none'}\n")
         f.write(f"sub_agent_calls: {', '.join(result.sub_agent_calls) or 'none'}\n")
@@ -974,6 +977,7 @@ def _trace_record(result: EvalRunResult) -> dict:
         "tag": result.tag,
         "model": result.model,
         "metrics": {
+            "ttft_ms": result.ttft_ms,
             "latency_ms": result.latency_ms,
             "cost_usd": result.cost_usd,
             "tokens_in": result.tokens_in,
@@ -1301,6 +1305,7 @@ async def _replay_turn(
     sub_agent_calls: list[str] = []
     task_calls: list[str] = []
     root_delta_chunks: list[str] = []
+    ttft_ms: float | None = None
     tokens_in = 0
     tokens_out = 0
     total_cost = 0.0
@@ -1352,7 +1357,7 @@ async def _replay_turn(
                             if isinstance(content, dict):
                                 name = content.get("name", "")
                                 role = str(content.get("role", "")).strip().lower()
-                            if name:
+                            if name and role in {"sub_agent", "tool", "task"}:
                                 tool_calls.append(name)
                                 if role == "sub_agent":
                                     sub_agent_calls.append(name)
@@ -1364,6 +1369,8 @@ async def _replay_turn(
                         elif etype == "delta" and not parent:
                             if isinstance(content, str) and content:
                                 root_delta_chunks.append(content)
+                                if ttft_ms is None and content.strip():
+                                    ttft_ms = (time.perf_counter() - start) * 1000
 
                         elif etype == "end" and not parent:
                             content = content or {}
@@ -1427,6 +1434,7 @@ async def _replay_turn(
         direct_tool_calls=direct_tool_calls,
         sub_agent_calls=sub_agent_calls,
         task_calls=task_calls,
+        ttft_ms=ttft_ms,
         latency_ms=elapsed_ms,
         cost_usd=total_cost,
         tokens_in=tokens_in,

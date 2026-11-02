@@ -81,6 +81,10 @@ class _FakeStreamResponse:
                 'data: {"type":"start","parent_call_id":"root-call",'
                 '"content":{"name":"RecordsAgent","role":"sub_agent"}}'
             ),
+            (
+                'data: {"type":"start","parent_call_id":"root-call",'
+                '"content":{"name":"prepare_model_stream","role":"phase"}}'
+            ),
             ('data: {"type":"start","parent_call_id":"root-call","content":{"name":"search_records","role":"tool"}}'),
             'data: {"type":"start","parent_call_id":"root-call","content":{"name":"agent.reflect","role":"task"}}',
             'data: {"type":"delta","content":"done"}',
@@ -313,8 +317,10 @@ async def test_replay_turn_captures_full_event_stream_and_server_conversation_id
             },
         },
         {"type": "trace", "call_id": "child", "parent_call_id": "root", "content": nested_payload},
+        {"type": "delta", "call_id": "child", "parent_call_id": "root", "content": "tool progress"},
         {"type": "end", "call_id": "child", "parent_call_id": "root", "content": {"result": "nested"}},
         {"type": "error", "call_id": "child", "parent_call_id": "root", "content": {"error_message": "nested error"}},
+        {"type": "delta", "call_id": "root", "content": "First useful answer text."},
         {
             "type": "end",
             "call_id": "root",
@@ -354,7 +360,16 @@ async def test_replay_turn_captures_full_event_stream_and_server_conversation_id
     assert result.model == "model-x"
     assert result.tokens_in == 12
     assert result.tokens_out == 34
+    assert result.ttft_ms is not None
+    assert 0 <= result.ttft_ms <= result.latency_ms
     assert result.error is None
+
+    results_path = tmp_path / "results.tsv"
+    run_module._write_tsv_header(str(results_path))
+    run_module._append_tsv_row(str(results_path), result, "description")
+    lines = results_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines[0].split("\t")) == len(lines[1].split("\t"))
+    assert "ttft_ms" in lines[0]
 
     trace_path = tmp_path / "trace.jsonl"
     run_module._append_trace_jsonl(str(trace_path), result)
@@ -363,6 +378,36 @@ async def test_replay_turn_captures_full_event_stream_and_server_conversation_id
     assert persisted["final_response"] == "complete"
     assert persisted["events"] == raw_events
     assert persisted["events"][2]["content"]["details"]["prompt"] == "x" * 20_000
+    assert persisted["metrics"]["ttft_ms"] == result.ttft_ms
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_does_not_count_nested_deltas_as_ttft():
+    events = [
+        {"type": "delta", "call_id": "child", "parent_call_id": "root", "content": "tool progress"},
+        {"type": "end", "call_id": "root", "content": {"result": "complete"}},
+    ]
+    client = _RecordingStreamClient([[f"data: {json.dumps(event)}" for event in events]])
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=run_module.AuthContext(mode="user"),
+        agent_id="agent-1",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="hello",
+        eval_id="scenario",
+        turn_index=0,
+        run_index=0,
+        tag="test",
+        model=None,
+        temperature=None,
+    )
+
+    assert result.response == "complete"
+    assert result.ttft_ms is None
 
 
 @pytest.mark.asyncio

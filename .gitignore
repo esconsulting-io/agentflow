@@ -151,6 +151,7 @@ eval_datasets/local/*
 !eval_datasets/local/goal_behavior.json
 !eval_datasets/local/memory_archival_recall.json
 !eval_datasets/local/memory_shorthand.json
+!eval_datasets/local/harness_scorecard.json
 !eval_datasets/scheduled/
 eval_datasets/scheduled/*
 !eval_datasets/scheduled/dataset_core_100.json

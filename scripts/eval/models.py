@@ -87,6 +87,7 @@ class EvalRunResult(BaseModel):
     direct_tool_calls: list[str] = Field(default_factory=list)
     sub_agent_calls: list[str] = Field(default_factory=list)
     task_calls: list[str] = Field(default_factory=list)
+    ttft_ms: float | None = None
     latency_ms: float = 0.0
     cost_usd: float = 0.0
     tokens_in: int = 0
