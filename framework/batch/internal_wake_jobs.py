@@ -1,0 +1,140 @@
+"""One lifecycle for durable internal jobs that wake a root agent.
+
+Covers background completion follow-ups and child-to-parent message wakes:
+claim, cancellation registration, lease heartbeat, outcome classification and
+deregistration. Deferral never consumes retry attempts; only real failures do.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from framework.batch.job_store import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    RetryProcessingOutcome,
+    defer_processing_job,
+    mark_cancelled,
+    mark_completed,
+    mark_failed,
+    mark_processing,
+    retry_processing_job,
+    run_with_processing_lease,
+    save_results,
+)
+from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call, register_call
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
+
+logger = get_logger()
+
+INTERNAL_WAKE_JOB_MAX_ATTEMPTS = 3
+INTERNAL_WAKE_RETRY_BACKOFF_SECONDS = 30
+INTERNAL_WAKE_DEFER_SECONDS = 2.0
+
+
+def _result(success: bool, result: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"index": 0, "success": success, "result": result, "error": None if success else str(result)}]
+
+
+async def _defer(ownership: BatchJobOwnership, reason: str, *, role: str) -> None:
+    logger.info(
+        "Internal wake job deferred",
+        event="internal_wake_job.deferred",
+        data={"job_id": ownership.job_id, "role": role, "reason": reason},
+    )
+    await defer_processing_job(ownership, reason, delay_seconds=INTERNAL_WAKE_DEFER_SECONDS)
+
+
+async def run_internal_wake_job(
+    *,
+    job_id: str,
+    tenant_id: str,
+    user_id: str,
+    role: str,
+    work: Callable[[BatchJobOwnership], Awaitable[str]],
+) -> None:
+    """Run ``work`` under this job's claim; ``work`` returns the saved status ("completed" or "skipped")."""
+    ownership = await mark_processing(job_id)
+    if ownership is None:
+        logger.info("Skipping internal wake job because it is not queued", data={"job_id": job_id, "role": role})
+        return
+    call_id = f"batch_{job_id}"
+    try:
+        cancellation_token = await register_call(call_id, tenant=tenant_id, user_id=user_id, require_distributed=True)
+    except Exception as exc:  # noqa: BLE001 - registration is transient infrastructure; the job stays durable
+        await _defer(ownership, f"Cancellation registration failed: {type(exc).__name__}", role=role)
+        return
+    try:
+        try:
+            if cancellation_token.is_set():
+                raise OperationCancelled(call_id, cancellation_token=cancellation_token)
+            from framework.batch.processor import (
+                ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
+                BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
+            )
+
+            # Bound the turn so a stuck root agent cannot renew the claim indefinitely.
+            async with asyncio.timeout(BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS):
+                status = await run_with_processing_lease(
+                    await_with_cancellation(work(ownership), cancellation_token=cancellation_token, call_id=call_id),
+                    ownership,
+                    interval_seconds=ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
+                )
+            await save_results(ownership, _result(True, {"status": status}))
+            await mark_completed(ownership)
+        except BackgroundTurnDeferred as exc:
+            await _defer(ownership, str(exc), role=role)
+        except BatchJobClaimLost:
+            return
+        except OperationCancelled as exc:
+            if execution_status_for_terminal_outcome(exc.terminal_outcome) == "cancelled":
+                await mark_cancelled(job_id, f"{role} cancelled ({exc.terminal_outcome})")
+            elif exc.terminal_outcome == TERMINAL_OUTCOME_INCOMPLETE:
+                # Cancellation state was unverifiable; never run, never count it as a failure.
+                await _defer(ownership, "Cancellation state is unavailable", role=role)
+            else:
+                await _fail_or_retry(ownership, exc, role=role)
+        except Exception as exc:  # noqa: BLE001 - every other outcome is a recorded, retryable failure
+            await _fail_or_retry(ownership, exc, role=role)
+    finally:
+        await deregister_call(call_id)
+
+
+async def _fail_or_retry(ownership: BatchJobOwnership, exc: Exception, *, role: str) -> None:
+    error_type = type(exc).__name__
+    if isinstance(exc, OperationCancelled):
+        error_message = f"{role} stopped ({exc.terminal_outcome})"
+    elif isinstance(exc, TimeoutError):
+        error_message = f"{role} timed out"
+    else:
+        error_message = str(exc) or error_type
+    outcome = await retry_processing_job(
+        ownership,
+        error_message,
+        max_attempts=INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
+        retry_backoff_seconds=INTERNAL_WAKE_RETRY_BACKOFF_SECONDS,
+    )
+    if outcome is RetryProcessingOutcome.CLAIM_LOST:
+        return
+    logger.warning(
+        "Internal wake job failed",
+        event="internal_wake_job.failed",
+        data={
+            "job_id": ownership.job_id,
+            "role": role,
+            "error_type": error_type,
+            "requeued": outcome is RetryProcessingOutcome.REQUEUED,
+        },
+        exc_info=exc,
+    )
+    if outcome is RetryProcessingOutcome.REQUEUED:
+        return
+    await save_results(ownership, _result(False, {"error_type": error_type, "error_message": error_message}))
+    await mark_failed(ownership, error_message)
+
+
+__all__ = ["INTERNAL_WAKE_JOB_MAX_ATTEMPTS", "run_internal_wake_job"]

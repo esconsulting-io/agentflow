@@ -424,6 +424,11 @@ class _RunState:
     # with a greater seq as external input that landed mid-turn and must reach
     # the running agent. ``None`` when this run has no root user-message seq.
     root_user_message_seq: int | None = None
+    # Injected parts a reclaimed background invocation already rebuilt from its
+    # persisted scope, so the turn-top injection check does not append them again.
+    resumed_continuation_part_ids: frozenset[str] = frozenset()
+    # The reclaimed invocation's last persisted turn had already completed.
+    resumes_completed_turn: bool = False
     # Set when a per-attempt refinement-event part failed to persist. The
     # final-part ``reflection_history`` is the authoritative audit trail, so a
     # dropped refinement-event row is non-fatal — but it must be visible, not

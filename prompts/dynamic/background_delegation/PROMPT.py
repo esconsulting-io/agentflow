@@ -42,7 +42,9 @@ _BASE_GUIDANCE = (
     "follow-up wakes you automatically; if the user returns before that follow-up appears, use the "
     "conversation history and get_sub_agent_progress "
     "to inspect status rather than assuming success. Continue non-overlapping work while the child runs. "
-    "Before interrupting, use get_sub_agent_progress."
+    "Before interrupting, use get_sub_agent_progress. "
+    "If you are a background sub-agent yourself, ending a turn while your own background children run keeps "
+    "your task open: their results arrive as new input, and you continue until you give your final answer."
 )
 
 _MESSAGING_GUIDANCE = "Use message_sub_agent for new constraints or corrections."

@@ -2202,6 +2202,7 @@ async def _admit_and_prepare_chat_turn(
         agent_id=agent_db_id,
         stream=request.stream,
         origin_type=origin_type,
+        execution_kind="foreground",
         client_call_id=request.call_id,
     )
     lifecycle.run_id = state.run_id

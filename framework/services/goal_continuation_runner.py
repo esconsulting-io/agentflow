@@ -174,6 +174,7 @@ async def _create_continuation_run(
         agent_id=conversation.agent_id,
         stream=False,
         origin_type=_TRIGGER_TYPE,
+        execution_kind="background",
     )
 
 

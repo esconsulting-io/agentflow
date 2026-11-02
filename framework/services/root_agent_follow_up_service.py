@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import reserve_owned_seq_block
@@ -21,11 +24,17 @@ from framework.services.agent_chat_runtime import (
     root_end_error_info,
     settle_conversation_run,
 )
-from framework.services.conversation_root_turn_service import bind_root_turn, check_current_root_turn
+from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
+from framework.services.conversation_root_turn_service import (
+    RootTurnLease,
+    bind_root_turn,
+    check_current_root_turn,
+)
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
-from framework.utils.conversation_serializer import hold_root_turn
+from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
 
@@ -120,6 +129,11 @@ async def trigger_agent_follow_up(
     conversation_run_id: str | None = None,
     run_user_id: str | None = None,
     expected_agent_id: str | None = None,
+    background: bool = False,
+    capacity: asyncio.Semaphore | None = None,
+    prepare_prompt: Callable[[], Awaitable[str | None]] | None = None,
+    receipt: bool = False,
+    after_turn: Callable[[AgentFollowUpResult], Awaitable[None]] | None = None,
 ) -> AgentFollowUpResult:
     """Persist a hidden user seed and run the conversation's root agent.
 
@@ -134,12 +148,27 @@ async def trigger_agent_follow_up(
     The turn runs under the conversation's root-turn lease. ``conversation_run_id``
     is bound to that lease and settled before it is released: completed on a
     clean run or skip, failed when the run reported or raised an error.
+
+    A ``background`` turn never waits: an admitted foreground run, a busy lease
+    or a full ``capacity`` raises ``BackgroundTurnDeferred``, and so does a
+    foreground run admitted before one of its later model calls. Capacity is
+    taken only once the lease is held. ``prepare_prompt`` runs under the lease
+    and returns the prompt, or ``None`` to skip. A ``receipt`` seed is a
+    child-notice receipt: a duplicate seed reruns only while it is unconsumed,
+    and a rerun delivers exactly the saved seed. ``after_turn`` runs after a
+    successful, non-skipped turn, still under the lease and before settlement.
+    A yielded turn settles its run as cancelled without an error.
     """
+    if capacity is not None and not background:
+        raise ValueError("Follow-up capacity applies only to background turns")
     settlement = _RunSettlement(conversation_run_id)
+    run_call_id = root_call_id or build_call_id(call_id_prefix)
     try:
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation or not conversation.agent_id:
             raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for follow-up.")
+        if background and await ConversationService.has_active_foreground_run(conversation_id):
+            raise BackgroundTurnDeferred("Background turn deferred for an admitted foreground run")
 
         # Background follow-ups run as an internal principal with no request scope. Bind the
         # conversation's durable partition so conversation, Wiki, and Memory access stay in it.
@@ -150,41 +179,82 @@ async def trigger_agent_follow_up(
             # Serialize the whole seed-and-run critical section per conversation so two
             # near-simultaneous follow-ups (or a follow-up racing a foreground turn) do
             # not reserve seq blocks and rebuild/append root history concurrently.
-            async with hold_root_turn(
-                tenant_id=tenant_id, conversation_id=conversation_id, run_id=conversation_run_id
-            ) as turn_lease:
-                with bind_root_turn(turn_lease):
-                    try:
-                        result = await _run_follow_up_turn(
-                            conversation_id=conversation_id,
-                            prompt=prompt,
-                            seed_part_id=seed_part_id,
-                            trigger_type=trigger_type,
-                            trigger_display=trigger_display,
-                            call_id_prefix=call_id_prefix,
-                            root_call_id=root_call_id,
-                            extra_metadata=extra_metadata,
-                            run_on_duplicate_seed=run_on_duplicate_seed,
-                            run_on_incomplete_duplicate_seed=run_on_incomplete_duplicate_seed,
-                            run_kwargs=run_kwargs,
-                            prepare_run_kwargs=prepare_run_kwargs,
-                            expected_agent_id=expected_agent_id,
-                            conversation_run_id=conversation_run_id,
-                            tenant_id=tenant_id,
-                            effective_user_id=effective_user_id,
+            try:
+                async with hold_root_turn(
+                    tenant_id=tenant_id,
+                    conversation_id=conversation_id,
+                    run_id=conversation_run_id,
+                    **({"acquisition_timeout_seconds": 0} if background else {}),
+                ) as turn_lease:
+                    with bind_root_turn(turn_lease):
+                        try:
+                            async with _admitted_capacity(capacity):
+                                with (
+                                    background_turn_priority(root_call_id=run_call_id, conversation_id=conversation_id)
+                                    if background
+                                    else nullcontext()
+                                ):
+                                    result = await _run_follow_up_turn(
+                                        conversation_id=conversation_id,
+                                        prompt=prompt,
+                                        seed_part_id=seed_part_id,
+                                        trigger_type=trigger_type,
+                                        trigger_display=trigger_display,
+                                        run_call_id=run_call_id,
+                                        extra_metadata=extra_metadata,
+                                        run_on_duplicate_seed=run_on_duplicate_seed,
+                                        run_on_incomplete_duplicate_seed=run_on_incomplete_duplicate_seed,
+                                        run_kwargs=run_kwargs,
+                                        prepare_run_kwargs=prepare_run_kwargs,
+                                        expected_agent_id=expected_agent_id,
+                                        conversation_run_id=conversation_run_id,
+                                        tenant_id=tenant_id,
+                                        effective_user_id=effective_user_id,
+                                        prepare_prompt=prepare_prompt,
+                                        receipt=receipt,
+                                        lease=turn_lease,
+                                    )
+                            if (
+                                background
+                                and result.error is not None
+                                and result.error.get("error_type") == BackgroundTurnDeferred.__name__
+                            ):
+                                raise BackgroundTurnDeferred("Background turn deferred for an admitted foreground run")
+                            if after_turn is not None and result.error is None and not result.skipped:
+                                await after_turn(result)
+                        except BaseException as exc:
+                            # Settle before the lease is released: a released owner has settled its run.
+                            await settlement.settle_after(exc)
+                            raise
+                        failure = await settlement.settle(
+                            status="failed" if result.error is not None else "completed",
+                            error_info=result.error,
                         )
-                    except BaseException as exc:
-                        # Settle before the lease is released: a released owner has settled its run.
-                        await settlement.settle_after(exc)
-                        raise
-                    await settlement.settle(
-                        status="failed" if result.error is not None else "completed",
-                        error_info=result.error,
-                    )
-                    return result
+                        return result if failure is None else replace(result, error=failure)
+            except RootTurnBusy as exc:
+                if not background:
+                    raise
+                raise BackgroundTurnDeferred(
+                    "Background turn deferred while another turn owns the conversation"
+                ) from exc
     except BaseException as exc:
         await settlement.settle_after(exc)
         raise
+
+
+@asynccontextmanager
+async def _admitted_capacity(capacity: asyncio.Semaphore | None) -> AsyncIterator[None]:
+    """Take a background slot without waiting; only admitted turns hold one."""
+    if capacity is None:
+        yield
+        return
+    if capacity.locked():
+        raise BackgroundTurnDeferred("Background turn deferred for capacity")
+    await capacity.acquire()
+    try:
+        yield
+    finally:
+        capacity.release()
 
 
 @dataclass
@@ -194,14 +264,17 @@ class _RunSettlement:
     run_id: str | None
     settled: bool = False
 
-    async def settle(self, *, status: str, error_info: dict[str, Any] | None) -> None:
+    async def settle(self, *, status: str, error_info: dict[str, Any] | None) -> dict[str, Any] | None:
         if self.settled:
-            return
+            return None
         self.settled = True
-        await settle_conversation_run(run_id=self.run_id, status=status, error_info=error_info)
+        return await settle_conversation_run(run_id=self.run_id, status=status, error_info=error_info)
 
     async def settle_after(self, exc: BaseException) -> None:
-        if isinstance(exc, Exception):
+        if isinstance(exc, BackgroundTurnDeferred):
+            # A yield is not a failure; its durable job runs the turn again.
+            await self.settle(status="cancelled", error_info=None)
+        elif isinstance(exc, Exception):
             await self.settle(status="failed", error_info=error_payload_from_exception(exc))
         else:
             await self.settle(status="cancelled", error_info=None)
@@ -214,8 +287,7 @@ async def _run_follow_up_turn(
     seed_part_id: str,
     trigger_type: str,
     trigger_display: str,
-    call_id_prefix: str,
-    root_call_id: str | None,
+    run_call_id: str,
     extra_metadata: dict[str, Any] | None,
     run_on_duplicate_seed: bool,
     run_on_incomplete_duplicate_seed: bool,
@@ -225,17 +297,24 @@ async def _run_follow_up_turn(
     conversation_run_id: str | None,
     tenant_id: str | None,
     effective_user_id: str | None,
+    prepare_prompt: Callable[[], Awaitable[str | None]] | None,
+    receipt: bool,
+    lease: RootTurnLease,
 ) -> AgentFollowUpResult:
-    run_call_id = root_call_id or build_call_id(call_id_prefix)
     run_existing_seed = False
     existing_seed = None
     if not run_on_duplicate_seed:
         existing_seed = await ConversationService.get_conversation_part(seed_part_id)
     if existing_seed is not None:
-        run_existing_seed = run_on_incomplete_duplicate_seed and not await _seed_has_completed_root_text_response(
-            conversation_id,
-            existing_seed,
-        )
+        if receipt and existing_seed.extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True:
+            # A successful root run consumed this receipt; its delivery is complete.
+            run_existing_seed = run_on_incomplete_duplicate_seed and existing_seed.seq in lease.unconsumed_receipt_seqs
+        else:
+            # Seeds persisted before receipts finish once a completed root response exists.
+            run_existing_seed = run_on_incomplete_duplicate_seed and not await _seed_has_completed_root_text_response(
+                conversation_id,
+                existing_seed,
+            )
     if existing_seed is not None and not run_existing_seed:
         logger.info(
             "Follow-up seed part already exists",
@@ -254,6 +333,11 @@ async def _run_follow_up_turn(
         raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for follow-up.")
     if expected_agent_id is not None and conversation.agent_id != expected_agent_id:
         raise ValueError("Background follow-up root agent changed")
+    if prepare_prompt is not None:
+        prepared = await prepare_prompt()
+        if prepared is None:
+            return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
+        prompt = prepared
     run_options = dict(run_kwargs or {})
     if prepare_run_kwargs is not None:
         run_options.update(await prepare_run_kwargs())
@@ -272,7 +356,13 @@ async def _run_follow_up_turn(
     # later rebuild will stamp from, or turn N's prompt-cache prefix cannot
     # be read back on turn N+1. Both branches below have that row.
     seed_started_at: datetime | None = None
+    receipt_seq: int | None = None
     if run_existing_seed:
+        if receipt:
+            # The saved seed is immutable evidence; a rerun delivers exactly it.
+            prompt = require_non_empty_str(existing_seed.content, "follow-up seed content")
+            if existing_seed.extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True:
+                receipt_seq = existing_seed.seq
         seed_started_at = getattr(existing_seed, "started_at", None)
         history = await remove_seed_part_from_history(
             conversation_id=conversation_id,
@@ -287,6 +377,8 @@ async def _run_follow_up_turn(
         }
         if extra_metadata:
             metadata.update(extra_metadata)
+        if receipt:
+            metadata[CHILD_NOTICE_RECEIPT_KEY] = True
 
         try:
             seed_part = await ConversationService.add_user_message_part(
@@ -298,6 +390,9 @@ async def _run_follow_up_turn(
                 extra_metadata=metadata,
             )
             seed_started_at = seed_part.started_at
+            if receipt:
+                receipt_seq = seed_part.seq
+                lease.unconsumed_receipt_seqs.add(receipt_seq)
         except Exception as exc:
             if not is_duplicate_conversation_part_error(exc):
                 raise
@@ -317,6 +412,10 @@ async def _run_follow_up_turn(
                 seed_part_id=seed_part_id,
                 history=history,
             )
+
+    if receipt_seq is not None:
+        # The receipt is this run's input; a successful run consumes it.
+        lease.input_receipt_seqs.add(receipt_seq)
 
     from framework.agents.agent_factory import AgentFactory
 

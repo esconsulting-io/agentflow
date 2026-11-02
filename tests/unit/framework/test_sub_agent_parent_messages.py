@@ -790,6 +790,12 @@ async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypat
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
+    async def _no_children(**_kwargs):
+        return False
+
+    # A background child with no background children of its own does not wait as a manager.
+    monkeypatch.setattr("framework.agents.manager_wait.has_unfinished_children", _no_children)
+
     async for _event in sub_agent._run_turn_loop(context=context, run_state=run_state):
         pass
 

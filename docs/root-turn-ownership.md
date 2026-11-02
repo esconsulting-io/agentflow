@@ -46,6 +46,36 @@ PostgreSQL lease in `conversation_root_turn_leases`
 - **Busy.** A chat turn that cannot acquire the lease within 960 s fails its
   run and returns `503 root_turn_busy` with `Retry-After`.
 
+## Background turns
+
+A background tool or sub-agent completion, and a child's message to its parent,
+reach the root agent as a durable batch job (`background_completion_follow_up`,
+`child_message_wake`). The outbox handler only commits the job; the job runs the
+root turn under `hold_root_turn`. Both jobs share one lifecycle
+(`framework/batch/internal_wake_jobs.py`): claim, cancellation registration,
+heartbeat, a bounded turn, and completed / cancelled / deferred / retried / failed
+outcomes. A child message wake carries only the saved message part's id.
+
+- **Foreground first.** A background turn never waits. An admitted foreground
+  run (`foreground_run_filter()`), a busy lease or full wake capacity defers the
+  job without spending a retry attempt. A foreground run admitted while a
+  background turn is generating makes it yield before its next model call.
+- **Capacity after admission.** Child-message wakes take an interim-wake slot
+  without waiting, and only once the lease is held.
+- **One validation.** A job validates its source once, under the lease: the
+  lease fence first, then the job claim, then the source job and its
+  conversation access.
+- **Receipts.** Each background turn's hidden seed is a child-notice receipt.
+  Its seq stays in the conversation's `unconsumed_receipt_seqs` until a root run
+  completes successfully with that seq in its input history; the receipt is
+  consumed in the same transaction that records the run's completion, so a
+  finalization that fails consumes nothing. Unconsumed
+  receipts are kept verbatim through compaction and checkpoint windows, so
+  delivery never depends on the summarizer. A rerun of a job whose receipt was
+  already consumed is skipped.
+- **Liveness.** A committed intent or pending job keeps the conversation
+  stream active (`pending_collaboration`) until its turn settles.
+
 ## Rolling deploys
 
 Pods built before this contract serialize root turns only through the Redis key

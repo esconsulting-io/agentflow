@@ -24,7 +24,6 @@ from framework.agents.tool_executor import (
     ToolExecutor,
     _background_display_config,
     _build_non_blocking_result,
-    _cancelled_tool_result,
     _consume_runner_events,
     _emit_non_blocking_start,
     _exception_message,
@@ -69,7 +68,6 @@ from framework.models.executable import (
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
-    TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     response_part_type_for_kind,
 )
@@ -323,14 +321,6 @@ def test_build_non_blocking_result_preserves_each_status():
         assert result["mode"] == "non_blocking"
 
 
-def test_cancelled_tool_result_uses_canonical_cancelled_shape():
-    assert _cancelled_tool_result() == {
-        "cancelled": True,
-        "status": "cancelled",
-        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
-    }
-
-
 @pytest.mark.parametrize(
     (
         "result",
@@ -338,7 +328,6 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
         "terminal_end_seen",
         "terminal_error_seen",
         "terminal_outcome",
-        "request_cancelled",
         "expected_kind",
         "expected_result",
         "expected_status",
@@ -351,7 +340,6 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
             True,
             False,
             None,
-            False,
             "completed",
             completed_without_output_tool_result("dispatch_probe"),
             "completed",
@@ -364,7 +352,6 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
             False,
             False,
             None,
-            False,
             "failed",
             _incomplete_tool_result("dispatch_probe"),
             "failed",
@@ -377,7 +364,6 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
             True,
             False,
             None,
-            False,
             "completed",
             "",
             "completed",
@@ -390,7 +376,6 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
             True,
             False,
             None,
-            False,
             "completed",
             {"error_message": "stored business value", "error_type": "BusinessField"},
             "completed",
@@ -403,7 +388,6 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
             False,
             True,
             None,
-            True,
             "failed",
             {"error_message": "remote failed", "error_type": "RemoteError"},
             "failed",
@@ -416,31 +400,11 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
             False,
             False,
             None,
-            False,
             "background_pending",
             {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
             "queued",
             None,
             id="background-dispatch-remains-pending",
-        ),
-        pytest.param(
-            {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
-            False,
-            False,
-            False,
-            None,
-            True,
-            "cancelled",
-            {
-                "status": "queued",
-                "task_id": "task_1",
-                "tool_call_id": "call_1",
-                "mode": "non_blocking",
-                "cancelled": True,
-            },
-            "cancelled",
-            None,
-            id="request-cancellation-beats-background-pending",
         ),
     ],
 )
@@ -450,7 +414,6 @@ def test_terminal_tool_dispatch_normalization_table(
     terminal_end_seen,
     terminal_error_seen,
     terminal_outcome,
-    request_cancelled,
     expected_kind,
     expected_result,
     expected_status,
@@ -465,7 +428,6 @@ def test_terminal_tool_dispatch_normalization_table(
         terminal_error_seen=terminal_error_seen,
         terminal_outcome=terminal_outcome,
         terminal_part_seq=17,
-        request_cancelled=request_cancelled,
     )
 
     assert outcome.kind == expected_kind
@@ -486,7 +448,6 @@ def test_terminal_tool_dispatch_persistence_failure_replaces_every_final_project
         terminal_error_seen=False,
         terminal_outcome=None,
         terminal_part_seq=23,
-        request_cancelled=False,
     )
     persistence_error = {
         "error_message": "Tool result persistence failed.",

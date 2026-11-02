@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -67,6 +66,10 @@ async def completion(processing_tenant, monkeypatch, request):
             config={
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,
+                "tool_call_id": f"call_{suffix}",
+                "tool_name": "search_web",
+                "parent_call_id": f"root_{suffix}",
+                "root_call_id": f"root_{suffix}",
                 runtime_field: runtime_payload,
             },
         ),
@@ -297,39 +300,27 @@ async def test_internal_delivery_cannot_be_listed_cancelled_or_deleted_by_its_ex
     assert (await get_status(completion.child_id))["status"] == "completed"
 
 
-async def test_root_changed_while_delivery_waits_is_rejected_before_agent_execution(completion, monkeypatch):
-    from framework.services import root_agent_follow_up_service as follow_ups
+async def test_root_changed_while_delivery_is_deferred_is_rejected_before_agent_execution(completion):
+    from framework.utils.conversation_serializer import hold_root_turn
 
-    serializer = follow_ups.hold_root_turn
-    waiting = asyncio.Event()
-
-    @asynccontextmanager
-    async def observed_serializer(**kwargs):
-        waiting.set()
-        async with serializer(**kwargs) as lease:
-            yield lease
-
-    monkeypatch.setattr(follow_ups, "hold_root_turn", observed_serializer)
     job = await make_delivery(completion)
     replacement_id = f"agent_{uuid4().hex}"
     completion.agent_ids.append(replacement_id)
-    async with serializer(tenant_id=completion.tenant, conversation_id=completion.conversation_id):
-        task = asyncio.create_task(deliver(completion, job))
-        try:
-            await asyncio.wait_for(waiting.wait(), timeout=5)
-            async with completion.db.async_session_factory() as session:
-                session.add(AgentRow(id=replacement_id, name=replacement_id))
-                await session.flush()
-                await session.execute(
-                    sa.text("UPDATE conversations SET agent_id=:agent WHERE id=:id"),
-                    {"agent": replacement_id, "id": completion.conversation_id},
-                )
-                await session.commit()
-        except BaseException:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            raise
-    await asyncio.wait_for(task, timeout=5)
+    async with hold_root_turn(tenant_id=completion.tenant, conversation_id=completion.conversation_id):
+        # A background delivery never waits behind another root turn: it defers without spending an attempt.
+        await deliver(completion, job)
+        deferred = (await follow_up_rows(completion))[0]
+        assert (deferred["status"], deferred["failed_attempts"]) == ("queued", 0)
+        async with completion.db.async_session_factory() as session:
+            session.add(AgentRow(id=replacement_id, name=replacement_id))
+            await session.flush()
+            await session.execute(
+                sa.text("UPDATE conversations SET agent_id=:agent WHERE id=:id"),
+                {"agent": replacement_id, "id": completion.conversation_id},
+            )
+            await session.commit()
+    await make_retry_due(completion, job)
+    await deliver(completion, job)
     assert completion.runs == []
     assert (await get_status(job["id"]))["status"] == "queued"
     assert (await get_status(job["id"]))["error"] == "Background follow-up root agent changed"
@@ -337,7 +328,7 @@ async def test_root_changed_while_delivery_waits_is_rejected_before_agent_execut
 
 
 async def test_retry_after_completed_root_output_reuses_seed_without_running_the_agent_again(completion, monkeypatch):
-    from framework.services import background_follow_up_jobs as jobs
+    from framework.batch import internal_wake_jobs as jobs
 
     job = await make_delivery(completion)
     mark_completed = jobs.mark_completed

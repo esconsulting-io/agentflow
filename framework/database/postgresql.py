@@ -116,6 +116,7 @@ from framework.database.migration_models import (
     PromptBlock,
     PromptConfig,
     UserSettings,
+    foreground_run_filter,
     visible_root_message_part_filter,
 )
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
@@ -139,6 +140,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text
+from framework.services.child_notice_receipts import consume_receipts_in_session
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 from framework.utils.db_session import session_scope
@@ -1661,6 +1663,15 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get conversation run {run_id}: {e}")
             raise
 
+    async def has_active_foreground_conversation_run(self, conversation_id: str) -> bool:
+        """Whether a human-requested root run is admitted for this conversation."""
+        async with self.async_session_factory() as session:
+            return bool(
+                await session.scalar(
+                    select(exists().where(ConversationRun.conversation_id == conversation_id, foreground_run_filter()))
+                )
+            )
+
     async def refresh_conversation_run_activity(self, run_id: str) -> ConversationRunData | None:
         """Refresh only an in-flight run; terminal rows are immutable."""
         now = utc_now_naive()
@@ -1692,8 +1703,12 @@ class PostgreSQLDatabase(
         *,
         status: str,
         error_info: dict[str, Any] | None,
+        consume_receipt_seqs: frozenset[int] = frozenset(),
     ) -> ConversationRunData | None:
-        """Apply the first terminal outcome and reject every delayed finalizer."""
+        """Apply the first terminal outcome and reject every delayed finalizer.
+
+        ``consume_receipt_seqs`` commit with the outcome: a finalization that does not land consumes none.
+        """
         if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
             raise ValueError(f"Conversation run final status must be terminal: {status!r}")
         now = utc_now_naive()
@@ -1723,6 +1738,9 @@ class PostgreSQLDatabase(
             if row is None:
                 await session.rollback()
                 return None
+            await consume_receipts_in_session(
+                session, conversation_id=str(row.conversation_id), seqs=consume_receipt_seqs
+            )
             await session.commit()
             db_run = await session.get(ConversationRun, run_id)
         await notify_conversation_stream_changed(str(row.conversation_id))

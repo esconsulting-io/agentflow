@@ -2,20 +2,17 @@
 
 A running non-blocking sub-agent wakes its parent with an interim message
 (``tools/internal/message_parent.py`` ->
-``framework/batch/processor.py::wake_parent_with_child_message``), each running a
+``framework/services/child_message_wake_jobs.py::wake_parent_with_child_message``), each running a
 full parent root turn in a detached task. Two limits keep that fan-out bounded:
 
 * **Concurrency.** Without a ceiling, N concurrent children each spawn an
   unbounded parent-wake turn. :func:`interim_wake_slot` is a single process-wide
-  semaphore (:data:`DEFAULT_INTERIM_WAKE_CONCURRENCY`, env-overridable) acquired
-  *inside* the detached wake task, after a weakly retained process-local
-  tenant/conversation admission lock (:func:`interim_wake_conversation_slot`).
-  One chat's queued wakes therefore occupy at most one global permit while they
-  wait for the conversation's root-turn lease, which stays the cross-process
-  authority. The child returns without blocking on either, so
-  the channel's deadlock-freedom is preserved while concurrent parent-wake turns
-  stay capped. It does NOT gate sub-agent completion follow-ups, which run inline
-  bounded only by the batch worker pool.
+  semaphore (:data:`DEFAULT_INTERIM_WAKE_CONCURRENCY`, env-overridable). A wake
+  takes a slot without waiting, and only once its root turn is admitted; a full
+  semaphore or a busy root turn defers the durable wake job, so one chat's
+  queued wakes never hold a permit while another turn owns that chat. It does
+  NOT gate sub-agent completion follow-ups, which are bounded by the batch
+  worker pool.
 
 * **Per-conversation aggregate budget.** The per-child budget bounds one child,
   but a woken parent can dispatch more children that each wake again, so total
@@ -29,7 +26,6 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import os
-from weakref import WeakValueDictionary
 
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
@@ -73,27 +69,13 @@ def conversation_wake_budget() -> int:
 
 
 _interim_wake_semaphore: asyncio.Semaphore | None = None
-_interim_conversation_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
-
-
-def interim_wake_conversation_slot(*, tenant_id: str | None, conversation_id: str) -> asyncio.Lock:
-    """Serialize same-chat interim admission locally; the root-turn lease still owns the conversation."""
-    if not tenant_id or not conversation_id:
-        raise ValueError("Interim wake admission requires a tenant and conversation")
-    key = (tenant_id, conversation_id)
-    lock = _interim_conversation_locks.get(key)
-    if lock is None:
-        lock = asyncio.Lock()
-        _interim_conversation_locks[key] = lock
-    return lock
 
 
 def interim_wake_slot() -> asyncio.Semaphore:
     """The process-wide semaphore bounding concurrent interim parent-wake turns.
 
-    Acquire it with ``async with`` *inside* the detached wake task, around the
-    parent turn only — never on the child's calling path, so the child never
-    blocks on a saturated cap.
+    Taken without waiting by an admitted wake turn only — never on the child's
+    calling path, and never while waiting for the conversation's root turn.
     """
     global _interim_wake_semaphore
     if _interim_wake_semaphore is None:
@@ -141,6 +123,21 @@ async def increment_conversation_wake_count(*, tenant_id: str | None, conversati
     return _bump_local_wake_count(key)
 
 
+async def decrement_conversation_wake_count(*, tenant_id: str | None, conversation_id: str) -> None:
+    """Return one reserved wake that was rejected or never published."""
+    key = _conversation_wake_key(tenant_id, conversation_id)
+    redis_client = await get_shared_redis()
+    if redis_client is not None:
+        try:
+            await redis_client.decr(key)
+        except Exception as exc:  # noqa: BLE001 — mirror increment: fall back to the local counter
+            logger.warning(f"Conversation wake-budget decr failed ({key}), using local counter: {exc}")
+        else:
+            return
+    if key in _local_wake_counts:
+        _local_wake_counts[key] = max(0, _local_wake_counts[key] - 1)
+
+
 def _reset_for_testing() -> None:
     """Drop the interim-wake semaphore + local counter state. Tests call this between cases."""
     global _interim_wake_semaphore
@@ -152,8 +149,8 @@ __all__ = [
     "DEFAULT_CONVERSATION_WAKE_BUDGET",
     "DEFAULT_INTERIM_WAKE_CONCURRENCY",
     "conversation_wake_budget",
+    "decrement_conversation_wake_count",
     "increment_conversation_wake_count",
     "interim_wake_concurrency",
-    "interim_wake_conversation_slot",
     "interim_wake_slot",
 ]

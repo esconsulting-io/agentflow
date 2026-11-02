@@ -306,6 +306,7 @@ async def test_create_goal_start_follow_up_run_creates_active_conversation_run(m
         agent_id="agent_1",
         stream=False,
         origin_type="goal_started",
+        execution_kind="background",
     )
     get_run.assert_awaited_once_with("run_1")
 

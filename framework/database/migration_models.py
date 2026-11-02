@@ -7,6 +7,7 @@ uses bound raw SQL; ORM coverage does not require rewriting those query paths.
 """
 
 import json
+from typing import Literal, get_args
 import uuid
 
 import sqlalchemy as sa
@@ -1602,6 +1603,19 @@ class ConversationPart(Base):
             "seq",
             postgresql_where=sa.text("reflection_forced_final IS TRUE"),
         ),
+    )
+
+
+EXECUTION_KIND_KEY = "execution_kind"
+ExecutionKind = Literal["foreground", "background"]
+EXECUTION_KINDS: frozenset[str] = frozenset(get_args(ExecutionKind))
+
+
+def foreground_run_filter():
+    """Select an admitted human-requested root run that background turns must yield to."""
+    return sa.and_(
+        ConversationRun.status.in_(("queued", "running")),
+        ConversationRun.extra_metadata[EXECUTION_KIND_KEY].astext == "foreground",
     )
 
 
@@ -3484,6 +3498,20 @@ class BatchJob(Base):
             "lease_expires_at",
             postgresql_where=sa.text("status = 'processing'"),
         ),
+        Index(
+            "idx_batch_jobs_delegated_children",
+            sa.text("(metadata->'config'->>'conversation_id')"),
+            sa.text("(metadata->'config'->>'parent_call_id')"),
+            postgresql_where=sa.text("metadata->>'operation' IN ('sub_agent_async', 'tool_async')"),
+        ),
+        Index(
+            "idx_batch_jobs_pending_root_wake",
+            sa.text("(metadata->'config'->>'conversation_id')"),
+            postgresql_where=sa.text(
+                "status IN ('queued', 'processing') "
+                "AND metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')"
+            ),
+        ),
         CheckConstraint("failed_attempts >= 0", name="ck_batch_jobs_failed_attempts_non_negative"),
         CheckConstraint("claim_generation >= 0", name="ck_batch_jobs_claim_generation_non_negative"),
         CheckConstraint(
@@ -4648,6 +4676,14 @@ class PersistenceOutbox(Base):
 
     __table_args__ = (
         Index("idx_persistence_outbox_next_retry", "next_retry_at"),
+        Index(
+            "idx_persistence_outbox_pending_root_wake",
+            sa.text("(payload->>'conversation_id')"),
+            postgresql_where=sa.text(
+                "handler IN ('trigger_background_follow_up', 'trigger_child_message_wake') "
+                "AND next_retry_at < 'infinity'::timestamptz"
+            ),
+        ),
         Index(
             "persistence_outbox_usage_pending_idx",
             "usage_created_at",

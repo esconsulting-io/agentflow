@@ -229,10 +229,17 @@ async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, 
         raise ValueError("Artifact action context part must be an artifact action")
 
 
-async def _complete_execution_part(payload: dict[str, Any], *, session: Any | None = None) -> None:
+async def _complete_execution_part(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:
     extra_metadata = None
     if payload.get("extra_metadata") is not None:
         extra_metadata = _outbox_json_object(payload["extra_metadata"], "extra_metadata")
+    cleanup = None
+    if payload.get("descendant_cancellation") is not None:
+        if session is None:
+            raise RuntimeError("Descendant cancellation must commit with its parent's terminal row")
+        if payload["status"] not in {"failed", "cancelled"}:
+            raise ValueError("Only an unsuccessful sub-agent cancels its descendants")
+        cleanup = _outbox_json_object(payload["descendant_cancellation"], "descendant_cancellation")
     await ExecutionService.complete_execution_part(
         part_id=payload["part_id"],
         output_data=payload.get("output_data"),
@@ -245,6 +252,26 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
         completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
         session=session,
     )
+    if cleanup is None:
+        return None
+    from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
+
+    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+    user_id = require_non_empty_str(cleanup.get("user_id"), "user_id")
+    job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        conversation_id=require_non_empty_str(cleanup.get("conversation_id"), "conversation_id"),
+        parent_call_id=require_non_empty_str(cleanup.get("parent_call_id"), "parent_call_id"),
+    )
+
+    async def _dispatch() -> None:
+        from framework.batch.processor import process_async_job
+
+        await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+
+    return OutboxPostCommit(callback=_dispatch, description="subtree_cancellation.dispatch")
 
 
 async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | None = None) -> None:
@@ -620,59 +647,26 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
-    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
     from framework.services.child_message_wake_jobs import (
-        child_message_wake_request_payload,
+        CHILD_MESSAGE_WAKE_OPERATION,
+        child_message_wake_request,
         enqueue_child_message_wake_job,
+        resolve_child_message_part_id,
     )
 
-    if "wants_reply" not in payload:
-        raise ValueError("Child-message wake payload requires wants_reply")
-    wants_reply = _outbox_bool(payload["wants_reply"], "wants_reply")
-    if wants_reply is None:
-        raise ValueError("Child-message wake payload wants_reply must be a bool")
-    if "seq" not in payload:
-        raise ValueError("Child-message wake payload requires seq")
-    seq = _outbox_non_negative_int(payload["seq"], "seq")
-    if seq is None:
-        raise ValueError("Child-message wake payload seq must be a non-negative int")
-
-    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
-    child_job_id = require_non_empty_str(payload.get("job_id"), "job_id")
-    conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
-    sub_agent_name = require_non_empty_str(payload.get("sub_agent_name"), "sub_agent_name")
-    child_call_id = require_non_empty_str(payload.get("child_call_id"), "child_call_id")
-    message = require_non_empty_str(payload.get("message"), "message")
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
-    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
-    knowledge_base_scope = (
-        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
-        if raw_knowledge_base_scope is not None
-        else None
+    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    # The saved message part is the wake's only content source; intents persisted before
+    # part ids carry its (child call, seq) instead.
+    request = child_message_wake_request(
+        conversation_id=payload.get("conversation_id"),
+        child_job_id=payload.get("job_id"),
+        message_part_id=await resolve_child_message_part_id(payload),
+        knowledge_base_scope=payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY),
     )
-    wake_job_id = await enqueue_child_message_wake_job(
-        session=session,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        child_job_id=child_job_id,
-        conversation_id=conversation_id,
-        sub_agent_name=sub_agent_name,
-        child_call_id=child_call_id,
-        message=message,
-        wants_reply=wants_reply,
-        seq=seq,
-        knowledge_base_scope=knowledge_base_scope,
-    )
-    request_payload = child_message_wake_request_payload(
-        conversation_id=conversation_id,
-        child_job_id=child_job_id,
-        sub_agent_name=sub_agent_name,
-        child_call_id=child_call_id,
-        message=message,
-        wants_reply=wants_reply,
-        seq=seq,
-        knowledge_base_scope=knowledge_base_scope,
-    )
+    wake_job_id = await enqueue_child_message_wake_job(session, tenant_id=tenant_id, user_id=user_id, request=request)
+    request_payload = {"operation": CHILD_MESSAGE_WAKE_OPERATION, **request}
 
     async def _dispatch() -> None:
         from framework.batch.processor import process_async_job

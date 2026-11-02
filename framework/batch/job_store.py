@@ -6,7 +6,9 @@ Batch job store for LLM operations.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+import contextvars
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
@@ -20,10 +22,17 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from framework.batch.background_follow_up import (
+    BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
+    enqueue_cancelled_child_notice_in_session,
     knowledge_base_scope_from_async_job_config,
+)
+from framework.batch.subtree_cancellation import (
+    SUBTREE_CANCELLATION_OPERATION,
+    enqueue_subtree_cancellation_job_in_session,
+    schedule_subtree_cancellation,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -37,11 +46,13 @@ from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
 ASYNC_JOB_OPERATIONS = {
-    "background_completion_follow_up",
+    BACKGROUND_FOLLOW_UP_OPERATION,
     "child_message_wake",
+    SUBTREE_CANCELLATION_OPERATION,
     "sub_agent_async",
     "tool_async",
     "goal_check_now",
@@ -66,6 +77,10 @@ _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
     "sub_agent_async": "sub-agent",
     "tool_async": "tool",
 }
+# Internal root wakes heartbeat every 30s; a short lease recovers a dead worker's wake quickly.
+_INTERNAL_WAKE_OPERATIONS = frozenset(
+    {BACKGROUND_FOLLOW_UP_OPERATION, "child_message_wake", SUBTREE_CANCELLATION_OPERATION}
+)
 
 
 def _sql_string_set(values: Iterable[str]) -> str:
@@ -125,6 +140,25 @@ class BatchJobOwnership:
     generation: int
     owner_id: str
     lease_expires_at: datetime
+
+
+_current_job_claim: contextvars.ContextVar[BatchJobOwnership | None] = contextvars.ContextVar(
+    "batch_job_claim", default=None
+)
+
+
+def current_job_claim() -> BatchJobOwnership | None:
+    """The processing claim of the background job whose runner the current task executes."""
+    return _current_job_claim.get()
+
+
+@contextmanager
+def job_claim_scope(ownership: BatchJobOwnership) -> Iterator[None]:
+    token = _current_job_claim.set(ownership)
+    try:
+        yield
+    finally:
+        _current_job_claim.reset(token)
 
 
 @dataclass(frozen=True)
@@ -991,6 +1025,9 @@ async def _claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership 
                 claim_owner_id = :claim_owner_id,
                 lease_expires_at = :now + CASE
                     WHEN metadata->>'operation' IN """
+            + _sql_string_set(_INTERNAL_WAKE_OPERATIONS)
+            + """ THEN INTERVAL '90 seconds'
+                    WHEN metadata->>'operation' IN """
             + _ASYNC_JOB_OPERATIONS_SQL
             + """ THEN INTERVAL '900 seconds'
                     ELSE INTERVAL '1800 seconds'
@@ -1039,37 +1076,28 @@ async def refresh_processing_lease(ownership: BatchJobOwnership) -> BatchJobOwne
         return replace(ownership, lease_expires_at=lease_expires_at) if lease_expires_at is not None else None
 
 
-async def increment_child_message_wake_count(job_id: str) -> int:
-    """Atomically bump the child→parent wake counter and return the new total.
-
-    Used as the per-delegation loop budget so a child cannot wake its parent an
-    unbounded number of times (free-form child↔parent exchange can otherwise
-    ping-pong forever). Returns ``0`` when the job row is missing so a vanished
-    job reads as "no budget consumed" rather than crashing the child.
-    """
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET metadata = jsonb_set(
-                    COALESCE(metadata, '{}'::jsonb),
-                    '{child_message_wakes}',
-                    to_jsonb(COALESCE((metadata->>'child_message_wakes')::int, 0) + 1),
-                    true
-                )
-                WHERE id = :job_id
-                RETURNING (metadata->>'child_message_wakes')::int AS wakes
-                """
-            ),
-            {"job_id": job_id},
-        )
-        row = result.first()
-        await session.commit()
-        if row is None:
-            return 0
-        return int(row._mapping["wakes"])
+async def increment_child_message_wake_count_in_session(session: Any, job_id: str) -> int:
+    """Reserve one child-to-parent wake inside the caller's publication transaction."""
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET metadata = jsonb_set(
+                metadata,
+                '{child_message_wakes}',
+                to_jsonb(COALESCE((metadata->>'child_message_wakes')::int, 0) + 1),
+                true
+            )
+            WHERE id = :job_id
+            RETURNING (metadata->>'child_message_wakes')::int AS wakes
+            """
+        ),
+        {"job_id": job_id},
+    )
+    wakes = result.scalar_one_or_none()
+    if wakes is None:
+        raise ValueError(f"Child-message wake budget has no task: {job_id}")
+    return int(wakes)
 
 
 async def mark_completed(ownership: BatchJobOwnership) -> bool:
@@ -1706,7 +1734,17 @@ async def cancel_provider_batch_poll(
 
 
 async def mark_cancelled_in_session(session: Any, job_id: str, reason: str | None = None) -> bool:
-    """Cancel a job and its unfinished items inside the caller's transaction."""
+    """Cancel a job and its unfinished items inside the caller's transaction.
+
+    A cancelled background sub-agent's subtree Stop commits with it; the batch worker dispatches it.
+    """
+    cancelled, _subtree_stop = await _mark_cancelled_with_cascade_in_session(session, job_id, reason)
+    return cancelled
+
+
+async def _mark_cancelled_with_cascade_in_session(
+    session: Any, job_id: str, reason: str | None
+) -> tuple[bool, tuple[str, dict[str, Any], str, str] | None]:
     from framework.knowledge.source_jobs import fail_source_job_in_session
 
     now = datetime.now(timezone.utc)
@@ -1730,12 +1768,14 @@ async def mark_cancelled_in_session(session: Any, job_id: str, reason: str | Non
                 abandonment_reason = 'cancelled'
             WHERE id = :job_id
               AND status IN ('queued', 'processing', 'submitted')
+            RETURNING metadata, created_by_user_id
             """
         ),
         {"job_id": job_id, "error": cancel_reason, "now": now},
     )
-    if (status_result.rowcount or 0) == 0:
-        return False
+    cancelled = status_result.first()
+    if cancelled is None:
+        return False, None
 
     await fail_source_job_in_session(session, job_id=job_id, error_message=cancel_reason)
 
@@ -1776,14 +1816,59 @@ async def mark_cancelled_in_session(session: Any, job_id: str, reason: str | Non
         ),
         {"job_id": job_id, "processed": processed_count},
     )
-    return True
+    subtree_stop = await _cancel_background_source_in_session(
+        session, job_id=job_id, metadata=cancelled.metadata, user_id=cancelled.created_by_user_id
+    )
+    return True, subtree_stop
 
 
 async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
-    """Mark job cancelled and cancel any pending items."""
+    """Mark job cancelled and cancel any pending items; a cancelled sub-agent's descendants stop with it."""
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
-        return await mark_cancelled_in_session(session, job_id, reason)
+        cancelled, subtree_stop = await _mark_cancelled_with_cascade_in_session(session, job_id, reason)
+    if subtree_stop is not None:
+        subtree_job_id, request_payload, tenant_id, user_id = subtree_stop
+        schedule_subtree_cancellation(subtree_job_id, request_payload, tenant_id=tenant_id, user_id=user_id)
+    return cancelled
+
+
+async def _cancel_background_source_in_session(
+    session: Any, *, job_id: str, metadata: dict[str, Any], user_id: str | None
+) -> tuple[str, dict[str, Any], str, str] | None:
+    """Settle a cancelled background job's request row and queue its descendants' Stop.
+
+    No worker may remain to finalize a job cancelled here, so this transaction
+    commits its terminal row, its subtree Stop and a surviving manager's notice.
+    """
+    operation = metadata.get("operation")
+    if operation not in _BACKGROUND_COMPLETION_ROLES_BY_OPERATION:
+        return None
+    config = metadata["config"]
+    conversation_id = config.get("conversation_id")
+    if conversation_id is None:
+        return None
+    result = {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
+    await ExecutionService.complete_execution_part(
+        part_id=build_execution_part_id(conversation_id, config["tool_call_id"]),
+        output_data=background_result_output_data(result),
+        status="cancelled",
+        extra_metadata=background_result_extra_metadata(result),
+        session=session,
+    )
+    if operation != "sub_agent_async":
+        return None
+    owner = require_non_empty_str(user_id, "background job owner")
+    tenant_id = require_non_empty_str(metadata.get("tenant_id"), "tenant_id")
+    await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=owner)
+    subtree_job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
+        session,
+        tenant_id=tenant_id,
+        user_id=owner,
+        conversation_id=conversation_id,
+        parent_call_id=config["tool_call_id"],
+    )
+    return subtree_job_id, request_payload, tenant_id, owner
 
 
 async def _write_results_in_session(session: Any, job_id: str, results: list[dict[str, Any]]) -> None:
@@ -2769,6 +2854,7 @@ async def recover_stale_async_jobs(
                             execution_call[1]
                             for candidate in requeue_candidates
                             if candidate.job_id in requeued_job_ids
+                            and candidate.metadata.get("operation") in _BACKGROUND_COMPLETION_ROLES_BY_OPERATION
                             and (execution_call := candidate.execution_call()) is not None
                         }
                     )
@@ -2833,6 +2919,7 @@ async def recover_stale_async_jobs(
                     execution_call[1]
                     for candidate in terminal_candidates
                     if candidate.job_id in terminal_job_ids
+                    and candidate.metadata.get("operation") in _BACKGROUND_COMPLETION_ROLES_BY_OPERATION
                     and (execution_call := candidate.execution_call()) is not None
                 }
             )
@@ -2856,8 +2943,10 @@ async def recover_stale_async_jobs(
                 if candidate.job_id not in terminal_job_ids:
                     continue
                 recovered += 1
+                # Only background tool and sub-agent jobs own an execution part by tool_call_id.
+                role = _BACKGROUND_COMPLETION_ROLES_BY_OPERATION.get(candidate.metadata.get("operation"))
                 execution_call = candidate.execution_call()
-                if execution_call is None:
+                if role is None or execution_call is None:
                     continue
                 tool_call_id, part_id = execution_call
                 recorded_completion_instant = candidate.last_item_processed_at
@@ -2910,9 +2999,7 @@ async def recover_stale_async_jobs(
                             str(request_row.conversation_id),
                         )
                     )
-                    operation = candidate.metadata.get("operation")
-                    role = _BACKGROUND_COMPLETION_ROLES_BY_OPERATION.get(operation)
-                    if status in {"completed", "failed"} and role is not None:
+                    if status in {"completed", "failed"}:
                         display_name = candidate.config.get("display_name")
                         trigger_display = (
                             f"{display_name} completed"
@@ -2987,6 +3074,8 @@ async def recover_stale_async_jobs(
 
 
 __all__ = [
+    "current_job_claim",
+    "job_claim_scope",
     "ASYNC_JOB_OPERATIONS",
     "ASYNC_JOB_RUNNING_STATUSES",
     "ASYNC_JOB_TERMINAL_STATUSES",
@@ -3023,7 +3112,7 @@ __all__ = [
     "get_failed_items",
     "get_pending_items",
     "claim_submitted_provider_jobs",
-    "increment_child_message_wake_count",
+    "increment_child_message_wake_count_in_session",
     "mark_async_job_terminal_in_session",
     "mark_processing",
     "fail_queued_job_if_generation",

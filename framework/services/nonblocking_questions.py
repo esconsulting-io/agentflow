@@ -310,6 +310,8 @@ async def _open_follow_up_run_unless_root_active(
         agent_id=row.agent_id,
         stream=False,
         origin_type=QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE,
+        # The user's answer drives this turn; background wakes yield to it.
+        execution_kind="foreground",
         session=session,
     )
 

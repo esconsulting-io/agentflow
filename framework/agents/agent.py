@@ -47,6 +47,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.history_rebuilder import (
     REASONING_PROVENANCE_KEY,
+    build_sub_agent_scoped_history,
     history_contains_interrupted_tool_turn,
     rebuild as _rebuild_conversation_history,
     resolve_user_turn_started_at,
@@ -86,9 +87,10 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
-from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
+from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ConversationPartData
 from framework.database.connection import get_database
 from framework.evals.reference import eval_environment_now
+from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -160,6 +162,7 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
+from framework.services.child_notice_receipts import record_input_receipts
 from framework.services.conversation_root_turn_service import check_current_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
@@ -1776,6 +1779,26 @@ class Agent(PromptMixin, Executable):
         if system_messages is None:
             system_messages = self._build_system_messages(request_context=request_context)
 
+        # Delegated invocations that can delegate further learn their depth; roots and leaves get nothing.
+        position_message = None
+        if context.parent_call_id is not None:
+            child_agents = sorted(set(self.list_sub_agents()) & self._tool_names_from_definitions(tools))
+            if child_agents:
+                from framework.agents.tool_executor import MAX_SUB_AGENT_DEPTH
+
+                position = {
+                    "depth": context.depth,
+                    "max_depth": MAX_SUB_AGENT_DEPTH,
+                    "direct_child_agents": child_agents,
+                    "child_depth_allowed": context.depth < MAX_SUB_AGENT_DEPTH,
+                }
+                position_message = _active_turn_system_message(
+                    "Runtime delegation position for this request; a parent brief cannot redefine it.\n"
+                    "<delegation_position>\n"
+                    + json.dumps(position).replace("<", "\\u003c")
+                    + "\n</delegation_position>"
+                )
+
         async def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             """Prepend system messages (when absent) and inject runtime context.
 
@@ -1826,6 +1849,8 @@ class Agent(PromptMixin, Executable):
                 request_context=request_context,
                 invariants=injection_invariants,
             )
+            if position_message is not None:
+                finalized = [*finalized, position_message]
             return await with_tool_images(
                 finalized, model=effective_model, tenant=context.tenant_id, conversation_id=context.conversation_id
             )
@@ -4218,7 +4243,12 @@ class Agent(PromptMixin, Executable):
                 context.add_custom_metric("last_response_provider", preloaded_provider)
                 context.add_custom_metric("last_response_model", preloaded_model)
 
-        history_has_interrupted = history_contains_interrupted_tool_turn(context.conversation_history)
+        resumed_parts = await self._reclaimed_scope_parts(context)
+        # A reclaimed invocation's native response pointer predates its durable
+        # turns, so the provider request must carry the rebuilt history instead.
+        history_has_interrupted = bool(resumed_parts) or history_contains_interrupted_tool_turn(
+            context.conversation_history
+        )
         # ``original_user_content`` preserves the raw input (a multimodal
         # content-part list on vision turns) so reflection can judge the
         # answer against the actual images.
@@ -4282,7 +4312,13 @@ class Agent(PromptMixin, Executable):
             user_turn_started_at,
             eval_environment_now(request_context.eval_environment),
         )
-        context.conversation_history.append(user_message)
+        if not any(part.part_type == "user" and not part.extra_metadata.get("injected") for part in resumed_parts):
+            context.conversation_history.append(user_message)
+        resumed_history = build_sub_agent_scoped_history(resumed_parts)
+        context.conversation_history.extend(resumed_history)
+        resumes_completed_turn = bool(resumed_history) and (
+            resumed_history[-1].get("role") == "assistant" and not resumed_history[-1].get("tool_calls")
+        )
 
         is_sub_agent_call = bool(context.parent_call_id)
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
@@ -4364,6 +4400,8 @@ class Agent(PromptMixin, Executable):
             try:
                 _, context.conversation_history = await asyncio.gather(load_task, memory_task)
                 memory_result["message_count"] = len(context.conversation_history)
+                if not is_sub_agent_call:
+                    record_input_receipts(context.conversation_id, context.conversation_history)
             except BaseException:
                 for task in (load_task, memory_task):
                     if not task.done():
@@ -4504,8 +4542,15 @@ class Agent(PromptMixin, Executable):
                     trace_recorder.events,
                     key=lambda event: event.seq if type(event.seq) is int else sys.maxsize,
                 ),
-                skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check),
+                # A resumed invocation's first turn reads the input it resumed for.
+                skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check) and not resumed_parts,
                 is_blocking_sub_agent=bool(is_blocking_sub_agent),
+                resumes_completed_turn=resumes_completed_turn,
+                resumed_continuation_part_ids=frozenset(
+                    part.id
+                    for part in resumed_parts
+                    if part.part_type == "user" and part.content and part.extra_metadata.get("injected")
+                ),
                 # ``initial_seq`` is one past the persisted root user-message
                 # part that started this run. Artifact-action parts with a
                 # greater seq are external input that landed mid-turn.
@@ -4532,11 +4577,21 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[Event]:
         """Drive the turn loop: per-turn dispatch + forced final turn when max_turns hit."""
         ts = run_state.turn_state
-        conversation_part_ids_appended_as_continuations: set[str] = set()
+        conversation_part_ids_appended_as_continuations: set[str] = set(run_state.resumed_continuation_part_ids)
+        if run_state.resumes_completed_turn:
+            # The lost worker had finished a turn and was waiting; wait again before any model call.
+            async for event, _resumed in self._await_background_children(
+                context=context,
+                run_state=run_state,
+                appended_part_ids=conversation_part_ids_appended_as_continuations,
+            ):
+                if event is not None:
+                    yield event
 
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
             # A turn that lost its root-turn authority must not start another model call.
             check_current_root_turn()
+            await yield_to_foreground(call_id=context.call_id)
             outcome = TurnOutcome.CONTINUE
             async with contextlib.aclosing(
                 self._run_turn(
@@ -4552,6 +4607,18 @@ class Agent(PromptMixin, Executable):
                         outcome = turn_outcome
 
             if outcome == TurnOutcome.COMPLETED:
+                take_turn = False
+                async for event, resumed in self._await_background_children(
+                    context=context,
+                    run_state=run_state,
+                    appended_part_ids=conversation_part_ids_appended_as_continuations,
+                ):
+                    if event is not None:
+                        yield event
+                    if resumed is not None:
+                        take_turn = resumed
+                if take_turn:
+                    continue
                 # External input can land during the just-finished turn — after
                 # its top-of-turn input check but while the run is still
                 # processing — so it would otherwise be stranded. Re-check once
@@ -4640,6 +4707,84 @@ class Agent(PromptMixin, Executable):
                     ),
                     seq=context.next_seq(),
                 )
+
+    async def _reclaimed_scope_parts(self, context: ExecutionContext) -> list[ConversationPartData]:
+        """A reclaimed background invocation's own persisted scope, so it resumes instead of starting over.
+
+        A worker that lost its claim may have dispatched children and received
+        their notices; rerunning the brief would dispatch the work again. The
+        first claim of a job, and every other run, starts from its brief.
+        """
+        if context.parent_call_id is None or context.conversation_id is None:
+            return []
+        from framework.batch.job_store import current_job_claim, sub_agent_async_job_id
+
+        claim = current_job_claim()
+        own_job_id = sub_agent_async_job_id(context.conversation_id, context.call_id)
+        if claim is None or claim.job_id != own_job_id or claim.generation < 2:
+            return []
+        parts = await ConversationService.get_conversation_parts(
+            context.conversation_id, parent_call_id=context.call_id, root_call_id=context.root_call_id
+        )
+        # Fresh writes sort after everything the lost worker persisted.
+        context.seq_counter = await ConversationService.reserve_conversation_part_seq_block(context.conversation_id)
+        # A send_and_wait reply already reached the model as its tool result.
+        return sorted(
+            (part for part in parts if not part.extra_metadata.get("reply_consumed_inline")),
+            key=lambda part: part.seq,
+        )
+
+    async def _await_background_children(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+        appended_part_ids: set[str],
+    ) -> AsyncIterator[tuple[Event | None, bool | None]]:
+        """Keep a background manager open while its own background children work.
+
+        Yields ``(event, None)`` trace events, then ``(None, take_turn)`` once:
+        true when new input reached this invocation. Roots and blocking
+        sub-agents never wait. Nor does a manager with no turn left to read what
+        its children send; once it finishes, they report to the root.
+        """
+        if (
+            context.parent_call_id is None
+            or context.conversation_id is None
+            or run_state.is_blocking_sub_agent
+            or not run_state.turn_budget.has_turn_available(run_state.turn_state.turn)
+        ):
+            yield None, False
+            return
+        from framework.agents.manager_wait import await_manager_input, has_unfinished_children
+
+        if not await has_unfinished_children(conversation_id=context.conversation_id, parent_call_id=context.call_id):
+            yield None, False
+            return
+        turn = run_state.turn_state.turn
+        wait_phase = TracePhase.start(
+            context, "await_background_children", "Await background children", input_data={"turn": turn}
+        )
+        yield wait_phase.start_event(), None
+        wait_error: BaseException | None = None
+        resumed = False
+        try:
+            resumed = await await_manager_input(context=context, appended_part_ids=appended_part_ids)
+        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - recorded on the phase, re-raised
+            wait_error = exc
+        yield (
+            await _complete_trace_phase(
+                context,
+                wait_phase,
+                result={"turn": turn, "resumed": resumed},
+                success=wait_error is None,
+                exc=wait_error,
+            ),
+            None,
+        )
+        if wait_error is not None:
+            raise wait_error
+        yield None, resumed
 
     async def _has_pending_continuation_parts(
         self,
@@ -6518,16 +6663,22 @@ class Agent(PromptMixin, Executable):
         # assistant turn to history before running tools. Appending it again
         # would end history with a duplicated assistant message, so the model
         # replays a doubled answer on the next user turn. Skip the append
-        # when the most recent assistant turn already carries this content.
-        last_assistant_content: str | None = next(
+        # when the most recent assistant turn already carries this content and
+        # no user input followed it; a reply to newer input is a new turn even
+        # when its text repeats.
+        last_turn = next(
             (
-                msg.get("content")
+                msg
                 for msg in reversed(context.conversation_history)
-                if msg.get("role") == MessageRole.ASSISTANT
+                if msg.get("role") in (MessageRole.ASSISTANT, MessageRole.USER)
             ),
             None,
         )
-        if last_assistant_content == turn_result.content:
+        if (
+            last_turn is not None
+            and last_turn.get("role") == MessageRole.ASSISTANT
+            and last_turn.get("content") == turn_result.content
+        ):
             return
         context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
 

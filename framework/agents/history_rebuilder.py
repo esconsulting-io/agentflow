@@ -156,7 +156,7 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
 _HISTORY_CACHE_SCHEMA_VERSION = 10
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 9
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 10
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -1633,6 +1633,30 @@ class _HistoryRebuilder:
 _INTERRUPTED_TOOL_PLACEHOLDER = "Tool execution was interrupted before completion."
 
 
+def is_background_tool_request(part: Any) -> bool:
+    """Whether a request dispatched non-blocking background work (same rule as the timeline)."""
+    input_data = getattr(part, "input_data", None)
+    return isinstance(input_data, dict) and input_data.get("blocking") is False
+
+
+def _unanswered_request_content(part: Any, tool_call_id: str | None) -> str:
+    """Model-visible result for a scoped request with no response row.
+
+    A queued or running background dispatch is live work; a foreground request
+    left running belongs to a lost worker, so it was interrupted.
+    """
+    status = getattr(part, "status", None)
+    if status in {"running", "queued"} and is_background_tool_request(part):
+        return json.dumps({"status": status, "mode": "non_blocking", "tool_call_id": tool_call_id})
+    if status == "cancelled":
+        return json.dumps({"status": "cancelled", "tool_call_id": tool_call_id})
+    if status == "failed":
+        return "Tool call failed"
+    if status == "completed":
+        return _completed_without_output_content(getattr(part, "tool_name", None), tool_call_id)
+    return _INTERRUPTED_TOOL_PLACEHOLDER
+
+
 def _completed_without_output_content(tool_name: str | None, tool_call_id: str | None) -> str:
     return tool_result_to_json_string(
         completed_without_output_tool_result(tool_name),
@@ -1917,7 +1941,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
     # tool_request rows in the same iteration.
     responses_by_call_id: dict[str, list[Any]] = {}
     for part in parts:
-        if part.part_type == "tool_response" and part.call_id:
+        if is_execution_response_part_type(part.part_type) and part.call_id:
             responses_by_call_id.setdefault(part.call_id, []).append(part)
 
     history: list[dict[str, Any]] = []
@@ -1998,14 +2022,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                 history.append(_stamp(tool_message, response_seq if isinstance(response_seq, int) else None))
                 continue
             request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
-            content = (
-                _completed_without_output_content(
-                    getattr(request_part, "tool_name", None),
-                    call_id if isinstance(call_id, str) else None,
-                )
-                if getattr(request_part, "status", None) == "completed"
-                else _INTERRUPTED_TOOL_PLACEHOLDER
-            )
+            content = _unanswered_request_content(request_part, call_id if isinstance(call_id, str) else None)
             history.append(
                 _stamp(
                     {
@@ -2060,7 +2077,7 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             )
             pending_reasoning = None
             continue
-        if part.part_type == "tool_request":
+        if is_execution_request_part_type(part.part_type):
             # An iteration with reasoning + tool calls but NO agent_text row:
             # the pre-tool reasoning belongs to THIS tool-calling turn, not the
             # next text row. Seed the iteration's assistant message now so the
@@ -2082,9 +2099,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                 pending_tool_calls.append((tool_call, part_seq if isinstance(part_seq, int) else None))
                 pending_tool_parts.append(part)
             continue
-        # tool_response is consumed during ``_flush_assistant``; other part
-        # types (system_event, sub_agent_request, etc.) aren't meaningful
-        # to a sub-agent's own LLM history.
+        # Execution responses are consumed during ``_flush_assistant``; other
+        # part types (system_event, etc.) aren't meaningful to a sub-agent's
+        # own LLM history.
 
     # A trailing reasoning-only turn (agent_reasoning with no following
     # agent_text and no tool calls) is its own final iteration. Flush the

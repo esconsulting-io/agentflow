@@ -1,0 +1,142 @@
+"""A child's question reaches its root agent exactly once, even when a human turn intervenes.
+
+The child publishes through the real ``message_parent`` tool; the outbox, wake
+job, root-turn lease and Agent.run run for real. Only the provider SDK is
+substituted.
+"""
+
+from __future__ import annotations
+
+import pytest
+import sqlalchemy as sa
+
+from framework.batch import job_store
+from framework.database.connection import get_database
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_partition import bound_scope_partition
+from framework.services.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
+from framework.services.conversation_service import ConversationService
+from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.async_tasks import drain_background_tasks
+from tests.fixtures.principals import set_full_context_fixture
+from tests.integration.conftest import (
+    CompletionIntent,
+    assign_calculator,
+    create_completed_sub_agent_source,
+    provider_user_text,
+)
+from tests.integration.test_background_completion_coalescing import (
+    make_runnable,
+    run_human_turn,
+    start_foreground_run,
+    unconsumed,
+)
+from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
+from tools.internal.message_parent import message_parent
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+
+QUESTION = "Which fiscal year should the comparison use?"
+
+
+async def running_child(state: CompletionIntent) -> tuple[str, str]:
+    """A claimed, running background child of the root conversation."""
+    payload = await create_completed_sub_agent_source(state, status="queued")
+    assert await job_store.mark_processing(payload["job_id"]) is not None
+    return payload["tool_call_id"], payload["job_id"]
+
+
+async def ask_parent(state: CompletionIntent, child_call_id: str, *, mode: str = "send") -> dict:
+    """The child's own ``message_parent`` call; adds the id of the message part it saved, if any."""
+    set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
+    runtime = build_tool_runtime_context(
+        call_id=f"message_parent_{child_call_id}",
+        parent_call_id=child_call_id,
+        root_call_id="original_root",
+        conversation_id=state.cid,
+        agent_id=state.agent_id,
+        tenant_id=state.tenant,
+        user_id=state.owner,
+        request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+            interactive_client=False,
+            background_task_id=job_store.sub_agent_async_job_id(state.cid, child_call_id),
+        ),
+    )
+    with bound_scope_partition(state.partition):
+        result = await message_parent(QUESTION, mode=mode, timeout_seconds=1, runtime=runtime)
+        saved = [
+            part
+            for part in await (await get_database()).get_parts_by_call_id(child_call_id)
+            if part.part_type == "agent_text" and part.extra_metadata.get("message_kind") == "child_agent_message"
+        ]
+    if saved:
+        result["message_part_id"] = max(saved, key=lambda part: part.seq).id
+    return result
+
+
+async def wake_job(job_id: str, result: dict) -> dict:
+    return await job_store.get_status(
+        child_message_wake_job_id(child_job_id=job_id, message_part_id=result["message_part_id"])
+    )
+
+
+async def test_child_question_reaches_the_root_once_from_its_saved_part(completion_intent):
+    """Fails if the wake copies the message, runs twice, or leaves its receipt unconsumed."""
+    state = completion_intent
+    child_call_id, job_id = await running_child(state)
+
+    result = await ask_parent(state, child_call_id, mode="send_and_wait")
+    await drain_background_tasks(timeout=30)
+
+    assert result["sent"] is True
+    job = await wake_job(job_id, result)
+    assert job["status"] == "completed"
+    assert QUESTION not in str(job["metadata"])  # the job carries only the saved part's id
+    assert job["metadata"]["config"]["message_part_id"] == result["message_part_id"]
+    assert len(state.provider_calls) == 1
+    wire = provider_user_text(state.provider_calls[0])
+    assert wire.count(QUESTION) == 1
+    assert "The sub-agent requested a reply." in wire
+    assert await unconsumed(state) == frozenset()
+
+
+async def test_question_preempted_by_a_human_turn_is_read_by_that_turn_once(completion_intent):
+    """Fails if a yielded question is lost, repeated in the next turn, or delivered again by its rerun."""
+    state = completion_intent
+    await assign_calculator(state.agent_id)
+    child_call_id, job_id = await running_child(state)
+    state.calculator_calls = {1}
+    foreground: list[str] = []
+
+    async def admit_human() -> None:
+        foreground.append(await start_foreground_run(state, "question_human"))
+
+    state.on_call[1] = admit_human
+    result = await ask_parent(state, child_call_id)
+    await drain_background_tasks(timeout=30)
+
+    assert len(state.provider_calls) == 1
+    wake = await wake_job(job_id, result)
+    assert wake["status"] == "queued"
+    seq = (await ConversationService.get_conversation_part(result["message_part_id"])).seq
+    with bound_scope_partition(state.partition):
+        saved = await ConversationService.get_conversation_part(child_message_wake_seed_part_id(job_id, seq))
+    assert saved is not None and QUESTION in saved.content
+
+    human = await run_human_turn(state, foreground[0])
+    assert human.error is None
+    assert provider_user_text(state.provider_calls[-1]).count(QUESTION) == 1
+    assert await unconsumed(state) == frozenset()
+    calls = len(state.provider_calls)
+
+    await make_runnable(wake["id"])
+    await run_queued_jobs(state)
+    assert (await job_store.get_status(wake["id"]))["status"] == "completed"
+    assert len(state.provider_calls) == calls
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        attempts = await session.scalar(
+            sa.text("SELECT failed_attempts FROM batch_jobs WHERE id=:id"), {"id": wake["id"]}
+        )
+    assert attempts == 0

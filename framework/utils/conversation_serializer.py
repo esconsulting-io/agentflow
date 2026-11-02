@@ -166,19 +166,26 @@ async def hold_root_turn(
     conversation_id: str,
     run_id: str | None = None,
     on_wait: Callable[[], Awaitable[None]] | None = None,
+    acquisition_timeout_seconds: float | None = None,
 ) -> AsyncIterator[RootTurnLease]:
     """Acquire exact root authority; callers bind it in the consuming task.
 
     ``run_id`` is bound to the acquired generation. ``on_wait`` runs once when
     acquisition has waited ``_WAIT_STATUS_AFTER_SECONDS`` behind another owner.
+    ``acquisition_timeout_seconds`` defaults to ``ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS``;
+    zero tries once and raises ``RootTurnBusy``.
     """
+    if acquisition_timeout_seconds is None:
+        acquisition_timeout_seconds = ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS
+    if acquisition_timeout_seconds < 0:
+        raise ValueError("acquisition_timeout_seconds must not be negative")
     # The lease always acts on the resolved tenant database; a named tenant must be that one.
     if tenant_id is not None and tenant_id != resolved_tenant_name():
         raise ValueError("Root-turn ownership requires the exact canonical tenant")
     if not conversation_id:
         raise ValueError("Root-turn ownership requires a conversation")
     began = time.monotonic()
-    deadline = began + ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS
+    deadline = began + acquisition_timeout_seconds
     attempt_id = uuid.uuid4().hex
     legacy_key = _LegacyTurnKey(tenant_id, conversation_id)
     poll = _POLL_INITIAL_SECONDS
@@ -207,7 +214,11 @@ async def hold_root_turn(
                 sleep_for = min(sleep_for, began + _WAIT_STATUS_AFTER_SECONDS - now)
         await asyncio.sleep(sleep_for)
         poll = min(poll * 2, _POLL_MAX_SECONDS)
-    lease = RootTurnLease(grant.authority, started + ROOT_TURN_LEASE_SECONDS)
+    lease = RootTurnLease(
+        grant.authority,
+        started + ROOT_TURN_LEASE_SECONDS,
+        unconsumed_receipt_seqs=set(grant.unconsumed_receipt_seqs),
+    )
     heartbeat = asyncio.create_task(_renew_lease(lease, legacy_key), name=f"root_turn_renew_{conversation_id}")
     try:
         if grant.replaced_expired_owner:

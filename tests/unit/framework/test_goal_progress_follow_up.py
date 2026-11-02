@@ -153,6 +153,7 @@ async def test_run_goal_progress_follow_up_enforces_contract_when_judge_is_off(
         agent_id="agent_1",
         stream=False,
         origin_type="goal_progress",
+        execution_kind="background",
     )
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs

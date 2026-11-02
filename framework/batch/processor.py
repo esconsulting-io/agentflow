@@ -25,11 +25,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents._models import resolve_sub_agent_tool_overrides
 from framework.batch.background_follow_up import (
-    background_follow_up_call_id,
-    background_follow_up_seed_part_id,
+    BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
+    enqueue_cancelled_child_notice_in_session,
+    is_cancelled_background_result,
 )
 from framework.batch.job_store import (
     BatchJobClaimLost,
@@ -45,6 +46,7 @@ from framework.batch.job_store import (
     get_pending_items,
     get_status,
     is_terminal_async_job_status,
+    job_claim_scope,
     mark_async_job_terminal_in_session,
     mark_cancelled,
     mark_completed,
@@ -76,7 +78,12 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
     validate_provider_batch_model,
 )
-from framework.batch.wake_throttle import interim_wake_conversation_slot, interim_wake_slot
+from framework.batch.subtree_cancellation import (
+    SUBTREE_CANCELLATION_OPERATION,
+    enqueue_subtree_cancellation_job_in_session,
+    process_subtree_cancellation_job,
+    schedule_subtree_cancellation,
+)
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
 from framework.billing.provider_receipts import (
@@ -85,7 +92,7 @@ from framework.billing.provider_receipts import (
     xai_batch_cost_receipt,
 )
 from framework.budget.context import BudgetContext, budget_context_scope
-from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     build_internal_proxy_principal,
@@ -105,7 +112,7 @@ from framework.database.connection import (
 )
 from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.knowledge.sources.url_safety import (
@@ -139,6 +146,7 @@ from framework.models.executable import (
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import verify_conversation_access
+from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
@@ -146,10 +154,10 @@ from framework.services.executable_approval import (
 )
 from framework.services.execution_contract import (
     TERMINAL_DETAIL_KEYS,
-    TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
-    TERMINAL_OUTCOME_USER_STOPPED,
+    TERMINAL_OUTCOME_INCOMPLETE,
     build_execution_part_id,
+    execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
@@ -159,7 +167,6 @@ from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERAT
 from framework.services.internal_service_credentials import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.clean_validation import (
@@ -179,9 +186,9 @@ if TYPE_CHECKING:
 logger = get_logger()
 _GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
+BACKGROUND_JOB_DEFER_SECONDS = 2.0
 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
-CHILD_MESSAGE_WAKE_JOB_MAX_ATTEMPTS = 3
 _APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
     {
         EventType.APPROVAL_REQUIRED,
@@ -1704,7 +1711,7 @@ async def process_async_job(
         return
 
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
-    if operation == "background_completion_follow_up":
+    if operation == BACKGROUND_FOLLOW_UP_OPERATION:
         from framework.services.background_follow_up_jobs import process_background_follow_up_job
 
         await process_background_follow_up_job(
@@ -1714,7 +1721,8 @@ async def process_async_job(
         )
         return
     if operation in {
-        "child_message_wake",
+        CHILD_MESSAGE_WAKE_OPERATION,
+        SUBTREE_CANCELLATION_OPERATION,
         "goal_check_now",
         "goal_continuation_follow_up",
         GOAL_PROGRESS_FOLLOW_UP_OPERATION,
@@ -1777,31 +1785,20 @@ async def process_async_job(
                 expected_goal_version=expected_goal_version,
             )
             return
-        if operation == "child_message_wake":
-            wants_reply = request_payload.get("wants_reply")
-            if type(wants_reply) is not bool:
-                raise ValueError("wants_reply must be a bool")
-            seq = request_payload.get("seq")
-            if type(seq) is not int or seq < 0:
-                raise ValueError("seq must be a non-negative integer")
-            from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
-
-            raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
-            knowledge_base_scope = (
-                KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
-                if raw_knowledge_base_scope is not None
-                else None
-            )
+        if operation == CHILD_MESSAGE_WAKE_OPERATION:
             await process_child_message_wake_job(
                 job_id=job_id,
-                child_job_id=require_non_empty_str(request_payload.get("child_job_id"), "child_job_id"),
-                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                sub_agent_name=require_non_empty_str(request_payload.get("sub_agent_name"), "sub_agent_name"),
-                child_call_id=require_non_empty_str(request_payload.get("child_call_id"), "child_call_id"),
-                message=require_non_empty_str(request_payload.get("message"), "message"),
-                wants_reply=wants_reply,
-                seq=seq,
-                knowledge_base_scope=knowledge_base_scope,
+                request_payload=request_payload,
+                tenant_id=resolved_tenant_id,
+                user_id=resolved_user_id,
+            )
+            return
+        if operation == SUBTREE_CANCELLATION_OPERATION:
+            await process_subtree_cancellation_job(
+                job_id=job_id,
+                request_payload=request_payload,
+                tenant_id=resolved_tenant_id,
+                user_id=resolved_user_id,
             )
             return
         if operation == "goal_continuation_follow_up":
@@ -2789,14 +2786,6 @@ async def process_artifact_goal_follow_up_job(
         clear_context()
 
 
-def _is_cancelled_result(result: Any) -> bool:
-    return isinstance(result, dict) and (
-        result.get("cancelled") is True
-        or result.get("terminal_outcome") in {TERMINAL_OUTCOME_USER_STOPPED, TERMINAL_OUTCOME_BLOCKED}
-        or result.get("error_type") == "OperationCancelled"
-    )
-
-
 def _single_result(success: bool, result: Any, *, status: str | None = None) -> list[dict[str, Any]]:
     record = {
         "index": 0,
@@ -2807,396 +2796,6 @@ def _single_result(success: bool, result: Any, *, status: str | None = None) -> 
     if status is not None:
         record["status"] = status
     return [record]
-
-
-async def _trigger_agent_background_follow_up(
-    *,
-    job_id: str,
-    conversation_id: str,
-    role: str,
-    tool_name: str,
-    tool_call_id: str,
-    success: bool,
-    result: Any,
-    trigger_type: str = "background_follow_up",
-    trigger_display: str = "Background task completed",
-    follow_up_prompt: str | None = None,
-    request_context: RuntimeContext | None = None,
-    expected_agent_id: str | None = None,
-) -> None:
-    """
-    Trigger a root-level agent turn when a background task finishes.
-
-    The completion payload is already persisted on the tool/sub-agent execution part.
-    This follow-up asks the main agent to produce the user-facing update, avoiding
-    direct raw-output injection into the timeline.
-
-    Callers may supply follow_up_prompt to override the default template.
-    """
-    if follow_up_prompt is None:
-        status = "cancelled" if _is_cancelled_result(result) else ("completed" if success else "failed")
-        incomplete = isinstance(result, dict) and result.get("terminal_outcome") == "incomplete"
-        if incomplete:
-            status = "incomplete"
-        follow_up_prompt = (
-            f"A non-blocking {role} call you initiated has finished.\n"
-            f"- name: {tool_name}\n"
-            f"- call_id: {tool_call_id}\n"
-            f"- task_id: {job_id}\n"
-            f"- status: {status}\n\n"
-            "The tool/sub-agent output is already in conversation history. "
-            "Respond to the user with a concise update. "
-            "If the delegated work was one step of a larger request, continue it now "
-            "(dispatch the next tool/sub-agent or produce the deliverable). "
-            "Do not re-run work that already succeeded. "
-            "Do not dump raw JSON."
-        )
-
-        if incomplete and role == "sub-agent":
-            follow_up_prompt += (
-                " This attempt exhausted its execution budget; the task is NOT complete. "
-                "Use message_sub_agent with this task_id and instructions to continue from its saved history. "
-                "Use the returned task_id for subsequent messages. Verify the actual result before claiming completion."
-            )
-
-    from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
-
-    goal_context: GoalFollowUpContext | None = None
-
-    async def prepare_run_kwargs() -> dict[str, Any]:
-        nonlocal goal_context
-        try:
-            goal_context = await load_goal_follow_up_context(
-                conversation_id=conversation_id, request_context=request_context
-            )
-        except Exception as exc:  # noqa: BLE001 - legacy follow-ups still report the async result.
-            if request_context is not None:
-                raise
-            logger.warning(
-                "Failed to load active goal context for background follow-up",
-                data={"job_id": job_id, "conversation_id": conversation_id, "error_type": type(exc).__name__},
-                exc_info=True,
-            )
-        options: dict[str, Any] = {"enable_reflection": False}
-        if request_context is not None:
-            options["request_context"] = request_context
-        if goal_context is not None:
-            options["request_context"] = goal_context.request_context
-        return options
-
-    follow_up = await trigger_agent_follow_up(
-        conversation_id=conversation_id,
-        prompt=follow_up_prompt,
-        seed_part_id=background_follow_up_seed_part_id(job_id),
-        trigger_type=trigger_type,
-        trigger_display=trigger_display,
-        call_id_prefix="agent_bg_follow_up",
-        root_call_id=background_follow_up_call_id(job_id),
-        run_on_duplicate_seed=False,
-        run_on_incomplete_duplicate_seed=True,
-        prepare_run_kwargs=prepare_run_kwargs,
-        expected_agent_id=expected_agent_id,
-    )
-    if follow_up.failed:
-        error_payload = follow_up.error or {}
-        error_message = (
-            str(error_payload.get("error_message"))
-            if isinstance(error_payload, dict) and error_payload.get("error_message")
-            else str(error_payload or "unknown background follow-up failure")
-        )
-        logger.error(
-            "Background completion follow-up run failed",
-            data={
-                "job_id": job_id,
-                "conversation_id": conversation_id,
-                "role": role,
-                "tool_name": tool_name,
-                "tool_call_id": tool_call_id,
-                "error": error_message,
-            },
-        )
-        raise RuntimeError(error_message)
-    if follow_up.skipped:
-        return
-    if goal_context is not None and follow_up.root_call_id is not None:
-        from framework.services.goal_turn_contract import enforce_goal_turn_contract
-        from framework.services.goal_turn_review import review_goal_turn_best_effort
-
-        await review_goal_turn_best_effort(
-            conversation_id=conversation_id,
-            root_call_id=follow_up.root_call_id,
-            goal_id=goal_context.snapshot.goal.id,
-            expected_goal_version=goal_context.snapshot.goal.version,
-        )
-        await enforce_goal_turn_contract(goal_context.snapshot.goal.id, follow_up.root_call_id)
-
-
-_SUB_AGENT_MESSAGING_TOOL = "message_sub_agent"
-
-
-async def _conversation_root_agent_has_tool(conversation_id: str, tool_name: str) -> bool:
-    """Whether the conversation's root agent has ``tool_name`` among its effective tools.
-
-    Uses the same effective-tools resolution the prompt blocks use, so wake
-    prompts only instruct a reply path the woken parent can actually call.
-    """
-    from framework.registry import tool_registry
-
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation or not conversation.agent_id:
-        return False
-    db = await get_database()
-    if not db:
-        return False
-    agent_data = await db.get_agent(str(conversation.agent_id))
-    if not agent_data:
-        return False
-    effective_tools = await tool_registry.get_effective_tools_for_agent(agent_data.name)
-    return any(tool.name == tool_name for tool in effective_tools)
-
-
-def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
-    """Deterministic id of the root-scope seed part the interim wake persists.
-
-    ``message_parent`` reads this id back after a ``send_and_wait`` timeout to tell
-    "the parent turn ran but did not reply" (seed present) from "the wake never
-    ran" (seed absent), so the waiting child gets a distinguishable no-reply
-    signal instead of guessing.
-    """
-    return f"msg_childmsg_{job_id}_{seq}"
-
-
-async def wake_parent_with_child_message(
-    *,
-    job_id: str,
-    conversation_id: str,
-    sub_agent_name: str,
-    child_call_id: str,
-    message: str,
-    wants_reply: bool,
-    seq: int,
-    child_is_terminal: bool = False,
-    knowledge_base_scope: KnowledgeBaseScopeProjection | dict[str, Any] | None = None,
-) -> None:
-    """Wake the parent with an interim message a sub-agent sent it.
-
-    Distinct from the completion follow-up (``_trigger_agent_background_follow_up``):
-    this replays a mid-run message, not terminal results. Durable delivery can
-    occur after the child has finished, so the prompt never assumes a
-    non-terminal status. The wake seed is a
-    root-scope ``ui_hidden`` user part (it never becomes a timeline-visible
-    turn); the message itself is persisted separately in the child's own scope
-    by the calling tool so it renders in that sub-agent's container transcript.
-
-    ``seq`` makes the seed part id unique per message so successive interim
-    messages from the same child never collide with each other or with the
-    completion seed (``msg_bg_{job_id}``).
-    """
-    if isinstance(knowledge_base_scope, dict):
-        knowledge_base_scope = KnowledgeBaseScopeProjection.from_payload(knowledge_base_scope)
-    if child_is_terminal:
-        reply_instruction = (
-            "This is a delayed notification from a sub-agent that has already finished. Take the message into "
-            "account, but do not attempt to reply to the completed task."
-        )
-    elif not await _conversation_root_agent_has_tool(conversation_id, _SUB_AGENT_MESSAGING_TOOL):
-        reply_instruction = "You have no sub-agent messaging tool; treat this as a notification."
-    elif wants_reply:
-        reply_instruction = (
-            "The sub-agent requested a reply when it sent this message. Call "
-            f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still "
-            "accepts messages. If it has already finished, treat this as a delayed notification instead of claiming "
-            "it remains blocked."
-        )
-    else:
-        reply_instruction = (
-            "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
-            "needs guidance."
-        )
-    child_state = "has already finished" if child_is_terminal else "requested a parent wake"
-    from html import escape as html_escape
-
-    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
-
-    child_message = named_context_block(
-        "sub_agent_message",
-        data_provenance_disclosure(html_escape(message, quote=False), source="sub-agent message"),
-        attrs={
-            "sender": sub_agent_name,
-            "state": child_state,
-            "task_id": job_id,
-            "call_id": child_call_id,
-        },
-    )
-    follow_up_prompt = (
-        f"{child_message}\n\n"
-        f"{reply_instruction} "
-        "Only surface something to the user's main chat if they need to know it now; otherwise just handle the "
-        "sub-agent without writing to the user timeline."
-    )
-
-    # Acquire the interim-wake semaphore HERE, inside the detached wake task, so
-    # it caps how many parent-wake turns run at once without ever blocking the
-    # child's calling path (the child fired this task and returned). The
-    # same-conversation lock comes first, so one chat's queued wakes hold at most
-    # one global permit. Sub-agent completion follow-ups never pass through here,
-    # so they stay bounded only by the batch worker pool.
-    async with (
-        interim_wake_conversation_slot(tenant_id=get_current_tenant(), conversation_id=conversation_id),
-        interim_wake_slot(),
-    ):
-        goal_context = None
-        try:
-            from framework.services.goal_follow_up_context import load_goal_follow_up_context
-
-            goal_context = await load_goal_follow_up_context(
-                conversation_id=conversation_id,
-                fallback_knowledge_base_scope=knowledge_base_scope,
-            )
-        except Exception as exc:  # noqa: BLE001 - parent wake should still deliver the child message.
-            logger.warning(
-                "Failed to load active goal context for parent wake",
-                data={"job_id": job_id, "conversation_id": conversation_id, "error_type": type(exc).__name__},
-                exc_info=True,
-            )
-        request_context = None
-        if goal_context is not None:
-            request_context = goal_context.request_context
-        elif knowledge_base_scope is not None:
-            request_context = RuntimeContext(
-                agent_invocation_mode=AgentInvocationMode.DIRECT,
-                knowledge_base_scope=knowledge_base_scope,
-            )
-        # Give the woken parent its full toolset (selected_tools omitted ⇒ full
-        # set) so it can respond to or steer the child. Reflection stays off for
-        # a focused reply turn.
-        run_kwargs: dict[str, Any] = {"enable_reflection": False}
-        if request_context is not None:
-            run_kwargs["request_context"] = request_context
-        follow_up = await trigger_agent_follow_up(
-            conversation_id=conversation_id,
-            prompt=follow_up_prompt,
-            seed_part_id=child_message_wake_seed_part_id(job_id, seq),
-            trigger_type="background_sub_agent_message",
-            trigger_display=f"{sub_agent_name} sent a message",
-            call_id_prefix="agent_childmsg_follow_up",
-            # ``fully_hidden`` suppresses the timeline event chip entirely: an
-            # interim child→parent message must not surface a "X sent a message"
-            # row in the main timeline (it lives only in the sub-agent container).
-            # The completion follow-up keeps its chip (it does not set this flag).
-            extra_metadata={"child_call_id": child_call_id, "task_id": job_id, "fully_hidden": True},
-            run_on_duplicate_seed=False,
-            run_on_incomplete_duplicate_seed=True,
-            run_kwargs=run_kwargs,
-        )
-    if follow_up.failed:
-        error_payload = follow_up.error or {}
-        error_message = (
-            str(error_payload.get("error_message"))
-            if isinstance(error_payload, dict) and error_payload.get("error_message")
-            else str(error_payload or "unknown parent wake follow-up failure")
-        )
-        logger.error(
-            "Parent wake follow-up run failed",
-            data={
-                "job_id": job_id,
-                "conversation_id": conversation_id,
-                "sub_agent_name": sub_agent_name,
-                "child_call_id": child_call_id,
-                "wants_reply": wants_reply,
-                "error": error_message,
-            },
-        )
-        raise RuntimeError(error_message)
-
-
-async def process_child_message_wake_job(
-    *,
-    job_id: str,
-    child_job_id: str,
-    conversation_id: str,
-    sub_agent_name: str,
-    child_call_id: str,
-    message: str,
-    wants_reply: bool,
-    seq: int,
-    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
-) -> None:
-    """Run a persisted child-to-parent wake without holding an outbox lock."""
-    try:
-        ownership = await mark_processing(job_id)
-    except (TypeError, ValueError, RuntimeError):
-        logger.warning(f"mark_processing raised for child-message wake job {job_id}", exc_info=True)
-        return
-    if ownership is None:
-        logger.info("Skipping child-message wake job because it is not queued", extra={"job_id": job_id})
-        return
-
-    heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="child-message-wake", stop_event=heartbeat_stop
-    )
-    try:
-        child_status = await get_status(child_job_id)
-        child_is_terminal = bool(child_status) and is_terminal_async_job_status(child_status.get("status"))
-        effective_wants_reply = wants_reply and not child_is_terminal
-        await wake_parent_with_child_message(
-            job_id=child_job_id,
-            conversation_id=conversation_id,
-            sub_agent_name=sub_agent_name,
-            child_call_id=child_call_id,
-            message=message,
-            wants_reply=effective_wants_reply,
-            seq=seq,
-            child_is_terminal=child_is_terminal,
-            knowledge_base_scope=knowledge_base_scope,
-        )
-        await save_results(ownership, _single_result(True, {"status": "completed"}))
-        await mark_completed(ownership)
-    except BatchJobClaimLost:
-        return
-    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for visibility.
-        retry_outcome = await retry_processing_job(
-            ownership,
-            str(exc),
-            max_attempts=CHILD_MESSAGE_WAKE_JOB_MAX_ATTEMPTS,
-        )
-        if retry_outcome is RetryProcessingOutcome.REQUEUED:
-            logger.warning(
-                "Child-message wake job failed and was requeued",
-                event="child_message_wake_job_requeued",
-                data={
-                    "job_id": job_id,
-                    "child_job_id": child_job_id,
-                    "conversation_id": conversation_id,
-                    "error_type": type(exc).__name__,
-                },
-                exc_info=True,
-            )
-            return
-        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
-            return
-        logger.error(
-            "Child-message wake job failed",
-            event="child_message_wake_job_failed",
-            data={
-                "job_id": job_id,
-                "child_job_id": child_job_id,
-                "conversation_id": conversation_id,
-                "error_type": type(exc).__name__,
-            },
-            exc_info=True,
-        )
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(False, {"error_message": str(exc), "error_type": type(exc).__name__}),
-            )
-        await mark_failed(ownership, str(exc))
-    finally:
-        heartbeat_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat_task
 
 
 async def _persist_background_interaction_event(
@@ -3571,7 +3170,7 @@ async def _await_background_runner_result(
                 runner_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await runner_task
-                raise OperationCancelled(tool_call_id)
+                raise OperationCancelled(tool_call_id, cancellation_token=cancellation_token)
             if interaction_state_task in done:
                 interaction_key, is_pending = interaction_state_task.result()
                 if is_pending:
@@ -3692,7 +3291,7 @@ async def _finalize_background_job(
     job_id = ownership.job_id
     output_data = background_result_output_data(background_result)
     terminal_status = terminal_status or (
-        "cancelled" if _is_cancelled_result(background_result) else ("completed" if success else "failed")
+        "cancelled" if is_cancelled_background_result(background_result) else ("completed" if success else "failed")
     )
     is_cancelled = terminal_status == "cancelled"
     terminal_error = None if terminal_status != "failed" else str(background_result)
@@ -3780,6 +3379,7 @@ async def _finalize_background_job(
 
     terminal_applied = False
     outbox_id: str | None = None
+    subtree_stop: tuple[str, dict[str, Any], str, str] | None = None
     try:
         async with db.async_session_factory() as session:
             try:
@@ -3808,6 +3408,20 @@ async def _finalize_background_job(
                             HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
                             follow_up_payload,
                         )
+                    if role == "sub-agent" and terminal_status in {"failed", "cancelled"}:
+                        # A manager that did not complete must not leave its own background work running.
+                        tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+                        user_id = require_non_empty_str(get_user_id(), "user_id")
+                        if is_cancelled:
+                            await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=user_id)
+                        subtree_job_id, subtree_payload = await enqueue_subtree_cancellation_job_in_session(
+                            session,
+                            tenant_id=tenant_id,
+                            user_id=user_id,
+                            conversation_id=conversation_id,
+                            parent_call_id=tool_call_id,
+                        )
+                        subtree_stop = (subtree_job_id, subtree_payload, tenant_id, user_id)
                     await session.commit()
             except Exception:
                 await session.rollback()
@@ -3854,6 +3468,10 @@ async def _finalize_background_job(
             f"Failed to clear stale last_response_id after background {role} completion",
             extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
         )
+
+    if subtree_stop is not None:
+        subtree_job_id, subtree_payload, tenant_id, user_id = subtree_stop
+        schedule_subtree_cancellation(subtree_job_id, subtree_payload, tenant_id=tenant_id, user_id=user_id)
 
     if outbox_id is not None and follow_up_payload is not None:
         try:
@@ -3908,6 +3526,18 @@ async def _execute_background_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
+    if cancellation_token.is_set() and cancelled_outcome(cancellation_token) == TERMINAL_OUTCOME_INCOMPLETE:
+        # Fail-closed registration: run only once remote Stop can observe this job.
+        with contextlib.suppress(Exception):
+            if hasattr(runner, "aclose"):
+                await runner.aclose()
+        try:
+            await defer_processing_job(
+                ownership, "Cancellation registration unavailable", delay_seconds=BACKGROUND_JOB_DEFER_SECONDS
+            )
+        finally:
+            await deregister_call(job_id)
+        return
     try:
         # The job has just been claimed and nothing runs between here and the
         # runner, so this is when the work begins. The request row's
@@ -3921,16 +3551,17 @@ async def _execute_background_job(
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)
     try:
-        background_result, background_status = await _await_background_runner_result(
-            runner=runner,
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            job_id=job_id,
-            role=role,
-            tool_call_id=tool_call_id,
-            cancellation_token=cancellation_token,
-            timeout_seconds=timeout_seconds,
-        )
+        with job_claim_scope(ownership):
+            background_result, background_status = await _await_background_runner_result(
+                runner=runner,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+                job_id=job_id,
+                role=role,
+                tool_call_id=tool_call_id,
+                cancellation_token=cancellation_token,
+                timeout_seconds=timeout_seconds,
+            )
         if role == "sub-agent":
             background_result = sub_agent_result_for_parent(background_result)
         tool_result_artifact_ids(background_result)
@@ -3954,15 +3585,20 @@ async def _execute_background_job(
             ownership,
             _single_result(success, background_result, status=result_status),
         )
-    except OperationCancelled:
-        background_terminal_status = "cancelled"
+    except OperationCancelled as exc:
+        background_terminal_status = execution_status_for_terminal_outcome(exc.terminal_outcome)
         background_result = {
-            "cancelled": True,
-            "status": "cancelled",
-            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+            "cancelled": background_terminal_status == "cancelled",
+            "status": background_terminal_status,
+            "terminal_outcome": exc.terminal_outcome,
         }
         try:
-            await save_results(ownership, _single_result(False, background_result, status="cancelled"))
+            await save_results(
+                ownership,
+                _single_result(
+                    False, background_result, status="cancelled" if background_result["cancelled"] else None
+                ),
+            )
         except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
     except asyncio.TimeoutError:
@@ -4057,7 +3693,7 @@ async def process_sub_agent_job(
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
-    cancellation_token = await register_call(job_id)
+    cancellation_token = await register_call(job_id, require_distributed=True)
     try:
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
@@ -4180,7 +3816,7 @@ async def process_tool_job(
     expected_tool_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
-    cancellation_token = await register_call(job_id)
+    cancellation_token = await register_call(job_id, require_distributed=True)
     try:
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
@@ -4491,5 +4127,4 @@ __all__ = [
     "process_tool_job",
     "process_kb_ingest_job",
     "process_kb_index_job",
-    "wake_parent_with_child_message",
 ]

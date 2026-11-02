@@ -38,6 +38,7 @@ from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.services.child_notice_receipts import pinned_receipt_seqs
 from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.async_tasks import fire_and_forget
@@ -898,6 +899,19 @@ class ConversationMemoryManager:
 
         front: list[dict[str, Any]] = [first_system] if first_system is not None else []
 
+        # Root child-notice receipts no successful root run has consumed stay
+        # verbatim, in original order, beside the retained tail; consumed
+        # receipts compact like any message.
+        pinned_seqs = (
+            pinned_receipt_seqs(conversation_id)
+            if checkpoint_scope_key is None and parent_call_id is None
+            else frozenset()
+        )
+        pinned_indexes = [
+            index for index, seq in enumerate(body_seqs) if body_seq_is_real[index] and seq in pinned_seqs
+        ]
+        pinned_index_set = set(pinned_indexes)
+
         # ``_calculate_recent_count`` caps the tail at ``keep_messages``,
         # expanding past it only as far as needed to keep an assistant+tool turn
         # intact. That can retain marginally more than the old reactive ``min()``
@@ -942,12 +956,29 @@ class ConversationMemoryManager:
                     prefix_tokens = await self.count_history_tokens(front, model=active_model)
                     prefix_result["token_count"] = prefix_tokens
             summary_reserve = self.config.summary_max_tokens if will_prepend_summary else 0
+            # Pinned receipts occupy the window like the prefix: reserve them
+            # all, then fit only the ordinary tail into what remains.
+            pinned_tokens = 0
+            if pinned_indexes:
+                pinned_tokens = await self.count_history_tokens(
+                    [body_msgs[index] for index in pinned_indexes], model=active_model
+                )
+                pinned_room = self.config.context_window_for(active_model) - prefix_tokens - summary_reserve
+                if pinned_tokens > pinned_room:
+                    raise HistoryBudgetExceeded(
+                        message_tokens=pinned_tokens, budget_tokens=max(0, pinned_room), model=active_model
+                    )
             max_history_tokens = self.config.max_history_tokens_for(
-                active_model, prefix_tokens=prefix_tokens, summary_reserve_tokens=summary_reserve
+                active_model, prefix_tokens=prefix_tokens + pinned_tokens, summary_reserve_tokens=summary_reserve
             )
-            if max_history_tokens is not None and recent_msgs:
+            ordinary_indexes = [
+                index for index in range(recent_first_idx, len(body_msgs)) if index not in pinned_index_set
+            ]
+            ordinary_recent = [body_msgs[index] for index in ordinary_indexes]
+            if max_history_tokens is not None and ordinary_recent:
                 fit_result: dict[str, Any] = {
-                    "message_count": len(recent_msgs),
+                    "message_count": len(ordinary_recent),
+                    "pinned_receipt_count": len(pinned_indexes),
                     "max_tokens": max_history_tokens,
                     "model": active_model,
                 }
@@ -961,9 +992,9 @@ class ConversationMemoryManager:
                     # Size the same previews the receiving model sees. The selection
                     # still returns the original suffix, keeping saved content and seqs intact.
                     sizing_recent = (
-                        sizing_history[-len(recent_msgs) :]
+                        [sizing_history[len(sizing_history) - len(body_msgs) + index] for index in ordinary_indexes]
                         if sizing_history is not None
-                        else await self.fit_tool_messages_to_model(recent_msgs, model=active_model)
+                        else await self.fit_tool_messages_to_model(ordinary_recent, model=active_model)
                     )
                     fitted = await fit_recent_tail_to_budget(
                         sizing_recent,
@@ -998,12 +1029,8 @@ class ConversationMemoryManager:
                                 fitted = tool_turn
                                 fit_result["retained_tool_turn_tokens"] = tool_turn_tokens
                     fit_result["retained_message_count"] = len(fitted)
-                    fit_result["dropped_message_count"] = len(recent_msgs) - len(fitted)
-                dropped = len(recent_msgs) - len(fitted)
-                if dropped:
-                    target_covered_count += dropped
-                    recent_msgs = recent_msgs[dropped:]
-                if not recent_msgs:
+                    fit_result["dropped_message_count"] = len(ordinary_recent) - len(fitted)
+                if not fitted:
                     # Tail collapsed to empty (every surviving message was an
                     # orphaned tool row). Surface as terminal so the operator
                     # knows to retry rather than handing the LLM nothing.
@@ -1012,8 +1039,15 @@ class ConversationMemoryManager:
                         budget_tokens=max_history_tokens,
                         model=active_model,
                     )
+                # Fitting drops only from the front, so the retained body is the
+                # original suffix after the last dropped ordinary message; pinned
+                # receipts inside the tail keep their positions.
+                dropped = len(ordinary_recent) - len(fitted)
+                if dropped:
+                    target_covered_count = ordinary_indexes[dropped - 1] + 1
+                recent_msgs = body_msgs[target_covered_count:]
                 # Single-message tail that still exceeds budget — terminal.
-                if len(recent_msgs) == 1:
+                if len(fitted) == 1:
                     tail_result: dict[str, Any] = {"max_tokens": max_history_tokens, "model": active_model}
                     with self._trace_capture(
                         trace_recorder,
@@ -1031,6 +1065,7 @@ class ConversationMemoryManager:
                             model=active_model,
                         )
 
+        recent_msgs = [body_msgs[index] for index in pinned_indexes if index < target_covered_count] + recent_msgs
         if target_covered_count <= 0:
             return front + recent_msgs
 

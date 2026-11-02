@@ -15,11 +15,11 @@ async def _clear_active_calls() -> None:
 
 @pytest.fixture(autouse=True)
 async def _clean_registry(monkeypatch: pytest.MonkeyPatch):
-    async def _noop_delete(_call_id: str) -> None:
+    async def _noop_delete(_call_id: str, _generation: str | None) -> None:
         return None
 
     await _clear_active_calls()
-    monkeypatch.setattr(cancellation, "_delete_distributed_active_call", _noop_delete)
+    monkeypatch.setattr(cancellation, "_retire_distributed_active_call", _noop_delete)
     yield
     await _clear_active_calls()
 

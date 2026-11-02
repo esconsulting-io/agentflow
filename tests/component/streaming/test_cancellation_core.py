@@ -277,8 +277,9 @@ class TestCancellationCore:
             registered_at=0,
             tenant=None,
             user_id=None,
+            generation="gen-blip",
         )
-        await cancellation_module._poll_distributed_cancel("call-after-blip", token)
+        await cancellation_module._poll_distributed_cancel("call-after-blip", token, "gen-blip")
 
         assert token.is_set()
         assert attempts == 2

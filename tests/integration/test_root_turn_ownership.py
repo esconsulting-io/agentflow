@@ -70,6 +70,7 @@ async def _start_run(conversation, label: str) -> str:
         agent_id=conversation.agent_id,
         stream=False,
         origin_type="goal_started",
+        execution_kind="background",
     )
 
 
