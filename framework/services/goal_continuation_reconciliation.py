@@ -3,24 +3,46 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
 
 from config.settings import (
     GOAL_ATTENTION_NUDGE_AFTER_SECONDS,
+    GOAL_ATTENTION_REMINDER_AFTER_SECONDS,
     GOAL_CONTINUATION_RECONCILE_LIMIT,
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
 )
 from framework.database.connection import get_database
-from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalContinuationData
+from framework.goals.conversation_markers import (
+    ATTENTION_REMINDER_ACTOR_ID,
+    ATTENTION_REMINDERS_METADATA_KEY,
+    GOAL_MARKER_SOURCE_TYPE,
+    goal_attention_marker_id,
+    visible_goal_attention_marker,
+)
+from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalContinuationData, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
-from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.conversation_service import ConversationService
+from framework.services.goal_service import (
+    GoalAttentionEpisodeConflictError,
+    GoalService,
+    GoalServiceError,
+    GoalVersionConflictError,
+)
 from framework.services.goal_wake import WakeReason, wake_goal
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
+_MAX_ATTENTION_REMINDERS = 3
+
+
+@dataclass(frozen=True, slots=True)
+class _AttentionReminderState:
+    count: int
+    last_sent_at: datetime
+    original_status_message: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +59,7 @@ class GoalContinuationReconciliationResult:
 async def reconcile_stale_goal_continuations(
     *,
     attention_nudge_after_seconds: int = GOAL_ATTENTION_NUDGE_AFTER_SECONDS,
+    attention_reminder_after_seconds: int = GOAL_ATTENTION_REMINDER_AFTER_SECONDS,
     stale_after_seconds: int = GOAL_CONTINUATION_STALE_AFTER_SECONDS,
     limit: int = GOAL_CONTINUATION_RECONCILE_LIMIT,
 ) -> GoalContinuationReconciliationResult:
@@ -65,6 +88,13 @@ async def reconcile_stale_goal_continuations(
     candidate_goal_ids = {item.goal_id for item in candidates}
     deadline_goal_ids = [goal_id for goal_id in deadline_goal_ids if goal_id not in candidate_goal_ids]
     remaining_limit = max(0, remaining_limit - len(deadline_goal_ids))
+    attention_reminder_goal_ids: list[str] = []
+    if attention_reminder_after_seconds > 0:
+        attention_reminder_goal_ids = await _list_attention_reminder_goal_ids(
+            attention_reminder_after_seconds=attention_reminder_after_seconds,
+            limit=remaining_limit,
+        )
+    remaining_limit = max(0, remaining_limit - len(attention_reminder_goal_ids))
     orphaned_goal_ids: list[str] = []
     if attention_nudge_after_seconds > 0:
         orphaned_goal_ids = await _list_waiting_goals_without_active_continuations(
@@ -119,6 +149,19 @@ async def reconcile_stale_goal_continuations(
         ):
             reassessed += 1
 
+    for goal_id in attention_reminder_goal_ids:
+        try:
+            await _record_attention_reminder(
+                goal_id,
+                attention_reminder_after_seconds=attention_reminder_after_seconds,
+            )
+        except (GoalAttentionEpisodeConflictError, GoalVersionConflictError) as exc:
+            logger.info(
+                "Skipped stale goal attention reminder",
+                event="goal_attention_reminder_skipped",
+                data={"goal_id": goal_id, "reason": str(exc)},
+            )
+
     orphaned_waits = 0
     for goal_id in orphaned_goal_ids:
         snapshot = await GoalService.get_goal(goal_id)
@@ -138,7 +181,7 @@ async def reconcile_stale_goal_continuations(
             reassessed += 1
 
     return GoalContinuationReconciliationResult(
-        scanned=len(candidates) + len(deadline_goal_ids) + len(orphaned_goal_ids),
+        scanned=len(candidates) + len(deadline_goal_ids) + len(attention_reminder_goal_ids) + len(orphaned_goal_ids),
         closed=closed,
         reassessed=reassessed,
         orphaned_waits=orphaned_waits,
@@ -258,15 +301,159 @@ async def _list_waiting_goals_without_active_continuations(
                     WHERE c.goal_id = g.id
                       AND c.status = 'active'
                   )
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM conversation_markers m
+                    WHERE m.source_type = :marker_source_type
+                      AND m.source_id = g.id
+                      AND m.state = 'active'
+                  )
                 ORDER BY g.updated_at ASC
                 LIMIT :limit
                 """
             ),
-            {"cutoff": cutoff, "limit": limit},
+            {
+                "cutoff": cutoff,
+                "limit": limit,
+                "marker_source_type": GOAL_MARKER_SOURCE_TYPE,
+            },
         )
         rows = result.mappings().all()
         await session.commit()
     return [str(row["id"]) for row in rows]
+
+
+async def _list_attention_reminder_goal_ids(
+    *,
+    attention_reminder_after_seconds: int,
+    limit: int,
+) -> list[str]:
+    if limit <= 0:
+        return []
+    cutoff = utc_now_naive() - timedelta(seconds=attention_reminder_after_seconds)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT g.id
+                FROM goal_runs g
+                JOIN conversation_markers m
+                  ON m.source_type = :marker_source_type
+                 AND m.source_id = g.id
+                 AND m.state = 'active'
+                WHERE g.status = 'waiting'
+                  AND g.archived_at IS NULL
+                  AND m.created_at <= :cutoff
+                  AND COALESCE((g.extra_metadata->'attention_reminders'->>'count')::integer, 0) < :max_reminders
+                  AND COALESCE(
+                        (g.extra_metadata->'attention_reminders'->>'last_sent_at')::timestamp,
+                        m.created_at
+                      ) <= :cutoff
+                ORDER BY m.created_at ASC
+                LIMIT :limit
+                """
+            ),
+            {
+                "cutoff": cutoff,
+                "limit": limit,
+                "marker_source_type": GOAL_MARKER_SOURCE_TYPE,
+                "max_reminders": _MAX_ATTENTION_REMINDERS,
+            },
+        )
+        rows = result.mappings().all()
+        await session.commit()
+    return [str(row["id"]) for row in rows]
+
+
+async def _record_attention_reminder(
+    goal_id: str,
+    *,
+    attention_reminder_after_seconds: int,
+) -> None:
+    now = utc_now_naive()
+    snapshot = await GoalService.get_goal(goal_id)
+    if snapshot is None or snapshot.goal.status != "waiting" or snapshot.goal.archived_at is not None:
+        return
+    marker = visible_goal_attention_marker(
+        await ConversationService.get_marker(goal_attention_marker_id(goal_id)),
+        conversation_id=snapshot.goal.conversation_id,
+        goal_id=goal_id,
+    )
+    if marker is None:
+        return
+
+    cutoff = now - timedelta(seconds=attention_reminder_after_seconds)
+    if marker.created_at > cutoff:
+        return
+    state = _attention_reminder_state(snapshot)
+    if state is not None and (state.count >= _MAX_ATTENTION_REMINDERS or state.last_sent_at > cutoff):
+        return
+
+    reminder_index = 1 if state is None else state.count + 1
+    original_status_message = snapshot.goal.current_status_message if state is None else state.original_status_message
+    if original_status_message is None:
+        raise GoalServiceError(f"Goal {goal_id} has attention without a status message")
+    age_days = (now - marker.created_at).days
+    reminder_state = {
+        "count": reminder_index,
+        "last_sent_at": now.isoformat(),
+        "original_status_message": original_status_message,
+    }
+    await GoalService.record_checkpoint(
+        goal_id,
+        GoalCheckpoint(
+            expected_version=snapshot.goal.version,
+            outcome="ask_user",
+            actor_type="system",
+            actor_id=ATTENTION_REMINDER_ACTOR_ID,
+            status_message=f"Still waiting on you ({age_days} days): {original_status_message}",
+            attention_marker_kind=marker.kind,
+            metadata={ATTENTION_REMINDERS_METADATA_KEY: reminder_state},
+            idempotency_key=f"attention_reminder:{goal_id}:{marker.created_at.isoformat()}:{reminder_index}",
+        ),
+        expected_attention_episode_started_at=marker.created_at,
+    )
+    logger.info(
+        "Refreshed goal attention reminder",
+        event="goal_attention_reminder",
+        data={
+            "goal_id": goal_id,
+            "kind": marker.kind,
+            "reminder_index": reminder_index,
+        },
+    )
+
+
+def _attention_reminder_state(snapshot: GoalSnapshot) -> _AttentionReminderState | None:
+    raw = snapshot.goal.extra_metadata.get(ATTENTION_REMINDERS_METADATA_KEY)
+    if raw is None:
+        return None
+    expected_keys = {"count", "last_sent_at", "original_status_message"}
+    if not isinstance(raw, dict) or set(raw) != expected_keys:
+        raise GoalServiceError(f"Goal {snapshot.goal.id} has invalid attention reminder state")
+    count = raw["count"]
+    last_sent_at = raw["last_sent_at"]
+    original_status_message = raw["original_status_message"]
+    if (
+        not isinstance(count, int)
+        or isinstance(count, bool)
+        or count < 1
+        or count > _MAX_ATTENTION_REMINDERS
+        or not isinstance(last_sent_at, str)
+        or not isinstance(original_status_message, str)
+        or not original_status_message
+    ):
+        raise GoalServiceError(f"Goal {snapshot.goal.id} has invalid attention reminder state")
+    try:
+        parsed_last_sent_at = datetime.fromisoformat(last_sent_at)
+    except ValueError as exc:
+        raise GoalServiceError(f"Goal {snapshot.goal.id} has invalid attention reminder state") from exc
+    return _AttentionReminderState(
+        count=count,
+        last_sent_at=parsed_last_sent_at,
+        original_status_message=original_status_message,
+    )
 
 
 def _active_status_sql() -> str:

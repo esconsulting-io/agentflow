@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -10,15 +11,15 @@ from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgres
 
 
 class _RowsResult:
-    def __init__(self, rows: list[tuple[str, str]]) -> None:
+    def __init__(self, rows: list[tuple[str, str, str, datetime]]) -> None:
         self._rows = rows
 
-    def all(self) -> list[tuple[str, str]]:
+    def all(self) -> list[tuple[str, str, str, datetime]]:
         return self._rows
 
 
 class _CapturingSession:
-    def __init__(self, rows: list[tuple[str, str]]) -> None:
+    def __init__(self, rows: list[tuple[str, str, str, datetime]]) -> None:
         self.rows = rows
         self.statement = None
 
@@ -30,16 +31,17 @@ class _CapturingSession:
 @pytest.mark.asyncio
 async def test_conversation_attention_statuses_prefers_highest_priority_visible_marker() -> None:
     db = make_postgresql_db()
+    episode_started_at = datetime(2026, 7, 1, 12, 0, 0)
     session = _CapturingSession(
         [
-            ("conv_priority", "needs_review"),
-            ("conv_priority", "needs_reply"),
-            ("conv_priority", "needs_approval"),
-            ("conv_review", "needs_review"),
+            ("conv_priority", "needs_review", "goal", episode_started_at),
+            ("conv_priority", "needs_reply", "goal", episode_started_at),
+            ("conv_priority", "needs_approval", "approval", episode_started_at),
+            ("conv_review", "needs_review", "goal", episode_started_at),
         ]
     )
 
-    statuses = await db._conversation_attention_statuses(
+    statuses, goal_attention_since = await db._conversation_attention_projection(
         session,  # type: ignore[arg-type]
         ["conv_priority", "conv_review"],
         user_id="auth0|viewer",
@@ -49,6 +51,7 @@ async def test_conversation_attention_statuses_prefers_highest_priority_visible_
         "conv_priority": "needs_approval",
         "conv_review": "needs_review",
     }
+    assert goal_attention_since == {"conv_review": episode_started_at}
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversation_markers.conversation_id IN ('conv_priority', 'conv_review')" in sql
@@ -61,7 +64,8 @@ async def test_conversation_attention_statuses_prefers_highest_priority_visible_
 @pytest.mark.asyncio
 async def test_conversation_attention_statuses_without_viewer_limits_to_global_markers() -> None:
     db = make_postgresql_db()
-    session = _CapturingSession([("conv_global", "needs_reply")])
+    episode_started_at = datetime(2026, 7, 1, 12, 0, 0)
+    session = _CapturingSession([("conv_global", "needs_reply", "goal", episode_started_at)])
 
     statuses = await db._conversation_attention_statuses(
         session,  # type: ignore[arg-type]

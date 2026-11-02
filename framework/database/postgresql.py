@@ -111,6 +111,7 @@ from framework.database.migration_models import (
     ConversationTopicAssignment,
     ConversationUserState,
     ExecutionMetric,
+    GoalRun,
     Memory,
     PromptBlock,
     PromptConfig,
@@ -118,6 +119,10 @@ from framework.database.migration_models import (
     visible_root_message_part_filter,
 )
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
+from framework.goals.conversation_markers import (
+    ATTENTION_REMINDERS_METADATA_KEY,
+    GOAL_MARKER_SOURCE_TYPE,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
@@ -2094,14 +2099,31 @@ class PostgreSQLDatabase(
     async def resolve_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
         """Resolve a conversation marker."""
         now = utc_now_naive()
-        return await self.update_conversation_marker(
-            marker_id,
-            {
-                "state": "resolved",
-                "resolved_at": now,
-                "updated_at": now,
-            },
-        )
+        async with self.async_session_factory() as session, session.begin():
+            await session.execute(
+                select(GoalRun.id)
+                .join(
+                    ConversationMarker,
+                    and_(
+                        ConversationMarker.source_type == GOAL_MARKER_SOURCE_TYPE,
+                        ConversationMarker.source_id == GoalRun.id,
+                    ),
+                )
+                .where(ConversationMarker.id == marker_id)
+                .with_for_update(of=GoalRun)
+            )
+            result = await session.execute(
+                select(ConversationMarker).where(ConversationMarker.id == marker_id).with_for_update()
+            )
+            marker = result.scalar_one_or_none()
+            if marker is None:
+                return None
+            marker.state = "resolved"
+            marker.updated_at = now
+            marker.resolved_at = now
+            await self._clear_goal_attention_reminders_in_session(session, [marker])
+        await notify_conversation_stream_changed(marker.conversation_id)
+        return self._conversation_marker_to_data(marker)
 
     async def resolve_conversation_attention_markers(
         self,
@@ -2113,8 +2135,24 @@ class PostgreSQLDatabase(
         """Validate and resolve an attention-marker batch atomically."""
         now = utc_now_naive()
         async with self.async_session_factory() as session, session.begin():
+            await session.execute(
+                select(GoalRun.id)
+                .join(
+                    ConversationMarker,
+                    and_(
+                        ConversationMarker.source_type == GOAL_MARKER_SOURCE_TYPE,
+                        ConversationMarker.source_id == GoalRun.id,
+                    ),
+                )
+                .where(ConversationMarker.id.in_(marker_ids))
+                .order_by(GoalRun.id)
+                .with_for_update(of=GoalRun)
+            )
             result = await session.execute(
-                select(ConversationMarker).where(ConversationMarker.id.in_(marker_ids)).with_for_update()
+                select(ConversationMarker)
+                .where(ConversationMarker.id.in_(marker_ids))
+                .order_by(ConversationMarker.id)
+                .with_for_update()
             )
             markers_by_id = {marker.id: marker for marker in result.scalars().all()}
             if any(
@@ -2130,8 +2168,37 @@ class PostgreSQLDatabase(
                 marker.state = "resolved"
                 marker.updated_at = now
                 marker.resolved_at = now
+            await self._clear_goal_attention_reminders_in_session(session, markers)
         await notify_conversation_stream_changed(conversation_id)
         return [self._conversation_marker_to_data(marker) for marker in markers]
+
+    @staticmethod
+    async def _clear_goal_attention_reminders_in_session(
+        session: AsyncSession,
+        markers: Sequence[ConversationMarker],
+    ) -> None:
+        goal_ids: set[str] = set()
+        for marker in markers:
+            source_type = typing_cast(str, marker.source_type)
+            source_id = typing_cast(str | None, marker.source_id)
+            if source_type == GOAL_MARKER_SOURCE_TYPE and source_id is not None:
+                goal_ids.add(source_id)
+        if not goal_ids:
+            return
+        await session.execute(
+            text(
+                """
+                UPDATE goal_runs
+                SET extra_metadata = extra_metadata - CAST(:reminder_metadata_key AS text)
+                WHERE id = ANY(CAST(:goal_ids AS text[]))
+                  AND extra_metadata ? CAST(:reminder_metadata_key AS text)
+                """
+            ),
+            {
+                "goal_ids": list(goal_ids),
+                "reminder_metadata_key": ATTENTION_REMINDERS_METADATA_KEY,
+            },
+        )
 
     @staticmethod
     async def _resolve_artifact_review_markers_in_session(
@@ -4870,6 +4937,7 @@ class PostgreSQLDatabase(
         has_active_generation: bool = False,
         message_count: int | None = None,
         attention_status: str | None = None,
+        active_goal_attention_since: datetime | None = None,
         last_read_at: datetime | None = None,
         access_level: str | None = None,
         has_positive_feedback: bool = False,
@@ -4896,6 +4964,7 @@ class PostgreSQLDatabase(
             has_active_generation=has_active_generation,
             message_count=message_count,
             attention_status=attention_status,
+            active_goal_attention_since=active_goal_attention_since,
             access_level=access_level,
             has_positive_feedback=has_positive_feedback,
             has_negative_feedback=has_negative_feedback,

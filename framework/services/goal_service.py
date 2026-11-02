@@ -15,6 +15,8 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from framework.database.base import ConversationMarkerKind
 from framework.database.connection import get_database
 from framework.goals.conversation_markers import (
+    ATTENTION_REMINDER_ACTOR_ID,
+    ATTENTION_REMINDERS_METADATA_KEY,
     GOAL_MARKER_SOURCE_TYPE,
     goal_attention_marker_id,
     goal_attention_marker_kind,
@@ -208,6 +210,10 @@ class GoalVersionConflictError(GoalServiceError):
         )
 
 
+class GoalAttentionEpisodeConflictError(GoalServiceError):
+    """Raised when a reminder targets an attention episode that is no longer active."""
+
+
 @dataclass(frozen=True, slots=True)
 class GoalContinuationRequestRecord:
     """Persisted continuation request plus the goal snapshot it should act on."""
@@ -275,6 +281,11 @@ def _json_dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
+def _reject_attention_reminder_metadata(metadata: Mapping[str, Any]) -> None:
+    if ATTENTION_REMINDERS_METADATA_KEY in metadata:
+        raise GoalServiceError(f"{ATTENTION_REMINDERS_METADATA_KEY} is reserved for system reminders")
+
+
 def _json_object_from_db(value: Any, field_name: str) -> dict[str, Any]:
     if value is None:
         raise ValueError(f"{field_name} cannot be null")
@@ -308,6 +319,7 @@ class GoalService:
 
     @staticmethod
     async def create_goal(payload: GoalCreate) -> GoalSnapshot:
+        _reject_attention_reminder_metadata(payload.metadata)
         now = utc_now_naive()
         goal_id = _new_id(_GOAL_ID_PREFIX)
         db = await get_database()
@@ -880,6 +892,7 @@ class GoalService:
         """Update objective, deadline, or definition metadata without changing lifecycle status."""
         if payload.actor_type != "user":
             reject_reserved_goal_autonomy_metadata(payload.metadata)
+        _reject_attention_reminder_metadata(payload.metadata)
         now = utc_now_naive()
         db = await get_database()
         try:
@@ -2140,9 +2153,19 @@ class GoalService:
         await notify_conversation_stream_changed(conversation_id)
 
     @staticmethod
-    async def record_checkpoint(goal_id: str, payload: GoalCheckpoint) -> GoalSnapshot:
+    async def record_checkpoint(
+        goal_id: str,
+        payload: GoalCheckpoint,
+        *,
+        expected_attention_episode_started_at: datetime | None = None,
+    ) -> GoalSnapshot:
         if payload.actor_type != "user":
             reject_reserved_goal_autonomy_metadata(payload.metadata)
+        is_attention_reminder = payload.actor_type == "system" and payload.actor_id == ATTENTION_REMINDER_ACTOR_ID
+        if not is_attention_reminder:
+            _reject_attention_reminder_metadata(payload.metadata)
+        if is_attention_reminder != (expected_attention_episode_started_at is not None):
+            raise GoalServiceError("System reminders require an expected attention episode")
         now = utc_now_naive()
         closed_continuations: list[GoalContinuationData] = []
         db = await get_database()
@@ -2151,6 +2174,34 @@ class GoalService:
                 goal = await GoalService._fetch_goal_for_update(session, goal_id)
                 if goal.archived_at is not None:
                     raise GoalServiceError("Archived goals cannot be checkpointed")
+                if is_attention_reminder:
+                    marker_result = await session.execute(
+                        sa.text(
+                            """
+                            SELECT created_at
+                            FROM conversation_markers
+                            WHERE id = :marker_id
+                              AND conversation_id = :conversation_id
+                              AND source_type = :source_type
+                              AND source_id = :goal_id
+                              AND kind = :kind
+                              AND state = 'active'
+                            FOR UPDATE
+                            """
+                        ),
+                        {
+                            "marker_id": goal_attention_marker_id(goal_id),
+                            "conversation_id": goal.conversation_id,
+                            "source_type": GOAL_MARKER_SOURCE_TYPE,
+                            "goal_id": goal_id,
+                            "kind": payload.attention_marker_kind,
+                        },
+                    )
+                    current_episode_started_at = marker_result.scalar_one_or_none()
+                    if current_episode_started_at != expected_attention_episode_started_at:
+                        raise GoalAttentionEpisodeConflictError(
+                            f"Goal {goal_id} attention episode changed before its reminder"
+                        )
                 if payload.idempotency_key is not None and await GoalService._has_event_idempotency_key(
                     session,
                     goal_id=goal_id,
@@ -2203,6 +2254,12 @@ class GoalService:
                 if payload.metadata:
                     event_payload["metadata"] = payload.metadata
                 user_attention_marker_kind = goal_user_attention_marker_kind(payload)
+                goal_update_metadata = payload.metadata
+                if is_attention_reminder and "waiting_on_artifact" in goal.extra_metadata:
+                    goal_update_metadata = {
+                        **payload.metadata,
+                        "waiting_on_artifact": goal.extra_metadata["waiting_on_artifact"],
+                    }
                 updated_goal = await GoalService._update_goal_run(
                     session,
                     goal=goal,
@@ -2210,7 +2267,7 @@ class GoalService:
                     version=next_version,
                     summary=payload.summary,
                     status_message=payload.status_message,
-                    metadata=payload.metadata,
+                    metadata=goal_update_metadata,
                     now=now,
                 )
                 event_sequence = await GoalService._append_event(
@@ -3492,6 +3549,12 @@ class GoalService:
             await session.execute(
                 sa.text(
                     """
+                    WITH cleared_goal AS (
+                        UPDATE goal_runs
+                        SET extra_metadata = extra_metadata - CAST(:reminder_metadata_key AS text)
+                        WHERE id = :goal_id
+                          AND extra_metadata ? CAST(:reminder_metadata_key AS text)
+                    )
                     UPDATE conversation_markers
                     SET state = 'resolved',
                         resolved_at = :updated_at,
@@ -3508,6 +3571,7 @@ class GoalService:
                     "conversation_id": goal.conversation_id,
                     "source_type": GOAL_MARKER_SOURCE_TYPE,
                     "goal_id": goal.id,
+                    "reminder_metadata_key": ATTENTION_REMINDERS_METADATA_KEY,
                     "updated_at": now,
                 },
             )
@@ -3549,6 +3613,11 @@ class GoalService:
                     source_type = EXCLUDED.source_type,
                     source_id = EXCLUDED.source_id,
                     value = EXCLUDED.value,
+                    created_at = CASE
+                        WHEN conversation_markers.state = 'active'
+                        THEN conversation_markers.created_at
+                        ELSE EXCLUDED.created_at
+                    END,
                     updated_at = EXCLUDED.updated_at,
                     resolved_at = NULL
                 WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id
