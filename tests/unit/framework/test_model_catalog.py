@@ -1247,6 +1247,19 @@ def _schema_eight_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
     return payload
 
 
+def test_responses_only_flag_is_a_schema_eight_snapshot_field():
+    spec = get_code_model_spec("xai/grok-4.20-multi-agent")
+    assert spec is not None and spec.requires_responses_api is True
+
+    schema_seven = model_catalog._model_spec_payload(spec, schema_version=7)
+    schema_eight = model_catalog._model_spec_payload(
+        spec, schema_version=model_catalog._PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION
+    )
+
+    assert "requires_responses_api" not in schema_seven
+    assert schema_eight["requires_responses_api"] is True
+
+
 @pytest.mark.asyncio
 async def test_litellm_ref_fallback_is_stable_content_hash():
     class _UnavailableClient:
