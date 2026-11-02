@@ -13,23 +13,31 @@ from typing import Any
 
 import httpx
 import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import ProviderCostReceipt
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
+from framework.llm.litellm_service import settle_unknown_attempt_from_receipt
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 
-# LiteLLM's OpenRouter default; OPENROUTER_API_BASE overrides both identically.
-OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
+# OpenRouter credentials carry ``base_url`` only when OPENROUTER_API_BASE is set
+# (``openrouter_litellm_params``); without it LiteLLM dispatches to this route.
+LITELLM_OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
 LOOKUP_BATCH = 10
 LOOKUP_DEADLINE_SECONDS = 20
 # OpenRouter publishes a generation seconds after it ends; a still-missing one
 # is retried at most this often, and not beyond the month after its budget month.
 LOOKUP_RETRY_SECONDS = 600
 LOOKUP_HORIZON_DAYS = 62
+# One call's lookup or settlement failing must not block the others: provider
+# transport/status errors, malformed generation records, credential resolution
+# (RuntimeError) and the accounting write (LLMUsageAccountingError, a RuntimeError).
+_LOOKUP_FAILURES = (httpx.HTTPError, KeyError, TypeError, ValueError, RuntimeError, SQLAlchemyError)
 logger = get_logger()
 
 
@@ -71,10 +79,12 @@ async def settle_unknown_from_openrouter(sessions: SessionFactory, redis: Any, *
         if not await redis.set(backoff, "1", nx=True, ex=LOOKUP_RETRY_SECONDS):
             continue
         try:
-            generation = await _openrouter_generation(tenant_id, row["dispatch"], row["generation_id"])
+            generation = await _openrouter_generation(
+                tenant_id, row["attempt_id"], row["dispatch"], row["generation_id"]
+            )
             if generation is not None:
                 settled += await _settle(tenant_id, row, generation)
-        except Exception:  # noqa: BLE001 - one unsettleable call must not block the others
+        except _LOOKUP_FAILURES:
             # The call stays unknown with its hold (or expiry); retried after backoff.
             logger.error(
                 "OpenRouter generation lookup could not settle an unknown charge",
@@ -85,15 +95,27 @@ async def settle_unknown_from_openrouter(sessions: SessionFactory, redis: Any, *
     return settled
 
 
-async def _openrouter_generation(tenant_id: str, dispatch: dict[str, Any], generation_id: str) -> dict | None:
-    from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
-
+async def _openrouter_generation(
+    tenant_id: str, attempt_id: Any, dispatch: dict[str, Any], generation_id: str
+) -> dict | None:
     credentials = await resolve_tenant_litellm_credentials(tenant_id, dispatch["model_name"])
     api_key = credentials.params.get("api_key")
     if credentials.credential_version_id != dispatch["credential_version_id"] or not api_key:
-        # Only the credential that dispatched the call can read its generation.
+        # Only the credential that dispatched the call can read its generation;
+        # the call stays unknown until its hold expires.
+        logger.warning(
+            "OpenRouter generation lookup skipped: the dispatching credential is no longer active",
+            event="budget_unknown_generation_lookup_skipped",
+            data={
+                "tenant_id": tenant_id,
+                "attempt_id": str(attempt_id),
+                "dispatch_credential_version_id": dispatch["credential_version_id"],
+                "active_credential_version_id": credentials.credential_version_id,
+                "api_key_present": bool(api_key),
+            },
+        )
         return None
-    base_url = credentials.params.get("base_url", OPENROUTER_API_BASE).rstrip("/")
+    base_url = credentials.params.get("base_url", LITELLM_OPENROUTER_API_BASE).rstrip("/")
     async with httpx.AsyncClient(timeout=5) as client:
         response = await client.get(
             f"{base_url}/generation",
@@ -110,8 +132,6 @@ async def _openrouter_generation(tenant_id: str, dispatch: dict[str, Any], gener
 
 
 async def _settle(tenant_id: str, row: Any, generation: dict[str, Any]) -> int:
-    from framework.llm.litellm_service import settle_unknown_attempt_from_receipt
-
     dispatch = row["dispatch"]
     snapshot = dispatch["price_snapshot"]
     attempt = ProviderDispatchAttempt(

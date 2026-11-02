@@ -337,6 +337,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
     await site.start()
     base_url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/api/v1"  # type: ignore[union-attr]
 
+    from framework.budget import unknown_holds
     from framework.budget.unknown_holds import settle_unknown_from_openrouter
     from framework.services import tenant_llm_service
 
@@ -346,7 +347,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
             params={"api_key": "sk-or-test", "base_url": base_url}, credential_version_id="local-development"
         )
 
-    monkeypatch.setattr(tenant_llm_service, "resolve_tenant_litellm_credentials", credentials)
+    monkeypatch.setattr(unknown_holds, "resolve_tenant_litellm_credentials", credentials)
     try:
         async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
             monkeypatch.setattr(funder_runtime, "_authority", authority)
