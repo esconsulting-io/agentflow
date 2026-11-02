@@ -1035,3 +1035,9 @@ Start: `b12e40376f1ffcf76500f56940587059e0cf629e` (= `origin/integration/syncly-
 
 1. `0300_agent_lab_candidate_response_contract` makes `v0.3.0a7` a one-way schema step (no downgrade below `0291`; rollback = restore). Accept, or give 0300 a best-effort downgrade before the alpha?
 2. Carried open from `## Wave 4 — evals`: email questions before EXT#151, goal-workflow eval boundary, 32k vs 256k chat limit.
+
+## Post-wave fixes
+
+| Commit | Kind | What |
+|---|---|---|
+| `b92141e377` | fix(cors) | `app/asgi.py` CORS exposes `Retry-After` + `X-AgentFlow-Error-Code` (middleware `expose_headers` and the `_attach_cors_headers` mirror share `_CORS_EXPOSE_HEADERS`) so the cross-origin SPA can read the #2010 `503 root_turn_busy` retry contract and the model-catalog 503 retry. Audited and NOT exposed: `X-Request-ID` (also in the error body `request_id`), `Content-Disposition` (SPA names downloads itself), `Location`, `X-Budget-Authority-Status`, `X-LLM-*`/`X-Handler-*` timing — no SPA consumer. Test: `tests/unit/app/test_api_errors.py::test_cors_exposes_retry_contract_headers_to_allowed_origin`; file 14 passed; `make test-quick` 13,903 passed, 0 failed. |
