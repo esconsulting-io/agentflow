@@ -233,8 +233,8 @@ _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
 )
 _TURN_BUDGET_WARNING_CONTENT = (
     f"Budget note: at most {TURN_BUDGET_WARNING_REMAINING_TURNS} tool-calling turns remain for this request. "
-    "Prioritize completing the user's core ask; batch any remaining independent "
-    "tool calls into this turn, then deliver the answer."
+    "Prioritize completing the core of the request; batch any remaining independent "
+    "tool calls into this turn, then deliver your reply."
 )
 
 
