@@ -126,7 +126,8 @@ async def test_a_non_object_preview_fails_before_any_approval_is_requested() -> 
     events = await _run(_reply_tool(["priya@acme.example"], executed), ApprovalStatus.APPROVED)
 
     assert EventType.APPROVAL_REQUIRED not in [event.type for event in events]
-    assert "approval_preview must be a string-keyed JSON object" in repr([event.content for event in events])
+    [error] = [event for event in events if event.type == EventType.ERROR]
+    assert error.content["error_type"] == "TypeError"
     assert executed == []
 
 

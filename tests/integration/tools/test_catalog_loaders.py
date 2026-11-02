@@ -16,7 +16,8 @@ import uuid
 import pytest
 import pytest_asyncio
 
-from framework.context.tool_context import current_agent_id, current_tools
+from framework.artifacts.catalog import resolve_runtime_artifact_types
+from framework.context.tool_context import current_agent_id, current_tools, set_runtime_artifact_types
 from framework.database.connection import get_database
 from framework.skills import get_skill
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
@@ -105,33 +106,44 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
     loses its specific code and next step."""
     cues = CallOnCue()
     harness: BackgroundChildren = await children(cues)
-    skill = await get_skill(await get_database(), "html-canvas")
-    assert skill is not None
     db = await get_database()
-    design = await skill.load_content(db, file_path="design-principles.md")
+    skill = await get_skill(db, "html-canvas")
+    assert skill is not None
+    motion = await get_skill(db, "motion-html-canvas")
+    assert motion is not None
+    patterns = await motion.load_content(db, file_path="animation-patterns.md")
 
     body = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas"})))
-    assert body == (
-        f"{skill.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n  design-principles.md"
+    assert body == skill.body
+    motion_body = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "motion-html-canvas"})))
+    assert motion_body == (
+        f"{motion.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n"
+        "  animation-patterns.md\n  frame-contract.md"
     )
     file_text = _text(
         await _call(
-            harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "file_path": "design-principles.md"})
+            harness,
+            cues,
+            ToolUse("load_skill", {"skill_name": "motion-html-canvas", "file_path": "animation-patterns.md"}),
         )
     )
-    assert file_text == design
-    listing = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "action": "list"})))
-    assert listing == "design-principles.md"
-    term = "contrast"
+    assert file_text == patterns
+    listing = _text(
+        await _call(harness, cues, ToolUse("load_skill", {"skill_name": "motion-html-canvas", "action": "list"}))
+    )
+    assert listing == "animation-patterns.md\nframe-contract.md"
+    term = "keyframe"
     expected_hits = [
-        f"design-principles.md:{number}: {line.strip()}"
-        for number, line in enumerate(design.splitlines(), 1)
+        f"animation-patterns.md:{number}: {line.strip()}"
+        for number, line in enumerate(patterns.splitlines(), 1)
         if term in line.lower()
     ][:20]
     assert expected_hits
     hits = _text(
         await _call(
-            harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "action": "search", "query": term})
+            harness,
+            cues,
+            ToolUse("load_skill", {"skill_name": "motion-html-canvas", "action": "search", "query": term}),
         )
     )
     assert hits == "\n".join(expected_hits)
@@ -148,12 +160,12 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
         near = _error(await _call(harness, cues, ToolUse("load_skill", {"skill_name": near_miss})), "SKILL_NOT_FOUND")
         assert near["error_message"].startswith(f"Skill '{near_miss}' not found in this agent's catalog.")
     missing_file = _error(
-        await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "file_path": "nope.md"})),
+        await _call(harness, cues, ToolUse("load_skill", {"skill_name": "motion-html-canvas", "file_path": "nope.md"})),
         "SKILL_FILE_NOT_FOUND",
     )
     assert missing_file["error_message"] == (
-        "File 'nope.md' not found in skill 'html-canvas'. Files: design-principles.md. Use one of these paths or "
-        "action='list'; omit file_path to read the skill body."
+        "File 'nope.md' not found in skill 'motion-html-canvas'. Files: animation-patterns.md, frame-contract.md. "
+        "Use one of these paths or action='list'; omit file_path to read the skill body."
     )
     requirements = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "goal-management"})),
@@ -165,16 +177,14 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
     )
     stray_query = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "query": "x"})),
-        "VALIDATION_ERROR",
+        "ToolValidationError",
     )
-    assert stray_query["error_message"] == "query is only valid when action='search'."
+    assert "query is only valid when action is 'search'" in stray_query["error_message"]
     no_query = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "action": "search"})),
-        "VALIDATION_ERROR",
+        "ToolValidationError",
     )
-    assert no_query["error_message"] == (
-        "query is required for action='search' and must not have leading or trailing whitespace."
-    )
+    assert "query is required when action is 'search'" in no_query["error_message"]
     padded = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": " html-canvas"})), "VALIDATION_ERROR"
     )
@@ -230,7 +240,10 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     assert report_body.strip()
 
     body = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"artifact_type": "report"})))
-    assert body == report_body
+    assert body.startswith(report_body)
+    assert body.removeprefix(report_body).startswith(
+        "\n\nWhen read_artifact and update_artifact are available, edit a saved instance by its exact ID."
+    )
 
     main_only = (
         (
@@ -341,6 +354,9 @@ async def _as(
             auth_principal=principal,
         )
         current_tools.set(tools)
+        set_runtime_artifact_types(
+            await resolve_runtime_artifact_types(agent_id=harness.agent_ids["MainAgent"], scope=None)
+        )
         return await run()
 
     return await asyncio.create_task(bound())
@@ -365,9 +381,7 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     added = _hq_principal(
         harness, [{"resource_type": "skill", "resource_id": "hq-skill", "binding_action": "add", "enabled": True}]
     )
-    assert (await _as(harness, added, loaders, load_skill("html-canvas"))).ok() == (
-        f"{canvas.body}\n\n---\nAvailable files (use load_skill with file_path to read):\n  design-principles.md"
-    )
+    assert (await _as(harness, added, loaders, load_skill("html-canvas"))).ok() == canvas.body
     assert (
         (await _as(harness, added, loaders, load_skill("hq-skill")))
         .failed("SKILL_NOT_FOUND")["error_message"]

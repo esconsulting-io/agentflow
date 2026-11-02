@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from framework.batch.job_store import sub_agent_async_job_id
 from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
@@ -63,6 +64,17 @@ def _worker_script(*, blocking_marker: str = "BLOCKING", background_marker: str 
     return script
 
 
+async def _child_call_id(harness: BackgroundChildren, task_id: str) -> str:
+    (call_id,) = [
+        part.call_id
+        for part in await harness.parts()
+        if part.part_type == "sub_agent_request"
+        and part.call_id is not None
+        and sub_agent_async_job_id(harness.conversation_id, part.call_id) == task_id
+    ]
+    return call_id
+
+
 def _requests(harness: BackgroundChildren, agent: str, marker: str) -> list[ProviderCall]:
     return [call for call in harness.provider.calls if call.agent == agent and marker in call.all_text()]
 
@@ -87,7 +99,7 @@ async def test_a_background_default_sub_agent_messages_its_parent_through_its_ow
         if call.agent == "MainAgent":
             assert "message_parent" not in call.tool_names
 
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await _child_call_id(harness, task_id)
     parts = await harness.parts()
     (response,) = [
         part
@@ -121,8 +133,8 @@ async def test_a_deactivated_own_assignment_is_refused_at_dispatch(children) -> 
 
     assert job["status"] == "failed"
     assert "AgentToolAuthorityError" in str(job["error"])
-    assert "Tools are no longer available with the expected policy for this agent: message_parent" in str(job["error"])
-    child_call_id = task_id.removeprefix("sub_agent_")
+    assert "We couldn't complete your request. Please try again." in str(job["error"])
+    child_call_id = await _child_call_id(harness, task_id)
     scope = [part for part in await harness.parts() if part.parent_call_id == child_call_id]
     assert [(part.part_type, part.tool_name) for part in scope] == [("user", None)]
     harness.assert_clean()

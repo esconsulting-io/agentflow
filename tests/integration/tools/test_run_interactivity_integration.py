@@ -241,8 +241,8 @@ async def test_unattended_question_returns_needs_user_response_without_waiting(
     assert EventType.QUESTION_REQUIRED in _types(events)
     result = _result(events)
     assert result["status"] == "needs_user_response"
-    assert result["timed_out"] is False
-    assert not await _question_is_pending(result["request_id"])
+    [question] = [event for event in events if isinstance(event, Event) and event.type == EventType.QUESTION_REQUIRED]
+    assert not await _question_is_pending(question.content["id"])
 
 
 async def test_unbound_context_defaults_to_non_interactive() -> None:
@@ -304,10 +304,10 @@ async def test_async_job_question_returns_at_once_and_flags_the_inbox(processing
     assert status["status"] == "completed", status
     [item] = await get_results(job_id, offset=0, limit=10)
     assert item["result"]["status"] == "needs_user_response", item
-    assert not await _question_is_pending(item["result"]["request_id"])
     markers = await ConversationService.list_markers(conversation.id, user_id=_USER_ID, kind="needs_reply")
     assert [marker.state for marker in markers] == ["active"], markers
     assert markers[0].value["background"] is True
+    assert not await _question_is_pending(markers[0].value["request_id"])
 
 
 # write_file / edit_file store a new attachment and no longer gate on approval (#1683).
@@ -370,7 +370,8 @@ async def test_approval_gated_tool_waits_for_the_owner_on_human_backed_paths(
 async def test_approval_gated_tool_holds_its_gate_under_a_scheduled_handler(
     processing_tenant: str, tool_name: str
 ) -> None:
-    """Fails when a scheduled handler runs an approval-gated tool's body without a decision."""
+    """Fails when a scheduled handler, which has nobody to approve, runs an approval-gated tool's body or parks an
+    approval instead of failing fast."""
     call_id = f"call_{uuid.uuid4().hex[:12]}"
     with _entry_point("scheduled_handler", processing_tenant, call_id=call_id) as entry:
         stream = _run_approval_tool(tool_name, entry.runtime())
@@ -382,8 +383,10 @@ async def test_approval_gated_tool_holds_its_gate_under_a_scheduled_handler(
         await stream.aclose()
 
     types = _types(events)
-    assert types[-1] == EventType.APPROVAL_REQUIRED, types
+    assert EventType.APPROVAL_REQUIRED not in types, types
     assert EventType.DELTA not in types and EventType.END not in types, types
+    [error] = [event for event in events if isinstance(event, Event) and event.type == EventType.ERROR]
+    assert error.content["error_type"] == "APPROVAL_REQUIRES_INTERACTIVE_USER"
 
 
 @pytest.mark.parametrize("tool_name", sorted(_APPROVAL_TOOLS))
@@ -399,4 +402,4 @@ async def test_approval_gated_tool_fails_fast_with_no_principal(processing_tenan
     types = _types(events)
     assert EventType.APPROVAL_REQUIRED not in types, types
     [error] = [event for event in events if isinstance(event, Event) and event.type == EventType.ERROR]
-    assert error.content["error_message"] == "Approval requests require user_id"
+    assert error.content["error_message"] == f"{tool_name} requires an authenticated user."

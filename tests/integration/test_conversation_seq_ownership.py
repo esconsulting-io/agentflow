@@ -372,8 +372,8 @@ async def test_turn_boundary_reply_orders_after_the_injected_parent_message(seq_
                 # Hold the child's next model call until the parent's message
                 # is persisted, so the following turn boundary injects it.
                 await asyncio.wait_for(parent_message_sent.wait(), _SETTLE_TIMEOUT_SECONDS)
-                return [ToolUse("get_current_conversation_link", {"label": "seq test"})]
-            if "get_current_conversation_link" in results:
+                return [ToolUse("search_current_conversation", {"query": "seq test"})]
+            if "search_current_conversation" in results:
                 return ["no guidance arrived"]
             return [ToolUse("message_parent", {"message": "Starting the task.", "mode": "send"})]
         if "message_sub_agent" in results:

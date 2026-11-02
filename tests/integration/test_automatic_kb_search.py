@@ -12,7 +12,7 @@ from app.endpoints import management
 from app.endpoints.shared import AgentConfigUpdate
 from framework.agents.agent import Agent
 from framework.database.connection import get_database, parse_database_url
-from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
+from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.models.agent_models import AgentConfig
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 
@@ -72,17 +72,23 @@ async def test_config_patch_round_trips_without_replacing_kb_assignments(process
         return await original_replace(session, target_agent_id, **resources)
 
     monkeypatch.setattr(db, "replace_agent_assignments_in_session", forbid_resource_changes)
-    for mode in ("automatic", "tool_calls", "both"):
-        await management._apply_agent_config_updates(agent_id, AgentConfigUpdate(retrieval_mode=mode))
-        preferences = KBRetrievalOptions(limit=3, neighboring_chunks_count=2, search_type="keyword")
-        response = await management._apply_agent_config_updates(
-            agent_id, AgentConfigUpdate(kb_retrieval_options=preferences)
-        )
-        persisted = await db.get_agent(agent_id)
-        assert response.retrieval_mode == persisted.retrieval_mode == mode
-        assert response.kb_retrieval_options == persisted.kb_retrieval_options == preferences
-        assert response.kb_ids == [str(kb_id)]
-        assert await db.get_knowledge_bases(agent_id) == [str(kb_id)]
+    try:
+        for mode in ("automatic", "tool_calls", "both"):
+            await management._apply_agent_config_updates(agent_id, AgentConfigUpdate(retrieval_mode=mode))
+            preferences = KBRetrievalOptions(limit=3, neighboring_chunks_count=2, search_type="keyword")
+            response = await management._apply_agent_config_updates(
+                agent_id, AgentConfigUpdate(kb_retrieval_options=preferences)
+            )
+            persisted = await db.get_agent(agent_id)
+            assert response.retrieval_mode == persisted.retrieval_mode == mode
+            assert response.kb_retrieval_options == persisted.kb_retrieval_options == preferences
+            assert response.kb_ids == [str(kb_id)]
+            assert await db.get_knowledge_bases(agent_id) == [str(kb_id)]
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(sa.delete(AgentModel).where(AgentModel.id == agent_id))
+            await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
+            await session.commit()
 
 
 async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_independent(processing_tenant):
@@ -94,7 +100,6 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
         set_knowledge_bases,
     )
     from framework.database.connection import get_current_tenant
-    from framework.database.migration_models import Agent as AgentModel
     from framework.execution.runtime_context import RuntimeContext
     from framework.prompts.block_registry import PromptBlockEmpty
     from prompts.dynamic.available_knowledge_bases.PROMPT import render
@@ -172,7 +177,8 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
             )
             assert set(allowed) == {str(kb.id) for kb in public_kbs[:count]}
             assert str(private_kb.id) not in allowed
-            assert len(checkouts) == len(statements) == 1
+            # One assignment read, then one visibility projection over the assigned ids when there are any.
+            assert len(checkouts) == len(statements) == (1 if count == 0 else 2)
             assert "JOIN agent_knowledge_bases" in statements[0]
             if count == 0:
                 set_knowledge_bases(allowed)
@@ -188,11 +194,11 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
         child_catalog = await measure(render)
         assert str(child_kb_id) in child_catalog
         assert all(str(kb.id) not in child_catalog for kb in public_kbs)
-        assert len(checkouts) == len(statements) == 1
+        assert len(checkouts) == len(statements) == 2
 
         set_knowledge_bases([str(child_kb_id)])
         assert str(child_kb_id) in await measure(render)
-        assert len(checkouts) == len(statements) == 1
+        assert len(checkouts) == len(statements) == 2
 
         set_knowledge_bases([])
         with pytest.raises(PromptBlockEmpty):
@@ -200,3 +206,11 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
         assert checkouts == statements == []
     finally:
         clear_context()
+        async with db.async_session_factory() as session:
+            await session.execute(sa.delete(AgentModel).where(AgentModel.id.in_([parent_id, child_id])))
+            await session.execute(
+                sa.delete(KnowledgeBaseModel).where(
+                    KnowledgeBaseModel.id.in_([child_kb_id, private_kb.id, *(kb.id for kb in public_kbs)])
+                )
+            )
+            await session.commit()

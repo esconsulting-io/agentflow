@@ -429,7 +429,7 @@ async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(comp
     assert tool_name in [tool["function"]["name"] for tool in completion.model.calls_made[0]["tools"]]
     failed_attempt = await get_status(job["id"])
     assert failed_attempt["status"] == "queued"
-    assert failed_attempt["error"] == "provider interrupted after tool"
+    assert failed_attempt["error"] == "We couldn't complete your request. Please try again."
     assert tool_runs == [True]
     await drain_outbox(limit=200)
     async with completion.db.async_session_factory() as session:
@@ -525,7 +525,7 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
     elif failure != "timeout":
         assert completion.runs == []
     if failure == "model":
-        assert status["error"] == "provider unavailable"
+        assert status["error"] == "We couldn't complete your request. Please try again."
     elif failure == "timeout":
         assert status["error"] == "Background follow-up timed out"
         assert cancelled_models == [True, True, True]

@@ -255,7 +255,13 @@ async def test_get_youtube_transcript_largest_page_is_cached_and_readable_throug
     set_tenant_context(tenant)
     try:
         async with tenant_context(tenant):
-            cached = await cache_large_result(page, "get_youtube_transcript", conversation.id, mode="threshold")
+            cached = await cache_large_result(
+                page,
+                "get_youtube_transcript",
+                conversation.id,
+                tool_call_id=RealTestDataFactory.create_unique_id("transcript-call"),
+                mode="threshold",
+            )
             assert cached is not None
             assert cached["summary"]["next_start_seconds"] == page["next_start_seconds"]
             assert cached["summary"]["total_chars"] == page["total_chars"]

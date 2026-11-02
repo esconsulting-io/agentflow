@@ -29,7 +29,6 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.result_bounding import (
-    RESULT_PAGE_OVERHEAD_CHARS,
     TRUNCATED_TOOL_RESULT_TYPE,
     count_tool_message_tokens,
     dumps_tool_message,
@@ -474,7 +473,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
     rows[4]["tags"] = ["blue", "NEEDLE"]
     expected_indices = sorted([index for index in range(150) if index % 7 == 0] + [4])
     payload = {"content": long_text, "rows": rows, "status": "ok"}
-    budget_chars = RESULT_PAGE_OVERHEAD_CHARS + 4_000
+    budget_tokens = 2_000
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_search_{suffix}"
@@ -484,7 +483,14 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
 
     try:
         encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await cache.store(conversation_id, encoded, encoded_byte_length, ttl_seconds=300)
+        cache_id = await cache.store(
+            conversation_id,
+            encoded,
+            encoded_byte_length,
+            tool_name="search_probe",
+            tool_call_id=call_id,
+            ttl_seconds=300,
+        )
         assert cache_id is not None
 
         db = await get_database()
@@ -522,7 +528,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
         )
 
         for source_id in (cache_id, artifact.id, call_id):
-            runtime = _runtime(conversation_id, budget_chars=budget_chars)
+            runtime = _runtime(conversation_id, budget_tokens=budget_tokens)
 
             text_pages = [await get_cached_result(source_id, path="content", query="needle", runtime=runtime)]
             while text_pages[-1]["next_start_char"] is not None:
@@ -536,7 +542,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
                     )
                 )
             assert len(text_pages) > 1
-            assert all(len(dumps_tool_message(page)) <= budget_chars for page in text_pages)
+            assert all(_page_tokens(page) <= budget_tokens for page in text_pages)
             assert {page["total_matches"] for page in text_pages} == {len(expected_offsets)}
             text_hits = [hit for page in text_pages for hit in page["matches"]]
             assert [hit["start_char"] for hit in text_hits] == expected_offsets
@@ -555,7 +561,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
                     )
                 )
             assert len(row_pages) > 1
-            assert all(len(dumps_tool_message(page)) <= budget_chars for page in row_pages)
+            assert all(_page_tokens(page) <= budget_tokens for page in row_pages)
             assert {page["total_matches"] for page in row_pages} == {len(expected_indices)}
             row_hits = [hit for page in row_pages for hit in page["matches"]]
             assert [hit["index"] for hit in row_hits] == expected_indices
@@ -798,7 +804,7 @@ async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuil
     cache_key = None
 
     try:
-        await ExecutionService.start_execution_part(
+        request = await ExecutionService.start_execution_part(
             call_id=call_id,
             conversation_id=conversation_id,
             tool_name=tool_name,
@@ -809,6 +815,8 @@ async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuil
             seq=10,
             status="running",
         )
+        assert request is not None
+        await ExecutionService.update_execution_part_status(request.id, "completed")
         await ExecutionService.record_delegated_query(
             conversation_id=conversation_id,
             parent_call_id=call_id,
