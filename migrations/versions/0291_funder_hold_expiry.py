@@ -48,5 +48,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Expiry rows are financial audit evidence; old writers never produce them.
-    pass
+    # Expiry rows are financial audit evidence and old writers satisfy the widened
+    # checks, so both stay. Only the once-only index goes: old writers never
+    # expire, and leaving it would make a re-upgrade fail on CREATE INDEX.
+    op.execute("DROP INDEX funder_delivery_expiry_once")
