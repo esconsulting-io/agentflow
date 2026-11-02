@@ -20,7 +20,11 @@ import aiohttp
 import pytest
 
 from framework.database.base import ConversationRunData
-from framework.knowledge.sources.url_safety import UnsafeUrlError, UrlResolutionError
+from framework.knowledge.sources.url_safety import (
+    UnsafeUrlError,
+    UrlHostResolutionError,
+    UrlHostResolutionTimeoutError,
+)
 from framework.services import run_callback_delivery as delivery_mod
 from framework.services.run_callback_delivery import (
     CALLBACK_SIGNATURE_HEADER,
@@ -163,11 +167,11 @@ async def test_an_unresolvable_host_is_retried_rather_than_dropped(monkeypatch: 
     monkeypatch.setattr(
         delivery_mod,
         "assert_url_fetch_allowed",
-        AsyncMock(side_effect=UrlResolutionError("URL host could not be resolved")),
+        AsyncMock(side_effect=UrlHostResolutionError("URL host could not be resolved")),
     )
     monkeypatch.setattr(delivery_mod, "_deliver", transport)
 
-    with pytest.raises(UrlResolutionError):
+    with pytest.raises(UrlHostResolutionError):
         await deliver_run_callback(_payload())
 
     transport.assert_not_awaited()
@@ -179,10 +183,10 @@ async def test_a_resolver_blip_at_connect_time_is_also_retried(monkeypatch: pyte
     monkeypatch.setattr(
         delivery_mod,
         "_deliver",
-        AsyncMock(side_effect=UrlResolutionError("URL host resolution timed out")),
+        AsyncMock(side_effect=UrlHostResolutionTimeoutError("URL host resolution timed out")),
     )
 
-    with pytest.raises(UrlResolutionError):
+    with pytest.raises(UrlHostResolutionError):
         await deliver_run_callback(_payload())
 
 
@@ -592,25 +596,36 @@ async def test_a_turn_without_a_callback_registers_nothing(monkeypatch: pytest.M
     register.assert_not_awaited()
 
 
-async def test_a_turn_with_no_run_row_reports_no_registration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Nothing to register against, so the caller must not be told to stop waiting."""
+async def test_a_turn_with_no_run_row_refuses_the_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing to register against, so the caller must hear it now, not at its deadline."""
+    from fastapi import HTTPException
+
     from app.endpoints import execution as execution_mod
 
     register = AsyncMock()
     monkeypatch.setattr(execution_mod, "register_run_callback", register)
 
-    registered = await execution_mod._register_completion_callback(_callback_request(), None)
+    with pytest.raises(HTTPException) as raised:
+        await execution_mod._register_completion_callback(_callback_request(), None)
 
-    assert registered is False
+    assert raised.value.status_code == 503
+    assert "run could not be recorded" in raised.value.detail
     register.assert_not_awaited()
 
 
-async def test_a_failed_registration_reports_no_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_failed_registration_refuses_the_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A requested callback never degrades to a blocking answer."""
+    from fastapi import HTTPException
+
     from app.endpoints import execution as execution_mod
 
     monkeypatch.setattr(execution_mod, "register_run_callback", AsyncMock(return_value=False))
 
-    assert await execution_mod._register_completion_callback(_callback_request(), "run-1") is False
+    with pytest.raises(HTTPException) as raised:
+        await execution_mod._register_completion_callback(_callback_request(), "run-1")
+
+    assert raised.value.status_code == 503
+    assert "could not be registered" in raised.value.detail
 
 
 def test_sub_agent_calls_reject_the_callback_fields() -> None:

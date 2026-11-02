@@ -2726,34 +2726,32 @@ async def _register_completion_callback(request: BaseAgentRequest, run_id: str |
     execution because a run can finish — and try to deliver — before the caller
     regains control.
 
-    Returns whether this turn will be delivered, which is what decides between
-    the 202 and the blocking response. Both of the false cases degrade to
-    blocking rather than to a 202 nobody will follow up on: a missing run id
-    (run tracking is down, so there is nothing to register against) and a
-    registry write that failed. Answering 202 in either case would tell the
-    caller to stop waiting for something that is never going to arrive, and it
-    would find out only when its own deadline expired. Blocking instead hands
-    it the complete answer on the connection it already has.
+    Returns whether a callback was requested, which is what decides between
+    the 202 and the blocking response. A requested callback that cannot be
+    registered fails the turn with 503 instead of degrading to a blocking
+    response: a missing run id (run tracking is down, so there is nothing to
+    register against) or a registry write that failed means the delivery the
+    caller relies on does not exist, and it must hear that now rather than
+    wait out its own deadline.
 
     Extracted from ``_chat_with_agent_impl`` rather than inlined: that function
     already sits at the analyser's complexity ceiling, and three more branches
     tipped it over. Keeping this out of it also keeps the callback feature
     reviewable as one unit.
     """
-    if not request.callback_url or not request.callback_secret:
+    if request.callback_url is None or request.callback_secret is None:
         return False
     if not run_id:
-        logger.warning(
-            "Chat turn requested a completion callback but has no run row; falling back to a blocking response",
-            event="run_callback.no_run_row",
-            data={"callback_requested": True},
+        raise HTTPException(
+            status_code=503,
+            detail="Completion callback unavailable: the run could not be recorded; retry the request",
         )
-        return False
-    return await register_run_callback(
-        run_id,
-        url=request.callback_url,
-        secret=request.callback_secret,
-    )
+    if not await register_run_callback(run_id, url=request.callback_url, secret=request.callback_secret):
+        raise HTTPException(
+            status_code=503,
+            detail="Completion callback unavailable: the callback could not be registered; retry the request",
+        )
+    return True
 
 
 def _accepted_chat_response_builder(

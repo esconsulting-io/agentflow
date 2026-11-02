@@ -89,8 +89,9 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
 
     Returns whether the registration is durable. The caller needs that answer
     rather than a silent best-effort: a request that asked for a callback is
-    told either "accepted, stop waiting" or nothing of the sort, and it can
-    only be told the former once the destination is actually recorded.
+    told either "accepted, stop waiting" or that the callback is unavailable,
+    and it can only be told the former once the destination is actually
+    recorded.
     """
     if not run_id:
         raise ValueError("run_id is required to register a completion callback")
@@ -98,12 +99,9 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
     try:
         redis = await _get_redis()
         await redis.set(_key(run_id), payload, ex=_TTL_SECONDS)
-    except Exception:  # noqa: BLE001 — registry loss degrades to no delivery, never a wrong one
-        # Swallowed rather than raised: the turn itself is valid and should run.
-        # Logged at error, not warning, because a caller that asked for a
-        # callback is about to be handled as one that did not get one.
+    except Exception:  # noqa: BLE001 — reported to the caller as False, which fails the turn with 503
         logger.error(
-            f"Failed to register completion callback for run {run_id}; this turn will not be delivered",
+            f"Failed to register completion callback for run {run_id}; the turn is refused",
             event="run_callback.register_failed",
             data={"run_id": run_id},
             exc_info=True,
