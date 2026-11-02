@@ -82,6 +82,14 @@ async def trigger_question_answer_follow_up(*, conversation_id: str, request_id:
     """
     root_call_id = question_answer_follow_up_call_id(request_id)
     run = await ConversationService.get_run_by_root_call_id(root_call_id)
+    if run is not None and run.status == "completed":
+        # This follow-up already ran its turn; a retried or duplicated job must not wake the agent again.
+        logger.info(
+            "Question answer follow-up run already completed; no follow-up",
+            event="nonblocking_question.follow_up_skipped",
+            data={"request_id": request_id, "conversation_id": conversation_id, "run_id": run.id},
+        )
+        return None
     run_id = run.id if run is not None else None
     try:
         prompt = await _follow_up_prompt(conversation_id=conversation_id, request_id=request_id)
