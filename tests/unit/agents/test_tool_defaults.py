@@ -32,6 +32,17 @@ def test_domain_agent_defaults_exclude_web_and_wiki_maintenance_without_changing
     assert "search_web" in SYSTEM_AGENT_TOOL_DEFAULTS["ModelCouncilAgent"]
 
 
+def test_every_bundled_agent_can_read_a_result_it_is_told_to_read() -> None:
+    """An over-budget result reaches any agent as an envelope that names ``get_cached_result``."""
+    without_reader = sorted(
+        agent_name
+        for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items()
+        if tool_names and "get_cached_result" not in tool_names
+    )
+
+    assert without_reader == []
+
+
 def test_artifact_validation_tool_is_scoped_to_the_author_agent() -> None:
     agents_with_validation = {
         agent_name for agent_name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "validate_artifact" in tools
