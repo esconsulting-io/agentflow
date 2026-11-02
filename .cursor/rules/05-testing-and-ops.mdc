@@ -50,7 +50,7 @@ uv run bash scripts/run_ci_tests.sh
 `.github/workflows/ci.yml` ignores Markdown/docs/rules-only changes (`*.md`, `**/*.md`, `docs/**`, `.cursor/**`).
 It does not ignore `.github/**`; PRs that change `.github/workflows/deploy.y*ml` or `.github/scripts/*` fail the
 `protected-deploy-files` job so deployment workflow/script edits follow the push ruleset. CI also verifies
-`uv.lock` freshness, runs a security job (inline secret scan, Safety, Bandit), lints and format-checks only changed
+`uv.lock` freshness, runs a security job (gitleaks secret scan per `.gitleaks.toml`, pip-audit, Bandit), lints and format-checks only changed
 Python files, and gates Pyright as a zero-error regression check with `BASELINE=0`. The test job starts PGVector
 Postgres (`syncly` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`, verifies `main` imports, then
 delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.

@@ -189,7 +189,7 @@ def test_python_analysis_redacts_and_bounds_executor_output(monkeypatch):
         def execute_securely(self, code, function_name, args, kwargs):
             return SimpleNamespace(
                 success=False,
-                output="api_key=sk-testsecret1234567890\n" + ("x" * 100),
+                output="api_key=sk-testsecret1234567890\n" + ("x" * 100),  # pragma: allowlist secret
                 error="password=supersecret",
                 execution_time=0.456,
             )

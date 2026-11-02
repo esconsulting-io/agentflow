@@ -208,39 +208,17 @@ jobs:
         run: uv sync --locked
 
       - name: Secret scan
+        # Rules + allowlist live in .gitleaks.toml; mark a confirmed-fake fixture
+        # line with `pragma: allowlist secret`.
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import re
-          patterns = [
-              re.compile(r"sk-[A-Za-z0-9][A-Za-z0-9_-]{20,}"),
-              re.compile(r"AKIA[0-9A-Z]{16}"),
-              re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}"),
-              re.compile(r"-----BEGIN (?:RSA|OPENSSH|EC|PRIVATE) PRIVATE KEY-----"),
-          ]
-          skip_parts = {".git", ".venv", "__pycache__"}
-          # ``detect-secrets``' marker (the same vocabulary as .secrets.baseline) for
-          # lines a human confirmed are fake, e.g. redaction-test fixtures. Per-line and
-          # visible in review, so suppressions stay auditable instead of excluding paths.
-          allowlist_marker = "pragma: allowlist secret"
-          findings = []
-          for path in Path(".").rglob("*"):
-              if not path.is_file() or skip_parts.intersection(path.parts):
-                  continue
-              try:
-                  text = path.read_text(encoding="utf-8", errors="ignore")
-              except OSError:
-                  continue
-              for index, line in enumerate(text.splitlines(), 1):
-                  if allowlist_marker in line:
-                      continue
-                  if any(pattern.search(line) for pattern in patterns):
-                      findings.append(f"{path}:{index}")
-          if findings:
-              print("Potential committed secrets:")
-              print("\n".join(findings))
-              raise SystemExit(1)
-          PY
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 1
 
       - name: Dependency vulnerability scan
         run: |
