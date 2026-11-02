@@ -1,15 +1,15 @@
 """Durable home for non-blocking ask_question requests.
 
-Revision ID: 0265_nonblocking_questions
-Revises: 0263_agent_retrieval_mode
+Revision ID: 0285_nonblocking_questions
+Revises: 0284_gemini_flash_lite_sampling
 """
 
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = "0265_nonblocking_questions"
-down_revision = "0263_agent_retrieval_mode"
+revision = "0285_nonblocking_questions"
+down_revision = "0284_gemini_flash_lite_sampling"
 branch_labels = None
 depends_on = None
 

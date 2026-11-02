@@ -76,18 +76,10 @@ async def _wait_for_response_or_cancellation(
 
 
 def _require_nonblocking_caller(runtime: ToolRuntimeContext) -> tuple[str, str, str]:
-    """Return (conversation_id, user_id, root_call_id) or explain why waiting is required."""
-    execution = runtime.execution
-    if execution.root_call_id is None or execution.parent_call_id != execution.root_call_id:
-        raise ToolError(
-            tool_name="ask_question",
-            message=(
-                "wait_for_answer=false is only available to the root agent talking directly to the user. "
-                "A delegated agent cannot address the user; return the question to your caller instead."
-            ),
-            error_type="VALIDATION_ERROR",
-            inputs={"wait_for_answer": False},
-        )
+    """Return (conversation_id, user_id, root_call_id) or explain why waiting is required.
+
+    Delegated runs never hold ``ask_question``, so the caller is the agent talking to the user.
+    """
     if not runtime.client.interactive:
         raise ToolError(
             tool_name="ask_question",
@@ -100,14 +92,15 @@ def _require_nonblocking_caller(runtime: ToolRuntimeContext) -> tuple[str, str, 
         )
     conversation_id = runtime.conversation.conversation_id
     user_id = runtime.identity.user_id
-    if conversation_id is None or user_id is None:
+    root_call_id = runtime.execution.root_call_id
+    if conversation_id is None or user_id is None or root_call_id is None:
         raise ToolError(
             tool_name="ask_question",
             message="wait_for_answer=false requires a persisted conversation and an authenticated user.",
             error_type="VALIDATION_ERROR",
             inputs={"wait_for_answer": False},
         )
-    return conversation_id, user_id, execution.root_call_id
+    return conversation_id, user_id, root_call_id
 
 
 async def _ask_without_waiting(

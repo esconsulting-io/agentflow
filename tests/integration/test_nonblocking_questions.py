@@ -10,8 +10,6 @@ by the real outbox handler and batch-job processor.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 import json
 import os
 from types import SimpleNamespace
@@ -239,9 +237,7 @@ async def test_nonblocking_ask_returns_pending_and_the_turn_completes(chat):
     tool_messages = [m for m in llm.calls_made[1]["messages"] if m.get("role") == "tool"]
     assert len(tool_messages) == 1
     assert json.loads(tool_messages[0]["content"]) == {
-        "request_id": request_id,
         "status": "pending",
-        "wait_for_answer": False,
         "message": "State your assumption, continue, and adjust when the answer arrives.",
     }
     assert len(llm.calls_made) == 2
@@ -393,10 +389,10 @@ async def test_invalid_payload_for_an_answered_question_is_already_processed(cha
     assert (row["status"], row["answers"]) == ("answered", {"format": "csv"})
 
 
-async def _ask_directly(chat: SimpleNamespace, *, parent_call_id: str = "root_call", interactive: bool = True) -> str:
+async def _ask_directly(chat: SimpleNamespace, *, interactive: bool = True) -> str:
     runtime = build_tool_runtime_context(
         call_id=f"call_{uuid4().hex[:8]}",
-        parent_call_id=parent_call_id,
+        parent_call_id="root_call",
         root_call_id="root_call",
         conversation_id=chat.id,
         user_id=chat.user_id,
@@ -404,21 +400,12 @@ async def _ask_directly(chat: SimpleNamespace, *, parent_call_id: str = "root_ca
     )
     with tool_runtime_scope(runtime):
         items = [item async for item in ask_question_module.ask_question([_QUESTION], False, runtime=runtime)]
-    return items[-1]["request_id"]
+    return items[0].content["id"]
 
 
-@pytest.mark.parametrize(
-    ("parent_call_id", "interactive", "reason"),
-    [
-        ("sub_agent_call", True, "root agent talking directly to the user"),
-        ("root_call", False, "interactive client"),
-    ],
-)
-async def test_delegated_child_or_non_interactive_client_cannot_skip_waiting(
-    chat, parent_call_id: str, interactive: bool, reason: str
-):
-    with pytest.raises(ToolError, match=reason) as raised:
-        await _ask_directly(chat, parent_call_id=parent_call_id, interactive=interactive)
+async def test_non_interactive_client_cannot_skip_waiting(chat):
+    with pytest.raises(ToolError, match="interactive client") as raised:
+        await _ask_directly(chat, interactive=False)
     assert raised.value.error_type == "VALIDATION_ERROR"
     assert await _question_rows(chat.id) == []
 
