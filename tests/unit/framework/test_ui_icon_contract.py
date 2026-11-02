@@ -58,6 +58,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "google_calendar",
         "google_drive",
         "group",
+        "image",
         "keyword-tag",
         "kpi",
         "linear",

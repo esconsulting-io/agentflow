@@ -403,6 +403,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
                 mode="platform",
                 allowed_models=frozenset(),
                 default_reflection_model=None,
+                default_image_generation_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
@@ -436,6 +437,8 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "helper_models": _HELPER_MODELS,
         "default_reflection_model": None,
         "resolved_reflection_model": "openai/gpt-5.4-mini",
+        "default_image_generation_model": None,
+        "available_image_generation_models": [],
         "disabled_providers": [],
         "provider_options": expected_provider_options,
     }
@@ -463,6 +466,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
                 mode="platform",
                 allowed_models=frozenset(),
                 default_reflection_model=None,
+                default_image_generation_model=None,
                 enabled_models=frozenset({model_id}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
@@ -520,6 +524,7 @@ def test_rotated_byo_scope_keeps_accessible_model_selectable_without_a_card(monk
                 mode="byo",
                 allowed_models=frozenset({model_id}),
                 default_reflection_model=None,
+                default_image_generation_model=None,
                 enabled_models=frozenset({model_id}),
                 enabled_embedding_models=frozenset(),
                 disabled_providers=frozenset(),
@@ -554,6 +559,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
     client = TestClient(app)
     static_model = "anthropic/claude-sonnet-4-20250514"
     current_model = "openai/gpt-5.4-mini"
+    image_model = "openai/gpt-image-1.5"
     removed_model = "openai/model-removed-from-catalog"
     helper_models = dict.fromkeys(_HELPER_MODELS, static_model)
     tenant_service = AsyncMock()
@@ -565,11 +571,12 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
                 mode="platform",
                 allowed_models=frozenset(),
                 default_reflection_model=static_model,
-                enabled_models=frozenset({current_model, static_model, removed_model}),
+                default_image_generation_model=None,
+                enabled_models=frozenset({current_model, static_model, removed_model, image_model}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
-                is_model_enabled=lambda model_id: model_id in {current_model, static_model, removed_model},
+                is_model_enabled=lambda model_id: model_id in {current_model, static_model, removed_model, image_model},
             ),
             helper_models,
         )
@@ -593,7 +600,9 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
 
     assert response.status_code == 200
     body = response.json()
-    assert body["enabled_models"] == llm.sort_model_ids_for_display({current_model, static_model, removed_model})
+    assert body["enabled_models"] == llm.sort_model_ids_for_display(
+        {current_model, static_model, removed_model, image_model}
+    )
     assert body["available_chat_models"] == llm.sort_model_ids_for_display({current_model, static_model})
     assert set(body["helper_models"].values()) == {static_model}
     assert body["default_reflection_model"] == static_model
@@ -1071,6 +1080,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
                 mode="platform",
                 allowed_models=frozenset(),
                 default_reflection_model=None,
+                default_image_generation_model=None,
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"xai"}),
@@ -1117,6 +1127,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
                 mode="platform",
                 allowed_models=frozenset(),
                 default_reflection_model=None,
+                default_image_generation_model=None,
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset({"openrouter"}),
@@ -1162,6 +1173,7 @@ def test_set_llm_embedding_model_availability_for_admin_user(monkeypatch):
                 mode="platform",
                 allowed_models=frozenset(),
                 default_reflection_model=None,
+                default_image_generation_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(enabled_embedding_models),
                 disabled_providers=frozenset({"openai"}),
@@ -1333,6 +1345,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
                 mode="platform",
                 allowed_models=frozenset(),
                 default_reflection_model=None,
+                default_image_generation_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 enabled_embedding_models=frozenset(llm.get_supported_embedding_model_ids()),
                 disabled_providers=frozenset(),
@@ -1576,7 +1589,10 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
         assert extension_option["context_window"] == 8192
     actual_agentflow_ids = [model["id"] for model in body["agentflow_catalog_models"]]
     assert set(actual_agentflow_ids) == (
-        expected_model_access_ids | set(llm.get_supported_embedding_model_ids()) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+        expected_model_access_ids
+        | set(llm.get_supported_embedding_model_ids())
+        | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+        | set(llm.get_image_generation_model_ids())
     )
     assert actual_agentflow_ids == list(
         dict.fromkeys(
@@ -1584,6 +1600,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
                 *expected_model_access_order,
                 *llm.get_supported_embedding_model_ids(),
                 *sorted(llm.SUPPORTED_RERANK_MODEL_IDS),
+                *llm.get_image_generation_model_ids(),
             ]
         )
     )
@@ -1757,7 +1774,10 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     platform = {model["id"]: model for model in body["agentflow_catalog_models"]}
     byo = {model["id"]: model for model in body["byo_credential_models"]}
     expected_platform_ids = (
-        set(model_ids) | set(llm.get_supported_embedding_model_ids()) | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+        set(model_ids)
+        | set(llm.get_supported_embedding_model_ids())
+        | set(llm.SUPPORTED_RERANK_MODEL_IDS)
+        | set(llm.get_image_generation_model_ids())
     )
     assert set(platform) == expected_platform_ids
     assert set(byo) == set(model_ids) | {titan}

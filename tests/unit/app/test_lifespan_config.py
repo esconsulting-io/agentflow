@@ -5,6 +5,7 @@ import pytest
 
 from app import lifespan as lifespan_module
 from framework.llm.model_registry import set_model_catalog_ready
+from framework.slack import http_dispatcher
 
 
 @pytest.mark.parametrize("environment", ["dev", "development", "test", "testing", "local"])
@@ -170,6 +171,17 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
 @pytest.mark.asyncio
 async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
     app, initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
+    monkeypatch.setattr(http_dispatcher, "_turn_handler_factory", None)
+
+    async def initialize_tenants():
+        from app.slack_turn_handler import SlackAgentTurnHandler
+
+        factory = http_dispatcher._turn_handler_factory
+        assert factory is not None
+        handler = factory(tenant_id="tenant-a", slack_client_factory=MagicMock(), integration_service=MagicMock())
+        assert isinstance(handler, SlackAgentTurnHandler)
+
+    initialize_worker_tenants.side_effect = initialize_tenants
     try:
         async with lifespan_module.lifespan(app):
             assert app.state.worker_mode == "worker"

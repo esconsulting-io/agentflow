@@ -30,6 +30,7 @@ def agent(
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
     reflection_model: str | None = None,
+    image_generation_model: str | None = None,
 ) -> Callable:
     """
     Decorator to configure regular Agent classes with common settings.
@@ -70,6 +71,7 @@ def agent(
             label=label,
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
+            image_generation_model=image_generation_model,
             additional_context_for_prompt=additional_context_for_prompt,
             llm_config=llm_config,
             max_reflection_attempts=max_reflection_attempts,

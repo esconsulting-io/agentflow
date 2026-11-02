@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from functools import cache
+from functools import lru_cache
 from typing import Any
+import uuid
 
 from config.settings import settings
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.outbox_service import enqueue_outbox, register_outbox_handler
-from framework.services.slack_integration_service import SlackIntegrationService, get_slack_integration_service
+from framework.services.slack_integration_service import (
+    DEFAULT_SLACK_BOT_ID,
+    SlackIntegrationService,
+    get_slack_integration_service,
+)
+from framework.slack.commands import SlackCommand
 from framework.slack.events import SlackTurn, normalize_slack_event
 from framework.slack.http_events import (
     event_callback_team_id,
@@ -51,6 +57,7 @@ class SlackHttpDispatcher:
         await _enqueue_slack_callback(
             HANDLER_SLACK_EVENT_CALLBACK,
             tenant_id=resolved_tenant_id,
+            bot_id=self._integration_service.bot_id,
             payload=payload,
         )
 
@@ -68,6 +75,18 @@ class SlackHttpDispatcher:
             installation_verified=True,
         )
 
+    async def dispatch_command(self, payload: dict[str, Any], tenant_id: str) -> None:
+        command = SlackCommand.model_validate(payload)
+        bot = await self._integration_service.require_bot(tenant_id=tenant_id)
+        if command.command not in bot.commands:
+            raise ValueError("Slack command is no longer configured for this bot.")
+        await self.dispatch_turn(
+            tenant_id=tenant_id,
+            turn=command.to_turn(),
+            slack_event_type="slash_command",
+            receipt_payload=payload,
+        )
+
     async def enqueue_interactivity(self, payload: dict[str, Any], tenant_id: str | None = None) -> None:
         validated = await self._validated_interactivity(payload, tenant_id=tenant_id)
         if validated is None:
@@ -77,6 +96,7 @@ class SlackHttpDispatcher:
         await _enqueue_slack_callback(
             HANDLER_SLACK_INTERACTIVITY,
             tenant_id=resolved_tenant_id,
+            bot_id=self._integration_service.bot_id,
             payload=payload,
         )
 
@@ -117,7 +137,9 @@ class SlackHttpDispatcher:
             )
             return
 
-        resolved_tenant_id = await self._resolve_tenant_id(slack_team_id, tenant_id=tenant_id)
+        resolved_tenant_id = await self._resolve_tenant_id(
+            slack_team_id, tenant_id=tenant_id, api_app_id=_api_app_id(payload)
+        )
         if resolved_tenant_id is None:
             logger.warning(
                 "Ignoring Slack event callback for uninstalled workspace",
@@ -125,6 +147,11 @@ class SlackHttpDispatcher:
                 data={"slack_team_id": slack_team_id, "event_id": turn.event_id, "tenant_id": tenant_id},
             )
             return
+
+        if turn.route == "app_mention":
+            bot = await self._integration_service.require_bot(tenant_id=resolved_tenant_id)
+            if "app_mentions:read" not in bot.bot_scopes:
+                return
 
         return turn, resolved_tenant_id
 
@@ -153,7 +180,9 @@ class SlackHttpDispatcher:
             )
             return
 
-        resolved_tenant_id = await self._resolve_tenant_id(slack_team_id, tenant_id=tenant_id)
+        resolved_tenant_id = await self._resolve_tenant_id(
+            slack_team_id, tenant_id=tenant_id, api_app_id=_api_app_id(payload)
+        )
         if resolved_tenant_id is None:
             logger.warning(
                 "Ignoring Slack interactivity payload for uninstalled workspace",
@@ -215,7 +244,7 @@ class SlackHttpDispatcher:
                     data={"tenant_id": tenant, "slack_team_id": action.target.team_id},
                 )
                 return
-            handler = _build_turn_handler(tenant)
+            handler = _build_turn_handler(tenant, self._integration_service)
             await handler.handle_regenerate(action)
 
     async def _process_turn(
@@ -243,7 +272,7 @@ class SlackHttpDispatcher:
             processing_status="processing",
         )
         try:
-            handler = _build_turn_handler(tenant_id)
+            handler = _build_turn_handler(tenant_id, self._integration_service)
             await handler.handle_turn(turn)
         except Exception as exc:
             await self._integration_service.mark_event_receipt(
@@ -278,13 +307,15 @@ class SlackHttpDispatcher:
             return False
         return True
 
-    async def _resolve_tenant_id(self, slack_team_id: str, *, tenant_id: str | None = None) -> str | None:
+    async def _resolve_tenant_id(
+        self, slack_team_id: str, *, tenant_id: str | None = None, api_app_id: str | None = None
+    ) -> str | None:
         if tenant_id is not None:
             installation = await self._integration_service.get_installation(
                 tenant_id=tenant_id,
                 slack_team_id=slack_team_id,
             )
-            if installation is not None:
+            if installation is not None and (api_app_id is None or str(installation.app_id) == api_app_id):
                 self._team_tenant_cache[slack_team_id] = tenant_id
                 return tenant_id
             if self._team_tenant_cache.get(slack_team_id) == tenant_id:
@@ -296,7 +327,7 @@ class SlackHttpDispatcher:
                 tenant_id=cached_tenant_id,
                 slack_team_id=slack_team_id,
             )
-            if installation is not None:
+            if installation is not None and (api_app_id is None or str(installation.app_id) == api_app_id):
                 return cached_tenant_id
             self._team_tenant_cache.pop(slack_team_id, None)
         for tenant_id in configured_slack_event_tenants():
@@ -304,7 +335,7 @@ class SlackHttpDispatcher:
                 tenant_id=tenant_id,
                 slack_team_id=slack_team_id,
             )
-            if installation is not None:
+            if installation is not None and (api_app_id is None or str(installation.app_id) == api_app_id):
                 self._team_tenant_cache[slack_team_id] = tenant_id
                 return tenant_id
         return None
@@ -321,12 +352,13 @@ def _slack_client_factory(bot_token: str):
     return AsyncWebClient(token=bot_token)
 
 
-def _build_turn_handler(tenant_id: str):
+def _build_turn_handler(tenant_id: str, integration_service: SlackIntegrationService):
     if _turn_handler_factory is None:
         raise RuntimeError("Slack turn handler factory is not registered.")
     return _turn_handler_factory(
         tenant_id=tenant_id,
         slack_client_factory=_slack_client_factory,
+        integration_service=integration_service,
     )
 
 
@@ -337,13 +369,20 @@ def _api_app_id(payload: dict[str, Any] | Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-async def _enqueue_slack_callback(handler_name: str, *, tenant_id: str, payload: dict[str, Any]) -> None:
+async def _enqueue_slack_callback(
+    handler_name: str, *, tenant_id: str, bot_id: uuid.UUID, payload: dict[str, Any]
+) -> None:
     async with tenant_context(tenant_id):
         await enqueue_outbox(
             handler_name,
             {
                 "tenant_id": tenant_id,
-                "payload": payload,
+                "bot_id": str(bot_id),
+                "payload": {
+                    key: value
+                    for key, value in payload.items()
+                    if key not in {"token", "response_url", "response_urls"}
+                },
             },
         )
 
@@ -361,23 +400,40 @@ def _outbox_tenant_id(value: Any) -> str:
 
 
 async def _handle_slack_event_callback_outbox(payload: dict[str, Any]) -> None:
+    from framework.slack.jobs import SlackTurnJob, queue_slack_turn
+
     tenant_id = _outbox_tenant_id(payload.get("tenant_id"))
     event_payload = _outbox_payload(payload.get("payload"))
     async with tenant_context(tenant_id):
-        await SlackHttpDispatcher().dispatch_event_callback(event_payload, tenant_id=tenant_id)
+        await queue_slack_turn(
+            tenant_id=tenant_id,
+            request=SlackTurnJob(bot_id=uuid.UUID(payload["bot_id"]), kind="event", payload=event_payload),
+            delivery_id=event_payload["event_id"],
+        )
 
 
 async def _handle_slack_interactivity_outbox(payload: dict[str, Any]) -> None:
+    from framework.slack.jobs import SlackTurnJob, queue_slack_turn
+
     tenant_id = _outbox_tenant_id(payload.get("tenant_id"))
     interactivity_payload = _outbox_payload(payload.get("payload"))
     async with tenant_context(tenant_id):
-        await SlackHttpDispatcher().dispatch_interactivity(interactivity_payload, tenant_id=tenant_id)
+        action = normalize_regenerate_action(interactivity_payload)
+        if action is None:
+            return
+        await queue_slack_turn(
+            tenant_id=tenant_id,
+            request=SlackTurnJob(
+                bot_id=uuid.UUID(payload["bot_id"]), kind="interactivity", payload=interactivity_payload
+            ),
+            delivery_id=f"{action.target.user_part_id}:{action.notice_message_ts}:{action.clicked_by_user_id}",
+        )
 
 
 register_outbox_handler(HANDLER_SLACK_EVENT_CALLBACK, _handle_slack_event_callback_outbox)
 register_outbox_handler(HANDLER_SLACK_INTERACTIVITY, _handle_slack_interactivity_outbox)
 
 
-@cache
-def get_slack_http_dispatcher() -> SlackHttpDispatcher:
-    return SlackHttpDispatcher()
+@lru_cache(maxsize=256)
+def get_slack_http_dispatcher(bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID) -> SlackHttpDispatcher:
+    return SlackHttpDispatcher(integration_service=get_slack_integration_service(bot_id))

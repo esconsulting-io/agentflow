@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import importlib
 import re
@@ -24,6 +25,7 @@ from framework.security.redaction import redact_text
 logger = get_logger()
 
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_registration_in_progress: ContextVar[bool] = ContextVar("extension_registration_in_progress", default=False)
 
 
 class ExtensionLoadError(RuntimeError):
@@ -207,7 +209,11 @@ def load_extensions(
             continue
         try:
             if loaded.descriptor.register is not None:
-                result = loaded.descriptor.register()
+                token = _registration_in_progress.set(True)
+                try:
+                    result = loaded.descriptor.register()
+                finally:
+                    _registration_in_progress.reset(token)
                 if result is not None:
                     raise TypeError("extension register callbacks must return None")
             loaded_extensions.append(loaded)
@@ -220,6 +226,11 @@ def load_extensions(
                 f"Failed to register AgentFlow extension {loaded.descriptor.id!r} "
                 f"from {loaded.module_name!r}: {failures[loaded.module_name]}"
             ) from exc
+
+    # Import-time consumers can reenter discovery while a callback is still
+    # contributing providers and policies. The outer load validates the composition.
+    if _registration_in_progress.get():
+        return ExtensionLoadResult(loaded_extensions=tuple(loaded_extensions), failed_modules=failures)
 
     try:
         extension_contribution_registry.validate_platform_model_policies()
@@ -265,8 +276,9 @@ def load_configured_extensions(
             f"Failed to load {result.failed_count} AgentFlow extensions",
             data={"failed_modules": result.failed_modules},
         )
-    provider_registry.validate_provider_selection(provider_selection)
-    extension_contribution_registry.validate_readiness()
+    if not _registration_in_progress.get():
+        provider_registry.validate_provider_selection(provider_selection)
+        extension_contribution_registry.validate_readiness()
     return result
 
 

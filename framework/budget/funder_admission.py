@@ -311,16 +311,21 @@ async def _admit_prepared_attempt(
         if snapshot is None or (snapshot.conservative and snapshot.ceiling_usd <= 0):
             raise AuthorityConflict("Admission requires a captured request reservation")
         if not snapshot.conservative:
-            from framework.billing.request_price_ceiling import estimate_chat_reservation
+            from framework.billing.request_price_ceiling import estimate_chat_reservation, estimate_image_reservation
 
             estimate = row["evidence"]["dispatch_evidence"].get("reservation_estimate")
-            if not isinstance(estimate, dict) or set(estimate) != {"input_tokens", "output_tokens"}:
+            if not isinstance(estimate, dict):
                 raise AuthorityConflict("Admission requires captured request estimate inputs")
-            expected = estimate_chat_reservation(
-                snapshot,
-                input_tokens=estimate["input_tokens"],
-                request_params={"max_tokens": estimate["output_tokens"]},
-            )
+            if snapshot.operation == "image_generation":
+                expected = estimate_image_reservation(snapshot, estimate)
+            else:
+                if set(estimate) != {"input_tokens", "output_tokens"}:
+                    raise AuthorityConflict("Admission requires captured request estimate inputs")
+                expected = estimate_chat_reservation(
+                    snapshot,
+                    input_tokens=estimate["input_tokens"],
+                    request_params={"max_tokens": estimate["output_tokens"]},
+                )
             if expected.digest != snapshot.digest:
                 raise AuthorityConflict("Captured reservation does not match the request estimate")
         funding = AttemptFundingEvidence.model_validate(row["evidence"]["dispatch_evidence"]["funding"])

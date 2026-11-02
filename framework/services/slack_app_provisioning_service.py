@@ -1,0 +1,506 @@
+"""Provision separate Slack applications through Slack's public manifest APIs."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from datetime import datetime, timedelta
+import ipaddress
+import json
+import re
+from typing import Any, Literal, cast
+from urllib.parse import urlsplit
+import uuid
+
+import httpx
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.settings import settings
+from framework.database._sqlstate import sqlstate
+from framework.database.connection import get_database, tenant_context
+from framework.database.migration_models import SlackBot, TenantIntegrationModel
+from framework.security.fingerprints import credential_fingerprint
+from framework.services.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
+from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
+from framework.slack.provisioning_models import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
+from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.encryption import get_encryption_service
+
+AUTHORIZATION_INTEGRATION_ID = "slack_app_provisioner"
+AUTHORIZATION_FIELD = "authorization"
+_HTTP_TIMEOUT = 10
+
+
+class SlackProvisioningError(RuntimeError):
+    """A safe, non-secret Slack provisioning failure."""
+
+
+class SlackProvisioningNotConfiguredError(SlackProvisioningError):
+    """Tenant app-creation authorization is absent or requires replacement."""
+
+
+class SlackProvisioningConflictError(SlackProvisioningError):
+    """Another operation or a manually configured app prevents provisioning."""
+
+
+class SlackAppCreationUncertainError(SlackProvisioningConflictError):
+    """App creation may have succeeded and must not be repeated automatically."""
+
+
+class _SlackRejectedError(SlackProvisioningError):
+    """Slack explicitly rejected a request; some documented errors remain uncertain."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(f"Slack provisioning failed: {code}.")
+
+
+class SlackAuthorizationState(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    access_token: str = Field(min_length=1, repr=False)
+    refresh_token: str = Field(min_length=1, repr=False)
+    slack_team_id: str = Field(pattern=r"^T[A-Z0-9]+$")
+    slack_user_id: str = Field(pattern=r"^[UW][A-Z0-9]+$")
+    expires_at: AwareDatetime
+
+
+class SlackProvisionerStatus(BaseModel):
+    configured: bool
+    slack_team_id: str | None = None
+    expires_at: AwareDatetime | None = None
+    access_token_last_four: str | None = None
+
+
+class SlackConfiguredApp(BaseModel):
+    app_id: str = Field(pattern=r"^A[A-Z0-9]+$")
+    stage: Literal["configured"] = "configured"
+
+
+class _RotatedToken(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    token: str = Field(min_length=1, repr=False)
+    refresh_token: str = Field(min_length=1, repr=False)
+    team_id: str = Field(pattern=r"^T[A-Z0-9]+$")
+    user_id: str = Field(pattern=r"^[UW][A-Z0-9]+$")
+    exp: int = Field(strict=True)
+
+
+class _AppCredentials(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    client_id: str = Field(min_length=1)
+    client_secret: str = Field(min_length=1, repr=False)
+    signing_secret: str = Field(min_length=1, repr=False)
+
+
+class _CreatedApp(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    app_id: str = Field(pattern=r"^A[A-Z0-9]+$")
+    credentials: _AppCredentials
+
+
+class SlackAppProvisioningService:
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport
+
+    @contextlib.asynccontextmanager
+    async def _session(self, tenant_id: str):
+        async with tenant_context(tenant_id):
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                try:
+                    yield session
+                except DBAPIError as exc:
+                    if sqlstate(exc) == "55P03":
+                        raise SlackProvisioningConflictError("Slack setup is already in progress.") from None
+                    raise
+
+    async def _authorization_row(self, session: AsyncSession, *, lock: bool = False):
+        query = sa.select(TenantIntegrationModel).where(
+            TenantIntegrationModel.integration_id == AUTHORIZATION_INTEGRATION_ID,
+            TenantIntegrationModel.deleted_at.is_(None),
+        )
+        if lock:
+            acquired = await session.scalar(
+                sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": AUTHORIZATION_INTEGRATION_ID},
+            )
+            if not acquired:
+                raise SlackProvisioningConflictError("Slack creation authorization is being updated.")
+            query = query.with_for_update(nowait=True).execution_options(populate_existing=True)
+        return (await session.execute(query)).scalar_one_or_none()
+
+    def _authorization(self, row: TenantIntegrationModel) -> SlackAuthorizationState:
+        stored = cast(Any, row)
+        if stored.status != "configured" or not stored.is_active:
+            raise SlackProvisioningNotConfiguredError("Replace Slack creation authorization before continuing.")
+        ciphertext = stored.encrypted_credentials.get(AUTHORIZATION_FIELD)
+        if not isinstance(ciphertext, str):
+            raise SlackProvisioningNotConfiguredError("Slack creation authorization is not configured.")
+        try:
+            return SlackAuthorizationState.model_validate_json(get_encryption_service().decrypt(ciphertext))
+        except (ValueError, ValidationError):
+            raise SlackProvisioningNotConfiguredError("Stored Slack creation authorization is invalid.") from None
+
+    async def get_authorization_status(self, *, tenant_id: str) -> SlackProvisionerStatus:
+        async with self._session(tenant_id) as session:
+            row = await self._authorization_row(session)
+            if row is None:
+                return SlackProvisionerStatus(configured=False)
+            state = self._authorization(row)
+            return SlackProvisionerStatus(
+                configured=True,
+                slack_team_id=state.slack_team_id,
+                expires_at=state.expires_at,
+                access_token_last_four=state.access_token[-4:],
+            )
+
+    async def _require_rotation_claim(self, session, claim):
+        current = await self._authorization_row(session, lock=True)
+        if current is None or current.last_tested_at != claim or str(current.status) != "rotation_pending":
+            raise SlackProvisioningConflictError("Slack creation authorization was replaced by another setup request.")
+        return current
+
+    async def _store_authorization(self, session, *, tenant_id, user_id, state, claim):
+        await self._require_rotation_claim(session, claim)
+        await get_tenant_external_api_key_service().save_credentials(
+            tenant_id=tenant_id,
+            integration_id=AUTHORIZATION_INTEGRATION_ID,
+            credentials={AUTHORIZATION_FIELD: state.model_dump_json()},
+            valid_field_ids={AUTHORIZATION_FIELD},
+            user_id=user_id,
+            session=session,
+        )
+        await session.commit()
+
+    async def _rotate(self, refresh_token: str) -> SlackAuthorizationState:
+        response = await self._api("tooling.tokens.rotate", {"refresh_token": refresh_token})
+        try:
+            result = _RotatedToken.model_validate(response)
+        except ValidationError:
+            raise SlackProvisioningError("Slack returned invalid creation authorization.") from None
+        expires_at = datetime.fromtimestamp(result.exp, tz=utc_now_aware().tzinfo)
+        if expires_at <= utc_now_aware():
+            raise SlackProvisioningError("Slack returned expired creation authorization.")
+        return SlackAuthorizationState(
+            access_token=result.token,
+            refresh_token=result.refresh_token,
+            slack_team_id=result.team_id,
+            slack_user_id=result.user_id,
+            expires_at=expires_at,
+        )
+
+    async def _set_rotation_status(self, session, row, user_id, status, *, claim=None):
+        if claim is not None:
+            row = await self._require_rotation_claim(session, claim)
+        if row is None:
+            row = TenantIntegrationModel(
+                integration_id=AUTHORIZATION_INTEGRATION_ID,
+                encrypted_credentials={},
+                credentials_metadata={},
+                created_by_user_id=user_id,
+                updated_by_user_id=user_id,
+            )
+            session.add(row)
+        row = cast(Any, row)
+        row.status = status
+        row.last_tested_at = utc_now_aware()
+        row.updated_by_user_id = user_id
+        await session.commit()
+        return row
+
+    async def configure_authorization(
+        self, *, tenant_id: str, refresh_token: str, user_id: str
+    ) -> SlackProvisionerStatus:
+        if not refresh_token or refresh_token != refresh_token.strip():
+            raise ValueError("Provide a non-empty Slack configuration refresh token without padding.")
+        async with self._session(tenant_id) as session:
+            row = await self._authorization_row(session, lock=True)
+            stored = cast(Any, row)
+            if (
+                stored is not None
+                and str(stored.status) == "rotation_pending"
+                and stored.last_tested_at is not None
+                and stored.last_tested_at > utc_now_aware() - timedelta(seconds=3 * _HTTP_TIMEOUT)
+            ):
+                raise SlackProvisioningConflictError("Slack creation authorization is being updated.")
+            previous_status = row.status if row is not None else "unconfigured"
+            row = await self._set_rotation_status(session, row, user_id, "rotation_pending")
+            claim = row.last_tested_at
+            try:
+                state = await self._rotate(refresh_token)
+            except _SlackRejectedError:
+                await self._set_rotation_status(session, row, user_id, previous_status, claim=claim)
+                raise
+            except BaseException:
+                await asyncio.shield(self._set_rotation_status(session, row, user_id, "rotation_unknown", claim=claim))
+                raise
+            await self._store_authorization(session, tenant_id=tenant_id, user_id=user_id, state=state, claim=claim)
+        return await self.get_authorization_status(tenant_id=tenant_id)
+
+    async def _access_token(self, *, tenant_id: str, user_id: str) -> str:
+        async with self._session(tenant_id) as session:
+            row = await self._authorization_row(session, lock=True)
+            if row is None:
+                raise SlackProvisioningNotConfiguredError("Connect Slack app creation authorization first.")
+            state = self._authorization(row)
+            if state.expires_at <= utc_now_aware() + timedelta(minutes=5):
+                row = await self._set_rotation_status(session, row, user_id, "rotation_pending")
+                claim = row.last_tested_at
+                try:
+                    updated = await self._rotate(state.refresh_token)
+                    if updated.slack_team_id != state.slack_team_id or updated.slack_user_id != state.slack_user_id:
+                        raise SlackProvisioningError("Slack creation authorization changed workspace or owner.")
+                except BaseException:
+                    await asyncio.shield(
+                        self._set_rotation_status(session, row, user_id, "rotation_unknown", claim=claim)
+                    )
+                    raise
+                await self._store_authorization(
+                    session, tenant_id=tenant_id, user_id=user_id, state=updated, claim=claim
+                )
+                return updated.access_token
+            return state.access_token
+
+    async def get_bot_status(self, *, tenant_id: str, bot_id: uuid.UUID) -> SlackProvisioningStatus | None:
+        async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id)
+            if bot is None:
+                raise ValueError("Slack bot not found.")
+            return self._bot_status(bot)
+
+    @staticmethod
+    def _bot_status(bot: SlackBot) -> SlackProvisioningStatus | None:
+        value = cast(Any, bot).credentials_metadata.get(PROVISIONING_KEY)
+        return SlackProvisioningStatus.model_validate(value) if value is not None else None
+
+    @staticmethod
+    def _set_bot_status(bot: SlackBot, state: SlackProvisioningStatus) -> None:
+        row = cast(Any, bot)
+        row.credentials_metadata = {**row.credentials_metadata, PROVISIONING_KEY: state.model_dump(mode="json")}
+
+    async def _record_state(self, tenant_id, bot_id, user_id, state, credentials=None):
+        async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
+            if bot is None:
+                raise ValueError("Slack bot not found.")
+            bot = cast(Any, bot)
+            current = self._bot_status(bot)
+            if current is None or current.stage != "creating" or bot.encrypted_credentials:
+                if credentials is not None:
+                    raise SlackProvisioningConflictError(
+                        f"Slack credentials changed during creation; existing credentials were preserved. "
+                        f"Review newly created Slack app {state.app_id}."
+                    )
+                return
+            if credentials is not None:
+                encryption = get_encryption_service()
+                values = credentials.model_dump()
+                bot.encrypted_credentials = {key: encryption.encrypt(value) for key, value in values.items()}
+                bot.credentials_metadata = {
+                    **bot.credentials_metadata,
+                    **{
+                        key: {"last_four": value[-4:], "fingerprint": credential_fingerprint(value)}
+                        for key, value in values.items()
+                    },
+                }
+            self._set_bot_status(bot, state)
+            bot.updated_by_user_id = user_id
+            await session.commit()
+
+    async def provision_bot(
+        self,
+        *,
+        tenant_id: str,
+        bot_id: uuid.UUID,
+        user_id: str,
+        redirect_uri: str,
+        bot_username: str,
+        command_request_url: str,
+        event_request_url: str,
+        interactivity_request_url: str,
+    ) -> SlackConfiguredApp:
+        bot_username = TypeAdapter(SlackBotUsername).validate_python(bot_username, strict=True)
+        redirect = _resolve_oauth_redirect_uri(redirect_uri)
+        if redirect is None:
+            raise ValueError("Slack OAuth redirect URI is required.")
+        for url in (command_request_url, event_request_url, interactivity_request_url):
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            try:
+                private_ip = not ipaddress.ip_address(host).is_global
+            except ValueError:
+                private_ip = False
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or host == "localhost"
+                or host.endswith(".localhost")
+                or private_ip
+                or parsed.username
+                or parsed.password
+                or parsed.fragment
+            ):
+                raise ValueError("Automatic Slack setup requires public HTTPS callback URLs.")
+        async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
+            if bot is None:
+                raise ValueError("Slack bot not found.")
+            bot = cast(Any, bot)
+            mentions_enabled = "app_mentions:read" in bot.bot_scopes
+            if not bot.commands and not mentions_enabled:
+                raise ValueError("Select slash commands, mentions, or both for this Slack bot.")
+            if len(bot.name) > 35 or len(bot.commands) > 50:
+                raise ValueError("Slack supports app names up to 35 characters and at most 50 commands.")
+            state = self._bot_status(bot)
+            if state is None and bot.encrypted_credentials:
+                raise SlackProvisioningConflictError(
+                    "This bot uses a manually configured Slack app; it will not be replaced."
+                )
+            if state is not None and state.bot_username != bot_username:
+                raise ValueError("The Slack bot username cannot be changed after app creation starts.")
+            if state is not None and state.stage in {"creating", "creation_unknown"}:
+                raise SlackAppCreationUncertainError(
+                    "Slack app creation is pending or uncertain. Check your Slack apps before creating another app."
+                )
+            token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+            profile = (bot.name, list(bot.commands), list(bot.bot_scopes))
+            scopes = {"bot": bot.bot_scopes}
+            user_scopes = _normalize_scopes(settings.SLACK_USER_SCOPES)
+            if user_scopes:
+                scopes["user"] = user_scopes
+            manifest = {
+                "display_information": {"name": bot.name},
+                "features": {"bot_user": {"display_name": bot_username, "always_online": False}},
+                "oauth_config": {"redirect_urls": [redirect], "scopes": scopes},
+                "settings": {"socket_mode_enabled": False},
+            }
+            final_manifest = {
+                **manifest,
+                "features": dict(manifest["features"]),
+                "settings": {
+                    "socket_mode_enabled": False,
+                    "interactivity": {"is_enabled": True, "request_url": interactivity_request_url},
+                },
+            }
+            if bot.commands:
+                final_manifest["features"]["slash_commands"] = [
+                    {"command": command, "description": f"Ask {bot.name}", "url": command_request_url}
+                    for command in bot.commands
+                ]
+            if mentions_enabled:
+                final_manifest["settings"]["event_subscriptions"] = {
+                    "request_url": event_request_url,
+                    "bot_events": ["app_mention"],
+                }
+            if state is None or state.stage == "creation_failed":
+                await self._api("apps.manifest.validate", {"manifest": final_manifest}, token=token)
+                state = SlackProvisioningStatus(stage="creating", bot_username=bot_username)
+                self._set_bot_status(bot, state)
+                bot.updated_by_user_id = user_id
+                await session.commit()
+        if state.stage != "creating":
+            return await self._configure_app(
+                tenant_id, bot_id, user_id, token, final_manifest, cast(str, state.app_id), profile
+            )
+        try:
+            created = _CreatedApp.model_validate(
+                await self._api("apps.manifest.create", {"manifest": manifest}, token=token)
+            )
+        except _SlackRejectedError as exc:
+            uncertain = exc.code not in {
+                "invalid_manifest",
+                "invalid_app",
+                "invalid_arguments",
+                "invalid_auth",
+                "not_authed",
+                "token_expired",
+                "token_revoked",
+                "account_inactive",
+                "missing_scope",
+                "not_allowed_token_type",
+                "ratelimited",
+                "invalid_manager_app",
+                "managed_app_limit_reached",
+                "team_access_not_granted",
+            }
+            stage = "creation_unknown" if uncertain else "creation_failed"
+            await self._record_state(
+                tenant_id, bot_id, user_id, SlackProvisioningStatus(stage=stage, bot_username=bot_username)
+            )
+            if uncertain:
+                raise SlackAppCreationUncertainError(
+                    "Slack app creation could not be confirmed. Check your Slack apps before trying again."
+                ) from None
+            raise
+        except BaseException as exc:
+            await asyncio.shield(
+                self._record_state(
+                    tenant_id,
+                    bot_id,
+                    user_id,
+                    SlackProvisioningStatus(stage="creation_unknown", bot_username=bot_username),
+                )
+            )
+            if not isinstance(exc, Exception):
+                raise
+            raise SlackAppCreationUncertainError(
+                "Slack app creation could not be confirmed. Check your Slack apps before trying again."
+            ) from None
+        state = SlackProvisioningStatus(stage="created", app_id=created.app_id, bot_username=bot_username)
+        await self._record_state(tenant_id, bot_id, user_id, state, created.credentials)
+        return await self._configure_app(tenant_id, bot_id, user_id, token, final_manifest, created.app_id, profile)
+
+    async def _configure_app(
+        self, tenant_id, bot_id, user_id, token, manifest, expected_app_id: str, expected_profile
+    ) -> SlackConfiguredApp:
+        async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
+            if bot is None:
+                raise ValueError("Slack bot not found.")
+            state = self._bot_status(bot)
+            if state is None or state.app_id != expected_app_id or state.stage not in {"created", "configured"}:
+                raise SlackProvisioningConflictError("Slack app is not ready for configuration.")
+            stored = cast(Any, bot)
+            if (stored.name, stored.commands, stored.bot_scopes) != expected_profile:
+                raise SlackProvisioningConflictError(
+                    "Slack bot settings changed during setup; apply the changes again."
+                )
+            app_id = expected_app_id
+            await self._api("apps.manifest.update", {"app_id": app_id, "manifest": manifest}, token=token)
+            state = SlackProvisioningStatus(stage="configured", app_id=state.app_id, bot_username=state.bot_username)
+            self._set_bot_status(bot, state)
+            cast(Any, bot).updated_by_user_id = user_id
+            await session.commit()
+            return SlackConfiguredApp(app_id=app_id)
+
+    async def _api(self, method: str, body: dict, *, token: str | None = None) -> dict:
+        try:
+            async with (
+                asyncio.timeout(_HTTP_TIMEOUT),
+                httpx.AsyncClient(transport=self._transport, timeout=_HTTP_TIMEOUT) as client,
+            ):
+                response = await client.post(
+                    f"https://slack.com/api/{method}",
+                    json={**body, "manifest": json.dumps(body["manifest"])} if "manifest" in body else body,
+                    headers={"Authorization": f"Bearer {token}"} if token else {},
+                )
+                if response.status_code == 429:
+                    raise _SlackRejectedError("ratelimited")
+                response.raise_for_status()
+                result = response.json()
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            raise SlackProvisioningError("Slack did not return a confirmed provisioning response.") from None
+        if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
+            raise SlackProvisioningError("Slack returned an invalid provisioning response.")
+        if not result["ok"]:
+            code = result.get("error")
+            safe_code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code) else "request_rejected"
+            raise _SlackRejectedError(safe_code)
+        return result

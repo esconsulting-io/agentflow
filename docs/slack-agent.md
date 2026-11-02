@@ -1,11 +1,11 @@
-# Slack Agent Runbook
+# Slack bots
 
-AgentFlow's standalone Slack Agent lets each tenant bring its own Slack app and install that app into its Slack workspace through OAuth. Tenant Slack app credentials, Socket Mode app tokens, and installed bot tokens are encrypted into that tenant database. Slack traffic enters through either tenant-specific signed HTTP callbacks or tenant-scoped Socket Mode connections and runs through the same AgentFlow conversation runtime as HTTP chat, with `origin_type="slack_thread"`.
+A Slack bot binding connects one tenant-owned Slack application to an existing AgentFlow agent. A tenant can run several bots in the same workspace. Each binding owns its encrypted app credentials, installations, commands, event receipts, and thread mappings. Slack user links are shared within the tenant and workspace.
 
-## Architecture
+Slack is a transport into the normal agent runtime. Tools, instructions, memory, knowledge bases, authorization, usage accounting, and budgets remain agent-owned. Customer agents and their branding belong in their extension repository.
 
 - Slack OAuth install and workspace settings are tenant-admin APIs under `/api/v1/admin/slack/*`.
-- Slack app credentials are stored per tenant in `tenant_integrations` with integration id `slack_agent`.
+- Each tenant-owned Slack bot (`slack_bots`) binds one Slack app to one existing agent and stores that app's encrypted credentials; installations, OAuth states, event receipts and thread bindings carry `bot_id`. Migration `0313_slack_bots` moves a tenant's pre-existing `slack_agent` app into a default bot bound to `MainAgent`.
 - Slack installation tokens are stored per tenant in `slack_installations` and encrypted with `ENCRYPTION_KEY`.
 - All Slack delivery is tenant-scoped. Every inbound HTTP callback route includes a tenant id, and every Socket Mode connection is opened from a tenant's saved app-level token.
 - Production HTTP inbound delivery should use the tenant-specific callbacks mounted at `/api/v1/slack/tenants/{tenant_id}/events` and `/api/v1/slack/tenants/{tenant_id}/interactivity`.
@@ -19,10 +19,16 @@ AgentFlow's standalone Slack Agent lets each tenant bring its own Slack app and 
   `assistant_thread.context.channel_id` as an `active_context` ref after the installed bot can read it with
   `conversations.info`; inaccessible or stale active context is cleared.
 - Broad broadcast mentions (`<!here>`, `<!channel>`, `<!everyone>`) are blocked by default.
+## Execution and delivery
 
-## Slack App Setup
+1. A tenant-specific HTTP callback verifies the selected bot's signing secret, workspace installation, and app identity. Socket Mode accepts the corresponding app's events and commands.
+2. Before acknowledging, ingress saves a durable request. HTTP events/interactions use the existing outbox to hand off; slash commands queue directly. Both transports use the existing leased batch worker's `slack_turn` operation for agent execution.
+3. The worker rechecks the Slack user link and installation, then invokes `AgentFlowSlackRuntimeService` and the standard chat execution path under the linked human identity. Receipt and job identities prevent duplicate callbacks from starting another turn.
+4. New Slack threads use the bound agent. Existing threads retain their original conversation and agent after a binding is edited. Conversation origins and message IDs include the bot ID.
+5. Replies stream into Slack threads. Slash-command replies are buffered and posted to the invoking channel. Commands require the bot to be in the channel; the temporary progress message verifies that before paid execution.
+6. Server-managed files and surrounding text are queued as an ordered response on the existing persistence outbox. Each upload checkpoints its reserved Slack file ID before proceeding to the next file. Files are finalized privately, then posted together with native Markdown and inline image blocks in the agent's presentation order. Other file formats use Slack file permalinks. The share step checks existing file shares after an uncertain post response. Delivery retries reuse the saved attachment and reserved uploads; they never invoke the agent or regenerate media.
 
-Create a Slack app for each tenant environment. In the AgentFlow Slack settings panel, save the app's Client ID, Client Secret, Signing Secret, and optional Socket Mode App Token. The panel returns the exact HTTP Events API and Interactivity request URLs for that tenant.
+Image generation uses a Slack loading card for any agent calling `generate_image`. Slack requests include existing tool lifecycle events; nested tool/sub-agent text is excluded from the reply. The card shows **Generating image…**, then **Uploading image…**, and the existing outbox replaces that same message with the ordered image/text response. Slash commands reuse their initial progress message. Failed execution or queueing removes the card; a lost final-update acknowledgement retries the same message without reposting or regenerating the image. This is a Slack-native card, not a progressive image preview.
 
 ## Human User Self-Linking
 
@@ -59,81 +65,68 @@ requires `AGENTFLOW_SLACK_USER_LINK_ROLLBACK_AUTH0_ISSUER` and succeeds only whe
 Auth0 principal from that exact issuer, because the previous runtime cannot represent other identity providers.
 
 Configure these app-level surfaces:
+Slash-command progress uses a temporary bot message in the channel. Its timestamp follows file responses through the outbox, which removes progress only after the final response is shared. Cleanup retries reconcile the existing file share and never repost the answer. Text responses and synchronous failures clear progress when execution returns. Slack's `chat.postEphemeral` messages cannot be deleted through the Web API, so older private progress notices disappear when the client reloads.
 
-- Enable **Agents & AI Apps** so Slack exposes the assistant app capabilities and the `assistant:write` scope.
-- Enable **Event Subscriptions** and subscribe to the bot events listed below.
-- For HTTP delivery, set the Event Subscriptions Request URL to the tenant-specific Events Request URL from the AgentFlow panel.
-- For HTTP delivery, enable **Interactivity & Shortcuts** and set the Request URL to the tenant-specific Interactivity Request URL from the AgentFlow panel.
-- For Socket Mode delivery, enable Socket Mode, generate an app-level token with `connections:write`, and save that `xapp-...` token in the tenant Slack settings. Socket Mode does not use public HTTP request URLs for Events or Interactivity.
-- Add the SPA OAuth callback redirect URL shown by the host app, for example `https://app.example.com/settings/tools/slack/callback`.
+A worker failure during a paid turn is not automatically redispatched. The normal batch lease/recovery machinery records the interrupted job. Thread participants can use the existing Regenerate action to explicitly request another turn. Delivery errors remain in the outbox with retry state; permanent identity/attachment violations are parked for operator review. If the database is unavailable when queueing files, the turn fails with a saved-output notice instead of a Regenerate action; retrieve the existing attachment from its conversation rather than running the agent again.
 
-Required bot scopes:
+## Configure a bot
 
-- `app_mentions:read`
-- `assistant:write`
-- `channels:history`
-- `channels:read`
-- `chat:write`
-- `files:read`
-- `groups:history`
-- `groups:read`
-- `im:history`
-- `im:read`
-- `im:write`
-- `mpim:history`
-- `mpim:read`
-- `usergroups:read`
-- `users:read`
-- `users:read.email`
+In an existing agent’s **Integrations** tab, beside **Guardrails**, a tenant admin chooses **Slash commands**, **@ mentions**, or both, enters the app name and explicit Slack username, then selects **Create and connect bot**. Each binding creates a separate Slack app and bot identity. The username accepts lowercase letters, numbers, dots, underscores, and hyphens, up to 80 characters; the app display name is limited to 35 characters. Mention-only bots need no slash command.
 
-Subscribe the app to these events:
+First enable bot creation once for the tenant: generate a Slack app configuration token in Slack's app dashboard and enter its **refresh token** under **Enable Slack bot creation**. This authority is scoped to the Slack user and workspace that issued it and is shared across the tenant's agents. The server verifies and encrypts the replacement access/refresh pair; secrets are write-only. Access tokens refresh on use, without another worker. Slack's final installation consent screen remains required for each bot.
 
-- `app_mention`
-- `assistant_thread_started`
-- `assistant_thread_context_changed`
-- `message.im`
+Automatic creation uses the deployment’s public HTTPS callbacks, validates the manifest, creates the Slack app, saves its credentials, and configures the selected entry points before starting the existing state-bound OAuth flow. Slash commands are registered only when selected. Mentions add only `app_mentions:read` and the `app_mention` Events API subscription; neither DMs nor channel-history access are added. Slack requires its Events request URL to be verified in the app settings for HTTP mention delivery. The bot must be a member of the channel where it is mentioned. Local Socket Mode remains advanced setup. A new Socket Mode app still needs a per-app connection token from Slack's console. Localhost callbacks cannot be provisioned as public HTTP endpoints.
 
-For HTTP delivery, the Events API request URL must answer Slack's URL verification challenge. The tenant-specific AgentFlow endpoint does this automatically once that tenant's Signing Secret is saved and the public API host is reachable by Slack.
+For managed apps, **Apply changes and reconnect** updates that same Slack app and requests consent for changed scopes. Its creation username is retained. Existing manually configured apps require matching permissions and Events subscriptions in Slack; merely clearing the commands field does not enable mentions. Disabling mentions also blocks ingress and rechecks queued events before agent execution.
 
-## Environment
+The saved app ID is reused after configuration failure. Concurrent creation and uncertain creation outcomes never automatically create another app. If Slack's create response is lost or reports a possible partial success, inspect the Slack app dashboard and recover using advanced manual credentials. Explicitly saving manual credentials transfers this binding out of automated app management; older provisioning requests cannot overwrite that choice.
 
-Set these on the web/API service. Do not put tenant Slack client secrets, signing secrets, or app tokens in deployment env vars.
+To attach an existing app, save its credentials under advanced settings, copy the displayed OAuth callback URL into Slack's redirect allowlist, configure its commands/callbacks, and choose **Connect to Slack**. OAuth returns to the selected agent, bot, and workspace. This setup is separate from any host application's user-connected Slack account.
 
-```bash
-SLACK_BOT_SCOPES=app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,usergroups:read,users:read,users:read.email
-SLACK_USER_SCOPES=
-SLACK_EVENT_MAX_AGE_SECONDS=300
-SLACK_FILE_MAX_BYTES=5242880
-SLACK_BROAD_MENTION_POLICY=block
+OAuth automatically links the human installer using the verified login subject. Under linked accounts, choose **My account** or select another person from the host application's tenant user directory, then enter their Slack member ID. The UI does not infer identity from an email address. Unlinking disables the workspace mapping for every bot in that workspace; links are shared by workspace, not duplicated per bot. App credentials and manual token installation remain advanced setup options.
+
+The same control plane is available under `/api/v1/admin/slack`:
+
+- `GET /bots`, `POST /bots`, and `PUT /bots/{bot_id}` list/create/edit bindings. Agent IDs must identify an active agent in the tenant.
+- `GET /settings?bot_id=...` returns credential presence and callback URLs; `PUT /settings?bot_id=...` saves encrypted credentials. Plaintext secrets are never returned.
+- `GET /provisioning` reads safe tenant creation-authority status. `PUT /provisioning` verifies and encrypts an administrator-supplied configuration refresh token. `POST /bots/{bot_id}/provision` creates/configures the saved binding with server-generated callbacks, an explicit Slack `bot_username`, and an OAuth `redirect_uri`.
+- `GET /oauth/install-url?bot_id=...` starts OAuth; `POST /oauth/exchange?bot_id=...` exchanges its code and bot-scoped state. Pass the same bot ID throughout the flow.
+- `PUT /installations/{team_id}?bot_id=...` supports an existing development app's bot token. OAuth is preferred for production installation.
+- `GET /user-links?slack_team_id=...&bot_id=...` lists workspace mappings. `POST /user-links?bot_id=...` links a Slack member ID to a selected user's Auth0 subject, with optional email/display name. `POST /user-links/me?bot_id=...` derives the current human's subject from their verified identity. Both writes require an enabled installation for the selected bot.
+- `DELETE /user-links/{link_id}?bot_id=...` deactivates a mapping only within a workspace installed for that bot, including disabled installations for cleanup. All linking operations require tenant-admin permission; arbitrary Slack IDs cannot authenticate AgentFlow users.
+- `GET /health?bot_id=...` and `POST /installations/{team_id}/test?bot_id=...` inspect the selected binding and test its installation.
+
+Existing callers that omit `bot_id` address the explicit default binding migrated from the original integration. They do not select the first configured bot.
+
+Configure Slack with the URLs returned by the API:
+
+```text
+/api/v1/slack/tenants/{tenant}/commands?bot_id={bot_id}
+/api/v1/slack/tenants/{tenant}/events?bot_id={bot_id}
+/api/v1/slack/tenants/{tenant}/interactivity?bot_id={bot_id}
 ```
 
 `SLACK_USER_SCOPES` is reserved for non-OIDC user-token scopes on the admin install rail. AgentFlow rejects
 `openid`, `profile`, and `email` there; those scopes belong only to the self-linking flow.
 
-Slack runtime turns are owned by `MainAgent` so Slack-started threads appear and continue as normal AgentFlow conversations. Do not configure Slack to dispatch directly to a sub-agent; the root agent can route to Slack-specific specialists when needed.
+Slack runtime turns run as the bot's bound agent, so Slack-started threads appear and continue as normal AgentFlow conversations of that agent. Human Slack users are linked by canonical `principal_id` per workspace; links are shared by every bot installed in that workspace. Self-linking uses the default bot's Slack app.
+Command names must exactly match the binding. Slash commands require `commands` and `chat:write`. Generated file delivery additionally requires `files:read` and `files:write`. Mentions, DMs, assistant surfaces, and reading workspace context require their corresponding Slack scopes/events. Request only the capabilities the bot uses.
 
-`SLACK_REDIRECT_URI` is optional. Prefer passing the redirect URI from the host UI when generating the OAuth install URL.
+Invite the bot to the test channel and create the Slack user link before testing. The actor's AgentFlow permissions still govern execution.
 
-Only set these for legacy shared callback routes:
+## Image generation
 
-```bash
-SLACK_SIGNING_SECRET=
-SLACK_EVENT_TENANTS=tenant_a,tenant_b
-```
+`generate_image` is an ordinary assignable tool, usable by any agent through Slack or web chat. It creates a `generated_image` artifact with an `image_file_id` in the normal attachment store. Assign the artifact to agents that should advertise image output. The SPA displays the authenticated image and offers download.
 
-`SLACK_EVENT_TENANTS` is the set of tenant database names this API process may scan when routing a signed callback through the shared legacy route. Tenant-specific callback routes do not scan.
+Image models use the existing model catalog, tenant provider integrations, allowlists, and credential policy. Supported catalog entries are OpenAI GPT Image 1.5 and Google Gemini 3.1 Flash Image. Vision input support alone does not make a model capable of generating images.
 
-Set these on the dedicated Socket Mode worker:
+Choose a tenant default in LLM settings or an override in the agent settings. Clearing the override restores tenant selection. If neither is selected, the tool chooses an available image-generation model using the tenant's existing provider configuration. An explicitly selected model with unavailable credentials or a disabled provider fails clearly; it does not silently switch providers. The agent's conversational model is independent of its image model.
 
-```bash
-SLACK_SOCKET_MODE_CONCURRENCY=8
-SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS=30
-SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS=60
-```
+The tool accepts `size`, `quality`, `aspect_ratio`, `background`, and `output_format`. Supported values and defaults come from the selected model's catalog capabilities; incompatible options fail before provider dispatch. Each call generates one image. Existing provider admission and durable usage settlement capture actual input, text/thinking output, and image-output token charges. Timeouts are not automatically retried.
 
-The worker discovers tenant databases using the same precedence as migrations: `TENANT`, then `TENANT_NAMES` / `TENANT_DATABASES`, then PostgreSQL database discovery. It opens one Socket Mode connection for each discovered tenant that has a saved Slack app-level token. `SLACK_APP_TOKEN` is not a production fallback. Use `TENANT_DATABASES_EXCLUDE` for non-tenant databases that should be skipped during PostgreSQL discovery.
+The result includes `artifact_ids`, `image_file_id`, actual dimensions, model, and a ready-to-use `<artifact ref="art_ID" />` display reference. Agents can present the saved artifact again without generating another image, or compose references inside the existing `<gallery>` layout. File IDs can be reused by artifacts that accept normal attachment references. The SPA renders the stored image with its actual aspect ratio and authenticated download. The tool result gives the calling model structured references; it does not attach image pixels to the model's context.
 
-## OAuth Setup
+`generate_image` is not automatically attached to every new agent. Assign it and the `generated_image` artifact through the existing agent catalog, or declare initial assignments in an extension manifest. Pic's assignments and prompt live in the Syncly extension.
 
 1. Run tenant migrations through current head, including `0074_slack_agent_integrations.py` and `0100_tenant_integrations.py`.
 2. In the SPA, open `/settings/tools?section=integrations` and use the Slack integration settings action.
@@ -145,47 +138,31 @@ The worker discovers tenant databases using the same precedence as migrations: `
 8. Have each human complete the separate self-linking flow and confirm `GET /api/v1/slack/user-link` returns their
    expected workspace identity.
 9. Confirm `/api/v1/admin/slack/health` reports `status="ok"`.
+Slack's native Markdown rendering handles bold, lists, links, and code in buffered replies as well as streamed replies. Native Markdown payloads follow Slack's documented 12,000-character limit; the complete answer remains in AgentFlow. Text replies stream normally. Once image generation starts, following response text stays buffered with the image so an introduction is not shown while its image is still uploading.
 
-Manual token save is available with `PUT /api/v1/admin/slack/installations/{slack_team_id}` for sandbox installs. Prefer OAuth for production.
+## Workers and configuration
 
-## HTTP Events Deployment
+Run the normal background worker for the batch and persistence outbox operations. No additional agent-specific worker or feature flag is required.
 
-The API service should:
+For Socket Mode, run `python scripts/run_slack_socket_worker.py` separately from web replicas. It discovers tenants using the normal tenant discovery rules and opens a connection per active bot with an app-level token. Profile/credential updates replace that bot's connection; disabling it stops the connection. The process accepts requests durably and does not initialize a second agent runtime.
 
-- verify Slack signatures with the tenant's saved Signing Secret;
-- acknowledge Events API and interactivity callbacks immediately;
-- route tenant-specific callbacks without scanning other tenants;
-- dedupe event IDs before invoking AgentFlow;
-- route normalized turns to `MainAgent`;
-- stream visible response deltas with Slack streaming APIs and fall back to threaded `chat.postMessage`.
+Shared settings remain `SLACK_EVENT_MAX_AGE_SECONDS`, `SLACK_BROAD_MENTION_POLICY`, `SLACK_SOCKET_MODE_CONCURRENCY` (callback admission), `SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS`, and `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS`. Store app secrets in the bot binding, rather than deployment environment variables. `SLACK_SIGNING_SECRET` and `SLACK_EVENT_TENANTS` remain specific to the original shared callback routes. Explicit tenant callback routes do not scan other tenants.
 
-Production smoke test:
+## Migration and release
 
-1. Confirm `GET /api/v1/admin/slack/health` shows client ID, client secret, signing secret, and at least one enabled installation after OAuth.
-2. In Slack, DM the app and confirm the response appears in the same thread.
-3. Mention the app in a channel where it is present and confirm it replies in thread.
-4. Open the Slack assistant surface and confirm suggested prompts/status/title behavior.
-5. While the assistant surface is open, switch the active Slack channel and confirm the next AgentFlow turn includes an
-   `active_context` Slack channel ref only when the app has channel access.
-6. Click a regenerate button on an AgentFlow Slack response and confirm the interactivity callback re-runs the turn.
-7. Attach a small file and confirm the file is ingested or gracefully rejected by size/policy.
-8. Restart the API while Slack retries an event and confirm duplicate replies are not created.
+Migration `0313_slack_bots` preserves the original app's encrypted credentials and installation identities in a default binding to its existing MainAgent. It scopes existing receipts, OAuth states, and threads to that binding, namespaces conversation origins without changing conversation IDs or owners, and upgrades pending outbox payloads.
 
-## Socket Mode Deployment
+Migration `0314_image_model_settings` adds nullable tenant-default and agent-override image model settings; existing agents retain automatic selection until configured.
 
-Run the dedicated worker as one service replica. The worker supervises one tenant-scoped Socket Mode connection per discovered Slack-enabled tenant. Each connection should:
+Use a **strict maintenance** deployment: pause/drain old web, Socket Mode, and background workers before applying the migration, then start the matching new versions together. Old writers cannot insert into the new non-null bot ID columns. Drain or resolve interrupted paid provider attempts using the existing accounting runbook; do not automatically regenerate them.
 
-- connect with the tenant's saved App Token;
-- acknowledge Slack envelopes immediately;
-- dedupe event IDs before invoking AgentFlow;
-- route normalized turns to `MainAgent`;
-- stream visible response deltas with Slack streaming APIs and fall back to threaded `chat.postMessage`.
+A populated database cannot downgrade this migration by dropping bot data. Disable new bindings to stop use, preserve the database, and roll forward a correction. Test the upgrade against populated state before promotion.
 
-Do not scale Socket Mode horizontally with the same tenant app token unless a distributed connection lease is added. Event receipts are tenant-persistent and protect AgentFlow from duplicate turns, but a single live socket per tenant/app token keeps delivery behavior predictable.
+Release verification covers separate text/image bots in the same workspace, duplicate commands, linked/unlinked users, disabled bots, existing-thread agent continuity, ordinary web-chat image generation, and upload retries that reuse stored media.
 
 The worker does not crash-loop when a tenant is missing Slack app settings or its app token. It logs the tenant configuration gap and retries so operators can save the token without redeploying.
 
-Tenant discovery retries twice at `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS` intervals, then exits with a nonzero status on the third consecutive failure. A successful discovery, including an empty tenant list, resets this failure count. Run the worker under a service supervisor that replaces failed tasks. ECS injects secret values when a task starts, so replacing the task reloads rotated database credentials; retrying inside the same process cannot refresh them. Task replacement does not repair an incorrect secret or database permission. Check credential references and rotation delivery before requesting another rotation.
+Tenant and bot discovery retries twice at `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS` intervals, then exits with a nonzero status on the third consecutive failure. A successful discovery, including an empty tenant list, resets this failure count. Run the worker under a service supervisor that replaces failed tasks. ECS injects secret values when a task starts, so replacing the task reloads rotated database credentials; retrying inside the same process cannot refresh them. Task replacement does not repair an incorrect secret or database permission. Check credential references and rotation delivery before requesting another rotation.
 
 Reference command:
 
@@ -217,3 +194,4 @@ uv run python scripts/run_slack_socket_worker.py
 2. Disable affected workspaces with `PATCH /api/v1/admin/slack/installations/{slack_team_id}` and `{"is_enabled": false}`.
 3. Revoke stored tokens with `DELETE /api/v1/admin/slack/installations/{slack_team_id}` if credentials are compromised.
 4. If a database rollback is required, downgrade migration `0074_slack_agent_integrations`. Existing `slack_thread` conversations are converted to `embedded_chat` with their previous origin type copied into `origin_metadata.pre_downgrade_origin_type`.
+Image-loading regressions cover visibility before the provider wait, buffering of introductory prose, suppression of nested tool text, cleanup on failed or text-only execution, command-message reuse, and idempotent replacement after a lost Slack update acknowledgement.

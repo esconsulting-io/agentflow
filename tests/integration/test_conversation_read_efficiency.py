@@ -383,11 +383,16 @@ async def test_agent_filter_reports_an_unreadable_agent_row_as_registry_unavaila
         await session.execute(text("UPDATE agents SET llm_config='[]'::json WHERE id=:id"), {"id": agent_id})
         await session.commit()
 
-    for call, extra in (
-        (conversations.list_all_conversations, {}),
-        (conversations.count_conversation_inbox, {}),
-        (conversations.list_conversations, {"include_total": True}),
-    ):
-        with pytest.raises(AgentRegistryUnavailable):
-            await call(**endpoint_kwargs(call, current_user=principal, agent_id=agent_id, **extra))
-    assert db.engine.sync_engine.pool.checkedout() == 0
+    try:
+        for call, extra in (
+            (conversations.list_all_conversations, {}),
+            (conversations.count_conversation_inbox, {}),
+            (conversations.list_conversations, {"include_total": True}),
+        ):
+            with pytest.raises(AgentRegistryUnavailable):
+                await call(**endpoint_kwargs(call, current_user=principal, agent_id=agent_id, **extra))
+        assert db.engine.sync_engine.pool.checkedout() == 0
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
+            await session.commit()

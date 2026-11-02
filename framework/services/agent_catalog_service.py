@@ -279,7 +279,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 SELECT a.id, a.name, a.description, a.icon, a.is_system_agent,
                        a.llm_config, a.memory_policy, a.prompt_chips, a.enable_reflection,
                        a.retrieval_mode, a.kb_retrieval_options, a.max_turns, a.voice, a.style, a.verbosity,
-                       a.max_reflection_attempts, a.reflection_model, a.reflection_criteria,
+                       a.max_reflection_attempts, a.reflection_model, a.image_generation_model, a.reflection_criteria,
                        a.keep_messages, a.created_by_user_id, a.sub_agent_count,
                        a.created_at, a.updated_at, a.is_active,
                        CASE WHEN json_typeof(a.additional_context) = 'object'
@@ -375,6 +375,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
             verbosity=row["verbosity"] or DEFAULT_VERBOSITY,
             max_reflection_attempts=row["max_reflection_attempts"],
             reflection_model=row["reflection_model"],
+            image_generation_model=row["image_generation_model"],
             reflection_criteria=row["reflection_criteria"],
             keep_messages=row["keep_messages"],
             created_by_user_id=row["created_by_user_id"],

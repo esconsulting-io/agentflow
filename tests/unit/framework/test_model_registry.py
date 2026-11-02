@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import asdict, fields, is_dataclass
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
@@ -280,7 +280,9 @@ def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
         "openrouter/anthropic/claude-opus-4.8",
     }
     actual_without_sampling = {
-        model_id for model_id, spec in model_registry._CANONICAL_REGISTRY.items() if not spec.supported_sampling_params
+        model_id
+        for model_id, spec in model_registry._CANONICAL_REGISTRY.items()
+        if model_registry.get_model_category(model_id) == "chat" and not spec.supported_sampling_params
     }
 
     assert actual_without_sampling == expected_without_sampling
@@ -557,7 +559,10 @@ def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
 
 
 def test_static_catalog_is_the_runtime_candidate_registry() -> None:
-    assert get_supported_model_ids() == list(model_registry._CANONICAL_REGISTRY)
+    assert get_supported_model_ids() == [
+        model for model in model_registry._CANONICAL_REGISTRY if model_registry.get_model_category(model) == "chat"
+    ]
+    assert set(model_registry.get_image_generation_model_ids()).isdisjoint(get_supported_model_ids())
     assert get_model_spec(DEFAULT_AGENT_LLM_MODEL) == model_registry._CANONICAL_REGISTRY[DEFAULT_AGENT_LLM_MODEL]
 
 
@@ -708,6 +713,9 @@ def _assert_json_field_survives_model_spec(field_name: str, raw_value: object, a
         return
     if field_name == "supported_text_verbosity" and raw_value is not None:
         assert tuple(raw_value) == actual_value
+        return
+    if is_dataclass(actual_value):
+        assert raw_value == json.loads(json.dumps(asdict(actual_value)))
         return
     assert raw_value == actual_value
 
@@ -1326,3 +1334,9 @@ def test_catalog_model_specs_reject_malformed_provider_prefix() -> None:
             },
             snapshot_id="test:bad",
         )
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-image-1.5", "gemini/gemini-3.1-flash-image"])
+def test_image_models_are_not_accepted_as_agent_chat_models(model):
+    with pytest.raises(ValueError, match="must be a chat model"):
+        model_registry.build_llm_config({"model": model})

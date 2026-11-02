@@ -546,6 +546,18 @@ class BatchJobWorker(PollingWorker):
                         event="evaluation_run_dispatched",
                         data={"job_id": job_id, "tenant": self.tenant},
                     )
+            elif operation == "slack_turn":
+                from framework.slack.jobs import process_slack_turn_job
+
+                self._dispatch_background_job(
+                    job_id=job_id,
+                    claim_generation=claim_generation,
+                    operation=operation,
+                    task_name=f"slack_turn_{job_id}",
+                    awaitable_factory=lambda: process_slack_turn_job(
+                        job_id=job_id, tenant_id=self.tenant, request_payload=request_payload
+                    ),
+                )
             elif operation in ASYNC_JOB_OPERATIONS:
                 async_request_payload = dict(request_payload)
                 async_request_payload["operation"] = operation

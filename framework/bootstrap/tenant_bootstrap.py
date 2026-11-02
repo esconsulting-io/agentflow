@@ -124,6 +124,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "max_turns": config.get("max_turns", DEFAULT_MAX_TURNS),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
         "reflection_model": config.get("reflection_model"),
+        "image_generation_model": config.get("image_generation_model"),
         "reflection_criteria": config.get("reflection_criteria"),
     }
     if metadata:
@@ -198,7 +199,7 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
         result = await session.execute(
             text(
                 "SELECT is_system_agent, extra_metadata AS metadata, llm_config, enable_reflection, retrieval_mode, "
-                "max_reflection_attempts, reflection_model, reflection_criteria "
+                "max_reflection_attempts, reflection_model, image_generation_model, reflection_criteria "
                 "FROM agents WHERE lower(name) = lower(:name)"
             ),
             {"name": name},
@@ -301,6 +302,7 @@ async def _upsert_system_agents(db: Any) -> int:
             agent_data["retrieval_mode"] = existing.retrieval_mode
             agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
             agent_data["reflection_model"] = existing.reflection_model
+            agent_data["image_generation_model"] = existing.image_generation_model
             agent_data["reflection_criteria"] = existing.reflection_criteria
             _merge_tenant_owned_llm_config(name, agent_data, existing.llm_config)
         await db.upsert_agent(agent_data)

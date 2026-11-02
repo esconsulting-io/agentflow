@@ -6,6 +6,7 @@ import inspect
 from typing import Any, Protocol
 
 from config.settings import MAIN_AGENT_NAME
+from framework.artifacts.markers import iter_artifact_markers, split_artifact_markers
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
@@ -21,6 +22,7 @@ from framework.slack.interactive import (
 from framework.slack.stream_sink import (
     DEFAULT_SLACK_STREAM_BUFFER_CHARS,
     SlackStreamSink,
+    delete_slack_message,
     post_slack_blocks_message,
     post_slack_message,
 )
@@ -62,6 +64,10 @@ class SlackRuntimeService(Protocol):
         ...
 
 
+class SlackOutputDeliveryError(RuntimeError):
+    """The agent finished, but its saved files could not be queued for delivery."""
+
+
 class SlackAgentBridge:
     """Bridge a normalized SlackTurn into AgentFlow runtime execution and Slack output."""
 
@@ -73,12 +79,18 @@ class SlackAgentBridge:
         agent_ref: str = DEFAULT_SLACK_AGENT_REF,
         coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
         status_callback: Callable[[str], Awaitable[None]] | None = None,
+        streaming_enabled: bool = True,
+        artifact_callback: Callable[[str, str | None], Awaitable[bool]] | None = None,
+        progress_message_ts: str | None = None,
     ) -> None:
         self._runtime_service = runtime_service
         self._slack_client = slack_client
         self._agent_ref = agent_ref
         self._coalesce_chars = coalesce_chars
         self._status_callback = status_callback
+        self._streaming_enabled = streaming_enabled
+        self._artifact_callback = artifact_callback
+        self._progress_message_ts = progress_message_ts
 
     async def handle_turn(
         self,
@@ -113,24 +125,62 @@ class SlackAgentBridge:
             recipient_user_id=turn.user_id,
             recipient_team_id=turn.team_id,
             coalesce_chars=self._coalesce_chars,
+            streaming_enabled=self._streaming_enabled,
         )
         saw_answer_delta = False
         answer_parts: list[str] = []
         pending_render_parts: list[str] = []
         block_render_candidate = True
         last_status: str | None = None
+        rendered_chars = 0
+        image_message_ts: str | None = None
+        image_delivery_queued = False
 
         try:
             stream = await _resolve_stream(self._runtime_service.stream_turn(request))
             async for event in stream:
+                if _starts_image_generation(event) and image_message_ts is None:
+                    payload = {
+                        "channel": turn.channel_id,
+                        "text": "Generating image…",
+                        "blocks": image_loading_blocks("Generating image…"),
+                    }
+                    if self._progress_message_ts is not None:
+                        await self._slack_client.chat_update(ts=self._progress_message_ts, **payload)
+                        image_message_ts = self._progress_message_ts
+                    else:
+                        posted = await self._slack_client.chat_postMessage(thread_ts=turn.thread_ts, **payload)
+                        image_message_ts = posted["ts"]
+                        if not isinstance(image_message_ts, str) or not image_message_ts:
+                            raise RuntimeError("Slack did not acknowledge the image placeholder.")
                 status = _assistant_status_text(event)
                 if status and status != last_status:
                     last_status = status
                     await self._emit_status_best_effort(status, turn, message_id=effective_message_id)
+                parent_call_id = event.parent_call_id if isinstance(event, Event) else event.get("parent_call_id")
+                if parent_call_id is not None:
+                    continue
                 delta = _answer_delta_text(event)
                 if delta:
                     saw_answer_delta = True
                     answer_parts.append(delta)
+                    if not self._streaming_enabled or image_message_ts is not None:
+                        continue
+                    raw_answer = "".join(answer_parts)
+                    prose, ids = split_artifact_markers(raw_answer)
+                    if ids and self._artifact_callback is not None:
+                        # Once an artifact is presented, keep the following text
+                        # with it for ordered durable delivery instead of streaming past it.
+                        prose = raw_answer[: next(iter_artifact_markers(raw_answer)).start()]
+                    # Retain an incomplete server marker across chunk boundaries.
+                    opening = prose.rfind("<")
+                    suffix = prose[opening:] if opening >= 0 else ""
+                    if suffix and ("<artifact-marker ".startswith(suffix) or suffix.startswith("<artifact-marker ")):
+                        prose = prose[:opening]
+                    delta = prose[rendered_chars:]
+                    rendered_chars = len(prose)
+                    if not delta:
+                        continue
                     if block_render_candidate:
                         pending_render_parts.append(delta)
                         pending_text = "".join(pending_render_parts)
@@ -146,13 +196,54 @@ class SlackAgentBridge:
                     final_text = _final_text(event)
                     if final_text:
                         answer_parts.append(final_text)
-            answer_text = "".join(answer_parts).strip()
+            raw_answer = "".join(answer_parts)
+            answer_text, ids = split_artifact_markers(raw_answer)
+            if self._artifact_callback is not None and ids:
+                prefix_chars = rendered_chars if sink.started else 0
+                if sink.started:
+                    await sink.finish()
+                try:
+                    if image_message_ts is not None:
+                        await self._slack_client.chat_update(
+                            channel=turn.channel_id,
+                            ts=image_message_ts,
+                            text="Uploading image…",
+                            blocks=image_loading_blocks("Uploading image…"),
+                        )
+                    handled = await self._artifact_callback(raw_answer[prefix_chars:], image_message_ts)
+                except Exception as exc:
+                    raise SlackOutputDeliveryError("Saved output files could not be queued for Slack.") from exc
+                if handled:
+                    image_delivery_queued = True
+                    return answer_text.strip() or None
+                # Non-file artifacts retain the ordinary prose response.
+                remaining_text = answer_text[prefix_chars:].strip()
+                if remaining_text:
+                    await post_slack_message(
+                        self._slack_client, channel_id=turn.channel_id, thread_ts=turn.thread_ts, text=remaining_text
+                    )
+                return answer_text.strip() or None
+            if rendered_chars and len(answer_text) > rendered_chars:
+                await sink.append(answer_text[rendered_chars:])
+            answer_text = answer_text.strip()
             if block_render_candidate:
                 rendered = render_slack_response(answer_text)
                 await sink.finish_rendered(rendered)
             else:
                 await sink.finish()
             return answer_text or None
+        except SlackOutputDeliveryError:
+            logger.exception("Slack saved-output delivery failed", event="slack_output_delivery_failed")
+            if sink.started:
+                await _finalize_stream_best_effort(sink, turn, message_id=effective_message_id)
+            await post_slack_message(
+                self._slack_client,
+                channel_id=turn.channel_id,
+                thread_ts=turn.thread_ts,
+                text="Your response was saved, but I couldn't send its files to Slack. "
+                "Open the conversation in AgentFlow to retrieve them.",
+            )
+            raise
         except Exception as exc:
             logger.exception(
                 "Slack AgentFlow turn failed",
@@ -168,7 +259,7 @@ class SlackAgentBridge:
                     thread_ts=turn.thread_ts,
                     text=REGENERATE_ALREADY_UPDATED_TEXT,
                 )
-            elif sink.started:
+            elif sink.started and turn.thread_ts is not None:
                 await _post_interrupted_notice(self._slack_client, turn, message_id=effective_message_id)
             else:
                 await post_slack_message(
@@ -178,6 +269,15 @@ class SlackAgentBridge:
                     text="I hit an internal error while processing that request.",
                 )
             return None
+
+        finally:
+            # The durable delivery owns the placeholder once queueing succeeds.
+            if (
+                image_message_ts is not None
+                and not image_delivery_queued
+                and image_message_ts != self._progress_message_ts
+            ):
+                await delete_slack_message(self._slack_client, channel_id=turn.channel_id, ts=image_message_ts)
 
     async def _emit_status_best_effort(self, status: str, turn: SlackTurn, *, message_id: str) -> None:
         if self._status_callback is None:
@@ -394,3 +494,26 @@ def _final_text(event: Any) -> str | None:
             if isinstance(value, str) and value:
                 return value
     return None
+
+
+def _starts_image_generation(event: Any) -> bool:
+    event_type = event.type if isinstance(event, Event) else event.get("type") if isinstance(event, dict) else None
+    content = event.content if isinstance(event, Event) else event.get("content") if isinstance(event, dict) else None
+    return (
+        event_type == EventType.START
+        and isinstance(content, dict)
+        and content.get("role") == "tool"
+        and content.get("name") == "generate_image"
+    )
+
+
+def image_loading_blocks(status: str) -> list[dict[str, Any]]:
+    """Slack-native loading card, replaced in place once the image is available."""
+    return [
+        {"type": "header", "text": {"type": "plain_text", "text": "🖼️  " + status}},
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": ":hourglass_flowing_sand: Your image will appear here when it’s ready."},
+        },
+        {"type": "divider"},
+    ]

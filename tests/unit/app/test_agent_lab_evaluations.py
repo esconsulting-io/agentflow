@@ -461,6 +461,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         retrieval_mode="automatic",
         max_reflection_attempts=1,
         reflection_model=None,
+        image_generation_model=None,
         reflection_criteria=None,
     )
     database = SimpleNamespace(

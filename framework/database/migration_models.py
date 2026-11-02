@@ -280,6 +280,7 @@ class Agent(Base):
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
     reflection_model = Column(String(255), nullable=True, default=None)
+    image_generation_model = Column(String(255), nullable=True)
     reflection_criteria = Column(Text, nullable=True)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)
@@ -1031,6 +1032,32 @@ class ConversationContextRef(Base):
     )
 
 
+class SlackBot(Base):
+    """One tenant-owned Slack application bound to an ordinary agent."""
+
+    __tablename__ = "slack_bots"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    agent_id = Column(String(255), ForeignKey("agents.id"), nullable=False)
+    name = Column(String(255), nullable=False)
+    commands = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    bot_scopes = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    encrypted_credentials = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    credentials_metadata = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    last_tested_at = Column(DateTime(timezone=True), nullable=True)
+    last_test_error = Column(Text, nullable=True)
+    created_by_user_id = Column(String(255), nullable=True)
+    updated_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("uq_slack_bots_client", sa.text("(credentials_metadata->'client_id'->>'fingerprint')"), unique=True),
+    )
+
+
 class SlackInstallation(Base):
     """Slack workspace installation and encrypted OAuth tokens."""
 
@@ -1038,6 +1065,7 @@ class SlackInstallation(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
     slack_team_id = Column(String(64), nullable=False)
     slack_team_name = Column(String(255), nullable=True)
     slack_enterprise_id = Column(String(64), nullable=True)
@@ -1062,7 +1090,7 @@ class SlackInstallation(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     __table_args__ = (
-        Index("uq_slack_installations_team", "slack_team_id", unique=True),
+        Index("uq_slack_installations_bot_team", "bot_id", "slack_team_id", unique=True),
         Index("idx_slack_installations_enabled", "is_enabled"),
     )
 
@@ -1074,6 +1102,7 @@ class SlackOAuthState(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     state = Column(String(512), primary_key=True)
+    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
     tenant_id = Column(String(255), nullable=False)
     admin_user_id = Column(String(255), nullable=False)
     redirect_uri = Column(String(2048), nullable=True)
@@ -1179,6 +1208,7 @@ class SlackEventReceipt(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
     slack_team_id = Column(String(64), nullable=False)
     slack_event_id = Column(String(255), nullable=False)
     slack_event_type = Column(String(128), nullable=True)
@@ -1194,7 +1224,7 @@ class SlackEventReceipt(Base):
             "processing_status IN ('received', 'processing', 'processed', 'failed', 'ignored')",
             name="check_slack_event_receipt_status",
         ),
-        Index("uq_slack_event_receipts_event", "slack_team_id", "slack_event_id", unique=True),
+        Index("uq_slack_event_receipts_event", "bot_id", "slack_team_id", "slack_event_id", unique=True),
         Index("idx_slack_event_receipts_status", "processing_status", "received_at"),
     )
 
@@ -1206,6 +1236,7 @@ class SlackThreadBinding(Base):
     __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    bot_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False)
     slack_team_id = Column(String(64), nullable=False)
     slack_channel_id = Column(String(64), nullable=False)
     slack_thread_ts = Column(String(64), nullable=False)
@@ -1224,6 +1255,7 @@ class SlackThreadBinding(Base):
     __table_args__ = (
         Index(
             "uq_slack_thread_bindings_active_thread",
+            "bot_id",
             "slack_team_id",
             "slack_channel_id",
             "slack_thread_ts",
@@ -2499,6 +2531,7 @@ class TenantConfigModel(Base):
     )
     service_tier = Column(String(32), nullable=True)
     default_reflection_model = Column(String(255), nullable=True)
+    default_image_generation_model = Column(String(255), nullable=True)
     website_url = Column(String(2048), nullable=True)
     favicon_url = Column(String(2048), nullable=True)
     logo_url = Column(String(2048), nullable=True)
