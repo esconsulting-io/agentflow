@@ -132,17 +132,10 @@ No preamble or meta-commentary ("Here's your report:") — emit the tag directly
 
 ## Revising a Report
 
-When the user asks to edit or update an existing report, add the `id` attribute to update the artifact in place:
-
-```
-<report id="art_abc123">
-  <title>Updated Title</title>
-  <output_type>pdf</output_type>
-  <content>...revised markdown...</content>
-</report>
-```
-
-Read the current artifact content before revising. Apply only the requested changes — do not rewrite sections the user did not mention.
+Read the relevant saved report content with `read_artifact`, then use `update_artifact` with its existing ID
+and the returned `content_hash` as `expected_content_hash`. Prefer a focused exact-text patch for the requested
+passage, chart fence and accompanying table. Preserve unrelated content and report identity; claim a save only
+after the tool returns `saved=true`. If the report changed since the read, read it again before retrying.
 
 ## Hallucination Prevention
 
