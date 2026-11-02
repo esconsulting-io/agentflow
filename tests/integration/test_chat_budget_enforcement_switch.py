@@ -89,6 +89,7 @@ async def test_unenforced_budget_failure_rebuild_retains_outcome_and_allows_embe
                     stream=False,
                     reasoning_effort=None,
                     provider_started=True,
+                    no_spend_proven=False,
                     provider_request_id=None,
                     budget_reservations=None,
                     provider_dispatch_attempt=attempt,
