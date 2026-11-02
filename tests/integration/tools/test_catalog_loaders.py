@@ -15,6 +15,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import text as sa_text
 
 from framework.artifacts.catalog import resolve_runtime_artifact_types
 from framework.context.tool_context import current_agent_id, current_tools, set_runtime_artifact_types
@@ -147,6 +148,23 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
         )
     )
     assert hits == "\n".join(expected_hits)
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa_text(
+                "INSERT INTO skill_files (skill_id, path, content) "
+                "VALUES (CAST(:skill_id AS uuid), 'SKILL.md', :content)"
+            ),
+            {"skill_id": motion.id, "content": f"root-only {term} line"},
+        )
+        await session.commit()
+    root_row_hits = _text(
+        await _call(
+            harness,
+            cues,
+            ToolUse("load_skill", {"skill_name": "motion-html-canvas", "action": "search", "query": "root-only"}),
+        )
+    )
+    assert root_row_hits == "No matches for 'root-only'"
 
     not_found = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html_canvas"})), "SKILL_NOT_FOUND"

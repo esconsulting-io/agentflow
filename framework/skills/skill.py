@@ -93,10 +93,13 @@ class Skill:
         return "\n".join(files) if files else "(no files)"
 
     async def search_files(self, db, query: str) -> str:
-        """Search support file contents; returns up to 20 ``path:line: text`` matches."""
+        """Search support file contents (excludes SKILL.md); returns up to 20 ``path:line: text`` matches."""
         async with db.async_session_factory() as session:
             rows = await session.execute(
-                sa_text("SELECT path, content FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid) ORDER BY path"),
+                sa_text(
+                    "SELECT path, content FROM skill_files "
+                    "WHERE skill_id = CAST(:skill_id AS uuid) AND path <> 'SKILL.md' ORDER BY path"
+                ),
                 {"skill_id": self.id},
             )
             files = rows.all()
