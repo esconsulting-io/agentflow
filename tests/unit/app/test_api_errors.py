@@ -56,6 +56,33 @@ def test_cors_wraps_request_size_limit_errors():
     assert middleware_order.index("CORSMiddleware") < middleware_order.index("RequestSizeLimitMiddleware")
 
 
+def test_cors_exposes_retry_contract_headers_to_allowed_origin():
+    """The SPA runs on another origin and must read the busy-turn retry contract headers."""
+    from fastapi import HTTPException
+
+    route_path = "/_test/root-turn-busy"
+
+    @app.get(route_path)
+    async def _raise_root_turn_busy():
+        raise HTTPException(
+            status_code=503,
+            detail="root_turn_busy: Another turn on this conversation is still running. Retry shortly.",
+            headers={"Retry-After": "30", "X-AgentFlow-Error-Code": "root_turn_busy"},
+        )
+
+    try:
+        response = TestClient(app).get(route_path, headers={"Origin": "http://localhost:8080"})
+    finally:
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != route_path]
+
+    assert response.status_code == 503
+    assert response.headers["Access-Control-Allow-Origin"] == "http://localhost:8080"
+    exposed = {h.strip().lower() for h in response.headers["Access-Control-Expose-Headers"].split(",")}
+    assert exposed == {"retry-after", "x-agentflow-error-code"}
+    assert response.headers["Retry-After"] == "30"
+    assert response.headers["X-AgentFlow-Error-Code"] == "root_turn_busy"
+
+
 def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
     """Fail-closed budget enforcement without Redis must name its cause, not 500."""
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")

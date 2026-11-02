@@ -70,6 +70,7 @@ from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import router as knowledge_bases_router
 from app.endpoints.questions import router as questions_router
+from app.endpoints.shared import AGENTFLOW_ERROR_CODE_HEADER
 from app.lifespan import lifespan
 from app.middleware.compression_middleware import SelectiveGZipMiddleware
 from app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
@@ -157,6 +158,8 @@ _DEFAULT_CORS_ORIGIN_REGEX = (
     r"|^http://(localhost|127\.0\.0\.1):\d+$"
 )
 _CORS_ORIGIN_REGEX = os.getenv("CORS_ALLOWED_ORIGIN_REGEX", _DEFAULT_CORS_ORIGIN_REGEX)
+# Response headers the API contract tells cross-origin browser clients to read.
+_CORS_EXPOSE_HEADERS = ("Retry-After", AGENTFLOW_ERROR_CODE_HEADER)
 
 # Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
 # events to compress adds latency for ~zero savings on tiny payloads.
@@ -178,6 +181,7 @@ app.add_middleware(
     allow_credentials="*" not in _cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=list(_CORS_EXPOSE_HEADERS),
 )
 
 
@@ -325,11 +329,13 @@ def _attach_cors_headers(request: Request, response: JSONResponse) -> JSONRespon
         return response
     if _CORS_ALLOW_WILDCARD:
         response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Expose-Headers"] = ", ".join(_CORS_EXPOSE_HEADERS)
         return response
     allowed = origin in _cors_origins or bool(_CORS_ORIGIN_REGEX_COMPILED.fullmatch(origin))
     if not allowed:
         return response
     response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Access-Control-Expose-Headers"] = ", ".join(_CORS_EXPOSE_HEADERS)
     # Vary: Origin keeps proxies from caching the per-tenant header across origins.
     existing_vary = response.headers.get("vary")
     response.headers["Vary"] = f"{existing_vary}, Origin" if existing_vary else "Origin"
