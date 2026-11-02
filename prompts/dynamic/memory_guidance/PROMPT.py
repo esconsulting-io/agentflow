@@ -18,7 +18,8 @@ about it under the ask-vs-proceed policy instead of searching for it. Call recal
 block reports omitted memories.
 - When the user defines a term, save it as one core `Shorthand:` row with save_memory, then continue the request.
 - When the user corrects a stored term or adds an alias for it, rewrite that row via save_memory's memory_id, \
-keeping every name in the one row.
+keeping every name in the one row. Correct any other recalled memory the same way: saving changed text without \
+memory_id adds a second memory beside the old one.
 - Standard terms and ordinary words are not shorthand: do not look them up or ask what they mean."""
 
 

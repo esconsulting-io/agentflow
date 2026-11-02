@@ -8,7 +8,6 @@ import pytest
 from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
-    ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
     ARCHIVAL_VECTOR_SQL,
     ArchivalRecall,
@@ -116,18 +115,14 @@ def test_archival_vector_sql_guards_agent_branch_against_null_agent_id():
     assert "CAST(:agent_id AS TEXT) IS NOT NULL" in ARCHIVAL_VECTOR_SQL
 
 
-def test_expiry_filters_recall_candidates_but_not_write_dedup():
-    expiry_filter = "valid_until IS NULL OR valid_until >"
-
-    assert expiry_filter in ARCHIVAL_SCOPE_CANDIDATES_SQL
-    assert expiry_filter not in ARCHIVAL_SCOPE_BATCH_NEAREST_SQL
+def test_expiry_filters_recall_candidates():
+    assert "valid_until IS NULL OR valid_until >" in ARCHIVAL_SCOPE_CANDIDATES_SQL
 
 
 def test_embedding_model_filter_is_semantic_only() -> None:
     assert "content_embedding_model" not in ARCHIVAL_RECALL_SQL
     assert "content_embedding_model = :embedding_model" in ARCHIVAL_VECTOR_SQL
     assert "content_embedding_model = :embedding_model" in ARCHIVAL_SCOPE_CANDIDATES_SQL
-    assert "content_embedding_model = probes.query_embedding_model" in ARCHIVAL_SCOPE_BATCH_NEAREST_SQL
 
 
 class _RecordingSession:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -31,6 +32,7 @@ from tests.integration.tools.memory_wiki_harness import (
     UUID_PATTERN,
     DeterministicEmbeddingProvider,
     Tenant,
+    error_summary,
     tool_error,
     tool_result,
 )
@@ -171,27 +173,133 @@ async def test_identical_core_text_twice_reports_already_saved(tenant: Tenant) -
     assert (row["id"], row["source_conversation_id"]) == (first, "conv-second")
 
 
-async def test_archival_near_duplicate_reports_the_replaced_text(tenant: Tenant) -> None:
-    """Fails when an archival restatement inserts a new row, or its result omits the text it overwrote."""
+async def _memory_row(tenant: Tenant, memory_id: str) -> dict[str, Any]:
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text(
+                    "SELECT content, kind, source_conversation_id, valid_until, updated_at, deleted_at "
+                    "FROM memories WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": memory_id},
+            )
+            return dict(result.mappings().one())
+
+
+async def test_archival_saves_coalesce_only_exact_active_repeats(tenant: Tenant) -> None:
+    """Fails when an archival restatement overwrites the stored fact instead of adding a memory, or when an exact
+    repeat inserts a row, changes the original's source or expiry, or is coalesced across a different expiry."""
     original = "Acme renewal closes September 30."
     restated = "The Acme renewal closes on September 30."
+    expiry = "2099-10-01T00:00:00+00:00"
     first = _saved_id(
+        tool_result(await tenant.run(save_memory, {"content": original, "kind": "archival", "valid_until": expiry})),
+        "Memory saved.",
+    )
+    second = _saved_id(
+        tool_result(await tenant.run(save_memory, {"content": restated, "kind": "archival", "valid_until": expiry})),
+        "Memory saved.",
+    )
+    repeat = tool_result(
+        await tenant.run(
+            save_memory,
+            {"content": original, "kind": "archival", "valid_until": expiry},
+            conversation_id="conv-repeat",
+        )
+    )
+    other_lifetime = _saved_id(
         tool_result(await tenant.run(save_memory, {"content": original, "kind": "archival"})), "Memory saved."
     )
-    second = tool_result(await tenant.run(save_memory, {"content": restated, "kind": "archival"}))
 
-    assert second == f"Memory updated. id={first} previous={original}"
-    [row] = await _rows(tenant)
-    assert (row["id"], row["content"]) == (first, restated)
+    assert repeat == f"Memory already saved. id={first}"
+    assert len({first, second, other_lifetime}) == 3
+    row = await _memory_row(tenant, first)
+    assert (row["content"], row["source_conversation_id"], row["valid_until"]) == (
+        original,
+        "conv-memory-wiki",
+        datetime(2099, 10, 1),
+    )
+    assert (await _memory_row(tenant, second))["content"] == restated
+    assert len(await _rows(tenant)) == 3
 
-    long_original = "Globex contract owner Priya signs renewals. " * 10
-    long_id = _saved_id(
-        tool_result(await tenant.run(save_memory, {"content": long_original, "kind": "archival"})), "Memory saved."
+
+async def test_correction_keeps_changes_or_clears_the_expiry(tenant: Tenant) -> None:
+    """Fails when a correction drops the memory's expiry, a past expiry leaves it in recall, clear_expiry does not
+    bring it back, or expiry arguments are accepted where they mean nothing."""
+    expiry = "2099-11-20T18:00:00+00:00"
+    target = _saved_id(
+        tool_result(
+            await tenant.run(
+                save_memory,
+                {"content": "Meeting with Alex on November 20 is booked.", "kind": "archival", "valid_until": expiry},
+            )
+        ),
+        "Memory saved.",
     )
-    replaced = tool_result(
-        await tenant.run(save_memory, {"content": "Globex contract owner Priya signs renewals.", "kind": "archival"})
+    other = _saved_id(
+        tool_result(
+            await tenant.run(
+                save_memory,
+                {"content": "Meeting with Alex on November 25 is booked.", "kind": "archival", "valid_until": expiry},
+            )
+        ),
+        "Memory saved.",
     )
-    assert replaced == f"Memory updated. id={long_id} previous={long_original[:300]}"
+    cancelled = "The November 20 meeting with Alex is cancelled."
+
+    async def correct(**arguments: Any) -> str:
+        version = (await _memory_row(tenant, target))["updated_at"].isoformat()
+        return tool_result(
+            await tenant.run(
+                save_memory, {"content": cancelled, "memory_id": target, "expected_updated_at": version, **arguments}
+            )
+        )
+
+    async def recalled_ids() -> set[str]:
+        listing = json.loads(tool_result(await tenant.run(recall_memory, {"query": ""})))
+        return {memory["id"] for memory in listing["memories"]}
+
+    assert await correct() == f"Memory saved. id={target}"
+    row = await _memory_row(tenant, target)
+    assert (row["content"], row["kind"], row["valid_until"]) == (cancelled, "archival", datetime(2099, 11, 20, 18))
+    assert await recalled_ids() == {target, other}
+
+    assert await correct(valid_until="2000-01-01T00:00:00+00:00") == f"Memory saved. id={target}"
+    assert (await _memory_row(tenant, target))["valid_until"] == datetime(2000, 1, 1)
+    assert await recalled_ids() == {other}
+
+    assert await correct(clear_expiry=True) == f"Memory saved. id={target}"
+    assert (await _memory_row(tenant, target))["valid_until"] is None
+    assert await recalled_ids() == {target, other}
+
+    before = await _rows(tenant)
+    no_target = tool_error(await tenant.run(save_memory, {"content": cancelled, "clear_expiry": True}))
+    assert error_summary(no_target) == (
+        "VALIDATION_ERROR",
+        "clear_expiry requires memory_id and cannot be combined with valid_until.",
+        False,
+    )
+    core_expiry = tool_error(
+        await tenant.run(save_memory, {"content": "User is on call this week.", "valid_until": expiry})
+    )
+    assert error_summary(core_expiry) == (
+        "VALIDATION_ERROR",
+        "Memory rejected: valid_until is only supported for archival memory.",
+        False,
+    )
+    for arguments in (
+        {"content": cancelled, "kind": "archival", "valid_until": "2099-11-20T18:00:00"},
+        {
+            "content": cancelled,
+            "memory_id": target,
+            "expected_updated_at": "2026-01-01T00:00:00",
+            "clear_expiry": "true",
+        },
+    ):
+        rejected = tool_error(await tenant.run(save_memory, arguments))
+        assert rejected["error_type"] == "ToolValidationError", arguments
+    assert await _rows(tenant) == before
 
 
 async def test_agent_scope_stores_the_runtime_agent(tenant: Tenant) -> None:

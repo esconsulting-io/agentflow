@@ -2,9 +2,10 @@
 
 Status: working design reference; workstreams 1 through 6 have initial implementations in this checkout, with semantic contradiction resolution still deferred.
 
-Last updated: 2026-08-15
+Last updated: 2026-11-02
 
-Audited source: `es/main` at `eec608148`.
+Original design audit: `es/main` at `eec608148`. First-pass reliability review
+(exact-duplicate coalescing and explicit expiry): AgentFlow PR #1784.
 
 This document records the memory model, the decisions made during the audit,
 the deliberately deferred work, and the acceptance criteria for the next
@@ -154,7 +155,8 @@ Initial work should focus on deterministic hygiene:
 - Reject empty or obviously malformed memories.
 - Preserve one canonical record when the same memory is re-saved through an
   exact same-content match.
-- Refresh recency and provenance instead of creating unbounded copies.
+- Refresh recency and provenance for repeated core facts; preserve the original
+  source and lifetime when an archival fact is repeated.
 - Keep deleted rows out of active retrieval and prompt injection.
 - Keep a changed fact as a new state transition rather than pretending it is a
   duplicate when the text materially differs.
@@ -162,8 +164,8 @@ Initial work should focus on deterministic hygiene:
 The initial contradiction policy is now explicit in both sleep-time prompts:
 
 - An explicit current-user statement outranks an older stored memory.
-- A clear correction updates the matching row by ID rather than adding a second
-  core row; deletion is reserved for a contradicted fact with no replacement.
+- A clear correction updates the matching reviewed row rather than adding a
+  second fact; deletion is reserved for a contradicted fact with no replacement.
 - Ambiguous conflicts are left unchanged rather than being resolved from
   assistant speculation or an inference.
 - Facts that can both be true at different times remain archival, with dates and
@@ -323,8 +325,10 @@ optimization/design work.
 The initial deterministic slice is implemented:
 
 - Archival recall and sleep-time candidate selection exclude deleted and
-  expired rows. Write-time archival dedup excludes deleted rows but may reuse an
-  expired row when a new write renews the same fact.
+  expired rows. Exact archival adds only reuse active rows with the same owner,
+  partition, scope, agent, kind, content, expiry, and embedding model. Reusing a
+  row preserves its source and expiry. A similar embedding never authorizes an
+  overwrite; changes to existing facts require an explicit update.
 - Exact same-content core adds coalesce within the same owner, scope, agent,
   and kind. The database transaction preserves the existing row ID, refreshes
   `updated_at`, and records a new source conversation when one is supplied.
@@ -336,13 +340,24 @@ The initial deterministic slice is implemented:
   guessing which row's provenance should win.
 - Core and archival dedup never cross user/agent scope boundaries. No content
   normalization or new semantic threshold was introduced for core rows.
-- Archival write-time dedup now probes and writes in one transaction. A
-  per-owner/scope/agent advisory lock prevents concurrent single-row or batch
-  writers from both missing the same novel fact; a vanished target still falls
-  back to inserting the original add.
+- Exact duplicate lookup and writes share one transaction and the existing
+  per-owner/scope/agent advisory lock. Exact duplicates within one add batch also
+  share a row. A memory batch makes one duplicate lookup and one embedding
+  UPDATE however many adds it carries, and no vector probe.
 - Whitespace-only archival recall queries are trimmed before reaching the FTS
   branch, so the documented empty-query view-all behavior is consistent with
   the actual SQL bind.
+- `save_memory` accepts timezone-qualified archival expiry (`valid_until`). A
+  correction is the same tool with `memory_id` + `expected_updated_at`: it
+  rewrites one recalled row without changing its kind or ownership. Omitting
+  `valid_until` preserves the expiry, a new `valid_until` changes it, and
+  `clear_expiry=true` deliberately clears it. Recall exposes expiry alongside
+  each memory. There is no near-duplicate "merged" outcome: saving changed text
+  without `memory_id` adds a second memory.
+- The background maintainer receives temporary memory numbers, resolved to the
+  reviewed rows by the harness. Action-specific schemas and server validation
+  reject unreviewed or wrong-scope targets. Updates preserve expiry by default;
+  changing or clearing it requires `set_valid_until=true`.
 - Explicit `save_memory` and `forget_memory` calls suppress the next scheduled
   memory review for that conversation, so the background maintainer does not
   immediately duplicate or reintroduce the tool-directed change.
@@ -350,26 +365,36 @@ The initial deterministic slice is implemented:
 The remaining lifecycle gaps are deliberate and visible:
 
 - Existing duplicate rows are not backfilled or merged.
-- Two novel near-duplicate archival adds inside one batch still remain separate:
-  neither row exists when the batch's existing-row probe runs. This is a small,
-  explicit follow-up if production evidence shows it matters; the atomic lock
-  does not turn the similarity threshold into a contradiction resolver.
+- Near-duplicate archival facts remain separate unless the maintainer explicitly
+  reconciles them. Exact add deduplication is not a global uniqueness constraint:
+  explicit archival updates can converge on the same content, and add/update
+  batches do not silently redirect adds onto touched targets.
+- Source chronology and stale-snapshot checks remain separate follow-up work.
+  This pass does not make last-writer-wins maintenance safe against delayed old
+  evidence or prevent replay from recreating a forgotten fact.
+- Structural validation does not guarantee the maintainer chooses the right
+  semantic operation. Live acceptance of #1784 caught incorrect cancellation
+  deletion, duplicate correction writes, and non-expiring temporary facts. Tool
+  and maintainer guidance now distinguishes new facts, same-row corrections,
+  explicit forgetting, and actual expiry. Successful reruns are bounded evidence,
+  not a mechanical guarantee of semantic tool selection.
 - Write-time core caps are enforced independently per scope. Rendering still
   applies one shared cap to user plus active-agent rows, but the database does
   not yet enforce the stronger invariant that every possible user-agent pair
   fits that shared cap. Enforcing that invariant would require coordinating
   shared user-core writes with every agent scope; keep this as a measured
   follow-up rather than adding that coupling now.
-- Management list/get/count paths still expose expired archival rows so a user
-  can inspect or renew them; active retrieval and automatic collection exclude
-  them. If the product wants expired rows hidden from management views too,
-  that should be an explicit API contract rather than a silent filter change.
+- List/count and active recall exclude expired archival rows. Get-by-ID still
+  permits inspecting or explicitly renewing an expired row. If the product wants
+  a separate expired-memory management view, that should be an explicit API
+  contract rather than a silent filter change.
 
 ## Workstream 4: contradiction policy
 
 The first contradiction slice is intentionally prompt-level. Sleep-time already
-receives the current conversation and the active memory rows, including row IDs,
-so it can preserve one canonical row when the user clearly corrects a fact. The
+receives the current conversation and active memory rows with temporary memory
+numbers that the harness resolves to stable row IDs, so it can preserve one
+canonical row when the user clearly corrects a fact. The
 policy gives current explicit user evidence precedence, rejects ambiguous changes
 by omission, and keeps temporal coexistence in archival memory.
 
@@ -449,3 +474,17 @@ maintainer only needs to avoid creating a duplicate memory.
 - Do not introduce a mutation event stream until a concrete observability
   requirement cannot be met by persisted model prompts and current memory row
   metadata.
+
+
+## First-pass regression coverage
+
+- Separate facts with identical embeddings survive both single and batch adds.
+- Concurrent exact adds share a row, and archival reuse cannot replace source,
+  timestamp, or expiry. Different agents, partitions, lifetimes, and embedding
+  models stay separate; an add never revives an expired row.
+- Through `save_memory`: a correction preserves expiry, a past expiry removes
+  the memory from recall, and `clear_expiry` restores it.
+- Maintainer responses cannot target unreviewed rows or change their scope; an
+  ordinary content correction preserves expiry.
+- A one-memory and twenty-memory archival add batch have the same SQL round-trip
+  count.

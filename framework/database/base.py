@@ -11,7 +11,7 @@ from datetime import datetime
 import os
 from typing import Annotated, Any, Literal, TypeAlias, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
 
@@ -27,7 +27,7 @@ ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
 _DB_PGBOUNCER_MODE: bool | None = None
 
 # pgvector HNSW query-time candidate-list size (ef_search) for the memory
-# recall/dedup vector probes. Higher = better recall, slower scan. Applied via
+# recall and consolidation candidate probes. Higher = better recall, slower scan. Applied via
 # ``SET LOCAL hnsw.ef_search`` inside an explicit transaction (it does not
 # survive autocommit). The effective value is floored to at least the query's
 # candidate count so the graph traversal never silently caps results below what
@@ -863,25 +863,18 @@ class MemoryData(BaseModel):
     deleted_at: datetime | None = None
 
 
-MemoryCreateOutcome = Literal["created", "unchanged_duplicate", "merged"]
+MemoryCreateOutcome = Literal["created", "unchanged_duplicate"]
 
 
 class MemoryCreateResult(BaseModel):
     """The row a memory create resolved to and what happened to it.
 
-    ``unchanged_duplicate``: an active row with identical content already existed. ``merged``: a near-identical
-    archival row was updated in place; ``previous_content`` is its text before the overwrite.
+    ``unchanged_duplicate``: an exact active duplicate (same owner, partition, scope, agent, kind, content and
+    expiry; for archival also the same embedding model) already existed, and the create resolved to that row.
     """
 
     memory: MemoryData
     outcome: MemoryCreateOutcome
-    previous_content: str | None = None
-
-    @model_validator(mode="after")
-    def validate_previous_content(self) -> "MemoryCreateResult":
-        if (self.outcome == "merged") != (self.previous_content is not None):
-            raise ValueError("previous_content is required for a merged memory and forbidden otherwise")
-        return self
 
 
 CORE_MEMORY_PROMPT_MAX_CHARS = 20_000
@@ -945,22 +938,6 @@ class MemoryMutationData(BaseModel):
     # service before the write so provenance and vector land in one transaction.
     content_embedding: list[float] | None = None
     content_embedding_model: str | None = None
-    # True when this ``update`` is a write-time dedup redirect of an archival
-    # ``add`` onto a near-duplicate row. If that target was soft-deleted before
-    # the target lock, the batch reverts this mutation to an insert of the
-    # original add rather than aborting — the add's scope/agent/kind/content/
-    # embedding are all carried on this row.
-    dedup_redirect: bool = False
-
-
-class MemoryDedupProbeData(BaseModel):
-    """One archival-add vector probe used by the database write path."""
-
-    operation_index: int
-    scope: Literal["user", "agent"]
-    agent_id: str | None = None
-    query_embedding: list[float]
-    query_embedding_model: str
 
 
 class WikiPageData(BaseModel):

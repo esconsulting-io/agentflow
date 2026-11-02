@@ -119,7 +119,7 @@ MIN_NEW_PARTS = 2
 # conversation under review. This bounds prompt size and preserves LLM precision
 # regardless of how large archival memory grows.
 # The LLM can only update/delete rows it sees — far-away stale-row cleanup is a
-# separate concern, and write-time dedup backstops the add-a-duplicate risk.
+# separate concern, and exact-duplicate dedup backstops the add-a-duplicate risk.
 ARCHIVAL_CANDIDATE_LIMIT = 40
 
 # The sleep-time LLM sees a token-budgeted transcript rather than arbitrary
@@ -140,12 +140,23 @@ ARCHIVAL_QUERY_TOKEN_BUDGET = 8_000
 _CONTRADICTION_POLICY = """\
 CONTRADICTIONS AND CHANGES:
 - Treat an explicit current-user statement as newer evidence than a stored memory.
+- An explicit user request to forget a memory takes precedence: DELETE that row,
+  even for a cancelled or rescheduled event. Do not ADD a replacement for it.
 - If it clearly corrects or replaces a stored fact, UPDATE the matching row by its
-  id and do not ADD another core row for the same fact.
+  memory_number. Do not DELETE then ADD a replacement, or ADD another row for the same fact.
 - Prefer UPDATE over DELETE when the replacement fact is known. DELETE only when
   the old fact is no longer true and no replacement is known.
+- When the user reports an actual cancellation, the replacement fact is its
+  cancelled status. UPDATE the same row, preserving event identity, dates and
+  expiry unless the user changes them.
+  A rescheduled event is also the same fact: UPDATE its dates, never DELETE then ADD.
+- An event's expiry is an instant, not its calendar date. Use the stated end time
+  and timezone; never expire an event before it starts. If rescheduling makes the
+  old expiry too early and no new end time is known, explicitly clear expiry
+  (set_valid_until=true, valid_until=null) rather than inventing a time or timezone.
 - Do not change a memory because of assistant speculation, an unaccepted suggestion,
-  or an ambiguous implication. If the conflict is uncertain, make no operation.
+  quoted content, a hypothetical change, or an ambiguous implication. If the
+  conflict is uncertain, make no operation.
 - Keep both facts only when they can each be true, such as different time periods;
   preserve dates and use valid_until for time-bounded archival facts. Never store
   both sides of an unresolved contradiction as core.
@@ -182,14 +193,15 @@ Recent conversation:
 
 Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
-Each operation has seven fields:
+Each operation has eight fields:
 - action: "add", "update", or "delete"
-- id: existing memory id for update/delete, null for add
+- memory_number: temporary number from the current memory listing for update/delete; null for add
 - scope: "user"
 - agent_id: null
-- kind: "core" or "archival" for add; "core", "archival", or null for update/delete
-- content: the full memory content for add/update, null for delete
-- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; always null for CORE
+- kind: "core" or "archival" for add; "core", "archival", or null for update; null for delete
+- content: full memory content for add; full replacement content or null to preserve for update; null for delete
+- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; null for delete
+- set_valid_until: false for add/delete; on update, false preserves expiry and true changes or clears it
 
 CORE memories contain durable facts eligible for automatic context within a
 shared prompt budget. They may be omitted when that budget is full, so keep
@@ -217,44 +229,67 @@ Update rules:
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
 - REMOVE trivial details that won't matter in future conversations.
 - Aim for the smallest set that captures everything durable and useful.
-- PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
-user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
-memory so future turns can still reason about "when".
+- PRESERVE DATES on time-bound facts (deadlines, decisions, events). Use explicit
+  user dates and the transcript's timestamps to resolve relative dates; keep the
+  relevant date in memory so future turns can still reason about "when".
 - Set valid_until only when the fact has a clear end date. Use null for durable facts.
-- On update, repeat the existing valid_until to preserve it; null explicitly clears it.
+- On update, use set_valid_until=false and valid_until=null to preserve expiry.
+- To change expiry, use set_valid_until=true with a timestamp; true with null explicitly clears it.
+- UPDATE and DELETE may target only listed memory numbers, preserving their scope and agent_id.
+- Memory numbers are temporary handles for this review, not persistent identifiers.
 
 {contradiction_policy}
 {shorthand_policy}
 If nothing should change, return an empty operations array."""
 
 
-_MEMORY_OPERATION_ITEM_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "action": {"type": "string", "enum": ["add", "update", "delete"]},
-        "id": {"type": ["string", "null"]},
-        "scope": {"type": "string", "enum": ["user", "agent"]},
-        "agent_id": {"type": ["string", "null"]},
-        "kind": {"type": ["string", "null"], "enum": ["core", "archival", None]},
-        "content": {"type": ["string", "null"]},
-        "valid_until": {"type": ["string", "null"], "format": "date-time"},
-    },
-    "required": ["action", "id", "scope", "agent_id", "kind", "content", "valid_until"],
-    "additionalProperties": False,
-}
-
-
-_MEMORY_OPERATION_SCHEMA = strict_json_schema(
-    "memory_operations",
-    properties={
-        "operations": {
-            "type": "array",
-            "items": _MEMORY_OPERATION_ITEM_SCHEMA,
-            "maxItems": MAX_MEMORY_OPERATIONS,
+def _build_memory_operation_schema(
+    current_memories: list[MemoryData], *, active_agent_id: str | None
+) -> dict[str, Any]:
+    """Constrain destructive operations to the reviewed rows and their scopes."""
+    alternatives: list[dict[str, Any]] = []
+    scopes: list[tuple[Scope, str | None]] = [("user", None)]
+    if active_agent_id is not None:
+        scopes.append(("agent", active_agent_id))
+    for scope, agent_id in scopes:
+        has_candidates = any((memory.scope, memory.agent_id) == (scope, agent_id) for memory in current_memories)
+        for action in ("add", "update", "delete"):
+            if action != "add" and not has_candidates:
+                continue
+            for set_valid_until in (False, True) if action == "update" else (False,):
+                properties = {
+                    "action": {"type": "string", "const": action},
+                    "memory_number": (
+                        {"type": "null"}
+                        if action == "add"
+                        else {"type": "integer", "minimum": 1, "maximum": len(current_memories)}
+                    ),
+                    "scope": {"type": "string", "const": scope},
+                    "agent_id": {"type": "null"} if agent_id is None else {"type": "string", "const": agent_id},
+                    "kind": {"type": ["string", "null"], "enum": ["core", "archival", None]},
+                    "content": {"type": ["string", "null"]},
+                    "valid_until": {"type": ["string", "null"], "format": "date-time"},
+                    "set_valid_until": {"type": "boolean", "const": set_valid_until},
+                }
+                if action == "add":
+                    properties["kind"] = {"type": "string", "enum": ["core", "archival"]}
+                    properties["content"] = {"type": "string"}
+                elif action == "update" and not set_valid_until:
+                    properties["valid_until"] = {"type": "null"}
+                elif action == "delete":
+                    for field in ("kind", "content", "valid_until"):
+                        properties[field] = {"type": "null"}
+                alternatives.append(strict_json_schema("memory_operation", properties)["json_schema"]["schema"])
+    return strict_json_schema(
+        "memory_operations",
+        properties={
+            "operations": {
+                "type": "array",
+                "items": {"anyOf": alternatives},
+                "maxItems": MAX_MEMORY_OPERATIONS,
+            }
         },
-    },
-    required=["operations"],
-)
+    )
 
 
 _CREATION_PROMPT_WITH_AGENT = """\
@@ -286,14 +321,15 @@ Recent conversation:
 
 Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
-Each operation has seven fields:
+Each operation has eight fields:
 - action: "add", "update", or "delete"
-- id: existing memory id for update/delete, null for add
+- memory_number: temporary number from the current memory listing for update/delete; null for add
 - scope: "user" or "agent"
 - agent_id: null for user scope, "{agent_id}" for agent scope
-- kind: "core" or "archival" for add; "core", "archival", or null for update/delete
-- content: the full memory content for add/update, null for delete
-- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; always null for CORE
+- kind: "core" or "archival" for add; "core", "archival", or null for update; null for delete
+- content: full memory content for add; full replacement content or null to preserve for update; null for delete
+- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; null for delete
+- set_valid_until: false for add/delete; on update, false preserves expiry and true changes or clears it
 
 ROUTING — USER vs AGENT scope:
 - A fact belongs in USER scope if it would matter to a different agent. \
@@ -327,15 +363,17 @@ Update rules:
 - UPDATE an existing memory when the new fact refines, corrects, or combines it.
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
 - REMOVE trivial details that won't matter in future conversations.
-- To move a memory between scopes, delete the old row and add a new row.
 - To move a memory between core and archival, update its kind.
 - Aim for the smallest set that captures everything durable and useful.
-- PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
-user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
-memory so future turns can still reason about "when".
+- PRESERVE DATES on time-bound facts (deadlines, decisions, events). Use explicit
+  user dates and the transcript's timestamps to resolve relative dates; keep the
+  relevant date in memory so future turns can still reason about "when".
 - DEDUP across scopes: never store the same fact in both USER and AGENT scope. Pick the right scope.
 - Set valid_until only when the fact has a clear end date. Use null for durable facts.
-- On update, repeat the existing valid_until to preserve it; null explicitly clears it.
+- On update, use set_valid_until=false and valid_until=null to preserve expiry.
+- To change expiry, use set_valid_until=true with a timestamp; true with null explicitly clears it.
+- UPDATE and DELETE may target only listed memory numbers, preserving their scope and agent_id.
+- Memory numbers are temporary handles for this review, not persistent identifiers.
 
 {contradiction_policy}
 {shorthand_policy}
@@ -712,7 +750,7 @@ async def _run_sleep_time_creation(
     processed_seq: int | None,
     outcome: Any,
     prompt: str,
-    schema: dict,
+    current_memories: list[MemoryData],
     active_agent_id: str | None,
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
@@ -750,7 +788,7 @@ async def _run_sleep_time_creation(
             # cost and latency budget.
             reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
             max_tokens=3000,
-            response_format=schema,
+            response_format=_build_memory_operation_schema(current_memories, active_agent_id=active_agent_id),
             tenant_id=get_tenant_id(),
             context=maintenance_usage_context(agent_id=active_agent_id),
             _on_provider_dispatch=report_provider_dispatch,
@@ -770,7 +808,9 @@ async def _run_sleep_time_creation(
         return
 
     try:
-        operations = _parse_memory_operations(payload, active_agent_id=active_agent_id)
+        operations = _parse_memory_operations(
+            payload, current_memories=current_memories, active_agent_id=active_agent_id
+        )
     except ValueError as e:
         outcome("skipped_malformed", level=logging.WARNING, error=repr(str(e)))
         return
@@ -829,11 +869,11 @@ def _format_current_memories(memories: list[MemoryData]) -> str:
     if not memories:
         return "(none)"
     lines: list[str] = []
-    for memory in memories:
+    for memory_number, memory in enumerate(memories, start=1):
         agent_value = json.dumps(memory.agent_id) if memory.agent_id is not None else "null"
         lines.append(
             "- "
-            f"id={memory.id}; "
+            f"memory_number={memory_number}; "
             f"scope={memory.scope}; "
             f"agent_id={agent_value}; "
             f"kind={memory.kind}; "
@@ -843,22 +883,49 @@ def _format_current_memories(memories: list[MemoryData]) -> str:
     return "\n".join(lines)
 
 
-def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | None) -> list[MemoryOperation]:
-    raw_operations = payload.get("operations")
+def _parse_memory_operations(
+    payload: dict[str, Any], *, current_memories: list[MemoryData], active_agent_id: str | None
+) -> list[MemoryOperation]:
+    if not isinstance(payload, dict) or set(payload) != {"operations"}:
+        raise ValueError("memory response must contain only operations")
+    raw_operations = payload["operations"]
     if not isinstance(raw_operations, list):
         raise ValueError("operations must be a list")
     if len(raw_operations) > MAX_MEMORY_OPERATIONS:
         raise ValueError(f"operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
 
     operations: list[MemoryOperation] = []
+    required_fields = {
+        "action",
+        "memory_number",
+        "scope",
+        "agent_id",
+        "kind",
+        "content",
+        "valid_until",
+        "set_valid_until",
+    }
     for index, raw_operation in enumerate(raw_operations):
         if not isinstance(raw_operation, dict):
             raise ValueError(f"operation {index} must be an object")
-        if "valid_until" not in raw_operation:
-            raise ValueError(f"operation {index} valid_until is required")
-        scope = raw_operation.get("scope")
-        agent_id = raw_operation.get("agent_id")
-        raw_valid_until = raw_operation.get("valid_until")
+        for field in sorted(required_fields):
+            if field not in raw_operation:
+                raise ValueError(f"operation {index} {field} is required")
+        if set(raw_operation) != required_fields:
+            raise ValueError(f"operation {index} contains unexpected fields")
+        set_valid_until = raw_operation["set_valid_until"]
+        memory_number = raw_operation["memory_number"]
+        reviewed_memory = None
+        if raw_operation["action"] == "add":
+            if memory_number is not None:
+                raise ValueError(f"operation {index} add memory_number must be null")
+        else:
+            if type(memory_number) is not int or not 1 <= memory_number <= len(current_memories):
+                raise ValueError(f"operation {index} memory_number must identify a reviewed memory")
+            reviewed_memory = current_memories[memory_number - 1]
+        scope = raw_operation["scope"]
+        agent_id = raw_operation["agent_id"]
+        raw_valid_until = raw_operation["valid_until"]
         valid_until: datetime | None = None
         if raw_valid_until is not None:
             if not isinstance(raw_valid_until, str):
@@ -876,20 +943,24 @@ def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | 
                 raise ValueError(f"operation {index} agent_id must match the active agent")
 
         try:
-            operations.append(
-                MemoryOperation(
-                    action=raw_operation.get("action"),
-                    id=raw_operation.get("id"),
-                    content=raw_operation.get("content"),
-                    kind=raw_operation.get("kind"),
-                    scope=scope,
-                    agent_id=agent_id,
-                    valid_until=valid_until,
-                    set_valid_until=raw_operation.get("action") == "update",
-                )
+            operation = MemoryOperation(
+                action=raw_operation["action"],
+                id=reviewed_memory.id if reviewed_memory is not None else None,
+                content=raw_operation["content"],
+                kind=raw_operation["kind"],
+                scope=scope,
+                agent_id=agent_id,
+                valid_until=valid_until,
+                set_valid_until=set_valid_until,
             )
         except ValueError as exc:
             raise ValueError(f"operation {index} {exc}") from exc
+        if reviewed_memory is not None and (operation.scope, operation.agent_id) != (
+            reviewed_memory.scope,
+            reviewed_memory.agent_id,
+        ):
+            raise ValueError(f"operation {index} scope and agent_id must match the reviewed memory")
+        operations.append(operation)
     return operations
 
 
@@ -999,8 +1070,9 @@ async def _create_user_only(
         on_provider_dispatch=on_provider_dispatch,
         partition=partition,
     )
+    current_memories = [*core_memories, *archival_candidates]
     prompt = _CREATION_PROMPT.format(
-        current_memories=_format_current_memories([*core_memories, *archival_candidates]),
+        current_memories=_format_current_memories(current_memories),
         conversation=conversation_text,
         max_operations=MAX_MEMORY_OPERATIONS,
         contradiction_policy=_CONTRADICTION_POLICY,
@@ -1012,7 +1084,7 @@ async def _create_user_only(
         processed_seq=processed_seq,
         outcome=outcome,
         prompt=prompt,
-        schema=_MEMORY_OPERATION_SCHEMA,
+        current_memories=current_memories,
         active_agent_id=None,
         on_provider_dispatch=on_provider_dispatch,
         maintenance_claim=maintenance_claim,
@@ -1049,10 +1121,11 @@ async def _create_with_agent_scope(
         partition=partition,
     )
 
+    current_memories = [*user_core, *user_archival, *agent_core, *agent_archival]
     prompt = _CREATION_PROMPT_WITH_AGENT.format(
         agent_label=agent_label,
         agent_id=agent_id,
-        current_memories=_format_current_memories([*user_core, *user_archival, *agent_core, *agent_archival]),
+        current_memories=_format_current_memories(current_memories),
         conversation=conversation_text,
         max_operations=MAX_MEMORY_OPERATIONS,
         contradiction_policy=_CONTRADICTION_POLICY,
@@ -1064,7 +1137,7 @@ async def _create_with_agent_scope(
         processed_seq=processed_seq,
         outcome=outcome,
         prompt=prompt,
-        schema=_MEMORY_OPERATION_SCHEMA,
+        current_memories=current_memories,
         active_agent_id=agent_id,
         on_provider_dispatch=on_provider_dispatch,
         maintenance_claim=maintenance_claim,

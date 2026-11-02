@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
+
+from pydantic import AwareDatetime, BeforeValidator, Field
 
 from framework.database.base import (
     MemoryContentConflict,
@@ -14,6 +16,7 @@ from framework.database.base import (
     memory_prompt_line_length,
 )
 from framework.database.connection import get_database
+from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
@@ -22,6 +25,7 @@ from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.prompt_read_budget import prompt_database_read
+from framework.utils.validation import require_iso_datetime_tz
 
 logger = get_logger()
 
@@ -38,15 +42,22 @@ MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
 MAX_MEMORY_OPERATIONS = 20
 
-# Write-time archival dedup floor. An archival ``add`` whose embedding is at
-# least this cosine-similar to an existing archival row in the SAME
-# (owner, scope, agent) updates that row in place instead of inserting a
-# near-duplicate. Set high and conservative: genuine restatements of one fact
-# embed at ~0.92+, while distinct-but-related facts typically sit below ~0.9, so
-# this collapses true duplicates without merging separate facts. This backstops
-# the bounded sleep-time candidate set: the LLM sees only the nearest archival
-# rows, so it can't dedup across the rows it never receives.
-ARCHIVAL_DEDUP_COSINE_THRESHOLD = 0.92
+
+def _validate_expiry_input(value: object) -> object:
+    if isinstance(value, str):
+        try:
+            return require_iso_datetime_tz(value, field_name="valid_until", tool_name="memory")
+        except ToolError as exc:
+            raise ValueError(exc.message) from exc
+    return value
+
+
+# An archival memory's expiry: a timezone-qualified instant (a date in the content never expires a memory).
+MemoryExpiry = Annotated[
+    AwareDatetime | None,
+    BeforeValidator(_validate_expiry_input),
+    Field(description="Expiry for an archival memory: ISO 8601 timestamp with timezone, or null."),
+]
 
 
 def _runtime_partition_kwargs() -> dict[str, str | None]:
@@ -74,7 +85,11 @@ def _resolved_partition_kwargs(partition: MemoryScopePartition | None) -> dict[s
 
 @dataclass(kw_only=True)
 class MemoryOperation:
-    """One sleep-time memory operation."""
+    """One memory batch operation.
+
+    ``set_valid_until`` is meaningful only on ``update``: false preserves the row's expiry, true replaces it with
+    ``valid_until`` (null clears it).
+    """
 
     action: Literal["add", "update", "delete"]
     id: str | None = None
@@ -86,8 +101,14 @@ class MemoryOperation:
     set_valid_until: bool = False
 
     def __post_init__(self) -> None:
-        if self.action not in {"add", "update", "delete"}:
+        if self.action not in ("add", "update", "delete"):
             raise ValueError(f"unknown memory operation action {self.action!r}")
+        if type(self.set_valid_until) is not bool:
+            raise ValueError("set_valid_until must be a boolean")
+        if self.action != "update" and self.set_valid_until:
+            raise ValueError("set_valid_until must be false for add and delete")
+        if self.action == "update" and self.valid_until is not None and not self.set_valid_until:
+            raise ValueError("updating valid_until requires set_valid_until=true")
         if self.id is not None:
             self.id = _validate_memory_id(self.id)
         if self.kind is not None:
@@ -127,13 +148,13 @@ class MemoryOperation:
 
 
 def _validate_kind(kind: str) -> MemoryKind:
-    if kind not in MEMORY_KINDS:
+    if not isinstance(kind, str) or kind not in MEMORY_KINDS:
         raise ValueError(f"invalid kind {kind!r}; expected one of {sorted(MEMORY_KINDS)}")
     return kind  # type: ignore[return-value]
 
 
 def _validate_scope(scope: str, agent_id: str | None) -> Scope:
-    if scope not in MEMORY_SCOPES:
+    if not isinstance(scope, str) or scope not in MEMORY_SCOPES:
         raise ValueError(f"invalid scope {scope!r}; expected one of {sorted(MEMORY_SCOPES)}")
     if scope == "agent" and (not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip()):
         raise ValueError("scope='agent' requires agent_id")
@@ -206,7 +227,6 @@ async def create_memory(
         content_embedding_model=embedding_model,
         source_conversation_id=source_conversation_id,
         valid_until=stored_valid_until,
-        archival_dedup_threshold=(ARCHIVAL_DEDUP_COSINE_THRESHOLD if checked_kind == "archival" else None),
         **_resolved_partition_kwargs(partition),
     )
     _invalidate_memory_prompt_cache(user_id)
@@ -459,7 +479,7 @@ async def apply_memory_operations(
     maintenance_claim: "MaintenanceClaim | None" = None,
     partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
-    """Validate and atomically apply one bounded sleep-time memory batch."""
+    """Validate and atomically apply one bounded memory batch."""
     if len(operations) > MAX_MEMORY_OPERATIONS:
         raise ValueError(f"memory operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
     if not operations:
@@ -556,7 +576,6 @@ async def apply_memory_operations(
     operation_results = await db.apply_memory_operations(
         user_id,
         mutations,
-        archival_dedup_threshold=ARCHIVAL_DEDUP_COSINE_THRESHOLD,
         maintenance_claim=maintenance_claim,
         **partition_kwargs,
     )

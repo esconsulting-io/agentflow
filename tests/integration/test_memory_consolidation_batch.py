@@ -16,12 +16,12 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.database.base import MemoryData, MemoryDedupProbeData, MemoryMutationData
+from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.memory import memory_service
 from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
 from framework.memory.recall import vector_literal
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -420,8 +420,8 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
         MemoryOperation(action="update", id=update_id, content="updated core"),
         MemoryOperation(action="update", id=clear_id, kind="core"),
         MemoryOperation(action="delete", id=delete_id),
-        MemoryOperation(action="add", kind="archival", content="first duplicate phrasing"),
-        MemoryOperation(action="add", kind="archival", content="second duplicate phrasing"),
+        MemoryOperation(action="add", kind="archival", content="existing duplicate"),
+        MemoryOperation(action="add", kind="archival", content="separate fact with the same embedding"),
     ]
 
     with (
@@ -440,18 +440,17 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
         "new core",
         "updated core",
         "clear my vector",
-        "first duplicate phrasing",
-        "second duplicate phrasing",
+        "existing duplicate",
+        "separate fact with the same embedding",
     ]
     assert results[3].id == redirect_id
     assert results[4].id != redirect_id
 
-    # The variable-size loops are gone: one scope lock, one target preload, one
-    # ANN batch, one transactional target lock, and one embedding UPDATE for the
-    # whole payload.
+    # One target preload, one exact-duplicate lookup, one transactional target
+    # lock, and one embedding UPDATE for the whole payload; no vector probe.
     assert sum("memory_target_preload" in statement for statement in statements) == 1
-    assert sum("memory_batch_dedup" in statement for statement in statements) == 1
-    assert sum("SET LOCAL hnsw.ef_search" in statement for statement in statements) == 1
+    assert sum("memory_duplicate_preload" in statement for statement in statements) == 1
+    assert not any("SET LOCAL hnsw.ef_search" in statement for statement in statements)
     assert sum("memory_target_lock" in statement for statement in statements) == 1
     assert sum("memory_embedding_batch" in statement for statement in statements) == 1
     assert not any(
@@ -466,8 +465,8 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
     assert delete_id not in by_id
     assert by_id[update_id].content == "updated core"
     assert by_id[clear_id].kind == "core"
-    assert by_id[redirect_id].content == "first duplicate phrasing"
-    assert {row.content for row in rows} >= {"new core", "second duplicate phrasing"}
+    assert by_id[redirect_id].content == "existing duplicate"
+    assert {row.content for row in rows} >= {"new core", "separate fact with the same embedding"}
 
     async with database.async_session_factory() as session:
         embedding_rows = (
@@ -506,20 +505,18 @@ async def test_concurrent_archival_creates_coalesce_in_one_row(
 
     results = await asyncio.gather(
         memory_service.create_memory(user_id, "Acme renewal closes September 30.", "archival"),
-        memory_service.create_memory(user_id, "The Acme renewal closes September 30.", "archival"),
+        memory_service.create_memory(user_id, "Acme renewal closes September 30.", "archival"),
     )
 
     rows = await database.list_memories(user_id, kind="archival")
     assert len(rows) == 1
     assert results[0].memory.id == results[1].memory.id == rows[0].id
-    assert rows[0].content in {
-        "Acme renewal closes September 30.",
-        "The Acme renewal closes September 30.",
-    }
+    assert sorted(result.outcome for result in results) == ["created", "unchanged_duplicate"]
+    assert rows[0].content == "Acme renewal closes September 30."
 
 
 @pytest.mark.parametrize("mutation", ["update", "batch_update", "delete"])
-async def test_archival_mutation_waits_for_inflight_dedup_probe(
+async def test_archival_mutation_waits_for_exact_duplicate_lookup(
     memory_case: MemoryTestCase,
     monkeypatch: pytest.MonkeyPatch,
     mutation: str,
@@ -535,31 +532,29 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
             "original fact",
             content_embedding=vector,
             content_embedding_model=MEMORY_EMBEDDING_MODEL,
-            archival_dedup_threshold=0.92,
         )
     ).memory
 
     probe_reached = asyncio.Event()
     release_probe = asyncio.Event()
-    original_probe = database._find_nearest_archival_batch_in_session
+    original_probe = database._find_memory_duplicates
 
-    async def paused_probe(session, owner_user_id, probes, scope_partition_key=None):
-        result = await original_probe(session, owner_user_id, probes, scope_partition_key)
+    async def paused_probe(session, owner_user_id, candidates, **kwargs):
+        result = await original_probe(session, owner_user_id, candidates, **kwargs)
         probe_reached.set()
         await release_probe.wait()
         return result
 
-    monkeypatch.setattr(database, "_find_nearest_archival_batch_in_session", paused_probe)
+    monkeypatch.setattr(database, "_find_memory_duplicates", paused_probe)
     dedup_add = asyncio.create_task(
         database.create_memory(
             user_id,
             "user",
             None,
             "archival",
-            "replacement fact",
+            "original fact",
             content_embedding=vector,
             content_embedding_model=MEMORY_EMBEDDING_MODEL,
-            archival_dedup_threshold=0.92,
         )
     )
     await asyncio.wait_for(probe_reached.wait(), timeout=5)
@@ -586,7 +581,6 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
                         content_embedding_model=MEMORY_EMBEDDING_MODEL,
                     )
                 ],
-                archival_dedup_threshold=0.92,
             )
             return result
         return await database.delete_memory(user_id, existing.id)
@@ -596,7 +590,7 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
 
     release_probe.set()
     mutation_result = await asyncio.wait_for(mutation_task, timeout=5)
-    await asyncio.wait_for(dedup_add, timeout=5)
+    assert (await asyncio.wait_for(dedup_add, timeout=5)).memory.id == existing.id
 
     active = await database.list_memories(user_id)
     if mutation == "delete":
@@ -630,7 +624,7 @@ async def test_concurrent_archival_batches_coalesce_in_one_row(
 
     results = await asyncio.gather(
         add("Acme renewal closes September 30."),
-        add("The Acme renewal closes September 30."),
+        add("Acme renewal closes September 30."),
     )
 
     rows = await database.list_memories(user_id, kind="archival")
@@ -638,7 +632,7 @@ async def test_concurrent_archival_batches_coalesce_in_one_row(
     assert results[0][0].id == results[1][0].id == rows[0].id
 
 
-async def test_archival_batch_redirect_clears_existing_expiry(
+async def test_archival_add_does_not_revive_an_expired_row(
     memory_case: MemoryTestCase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -667,11 +661,20 @@ async def test_archival_batch_redirect_clears_existing_expiry(
 
     [result] = await memory_service.apply_memory_operations(
         user_id,
-        [MemoryOperation(action="add", kind="archival", content="The Acme renewal closes September 30.")],
+        [
+            MemoryOperation(
+                action="add",
+                kind="archival",
+                content="Acme renewal closes September 30.",
+                valid_until=datetime(2020, 1, 1),
+            )
+        ],
     )
 
-    assert result.id == existing.id
-    assert result.valid_until is None
+    assert result.id != existing.id
+    expired = await database.get_memory(user_id, existing.id)
+    assert expired is not None
+    assert expired.valid_until == datetime(2020, 1, 1)
 
 
 async def test_core_budget_rejects_service_create_without_partial_write(memory_case: MemoryTestCase) -> None:
@@ -914,46 +917,6 @@ async def test_duplicate_targets_fail_before_any_database_query(memory_case: Mem
     assert persisted.content == "preserve me"
 
 
-async def test_vanished_dedup_redirect_falls_back_to_insert(
-    memory_case: MemoryTestCase,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    database, user_id = memory_case.database, memory_case.user_id
-    [stale] = await _seed(
-        database,
-        user_id,
-        [
-            MemoryMutationData(
-                action="add",
-                kind="archival",
-                content="stale",
-                content_embedding=_vector(0),
-                content_embedding_model=MEMORY_EMBEDDING_MODEL,
-            )
-        ],
-    )
-    assert await database.delete_memory(user_id, stale.id) is not None
-
-    async def return_vanished_target(_session, _user_id, probes, _scope_partition_key=None):
-        assert len(probes) == 1
-        return {probes[0].operation_index: (stale.id, 0.99)}
-
-    monkeypatch.setattr(database, "_find_nearest_archival_batch_in_session", return_vanished_target)
-    with (
-        patch.object(memory_service, "get_database", new=AsyncMock(return_value=database)),
-        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[_vector(0)])),
-        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
-    ):
-        [inserted] = await memory_service.apply_memory_operations(
-            user_id,
-            [MemoryOperation(action="add", kind="archival", content="replacement fact")],
-        )
-
-    assert inserted.id != stale.id
-    assert inserted.content == "replacement fact"
-    assert [row.id for row in await database.list_memories(user_id)] == [inserted.id]
-
-
 async def test_safe_operation_cap_rejects_before_database_access(memory_case: MemoryTestCase) -> None:
     database, user_id = memory_case.database, memory_case.user_id
     operations = [
@@ -1106,7 +1069,7 @@ async def test_archival_vector_recall_applies_semantic_floor_in_real_postgres(me
     assert [match.content for match in matches.matches] == ["matching vector"]
 
 
-async def test_same_width_different_model_isolated_from_semantic_candidates_and_dedup(
+async def test_same_width_different_model_isolated_from_semantic_candidates_and_exact_reuse(
     memory_case: MemoryTestCase,
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id
@@ -1151,24 +1114,19 @@ async def test_same_width_different_model_isolated_from_semantic_candidates_and_
     )
     assert [match.id for match in matches.matches] == [current.id]
     assert [candidate.id for candidate in candidates] == [current.id]
-    async with database.async_session_factory() as session:
-        nearest = await database._find_nearest_archival_batch_in_session(
-            session,
-            user_id,
-            [
-                MemoryDedupProbeData(
-                    operation_index=0,
-                    scope="user",
-                    agent_id=None,
-                    query_embedding=vector,
-                    query_embedding_model=MEMORY_EMBEDDING_MODEL,
-                )
-            ],
-            None,
-        )
-    assert nearest[0][0] == current.id
-
-    assert {row.id for row in await database.list_memories(user_id)} == {current.id, foreign_id, unlabelled_id}
+    same_text_other_model = await database.create_memory(
+        user_id,
+        "user",
+        None,
+        "archival",
+        "foreign model fact",
+        content_embedding=vector,
+        content_embedding_model=MEMORY_EMBEDDING_MODEL,
+    )
+    assert same_text_other_model.outcome == "created"
+    assert same_text_other_model.memory.id not in {foreign_id, unlabelled_id}
+    all_ids = {current.id, foreign_id, unlabelled_id, same_text_other_model.memory.id}
+    assert {row.id for row in await database.list_memories(user_id)} == all_ids
 
 
 async def test_keyword_recall_retains_rows_from_a_different_embedding_model(memory_case: MemoryTestCase) -> None:
@@ -1197,3 +1155,131 @@ async def test_keyword_recall_retains_rows_from_a_different_embedding_model(memo
     )
 
     assert {match.id for match in matches.matches} == {foreign_id, unlabelled_id}
+
+
+@pytest.mark.parametrize("write_path", ["single", "batch"])
+async def test_archival_add_preserves_separate_facts_with_identical_embeddings(
+    memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch, write_path: str
+) -> None:
+    """Fails when a different fact whose vector is identical overwrites or reuses the stored row."""
+    database, user_id = memory_case.database, memory_case.user_id
+
+    async def embed(contents: list[str], *, model: str) -> list[list[float]]:
+        return [_vector(0) for _ in contents]
+
+    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
+    monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
+    meetings = ["Meeting with Alex on November 20.", "Meeting with Alex on November 25."]
+    first = (await memory_service.create_memory(user_id, meetings[0], "archival")).memory
+    if write_path == "single":
+        second = (await memory_service.create_memory(user_id, meetings[1], "archival")).memory
+    else:
+        [second] = await memory_service.apply_memory_operations(
+            user_id, [MemoryOperation(action="add", kind="archival", content=meetings[1])]
+        )
+    assert first.id != second.id
+    assert {row.content for row in await database.list_memories(user_id)} == set(meetings)
+
+
+@pytest.mark.parametrize("write_path", ["single", "batch"])
+@pytest.mark.parametrize("scope", ["user", "agent"])
+async def test_exact_archival_repeat_keeps_source_and_expiry_and_stays_in_its_own_scope(
+    memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch, write_path: str, scope: str
+) -> None:
+    """Fails when an exact archival repeat inserts a row or replaces the original's source, timestamp or expiry, or
+    when rows in another agent, partition or lifetime are reused."""
+    database, user_id = memory_case.database, memory_case.user_id
+
+    async def embed(contents: list[str], *, model: str) -> list[list[float]]:
+        return [_vector(0) for _ in contents]
+
+    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
+    monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
+    expiry = (utc_now_naive() + timedelta(days=14)).replace(microsecond=0)
+    content = "Meeting with Alex on November 20."
+    agent_id = str(uuid4()) if scope == "agent" else None
+    existing = (
+        await memory_service.create_memory(
+            user_id,
+            content,
+            "archival",
+            scope=scope,
+            agent_id=agent_id,
+            valid_until=expiry,
+            source_conversation_id="original-source",
+        )
+    ).memory
+    if write_path == "single":
+        repeat = await memory_service.create_memory(
+            user_id,
+            content,
+            "archival",
+            scope=scope,
+            agent_id=agent_id,
+            valid_until=expiry,
+            source_conversation_id="later-source",
+        )
+        assert repeat.outcome == "unchanged_duplicate"
+        duplicate = repeat.memory
+    else:
+        [duplicate] = await memory_service.apply_memory_operations(
+            user_id,
+            [
+                MemoryOperation(
+                    action="add", kind="archival", scope=scope, agent_id=agent_id, content=content, valid_until=expiry
+                )
+            ],
+            source_conversation_id="later-source",
+        )
+    assert duplicate.id == existing.id
+    persisted = await database.get_memory(user_id, existing.id)
+    assert persisted is not None
+    assert (persisted.valid_until, persisted.source_conversation_id, persisted.updated_at) == (
+        expiry,
+        "original-source",
+        existing.updated_at,
+    )
+    other_agent = await memory_service.create_memory(
+        user_id, content, "archival", scope="agent", agent_id=str(uuid4()), valid_until=expiry
+    )
+    other_partition = await memory_service.create_memory(
+        user_id,
+        content,
+        "archival",
+        scope=scope,
+        agent_id=agent_id,
+        valid_until=expiry,
+        partition=MemoryScopePartition("external:test:separate"),
+    )
+    other_lifetime = await memory_service.create_memory(
+        user_id, content, "archival", scope=scope, agent_id=agent_id, valid_until=expiry + timedelta(days=1)
+    )
+    assert [result.outcome for result in (other_agent, other_partition, other_lifetime)] == ["created"] * 3
+    assert len({existing.id, other_agent.memory.id, other_partition.memory.id, other_lifetime.memory.id}) == 4
+
+
+async def test_archival_duplicate_lookup_round_trips_stay_bounded_as_batch_grows(
+    memory_case: MemoryTestCase,
+) -> None:
+    """Fails when the exact-duplicate lookup or the embedding write runs once per archival add."""
+    database, user_id = memory_case.database, memory_case.user_id
+    counts = []
+    for size in (1, MAX_MEMORY_OPERATIONS):
+        operations = [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content=f"distinct-{size}-{index}",
+                content_embedding=_vector(0),
+                content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            )
+            for index in range(size)
+        ]
+        with _capture_statements(database) as statements:
+            await database.apply_memory_operations(user_id, operations)
+        counts.append(len(statements))
+        assert sum("memory_duplicate_preload" in query for query in statements) == 1
+        assert sum("memory_embedding_batch" in query for query in statements) == 1
+    assert counts[0] == counts[1]

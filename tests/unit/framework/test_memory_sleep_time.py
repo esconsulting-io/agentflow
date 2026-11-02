@@ -9,11 +9,16 @@ import pytest
 from framework.context.tool_context import build_internal_proxy_principal
 from framework.database.base import MemoryData
 from framework.identity.principal import PrincipalRef
+from framework.llm.response_formats import (
+    JsonSchemaResponseValidationError,
+    validate_json_schema_response,
+    validate_strict_json_schema_response_format,
+)
 from framework.memory import sleep_time
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
 from framework.memory.sleep_time import (
     _MAX_TRACKED_CONVERSATIONS,
-    _MEMORY_OPERATION_SCHEMA,
+    _build_memory_operation_schema,
     _consume_memory_suppression,
     _format_current_memories,
     _format_parts,
@@ -239,37 +244,34 @@ async def test_resolve_agent_label_falls_back_when_missing():
     assert await _resolve_agent_label(db, "agent-missing") == "agent-missing"
 
 
-def test_operation_schema_requires_operations_array():
-    schema = _MEMORY_OPERATION_SCHEMA["json_schema"]["schema"]
-    assert set(schema["properties"].keys()) == {"operations"}
-    assert schema["required"] == ["operations"]
-    item = schema["properties"]["operations"]["items"]
-    assert item["properties"]["action"]["enum"] == ["add", "update", "delete"]
-    assert "valid_until" in item["required"]
-    assert item["additionalProperties"] is False
-    assert schema["properties"]["operations"]["maxItems"] == MAX_MEMORY_OPERATIONS
-
-
 def test_parse_memory_operations_rejects_output_above_safe_cap():
     operation = {
         "action": "add",
-        "id": None,
+        "memory_number": None,
         "scope": "user",
         "agent_id": None,
         "kind": "core",
         "content": "durable fact",
+        "valid_until": None,
+        "set_valid_until": False,
     }
+    schema = _build_memory_operation_schema([], active_agent_id=None)
+    validate_json_schema_response(json.dumps({"operations": [operation] * MAX_MEMORY_OPERATIONS}), schema)
+    with pytest.raises(JsonSchemaResponseValidationError, match="maxItems"):
+        validate_json_schema_response(json.dumps({"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)}), schema)
 
     with pytest.raises(ValueError, match="operations cannot exceed 20 items"):
         _parse_memory_operations(
             {"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)},
+            current_memories=[],
             active_agent_id=None,
         )
 
 
 def test_format_current_memories_includes_row_identity():
     rendered = _format_current_memories([_memory(TEST_MEMORY_ID, "prefers concise replies")])
-    assert f"id={TEST_MEMORY_ID}" in rendered
+    assert "memory_number=1" in rendered
+    assert TEST_MEMORY_ID not in rendered
     assert "scope=user" in rendered
     assert "kind=core" in rendered
     assert '"prefers concise replies"' in rendered
@@ -280,16 +282,17 @@ def test_parse_memory_operations_validates_agent_scope():
         "operations": [
             {
                 "action": "add",
-                "id": None,
+                "memory_number": None,
                 "scope": "agent",
                 "agent_id": "agent-x",
                 "kind": "core",
                 "content": "Use shorter replies in this agent.",
                 "valid_until": None,
+                "set_valid_until": False,
             }
         ]
     }
-    operations = _parse_memory_operations(payload, active_agent_id="agent-x")
+    operations = _parse_memory_operations(payload, current_memories=[], active_agent_id="agent-x")
     assert operations == [
         MemoryOperation(
             action="add",
@@ -302,7 +305,7 @@ def test_parse_memory_operations_validates_agent_scope():
     ]
 
     with pytest.raises(ValueError, match="must match the active agent"):
-        _parse_memory_operations(payload, active_agent_id="agent-y")
+        _parse_memory_operations(payload, current_memories=[], active_agent_id="agent-y")
 
 
 def test_parse_memory_operations_requires_valid_until_field():
@@ -310,17 +313,18 @@ def test_parse_memory_operations_requires_valid_until_field():
         "operations": [
             {
                 "action": "add",
-                "id": None,
+                "memory_number": None,
                 "scope": "user",
                 "agent_id": None,
                 "kind": "archival",
                 "content": "The launch is temporary.",
+                "set_valid_until": False,
             }
         ]
     }
 
     with pytest.raises(ValueError, match="valid_until is required"):
-        _parse_memory_operations(payload, active_agent_id=None)
+        _parse_memory_operations(payload, current_memories=[], active_agent_id=None)
 
 
 def test_parse_memory_operations_converts_aware_valid_until_to_utc():
@@ -328,17 +332,18 @@ def test_parse_memory_operations_converts_aware_valid_until_to_utc():
         "operations": [
             {
                 "action": "add",
-                "id": None,
+                "memory_number": None,
                 "scope": "user",
                 "agent_id": None,
                 "kind": "archival",
                 "content": "The launch is temporary.",
                 "valid_until": "2026-08-01T12:00:00-04:00",
+                "set_valid_until": False,
             }
         ]
     }
 
-    operations = _parse_memory_operations(payload, active_agent_id=None)
+    operations = _parse_memory_operations(payload, current_memories=[], active_agent_id=None)
 
     assert operations[0].valid_until == datetime(2026, 8, 1, 16)
 
@@ -354,15 +359,17 @@ def test_format_current_memories_emits_parseable_utc_valid_until():
             "operations": [
                 {
                     "action": "update",
-                    "id": TEST_MEMORY_ID,
+                    "memory_number": 1,
                     "scope": "user",
                     "agent_id": None,
                     "kind": None,
                     "content": "The launch is temporary.",
                     "valid_until": valid_until,
+                    "set_valid_until": True,
                 }
             ]
         },
+        current_memories=[_memory(kind="archival", valid_until=datetime(2026, 8, 1, 12))],
         active_agent_id=None,
     )
 
@@ -374,18 +381,19 @@ def test_parse_memory_operations_rejects_naive_valid_until():
         "operations": [
             {
                 "action": "add",
-                "id": None,
+                "memory_number": None,
                 "scope": "user",
                 "agent_id": None,
                 "kind": "archival",
                 "content": "The launch is temporary.",
                 "valid_until": "2026-08-01T12:00:00",
+                "set_valid_until": False,
             }
         ]
     }
 
     with pytest.raises(ValueError, match="must include a timezone"):
-        _parse_memory_operations(payload, active_agent_id=None)
+        _parse_memory_operations(payload, current_memories=[], active_agent_id=None)
 
 
 @pytest.mark.parametrize(
@@ -398,14 +406,217 @@ def test_parse_memory_operations_rejects_naive_valid_until():
 def test_parse_memory_operations_rejects_malformed_delete_payload(field, value, match):
     operation = {
         "action": "delete",
-        "id": TEST_MEMORY_ID,
+        "memory_number": 1,
         "scope": "user",
+        "agent_id": None,
+        "kind": None,
+        "content": None,
         "valid_until": None,
+        "set_valid_until": False,
     }
     operation[field] = value
+    schema = _build_memory_operation_schema([_memory()], active_agent_id=None)
+    with pytest.raises(JsonSchemaResponseValidationError):
+        validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
 
     with pytest.raises(ValueError, match=match):
-        _parse_memory_operations({"operations": [operation]}, active_agent_id=None)
+        _parse_memory_operations({"operations": [operation]}, current_memories=[_memory()], active_agent_id=None)
+
+
+def _review_operation(action: str, *, memory_number: int | None = 1, **changes) -> dict:
+    operation = {
+        "action": action,
+        "memory_number": memory_number,
+        "scope": "user",
+        "agent_id": None,
+        "kind": None,
+        "content": None,
+        "valid_until": None,
+        "set_valid_until": False,
+    }
+    operation.update(changes)
+    return operation
+
+
+async def _review_llm_operations(monkeypatch, operations, memories, *, active_agent_id=None):
+    apply_mock = AsyncMock(return_value=[])
+    outcomes = []
+    llm_mock = AsyncMock(return_value=_llm_response({"operations": operations}))
+    monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr("framework.memory.memory_service.apply_memory_operations", apply_mock)
+    monkeypatch.setattr(
+        "framework.services.service_registry.ServiceRegistry.get",
+        lambda _name: SimpleNamespace(create_chat_completion=llm_mock),
+    )
+    await sleep_time._run_sleep_time_creation(
+        conversation_id="review-conversation",
+        user_id="u1",
+        processed_seq=2,
+        outcome=lambda name, **_fields: outcomes.append(name),
+        prompt=_format_current_memories(memories),
+        current_memories=memories,
+        active_agent_id=active_agent_id,
+        partition=MemoryScopePartition(None),
+    )
+    return apply_mock, llm_mock.await_args.kwargs["response_format"], outcomes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope, agent_id", [("user", None), ("agent", "agent-x")])
+async def test_generated_delete_is_valid_and_applied_to_reviewed_memory(monkeypatch, scope, agent_id):
+    operation = _review_operation("delete", scope=scope, agent_id=agent_id)
+    reviewed_memory = _memory(scope=scope, agent_id=agent_id)
+
+    apply_mock, schema, outcomes = await _review_llm_operations(
+        monkeypatch, [operation], [reviewed_memory], active_agent_id=agent_id
+    )
+
+    validate_strict_json_schema_response_format(schema)
+    validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
+    apply_mock.assert_awaited_once()
+    assert apply_mock.await_args.args[1] == [
+        MemoryOperation(action="delete", id=TEST_MEMORY_ID, scope=scope, agent_id=agent_id)
+    ]
+    assert outcomes == ["updated"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["update", "delete"])
+@pytest.mark.parametrize(
+    "target_scope, target_agent_id, returned_scope, returned_agent_id, returned_memory_number",
+    [
+        ("user", None, "user", None, 3),
+        ("user", None, "agent", "agent-x", 1),
+        ("agent", "agent-x", "user", None, 1),
+        ("agent", "agent-other", "agent", "agent-x", 1),
+    ],
+)
+async def test_unreviewed_or_wrong_scope_target_never_reaches_apply(
+    monkeypatch, action, target_scope, target_agent_id, returned_scope, returned_agent_id, returned_memory_number
+):
+    operation = _review_operation(
+        action,
+        memory_number=returned_memory_number,
+        scope=returned_scope,
+        agent_id=returned_agent_id,
+        content="Corrected fact." if action == "update" else None,
+    )
+    apply_mock, schema, outcomes = await _review_llm_operations(
+        monkeypatch,
+        [_review_operation("add", memory_number=None, kind="core", content="New durable preference."), operation],
+        [
+            _memory(scope=target_scope, agent_id=target_agent_id),
+            _memory(
+                TEST_AGENT_MEMORY_ID,
+                scope="agent" if target_scope == "user" else "user",
+                agent_id="agent-x" if target_scope == "user" else None,
+            ),
+        ],
+        active_agent_id="agent-x",
+    )
+
+    if returned_memory_number > 2 or target_agent_id == "agent-other":
+        with pytest.raises(JsonSchemaResponseValidationError):
+            validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
+    else:
+        validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
+    apply_mock.assert_not_awaited()
+    assert outcomes == ["skipped_malformed"]
+
+
+@pytest.mark.parametrize("action", ["update", "delete"])
+def test_schema_without_candidates_rejects_destructive_operations(action):
+    schema = _build_memory_operation_schema([], active_agent_id=None)
+    validate_strict_json_schema_response_format(schema)
+    operation = _review_operation(action, content="Replacement fact." if action == "update" else None)
+
+    with pytest.raises(JsonSchemaResponseValidationError):
+        validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
+    addition = _review_operation("add", memory_number=None, kind="archival", content="Durable fact.")
+    validate_json_schema_response(json.dumps({"operations": [addition]}), schema)
+
+
+@pytest.mark.asyncio
+async def test_large_review_uses_bounded_schema_and_maps_all_memory_numbers(monkeypatch):
+    memories = [
+        _memory(f"00000000-0000-4000-8000-{number:012d}", f"Durable fact {number}.") for number in range(1, 351)
+    ]
+    operations = [
+        _review_operation("update", memory_number=1, content="The corrected first fact."),
+        _review_operation("delete", memory_number=350),
+    ]
+
+    apply_mock, schema, outcomes = await _review_llm_operations(monkeypatch, operations, memories)
+
+    validate_strict_json_schema_response_format(schema)
+    validate_json_schema_response(json.dumps({"operations": operations}), schema)
+    assert [operation.id for operation in apply_mock.await_args.args[1]] == [memories[0].id, memories[-1].id]
+    assert outcomes == ["updated"]
+    rendered = _format_current_memories(memories)
+    assert rendered.count("memory_number=") == 350
+    assert "memory_number=350;" in rendered
+    assert all(memory.id not in rendered for memory in memories)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["update", "delete"])
+@pytest.mark.parametrize("memory_number", [True, False, 1.0, "1", None, 0, -1, 2])
+async def test_invalid_memory_number_never_reaches_apply(monkeypatch, action, memory_number):
+    operation = _review_operation(
+        action, memory_number=memory_number, content="Corrected fact." if action == "update" else None
+    )
+
+    apply_mock, _schema, outcomes = await _review_llm_operations(monkeypatch, [operation], [_memory()])
+
+    apply_mock.assert_not_awaited()
+    assert outcomes == ["skipped_malformed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "set_valid_until, valid_until, expected_until",
+    [
+        (False, None, None),
+        (True, None, None),
+        (True, "2026-08-01T12:00:00+00:00", datetime(2026, 8, 1, 12)),
+    ],
+)
+async def test_update_preserves_expiry_unless_explicitly_changed(
+    monkeypatch, set_valid_until, valid_until, expected_until
+):
+    operation = _review_operation(
+        "update", content="The revised launch plan.", set_valid_until=set_valid_until, valid_until=valid_until
+    )
+    apply_mock, schema, outcomes = await _review_llm_operations(
+        monkeypatch, [operation], [_memory(kind="archival", valid_until=datetime(2026, 7, 20))]
+    )
+
+    validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
+    apply_mock.assert_awaited_once()
+    parsed = apply_mock.await_args.args[1][0]
+    assert parsed.set_valid_until is set_valid_until
+    assert parsed.valid_until == expected_until
+    assert outcomes == ["updated"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"set_valid_until": "false"},
+        {"set_valid_until": 0},
+        {"valid_until": "2026-08-01T12:00:00+00:00", "set_valid_until": False},
+    ],
+)
+async def test_invalid_update_expiry_never_reaches_apply(monkeypatch, changes):
+    operation = _review_operation("update", content="Revised launch plan.", **changes)
+
+    apply_mock, schema, outcomes = await _review_llm_operations(monkeypatch, [operation], [_memory(kind="archival")])
+
+    with pytest.raises(JsonSchemaResponseValidationError):
+        validate_json_schema_response(json.dumps({"operations": [operation]}), schema)
+    apply_mock.assert_not_awaited()
+    assert outcomes == ["skipped_malformed"]
 
 
 @pytest.fixture(autouse=True)
@@ -632,12 +843,13 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
                 "operations": [
                     {
                         "action": "add",
-                        "id": None,
+                        "memory_number": None,
                         "scope": "user",
                         "agent_id": None,
                         "kind": "core",
                         "content": "prefers concise replies",
                         "valid_until": None,
+                        "set_valid_until": False,
                     }
                 ]
             }
@@ -655,8 +867,6 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
         schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
-    from framework.memory.memory_service import MemoryScopePartition
-
     partition = MemoryScopePartition(partition_key)
     list_mock.assert_awaited_once_with("u1", scope="user", partition=partition)
     assert fake_db.get_conversation_parts.call_args_list[0].kwargs["min_seq"] == 3
@@ -671,14 +881,6 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
         ("add", "user", "core", "prefers concise replies")
     ]
     assert _last_creation_seq["conv-user"] == 5
-    prompt = llm_mock.await_args.kwargs["messages"][0]["content"]
-    assert "Return at most 20 operations." in prompt
-    assert (
-        "Do not save information that AgentFlow already captures elsewhere; it does not need a duplicate memory."
-        in prompt
-    )
-    assert "Treat an explicit current-user statement as newer evidence than a stored memory." in prompt
-    assert "both sides of an unresolved contradiction as core." in prompt
 
 
 def _single_add_llm() -> AsyncMock:
@@ -688,12 +890,13 @@ def _single_add_llm() -> AsyncMock:
                 "operations": [
                     {
                         "action": "add",
-                        "id": None,
+                        "memory_number": None,
                         "scope": "user",
                         "agent_id": None,
                         "kind": "core",
                         "content": "prefers concise replies",
                         "valid_until": None,
+                        "set_valid_until": False,
                     }
                 ]
             }
@@ -772,11 +975,13 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
 
     operation = {
         "action": "add",
-        "id": None,
+        "memory_number": None,
         "scope": "user",
         "agent_id": None,
         "kind": "core",
         "content": "durable fact",
+        "valid_until": None,
+        "set_valid_until": False,
     }
     apply_mock = AsyncMock()
     llm_mock = AsyncMock(return_value=_llm_response({"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)}))
@@ -830,23 +1035,23 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
 
     apply_mock = AsyncMock(side_effect=_apply)
 
-    async def _llm(**_kwargs):
+    async def _llm(**kwargs):
         observed_attribution.append(("review", get_agent_name(), get_agent_id()))
-        return _llm_response(
-            {
-                "operations": [
-                    {
-                        "action": "add",
-                        "id": None,
-                        "scope": "agent",
-                        "agent_id": "agent-emails",
-                        "kind": "archival",
-                        "content": "Use the weekly digest template.",
-                        "valid_until": None,
-                    }
-                ]
-            }
-        )
+        payload = {
+            "operations": [
+                _review_operation("delete"),
+                _review_operation(
+                    "update",
+                    memory_number=2,
+                    scope="agent",
+                    agent_id="agent-emails",
+                    content="Use the weekly digest template.",
+                ),
+            ]
+        }
+        validate_strict_json_schema_response_format(kwargs["response_format"])
+        validate_json_schema_response(json.dumps(payload), kwargs["response_format"])
+        return _llm_response(payload)
 
     llm_mock = AsyncMock(side_effect=_llm)
 
@@ -869,7 +1074,6 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
         await captured[0]
 
     assert list_mock.await_args_list[0].args == ("u1",)
-    from framework.memory.memory_service import MemoryScopePartition
 
     partition = MemoryScopePartition(None)
     assert list_mock.await_args_list[0].kwargs == {"scope": "user", "partition": partition}
@@ -883,14 +1087,10 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
     assert candidates_mock.await_args.kwargs["agent_id"] == "agent-emails"
     _, operations = apply_mock.await_args.args
     assert apply_mock.await_args.kwargs["partition"] == partition
-    assert [(op.scope, op.agent_id, op.kind) for op in operations] == [("agent", "agent-emails", "archival")]
-    prompt = llm_mock.await_args.kwargs["messages"][0]["content"]
-    assert (
-        "Do not save information that AgentFlow already captures elsewhere; it does not need a duplicate memory."
-        in prompt
-    )
-    assert "Treat an explicit current-user statement as newer evidence than a stored memory." in prompt
-    assert "If the conflict is uncertain, make no operation." in prompt
+    assert [(op.action, op.id, op.scope, op.agent_id, op.kind) for op in operations] == [
+        ("delete", TEST_MEMORY_ID, "user", None, None),
+        ("update", TEST_AGENT_MEMORY_ID, "agent", "agent-emails", None),
+    ]
     assert observed_attribution == [
         ("candidates", None, "agent-emails"),
         ("review", None, "agent-emails"),
@@ -1244,3 +1444,13 @@ def test_streaming_content_is_not_checkpointed_or_skipped_over():
     reviewed, cursor = sleep_time._select_review_parts(parts)
     assert reviewed == parts[:1]
     assert cursor == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field, value", [("action", []), ("scope", {}), ("kind", {})])
+async def test_malformed_enum_reports_rejected_review_without_writes(monkeypatch, field, value):
+    operation = _review_operation("update", content="Corrected fact.")
+    operation[field] = value
+    apply_mock, _schema, outcomes = await _review_llm_operations(monkeypatch, [operation], [_memory()])
+    apply_mock.assert_not_awaited()
+    assert outcomes == ["skipped_malformed"]

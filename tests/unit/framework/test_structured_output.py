@@ -263,11 +263,6 @@ class TestLLMRecommendSchema:
     "module_path, schema_name, required_keys",
     [
         (
-            "framework.memory.sleep_time",
-            "_MEMORY_OPERATION_SCHEMA",
-            {"operations"},
-        ),
-        (
             "framework.knowledge.metadata_extractor",
             "_METADATA_ENRICHMENT_SCHEMA",
             {"summary", "topics"},

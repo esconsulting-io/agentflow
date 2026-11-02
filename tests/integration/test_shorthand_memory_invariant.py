@@ -161,21 +161,23 @@ async def test_maintainer_drops_only_the_conflicting_operation(user_id: str, mon
         "operations": [
             {
                 "action": "add",
-                "id": None,
+                "memory_number": None,
                 "scope": "user",
                 "agent_id": None,
                 "kind": "core",
                 "content": "Shorthand: PSR = Partner Success Review (monthly)",
                 "valid_until": None,
+                "set_valid_until": False,
             },
             {
                 "action": "add",
-                "id": None,
+                "memory_number": None,
                 "scope": "user",
                 "agent_id": None,
                 "kind": "core",
                 "content": "Prefers bullet-point summaries",
                 "valid_until": None,
+                "set_valid_until": False,
             },
         ]
     }

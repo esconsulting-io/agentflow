@@ -77,7 +77,6 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
         content_embedding_model=None,
         source_conversation_id=None,
         valid_until=None,
-        archival_dedup_threshold=None,
     )
     assert result.memory.content == "new"
     mock_inv.assert_called_once_with(user_id="u1")
@@ -115,7 +114,6 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
         content_embedding_model=None,
         source_conversation_id=None,
         valid_until=None,
-        archival_dedup_threshold=None,
         scope_partition_key="external:account:athens",
     )
     mock_db.get_memory.assert_awaited_once_with(
@@ -195,7 +193,6 @@ async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_ut
         content_embedding_model=MEMORY_EMBEDDING_MODEL,
         source_conversation_id="conv-source",
         valid_until=datetime(2026, 8, 1, 16),
-        archival_dedup_threshold=0.92,
     )
 
 

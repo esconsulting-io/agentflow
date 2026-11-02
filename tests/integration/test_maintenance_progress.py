@@ -756,12 +756,13 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
         "operations": [
             {
                 "action": "add",
-                "id": None,
+                "memory_number": None,
                 "scope": "user",
                 "agent_id": None,
                 "kind": "core",
                 "content": "Report deadline is Friday",
                 "valid_until": None,
+                "set_valid_until": False,
             }
         ]
     }

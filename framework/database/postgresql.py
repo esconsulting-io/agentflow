@@ -80,7 +80,6 @@ from framework.database.base import (
     MemoryContentConflict,
     MemoryCreateResult,
     MemoryData,
-    MemoryDedupProbeData,
     MemoryMutationData,
     PromptBlockData,
     PromptBlockReferenced,
@@ -126,7 +125,6 @@ from framework.goals.conversation_markers import (
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
-    ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
     ARCHIVAL_VECTOR_SQL,
     CORE_RECALL_SQL,
@@ -148,6 +146,23 @@ if TYPE_CHECKING:
     from framework.prompts.catalog import PromptBlockSnapshot
 
 logger = get_logger()
+
+# ``(scope, agent_id, kind, content, valid_until, content_embedding_model)``. A memory add reuses an existing row only
+# on an exact key match; core keys carry no expiry or embedding model.
+MemoryDuplicateKey = tuple[str, str | None, str, str, datetime | None, str | None]
+
+
+def _memory_duplicate_key(
+    scope: str,
+    agent_id: str | None,
+    kind: str,
+    content: str,
+    valid_until: datetime | None,
+    embedding_model: str | None,
+) -> MemoryDuplicateKey:
+    if kind == "core":
+        return (scope, agent_id, kind, content, None, None)
+    return (scope, agent_id, kind, content, valid_until, embedding_model)
 
 
 async def _fence_root_run(session: AsyncSession, run_id: str) -> None:
@@ -5335,37 +5350,6 @@ class PostgreSQLDatabase(
             )
 
     @staticmethod
-    async def _find_nearest_archival_batch_in_session(
-        session: AsyncSession,
-        owner_user_id: str,
-        probes: Sequence[MemoryDedupProbeData],
-        scope_partition_key: str | None,
-    ) -> dict[int, tuple[str, float]]:
-        if not probes:
-            return {}
-        payload = [
-            {
-                "operation_index": probe.operation_index,
-                "scope": probe.scope,
-                "agent_id": probe.agent_id,
-                "query_embedding": vector_literal(probe.query_embedding),
-                "query_embedding_model": probe.query_embedding_model,
-            }
-            for probe in probes
-        ]
-        effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
-        await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
-        result = await session.execute(
-            text(ARCHIVAL_SCOPE_BATCH_NEAREST_SQL),
-            {
-                "user_id": owner_user_id,
-                "probes": json.dumps(payload),
-                "scope_partition_key": scope_partition_key,
-            },
-        )
-        return {row["operation_index"]: (row["memory_id"], float(row["similarity"])) for row in result.mappings().all()}
-
-    @staticmethod
     async def _validate_core_memory_scope_budget(
         session: AsyncSession,
         owner_user_id: str,
@@ -5398,31 +5382,46 @@ class PostgreSQLDatabase(
             )
 
     @staticmethod
-    async def _find_core_memory_duplicates(
+    async def _find_memory_duplicates(
         session: AsyncSession,
         owner_user_id: str,
-        candidates: Sequence[tuple[str, str | None, str]],
+        candidates: Sequence[MemoryDuplicateKey],
         *,
         scope_partition_key: str | None,
         excluded_ids: frozenset[str] = frozenset(),
-    ) -> dict[tuple[str, str | None, str], Memory]:
+    ) -> dict[MemoryDuplicateKey, Memory]:
+        """Lock and return the active rows that exactly match each candidate key.
+
+        An archival row matches only while unexpired, with the same expiry and the same embedding model, so a
+        repeated fact never borrows another lifetime or a vector from a different model.
+        """
         if not candidates:
             return {}
-        predicates = [
-            and_(
+        now = utc_now_naive()
+        predicates = []
+        for scope, agent_id, kind, content, valid_until, embedding_model in candidates:
+            conditions = [
                 Memory.scope == scope,
                 Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id,
+                Memory.kind == kind,
                 Memory.content == content,
-            )
-            for scope, agent_id, content in candidates
-        ]
+            ]
+            if kind == "archival":
+                conditions.extend(
+                    [
+                        Memory.valid_until.is_not_distinct_from(valid_until),
+                        or_(Memory.valid_until.is_(None), Memory.valid_until > now),
+                        Memory.content_embedding.is_not(None),
+                        Memory.content_embedding_model == embedding_model,
+                    ]
+                )
+            predicates.append(and_(*conditions))
         stmt = (
             select(Memory)
-            .prefix_with("/* memory_core_duplicate_preload */")
+            .prefix_with("/* memory_duplicate_preload */")
             .where(
                 Memory.owner_user_id == owner_user_id,
                 Memory.scope_partition_key.is_not_distinct_from(scope_partition_key),
-                Memory.kind == "core",
                 Memory.deleted_at.is_(None),
                 or_(*predicates),
             )
@@ -5432,9 +5431,16 @@ class PostgreSQLDatabase(
         if excluded_ids:
             stmt = stmt.where(Memory.id.not_in([uuid.UUID(memory_id) for memory_id in excluded_ids]))
         result = await session.execute(stmt)
-        duplicates: dict[tuple[str, str | None, str], Memory] = {}
+        duplicates: dict[MemoryDuplicateKey, Memory] = {}
         for row in result.scalars().all():
-            key = (row.scope, row.agent_id, row.content)
+            key = _memory_duplicate_key(
+                typing_cast(str, row.scope),
+                row.agent_id,
+                typing_cast(str, row.kind),
+                typing_cast(str, row.content),
+                row.valid_until,
+                row.content_embedding_model,
+            )
             duplicates.setdefault(key, row)
         return duplicates
 
@@ -5522,10 +5528,9 @@ class PostgreSQLDatabase(
         content_embedding_model: str | None = None,
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
-        archival_dedup_threshold: float | None = None,
         scope_partition_key: str | None = None,
     ) -> MemoryCreateResult:
-        """Create a memory row, optionally deduplicating archival content atomically."""
+        """Create a memory row, or resolve to the exact active duplicate it repeats."""
         if (content_embedding is None) != (content_embedding_model is None):
             raise ValueError("memory embedding and model must be written or cleared together")
         if kind == "archival" and content_embedding is None:
@@ -5535,91 +5540,28 @@ class PostgreSQLDatabase(
                 is_shorthand = shorthand_terms(content) is not None
                 if kind == "core" or is_shorthand:
                     await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
-                now = utc_now_naive()
-                if kind == "archival" and archival_dedup_threshold is not None:
-                    assert content_embedding is not None
-                    assert content_embedding_model is not None
+                if kind == "archival":
                     await self._lock_archival_scopes(session, owner_user_id, [(scope, agent_id)], scope_partition_key)
-                    nearest_by_index = await self._find_nearest_archival_batch_in_session(
+                now = utc_now_naive()
+                key = _memory_duplicate_key(scope, agent_id, kind, content, valid_until, content_embedding_model)
+                duplicate = (
+                    await self._find_memory_duplicates(
                         session,
                         owner_user_id,
-                        [
-                            MemoryDedupProbeData(
-                                operation_index=0,
-                                scope=scope,
-                                agent_id=agent_id,
-                                query_embedding=content_embedding,
-                                query_embedding_model=content_embedding_model,
-                            )
-                        ],
-                        scope_partition_key,
+                        [key],
+                        scope_partition_key=scope_partition_key,
                     )
-                    nearest = nearest_by_index.get(0)
-                    if nearest is not None:
-                        target_id, similarity = nearest
-                        if similarity >= archival_dedup_threshold:
-                            target = (
-                                await session.execute(
-                                    select(Memory)
-                                    .where(
-                                        Memory.owner_user_id == owner_user_id,
-                                        Memory.id == uuid.UUID(target_id),
-                                        Memory.kind == "archival",
-                                        Memory.deleted_at.is_(None),
-                                    )
-                                    .with_for_update()
-                                )
-                            ).scalar_one_or_none()
-                            if target is not None:
-                                logger.info(
-                                    "archival add deduplicated onto existing row",
-                                    event="memory_archival_dedup_redirect",
-                                    data={
-                                        "user_id": owner_user_id,
-                                        "scope": scope,
-                                        "agent_id": agent_id,
-                                        "target_id": target_id,
-                                        "similarity": round(similarity, 4),
-                                    },
-                                )
-                                previous_content = typing_cast(str, target.content)
-                                target.content = content
-                                if source_conversation_id is not None:
-                                    target.source_conversation_id = source_conversation_id
-                                target.valid_until = valid_until
-                                target.updated_at = now
-                                await session.flush()
-                                await self._write_memory_embeddings(
-                                    session,
-                                    owner_user_id,
-                                    [(target, content_embedding, content_embedding_model)],
-                                )
-                                await session.commit()
-                                if previous_content == content:
-                                    return MemoryCreateResult(
-                                        memory=self._memory_to_data(target), outcome="unchanged_duplicate"
-                                    )
-                                return MemoryCreateResult(
-                                    memory=self._memory_to_data(target),
-                                    outcome="merged",
-                                    previous_content=previous_content,
-                                )
-                if kind == "core":
-                    key = (scope, agent_id, content)
-                    duplicate = (
-                        await self._find_core_memory_duplicates(
-                            session,
-                            owner_user_id,
-                            [key],
-                            scope_partition_key=scope_partition_key,
-                        )
-                    ).get(key)
-                    if duplicate is not None:
+                ).get(key)
+                if duplicate is not None:
+                    # A repeated core fact refreshes recency and provenance; a repeated archival fact keeps the
+                    # source and lifetime it was first saved with.
+                    if kind == "core":
                         duplicate.updated_at = now
                         if source_conversation_id is not None:
                             duplicate.source_conversation_id = source_conversation_id
-                        await session.commit()
-                        return MemoryCreateResult(memory=self._memory_to_data(duplicate), outcome="unchanged_duplicate")
+                    await session.commit()
+                    return MemoryCreateResult(memory=self._memory_to_data(duplicate), outcome="unchanged_duplicate")
+                if kind == "core":
                     await self._validate_core_memory_scope_budget(
                         session,
                         owner_user_id,
@@ -5698,8 +5640,8 @@ class PostgreSQLDatabase(
                 if probe is None:
                     return None
                 row_kind, row_scope, row_agent_id = probe
-                # The archival dedup probe and every archival mutation for the
-                # same scope must share this lock. The service validates update
+                # Exact-duplicate lookups and every archival mutation for the
+                # same scope share this lock. The service validates update
                 # scope/agent inputs before reaching the batch path.
                 await self._lock_archival_scopes(
                     session, owner_user_id, [(row_scope, row_agent_id)], scope_partition_key
@@ -5744,9 +5686,11 @@ class PostgreSQLDatabase(
                     final_kind = kind if kind is not None else row_kind
                     if final_kind == "core":
                         final_content = content if content is not None else row.content
-                        key = (typing_cast(str, row.scope), row.agent_id, final_content)
+                        key = _memory_duplicate_key(
+                            typing_cast(str, row.scope), row.agent_id, "core", final_content, None, None
+                        )
                         duplicate = (
-                            await self._find_core_memory_duplicates(
+                            await self._find_memory_duplicates(
                                 session,
                                 owner_user_id,
                                 [key],
@@ -5925,17 +5869,12 @@ class PostgreSQLDatabase(
         owner_user_id: str,
         operations: Sequence[MemoryMutationData],
         *,
-        archival_dedup_threshold: float | None = None,
         scope_partition_key: str | None = None,
         maintenance_claim: Any | None = None,
     ) -> list[MemoryData]:
-        """Apply memory row mutations in one transaction."""
+        """Apply memory row mutations in one transaction; an add reuses only an exact active duplicate."""
         try:
             async with self.async_session_factory() as session, session.begin():
-                # Keep the archival probe and write in this transaction. Every
-                # archival mutation in a scope takes the same advisory lock so
-                # a stale dedup probe cannot recreate a row deleted meanwhile.
-                effective_operations = list(operations)
                 if any(
                     (operation.content_embedding is None) != (operation.content_embedding_model is None)
                     for operation in operations
@@ -5955,74 +5894,16 @@ class PostgreSQLDatabase(
                 }
                 if len(archival_write_models) > 1:
                     raise ValueError("one memory batch cannot mix embedding models")
+                # Exact-duplicate lookups and every archival write in a scope take
+                # the same advisory lock, so concurrent writers of one new fact
+                # resolve to one row.
                 archival_write_scopes = [
                     (operation.scope, operation.agent_id)
                     for operation in operations
-                    if operation.action in {"update", "delete"}
-                    or (
-                        operation.action == "add"
-                        and archival_dedup_threshold is not None
-                        and operation.kind == "archival"
-                        and operation.content_embedding is not None
-                    )
+                    if operation.action in {"update", "delete"} or operation.kind == "archival"
                 ]
                 if archival_write_scopes:
                     await self._lock_archival_scopes(session, owner_user_id, archival_write_scopes, scope_partition_key)
-                dedup_probes = [
-                    MemoryDedupProbeData(
-                        operation_index=index,
-                        scope=operation.scope,
-                        agent_id=operation.agent_id,
-                        query_embedding=operation.content_embedding,
-                        query_embedding_model=operation.content_embedding_model,
-                    )
-                    for index, operation in enumerate(operations)
-                    if (
-                        archival_dedup_threshold is not None
-                        and operation.action == "add"
-                        and operation.kind == "archival"
-                        and operation.content_embedding is not None
-                    )
-                ]
-                if dedup_probes:
-                    assert archival_dedup_threshold is not None
-                    nearest_by_index = await self._find_nearest_archival_batch_in_session(
-                        session, owner_user_id, dedup_probes, scope_partition_key
-                    )
-                    reserved_ids = {
-                        operation.id
-                        for operation in operations
-                        if operation.action in {"update", "delete"} and operation.id is not None
-                    }
-                    for probe in dedup_probes:
-                        nearest = nearest_by_index.get(probe.operation_index)
-                        if nearest is None:
-                            continue
-                        target_id, similarity = nearest
-                        if similarity < archival_dedup_threshold or target_id in reserved_ids:
-                            continue
-                        operation = operations[probe.operation_index]
-                        effective_operations[probe.operation_index] = operation.model_copy(
-                            update={
-                                "action": "update",
-                                "id": target_id,
-                                "dedup_redirect": True,
-                                "set_valid_until": True,
-                            }
-                        )
-                        reserved_ids.add(target_id)
-                        logger.info(
-                            "archival add deduplicated onto existing row",
-                            event="memory_archival_dedup_redirect",
-                            data={
-                                "user_id": owner_user_id,
-                                "scope": operation.scope,
-                                "agent_id": operation.agent_id,
-                                "target_id": target_id,
-                                "similarity": round(similarity, 4),
-                            },
-                        )
-                operations = tuple(effective_operations)
                 if any(
                     operation.kind == "core"
                     or operation.action in {"update", "delete"}
@@ -6058,35 +5939,34 @@ class PostgreSQLDatabase(
                     existing_by_id = {str(row.id): row for row in result.scalars().all()}
                     missing_ids = {str(target_id) for target_id in target_ids if str(target_id) not in existing_by_id}
                     if missing_ids:
-                        # A dedup-redirect update whose probed target vanished
-                        # between probe and write falls back to a fresh insert in
-                        # the loop below; only LLM-named update/delete targets
-                        # that vanish are real invariant violations.
-                        redirect_missing = {
-                            operation.id
-                            for operation in operations
-                            if operation.action == "update" and operation.dedup_redirect and operation.id in missing_ids
-                        }
-                        hard_missing = missing_ids - redirect_missing
-                        if hard_missing:
-                            raise ValueError(f"memory operation target not found: {', '.join(sorted(hard_missing))}")
+                        raise ValueError(f"memory operation target not found: {', '.join(sorted(missing_ids))}")
 
-                core_adds = [
-                    (operation.scope, operation.agent_id, operation.content)
+                add_keys = [
+                    _memory_duplicate_key(
+                        operation.scope,
+                        operation.agent_id,
+                        operation.kind,
+                        operation.content,
+                        operation.valid_until,
+                        operation.content_embedding_model,
+                    )
                     for operation in operations
-                    if operation.action == "add" and operation.kind == "core" and operation.content is not None
+                    if operation.action == "add" and operation.kind is not None and operation.content is not None
                 ]
+                core_adds = [key for key in add_keys if key[2] == "core"]
                 core_updates = []
                 for operation in operations:
                     if operation.action != "update" or operation.id is None:
                         continue
-                    row = existing_by_id.get(operation.id)
-                    if row is None:
-                        continue
+                    row = existing_by_id[operation.id]
                     final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
                     if final_kind == "core":
                         final_content = operation.content if operation.content is not None else row.content
-                        core_updates.append((row.scope, row.agent_id, final_content))
+                        core_updates.append(
+                            _memory_duplicate_key(
+                                typing_cast(str, row.scope), row.agent_id, "core", final_content, None, None
+                            )
+                        )
                     elif (operation.content is not None or operation.kind is not None) and (
                         operation.content_embedding is None or operation.content_embedding_model is None
                     ):
@@ -6095,10 +5975,10 @@ class PostgreSQLDatabase(
                     raise ValueError("multiple core updates would produce identical memory rows")
                 if set(core_adds).intersection(core_updates):
                     raise ValueError("core add and update would produce identical memory rows")
-                core_duplicates = await self._find_core_memory_duplicates(
+                duplicates = await self._find_memory_duplicates(
                     session,
                     owner_user_id,
-                    [*core_adds, *core_updates],
+                    [*add_keys, *core_updates],
                     scope_partition_key=scope_partition_key,
                     excluded_ids=frozenset(touched_ids),
                 )
@@ -6109,21 +5989,16 @@ class PostgreSQLDatabase(
                     if operation.action == "add":
                         shorthand_writes.append((index, None, operation.scope, operation.agent_id, operation.content))
                     elif operation.action == "update" and operation.id is not None:
-                        target = existing_by_id.get(operation.id)
-                        if target is None:
-                            shorthand_writes.append(
-                                (index, None, operation.scope, operation.agent_id, operation.content)
+                        target = existing_by_id[operation.id]
+                        shorthand_writes.append(
+                            (
+                                index,
+                                operation.id,
+                                typing_cast(str, target.scope),
+                                target.agent_id,
+                                operation.content,
                             )
-                        else:
-                            shorthand_writes.append(
-                                (
-                                    index,
-                                    operation.id,
-                                    typing_cast(str, target.scope),
-                                    target.agent_id,
-                                    operation.content,
-                                )
-                            )
+                        )
                 await self._validate_shorthand_uniqueness(
                     session,
                     owner_user_id,
@@ -6137,7 +6012,8 @@ class PostgreSQLDatabase(
                 )
                 now = utc_now_naive()
                 result_rows: list[Memory] = []
-                new_core_rows: dict[tuple[str, str | None, str], Memory] = {}
+                # Rows this batch inserts, so an exact duplicate later in the batch shares one row.
+                new_rows: dict[MemoryDuplicateKey, Memory] = {}
                 # (row, final-state embedding) to write once ids exist after flush.
                 # Adds only enqueue when they carry a vector (archival); updates
                 # always enqueue so the stored vector tracks the new state
@@ -6147,15 +6023,22 @@ class PostgreSQLDatabase(
                     if operation.action == "add":
                         if operation.kind is None or operation.content is None:
                             raise ValueError("add memory operation requires kind and content")
-                        if operation.kind == "core":
-                            key = (operation.scope, operation.agent_id, operation.content)
-                            duplicate = core_duplicates.get(key) or new_core_rows.get(key)
-                            if duplicate is not None:
+                        key = _memory_duplicate_key(
+                            operation.scope,
+                            operation.agent_id,
+                            operation.kind,
+                            operation.content,
+                            operation.valid_until,
+                            operation.content_embedding_model,
+                        )
+                        duplicate = duplicates.get(key) or new_rows.get(key)
+                        if duplicate is not None:
+                            if operation.kind == "core":
                                 duplicate.updated_at = now
                                 if operation.source_conversation_id is not None:
                                     duplicate.source_conversation_id = operation.source_conversation_id
-                                result_rows.append(duplicate)
-                                continue
+                            result_rows.append(duplicate)
+                            continue
                         row = Memory(
                             owner_user_id=owner_user_id,
                             scope=operation.scope,
@@ -6170,8 +6053,7 @@ class PostgreSQLDatabase(
                         )
                         session.add(row)
                         result_rows.append(row)
-                        if operation.kind == "core":
-                            new_core_rows[(operation.scope, operation.agent_id, operation.content)] = row
+                        new_rows[key] = row
                         if operation.content_embedding is not None:
                             embedding_writes.append(
                                 (row, operation.content_embedding, operation.content_embedding_model)
@@ -6179,37 +6061,14 @@ class PostgreSQLDatabase(
                     elif operation.action == "update":
                         if operation.id is None:
                             raise ValueError("update memory operation requires id")
-                        row = existing_by_id.get(operation.id)
-                        if row is None:
-                            # Only reachable for a dedup-redirect whose target
-                            # vanished (hard-missing updates raised above). Insert
-                            # the original add, which carries the full row state.
-                            if operation.kind is None or operation.content is None:
-                                raise ValueError("dedup redirect fallback requires kind and content")
-                            row = Memory(
-                                owner_user_id=owner_user_id,
-                                scope=operation.scope,
-                                agent_id=operation.agent_id,
-                                kind=operation.kind,
-                                content=operation.content,
-                                source_conversation_id=operation.source_conversation_id,
-                                scope_partition_key=scope_partition_key,
-                                valid_until=operation.valid_until,
-                                created_at=now,
-                                updated_at=now,
-                            )
-                            session.add(row)
-                            result_rows.append(row)
-                            if operation.content_embedding is not None:
-                                embedding_writes.append(
-                                    (row, operation.content_embedding, operation.content_embedding_model)
-                                )
-                            continue
+                        row = existing_by_id[operation.id]
                         final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
                         if final_kind == "core":
                             final_content = operation.content if operation.content is not None else row.content
-                            key = (row.scope, row.agent_id, final_content)
-                            duplicate = core_duplicates.get(key)
+                            key = _memory_duplicate_key(
+                                typing_cast(str, row.scope), row.agent_id, "core", final_content, None, None
+                            )
+                            duplicate = duplicates.get(key)
                             if duplicate is not None:
                                 duplicate.deleted_at = now
                                 duplicate.updated_at = now
@@ -6244,16 +6103,10 @@ class PostgreSQLDatabase(
                             core_scope_keys.add((operation.scope, operation.agent_id))
                         continue
                     assert operation.id is not None
-                    existing = existing_by_id.get(operation.id)
-                    if existing is not None:
-                        existing_kind = typing_cast(str, existing.kind)
-                        if existing_kind == "core" or operation.kind == "core":
-                            core_scope_keys.add((existing.scope, existing.agent_id))
-                    elif operation.kind == "core":
-                        # This is only the dedup-redirect insert path; the
-                        # operation carries the row scope because no row
-                        # remains to read it from.
-                        core_scope_keys.add((operation.scope, operation.agent_id))
+                    existing = existing_by_id[operation.id]
+                    existing_kind = typing_cast(str, existing.kind)
+                    if existing_kind == "core" or operation.kind == "core":
+                        core_scope_keys.add((existing.scope, existing.agent_id))
                 for scope, agent_id in core_scope_keys:
                     await self._validate_core_memory_scope_budget(
                         session,

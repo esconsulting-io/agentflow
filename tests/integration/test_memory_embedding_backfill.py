@@ -209,26 +209,25 @@ async def test_backfill_executes_real_sql_and_counts_only_committed_updates(
     ]
 
 
-@pytest.mark.parametrize("dedup_threshold", [None, 0.92])
 async def test_new_labelled_writes_coexist_with_unlabelled_legacy_rows(
     provenance_case: SimpleNamespace,
-    dedup_threshold: float | None,
 ) -> None:
     case = provenance_case
     pending_id = await _insert_memory(case, "unlabelled legacy row")
 
-    created = (
-        await case.database.create_memory(
-            case.owner_user_id,
-            "user",
-            None,
-            "archival",
-            "new archival row",
-            content_embedding=[1.0] + [0.0] * 1535,
-            content_embedding_model=MEMORY_EMBEDDING_MODEL,
-            archival_dedup_threshold=dedup_threshold,
-        )
-    ).memory
+    # The same text as the pending row: an exact repeat reuses only a row embedded with the same model.
+    result = await case.database.create_memory(
+        case.owner_user_id,
+        "user",
+        None,
+        "archival",
+        "unlabelled legacy row",
+        content_embedding=[1.0] + [0.0] * 1535,
+        content_embedding_model=MEMORY_EMBEDDING_MODEL,
+    )
+    assert result.outcome == "created"
+    created = result.memory
+    assert created.id != str(pending_id)
 
     async with case.database.async_session_factory() as session:
         rows = {
@@ -270,7 +269,6 @@ async def test_batch_and_update_writes_continue_while_backfill_is_pending(
                 content_embedding_model=MEMORY_EMBEDDING_MODEL,
             )
         ],
-        archival_dedup_threshold=None,
     )
     updated = await case.database.update_memory(
         case.owner_user_id,
