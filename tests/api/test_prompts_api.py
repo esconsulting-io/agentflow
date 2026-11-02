@@ -40,6 +40,7 @@ from framework.prompts.configuration import (
 )
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 import framework.services.subagent_service as subagent_service
 from framework.services.tool_service import ToolData
@@ -389,7 +390,9 @@ def prompt_api_harness(monkeypatch):
     # Catalog composition owns its database boundary; real dependency closure is
     # covered by the PostgreSQL draft-preview flow. This harness owns HTTP scope,
     # prompt ordering, and the absence of writes.
-    async def compose_resources(*, selected, **_kwargs):
+    async def compose_resources(*, selected=None, **_kwargs):
+        if selected is None:
+            return RuntimeResourceCatalog(skills=[], artifacts=[])
         return selected
 
     monkeypatch.setattr("framework.services.runtime_resource_catalog.runtime_resource_catalog", compose_resources)
