@@ -469,3 +469,21 @@ async def test_agent_kb_search_results_carry_citation_identity(monkeypatch):
     assert chunk["source"] == "kb://kb-1/doc-1"
     assert chunk["kb_id"] == "kb-1"
     assert chunk["score_kind"] == "rrf"
+
+
+@pytest.mark.asyncio
+async def test_detaching_a_resource_another_selection_includes_is_a_conflict(monkeypatch) -> None:
+    from framework.services.agent_tool_requirements import RequiredResourceError
+
+    invalidate = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "invalidate_agent_resource_runtime_cache", invalidate)
+    unassign = AsyncMock(side_effect=RequiredResourceError("Skill 'planning' is required by tool 'planning'"))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await shared_endpoint.detach_agent_resource(
+            "agent-1", operation="skill detach", unassign=unassign, not_assigned_detail="missing"
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Skill 'planning' is required by tool 'planning'"
+    invalidate.assert_not_awaited()

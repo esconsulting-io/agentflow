@@ -3,14 +3,14 @@
 from collections.abc import Collection
 from dataclasses import dataclass
 import json
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
-from framework.services.resource_dependencies import ResourceGraph, ResourceKind
+from framework.services.resource_dependencies import ResourceGraph, ResourceKind, ResourceRef
 from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
 from framework.tools.catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
@@ -27,7 +27,11 @@ REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"
 
 
-class RequiredToolError(ValueError):
+class RequiredResourceError(ValueError):
+    """Removing a resource would break a capability the agent still selects (HTTP 409)."""
+
+
+class RequiredToolError(RequiredResourceError):
     """An agent capability requires a tool that cannot be removed or supplied."""
 
 
@@ -51,6 +55,42 @@ async def _graph_with_skill_rows(session: AsyncSession) -> ResourceGraph:
         edges.update(("tool", name) for name in validate_skill_required_tools(row.required_tools))
         edges.update(("artifact", name) for name in validate_skill_required_artifacts(row.required_artifacts))
     return graph
+
+
+async def require_resource_not_included(
+    session: AsyncSession, agent_id: str, kind: Literal["skill", "artifact"], name: str
+) -> None:
+    """Reject removing an explicit skill/artifact that another selection of the agent still includes.
+
+    Removing such a root would be inert (the graph keeps composing it), so a
+    single-resource removal names the owners instead of pretending to succeed.
+    """
+    from framework.services.resource_dependencies import resource_closure
+
+    graph = await _graph_with_skill_rows(session)
+    rows = await session.execute(
+        text("""
+            SELECT 'tool' AS kind, t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id
+            WHERE a.agent_id = :agent_id AND a.is_active = true AND t.is_active = true
+              AND (a.assignment_source <> 'system_default'
+                   OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')
+            UNION ALL
+            SELECT 'skill', s.name FROM agent_skills a JOIN skills s ON s.id = a.skill_id
+            WHERE a.agent_id = :agent_id AND a.is_active = true AND s.is_active = true
+            UNION ALL
+            SELECT 'artifact', r.name FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id
+            WHERE a.agent_id = :agent_id AND a.is_active = true AND r.is_active = true
+        """),
+        {"agent_id": agent_id},
+    )
+    target: ResourceRef = (kind, name)
+    owners = sorted(
+        f"{row.kind} '{row.name}'"
+        for row in rows
+        if (row.kind, row.name) != target and target in resource_closure({(row.kind, row.name)}, graph)
+    )
+    if owners:
+        raise RequiredResourceError(f"{kind.title()} '{name}' is required by {', '.join(owners)}")
 
 
 async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind, name: str) -> list[str]:

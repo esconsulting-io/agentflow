@@ -24,6 +24,7 @@ from framework.services.agent_resource_tool_requirements import (
 from framework.services.agent_tool_requirements import (
     RequiredToolError,
     get_agent_tool_requirements,
+    require_resource_not_included,
     sync_agent_tool_requirements,
 )
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
@@ -300,7 +301,23 @@ class _AgentCatalogMixin:
         *,
         assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
     ) -> None:
-        """Persist an exact independently selected artifact set."""
+        """Persist an exact independently selected artifact set.
+
+        Only artifacts this save newly selects take ``assignment_source``; a
+        retained selection keeps its provenance (for example a seeded default).
+        """
+        retained = set(
+            (
+                await session.execute(
+                    text(
+                        "SELECT artifact_id::text FROM agent_artifacts "
+                        "WHERE agent_id = :agent_id AND is_active = true "
+                        "AND artifact_id = ANY(CAST(:artifact_ids AS uuid[]))"
+                    ),
+                    {"agent_id": agent_id, "artifact_ids": artifact_ids},
+                )
+            ).scalars()
+        )
         await self._replace_agent_resource_assignments_in_session(
             session,
             agent_id,
@@ -308,15 +325,18 @@ class _AgentCatalogMixin:
             "artifact_id",
             artifact_ids,
         )
-        await session.execute(
-            text("""
-                UPDATE agent_artifacts
-                SET assignment_source = :assignment_source, updated_at = CURRENT_TIMESTAMP
-                WHERE agent_id = :agent_id
-                  AND assignment_source IS DISTINCT FROM :assignment_source
-            """),
-            {"agent_id": agent_id, "assignment_source": assignment_source},
-        )
+        added = [artifact_id for artifact_id in artifact_ids if artifact_id not in retained]
+        if added:
+            await session.execute(
+                text("""
+                    UPDATE agent_artifacts
+                    SET assignment_source = :assignment_source, updated_at = CURRENT_TIMESTAMP
+                    WHERE agent_id = :agent_id
+                      AND artifact_id = ANY(CAST(:artifact_ids AS uuid[]))
+                      AND assignment_source IS DISTINCT FROM :assignment_source
+                """),
+                {"agent_id": agent_id, "artifact_ids": added, "assignment_source": assignment_source},
+            )
 
     async def replace_agent_assignments_in_session(
         self,
@@ -1603,6 +1623,16 @@ class _AgentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 await acquire_locks(session, [agent_lock_key(agent_id)])
+                if table in {"agent_skills", "agent_artifacts"}:
+                    catalog_table = "skills" if table == "agent_skills" else "artifacts"
+                    name = await session.scalar(
+                        text(f"SELECT name FROM {catalog_table} WHERE id = CAST(:resource_id AS uuid)"),
+                        {"resource_id": resource_id},
+                    )
+                    if name is not None:
+                        await require_resource_not_included(
+                            session, agent_id, "skill" if table == "agent_skills" else "artifact", name
+                        )
                 result = await session.execute(
                     text(
                         f"UPDATE {table} SET is_active = false{source_update}, updated_at = CURRENT_TIMESTAMP "

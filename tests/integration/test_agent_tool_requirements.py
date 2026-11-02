@@ -15,6 +15,7 @@ from framework.services.agent_tool_assignment_service import AgentToolAuthorityE
 from framework.services.agent_tool_requirements import (
     REQUIREMENT_CONFIG_KEY,
     USER_DISABLED_CONFIG_KEY,
+    RequiredResourceError,
     RequiredToolError,
     get_agent_tool_requirements,
     sync_agent_tool_requirements,
@@ -40,7 +41,7 @@ async def state(monkeypatch):
         "search_past_conversations",
         "read_conversation",
         "search_attachments",
-        "read_file",
+        "read_attachment",
         "get_mention_context",
         "planning",
         "update_plan",
@@ -279,7 +280,7 @@ async def test_convergence_is_idempotent_and_query_count_is_independent_of_agent
             "search_current_conversation",
             "search_past_conversations",
             "read_conversation",
-            "read_file",
+            "read_attachment",
             "search_attachments",
             "get_mention_context",
         }
@@ -1172,3 +1173,61 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
             assert [(row["id"], row["registered_to_agent"]) for row in historical.json()] == [(skill["id"], False)]
         assert await db.get_skills(root) == []
         assert "search_web" not in await assignments(db, root)
+
+
+async def test_single_removal_of_an_included_playbook_conflicts_and_full_saves_keep_artifact_provenance(state):
+    db, root, _ = state
+    async with db.async_session_factory() as session:
+        planning_skill_id = await session.scalar(text("SELECT id::text FROM skills WHERE name = 'planning'"))
+    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
+    await db.assign_skill(root, planning_skill_id)
+
+    # The planning tool still includes its playbook, so removing only the explicit skill is refused atomically.
+    with pytest.raises(RequiredResourceError, match="tool 'planning'"):
+        await db.unassign_skill(root, planning_skill_id)
+    assert planning_skill_id in await db.get_skills(root)
+
+    await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
+    assert await db.unassign_skill(root, planning_skill_id) is True
+
+    retained_id, added_id = uuid4(), uuid4()
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [
+                ArtifactModel(id=retained_id, name=root, description="Seeded", label="Seeded", available=True),
+                ArtifactModel(id=added_id, name=f"{root}-added", description="Chosen", label="Chosen", available=True),
+            ]
+        )
+        await session.flush()
+        await session.execute(
+            text(
+                "INSERT INTO agent_artifacts (agent_id, artifact_id, is_active, assignment_source) "
+                "VALUES (:agent_id, CAST(:artifact_id AS uuid), true, 'system_default')"
+            ),
+            {"agent_id": root, "artifact_id": str(retained_id)},
+        )
+        await session.commit()
+    try:
+        async with db.async_session_factory() as session:
+            await db.replace_agent_assignments_in_session(session, root, artifact_ids=[str(retained_id), str(added_id)])
+            await session.commit()
+        async with db.async_session_factory() as session:
+            sources = dict(
+                (
+                    await session.execute(
+                        text(
+                            "SELECT artifact_id::text, assignment_source FROM agent_artifacts "
+                            "WHERE agent_id = :agent_id AND is_active = true"
+                        ),
+                        {"agent_id": root},
+                    )
+                ).all()
+            )
+        assert sources == {str(retained_id): "system_default", str(added_id): "user"}
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("DELETE FROM artifacts WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                {"ids": [str(retained_id), str(added_id)]},
+            )
+            await session.commit()

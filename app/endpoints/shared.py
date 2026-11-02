@@ -121,6 +121,7 @@ from framework.services.agent_resource_tool_requirements import (
     AgentResourceType,
     attach_agent_resource_with_required_tools as attach_agent_resource_with_required_tools_in_transaction,
 )
+from framework.services.agent_tool_requirements import RequiredResourceError
 from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES, ArtifactService
 from framework.services.budget_warning_service import get_for_turn
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
@@ -2456,8 +2457,15 @@ async def detach_agent_resource(
     unassign: Callable[[], Awaitable[bool]],
     not_assigned_detail: str,
 ) -> None:
-    """Detach or disable one agent resource and invalidate its runtime tree."""
-    removed = await unassign()
+    """Detach or disable one agent resource and invalidate its runtime tree.
+
+    A resource another selection still includes is protected: the removal rolls
+    back and returns HTTP 409 naming the owners.
+    """
+    try:
+        removed = await unassign()
+    except RequiredResourceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not removed:
         raise HTTPException(status_code=404, detail=not_assigned_detail)
     await invalidate_agent_resource_runtime_cache(agent_db_id, tools=False, operation=operation)
