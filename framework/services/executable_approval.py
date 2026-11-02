@@ -274,13 +274,13 @@ async def handle_executable_approval_workflow(
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
 
-    ``interactive`` is the caller's resolved interactivity. A run whose approval cannot reach anyone who can decide
-    it (see ``approval_can_reach_approver``) fails at once with ``APPROVAL_REQUIRES_INTERACTIVE_USER`` instead of
-    registering a request nobody will answer.
+    ``interactive`` is the caller's resolved interactivity. An attended run whose approval cannot reach anyone who
+    can decide it (see ``approval_can_reach_approver``) fails at once with ``APPROVAL_REQUIRES_INTERACTIVE_USER``
+    instead of registering a request nobody will answer.
     ``unattended`` marks an automated (workflow) run: nobody is watching the turn, so the request is the owner's
-    pending approval (persisted, with an inbox marker) and an approval with no timeout of its own expires after
-    ``UNATTENDED_APPROVAL_TIMEOUT_SECONDS`` instead of waiting forever. Approve resumes the run; deny or expiry
-    returns the standard not-executed outcome to the agent.
+    pending approval (persisted, with an inbox marker) that the owner answers from their inbox, and an approval with
+    no timeout of its own expires after ``UNATTENDED_APPROVAL_TIMEOUT_SECONDS`` instead of waiting forever. Approve
+    resumes the run; deny or expiry returns the standard not-executed outcome to the agent.
 
     ``approval_preview`` is a JSON object the executable derived before the wait (for example the resolved
     recipients of a reply). It reaches the approver as ``content.approval_preview`` on APPROVAL_REQUIRED.
@@ -311,7 +311,7 @@ async def handle_executable_approval_workflow(
         raise TypeError("approval_preview must be a string-keyed JSON object")
 
     event_call_id = call_id or context.call_id
-    if not approval_can_reach_approver(interactive=interactive):
+    if not unattended and not approval_can_reach_approver(interactive=interactive):
         raise ToolExecutionError(
             message=(
                 f"'{tool_name}' needs a person to approve it, but this run has no interactive user who can. "
