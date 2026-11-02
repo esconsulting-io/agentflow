@@ -10,7 +10,8 @@ already deactivates the ``tools`` row and deletes ``system_default``
 assignments; it deliberately leaves user-owned assignments in place. For every
 agent with a user-owned assignment, this migration selects the block in that
 agent's authored (non-``system_default``) prompt configurations, then deletes
-the assignment. ``system_default`` configurations are recomposed from code
+the assignment. The block, like the tool, is a default for every agent, so no
+agent is exempt. ``system_default`` configurations are recomposed from code
 defaults at boot, and ``tools`` rows are never deleted.
 """
 
@@ -30,15 +31,6 @@ depends_on = None
 
 _RETIRED_TOOL_NAME = "get_current_conversation_link"
 _BLOCK_ID = "current_conversation"
-# Code agents the block registration targets at this revision. User-created
-# agents (is_system_agent = false) are targeted by every configurable block.
-_BLOCK_SYSTEM_AGENT_NAMES = (
-    "MainAgent",
-    "DefaultSubAgent",
-    "ResearchAgent",
-    "SlackAgent",
-    "ArtifactAuthorAgent",
-)
 
 
 def _block_ids_with_current_conversation(config: Mapping[str, Any], user_lane_block_ids: set[str]) -> list[str] | None:
@@ -74,10 +66,9 @@ def upgrade() -> None:
     assignments = (
         bind.execute(
             sa.text(
-                "SELECT agent_tools.agent_id, agent_tools.tool_id, agents.name, agents.is_system_agent "
+                "SELECT agent_tools.agent_id, agent_tools.tool_id "
                 "FROM agent_tools "
                 "JOIN tools ON tools.id = agent_tools.tool_id "
-                "JOIN agents ON agents.id = agent_tools.agent_id "
                 "WHERE tools.name = :tool_name AND agent_tools.assignment_source = 'user' "
                 "ORDER BY agent_tools.agent_id"
             ),
@@ -88,30 +79,29 @@ def upgrade() -> None:
     )
     for assignment in assignments:
         agent_id = assignment["agent_id"]
-        if not assignment["is_system_agent"] or assignment["name"] in _BLOCK_SYSTEM_AGENT_NAMES:
-            user_lane_block_ids = _user_lane_block_ids(bind, agent_id)
-            configs = (
-                bind.execute(
-                    sa.text(
-                        "SELECT id, block_ids FROM prompt_configs "
-                        "WHERE agent_id = :agent_id AND configuration_source <> 'system_default' ORDER BY id"
-                    ),
-                    {"agent_id": agent_id},
-                )
-                .mappings()
-                .all()
+        user_lane_block_ids = _user_lane_block_ids(bind, agent_id)
+        configs = (
+            bind.execute(
+                sa.text(
+                    "SELECT id, block_ids FROM prompt_configs "
+                    "WHERE agent_id = :agent_id AND configuration_source <> 'system_default' ORDER BY id"
+                ),
+                {"agent_id": agent_id},
             )
-            for config in configs:
-                block_ids = _block_ids_with_current_conversation(config, user_lane_block_ids)
-                if block_ids is None:
-                    continue
-                bind.execute(
-                    sa.text(
-                        "UPDATE prompt_configs SET block_ids = :block_ids, revision = revision + 1, "
-                        "updated_at = NOW() WHERE id = :id"
-                    ).bindparams(sa.bindparam("block_ids", type_=JSONB)),
-                    {"id": config["id"], "block_ids": block_ids},
-                )
+            .mappings()
+            .all()
+        )
+        for config in configs:
+            block_ids = _block_ids_with_current_conversation(config, user_lane_block_ids)
+            if block_ids is None:
+                continue
+            bind.execute(
+                sa.text(
+                    "UPDATE prompt_configs SET block_ids = :block_ids, revision = revision + 1, "
+                    "updated_at = NOW() WHERE id = :id"
+                ).bindparams(sa.bindparam("block_ids", type_=JSONB)),
+                {"id": config["id"], "block_ids": block_ids},
+            )
         bind.execute(
             sa.text("DELETE FROM agent_tools WHERE agent_id = :agent_id AND tool_id = :tool_id"),
             {"agent_id": agent_id, "tool_id": assignment["tool_id"]},

@@ -42,7 +42,14 @@ _GUIDANCE = (
     'Markdown [label](url) (escape [ and ]), HTML <a href="url">label</a> (HTML-escape the label). '
     "Past conversations have no link."
 )
-_BLOCK_AGENTS = ("MainAgent", "DefaultSubAgent", "ResearchAgent", "SlackAgent", "ArtifactAuthorAgent")
+_SYSTEM_AGENTS = (
+    "MainAgent",
+    "DefaultSubAgent",
+    "ResearchAgent",
+    "SlackAgent",
+    "ArtifactAuthorAgent",
+    "ModelCouncilAgent",
+)
 
 
 @pytest_asyncio.fixture
@@ -71,14 +78,14 @@ def _expected(conversation_id: str) -> str:
     )
 
 
-async def test_bootstrap_assigns_block_to_targeted_agents_only(bootstrapped_tenant: str) -> None:
+async def test_bootstrap_assigns_block_to_every_agent(bootstrapped_tenant: str) -> None:
     db = await get_database()
-    for agent_name in (*_BLOCK_AGENTS, "ModelCouncilAgent"):
+    for agent_name in _SYSTEM_AGENTS:
         agent = await db.get_agent_by_name(agent_name)
         assert agent is not None
         config = await db.get_prompt_config(agent.id, None)
         assert config is not None
-        assert ("current_conversation" in config.block_ids) is (agent_name in _BLOCK_AGENTS), agent_name
+        assert "current_conversation" in config.block_ids, agent_name
 
 
 async def test_block_renders_exact_url_per_conversation(bootstrapped_tenant: str) -> None:

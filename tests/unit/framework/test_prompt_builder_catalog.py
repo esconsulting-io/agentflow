@@ -398,6 +398,12 @@ def test_prospective_agent_defaults_are_neutral_composition_plus_global_blocks(r
     ]
 
 
+def test_current_conversation_is_a_default_for_every_code_agent() -> None:
+    """The block replaced a tool every agent had by default, so no code agent is left out of its default."""
+    catalog = build_prompt_block_catalog(agent_name="ModelCouncilAgent", role=ExecutionType.SUB_AGENT)
+    assert "current_conversation" in default_prompt_block_ids(catalog, agent_name="ModelCouncilAgent")
+
+
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
     shared = {
         "name": "tenant_rules",

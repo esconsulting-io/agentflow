@@ -3,7 +3,9 @@
 The URL is a pure function of the deployment web origin
 (``AGENTFLOW_WEB_BASE_URL`` -> ``settings.WEB_BASE_URL``) and the bound
 conversation id, so it is rendered into the prompt instead of fetched by a
-tool call. The cache is keyed by conversation id; the block sorts last in the
+tool call. Like the retired tool, it is a default for every agent (no
+``agents=`` targeting), including extension-registered agents, and tenant
+admins deselect it per agent. The cache is keyed by conversation id; the block sorts last in the
 conversation-context lane so the per-conversation line follows every
 tenant- and user-stable system segment and leaves their provider prompt
 caches intact across conversations.
@@ -15,7 +17,7 @@ import re
 from urllib.parse import quote
 
 from config import settings
-from config.settings import MAIN_AGENT_NAME, WEB_BASE_URL_TENANT_PLACEHOLDER
+from config.settings import WEB_BASE_URL_TENANT_PLACEHOLDER
 from framework.context.tool_context import get_conversation_id, get_tenant_id
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 
@@ -48,7 +50,6 @@ def web_base_url_for_tenant(web_base_url: str) -> str:
 
 
 @prompt_block(
-    agents=[MAIN_AGENT_NAME, "DefaultSubAgent", "ResearchAgent", "SlackAgent", "ArtifactAuthorAgent"],
     scope="conversation",
     configurable=True,
     category="context",

@@ -164,7 +164,7 @@ async def test_upgrade_moves_user_owned_link_tool_rows_onto_the_block() -> None:
         ("custom-system-default", None): (["execution_protocol"], 1),
         ("custom-already-selected", None): (["current_conversation"], 1),
         ("main", None): (["communication"], 1),
-        ("emails", None): (["communication"], 1),
+        ("emails", None): (["communication", "current_conversation"], 2),
     }
     assert assignments == [
         ("custom-with-note", "read_conversation", "user"),
