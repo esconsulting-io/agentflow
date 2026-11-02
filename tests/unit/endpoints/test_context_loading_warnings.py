@@ -190,13 +190,13 @@ async def test_prompt_block_builder_value_error_degrades(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_prompt_block_build_binds_fixture_catalog_scope(monkeypatch):
-    from framework.evals.context import active_prompt_fixture_set
+    from framework.evals.context import active_prompt_eval_environment
 
-    async def _capture_fixture_scope(*_args, **_kwargs):
-        assert active_prompt_fixture_set() == "core"
+    async def _capture_eval_environment_scope(*_args, **_kwargs):
+        assert active_prompt_eval_environment() == "core"
         return {"available_knowledge_bases": "fixture catalog"}, []
 
-    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _capture_fixture_scope)
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _capture_eval_environment_scope)
     agent = SimpleNamespace(name="PromptAgent", role=ExecutionType.AGENT, _db_agent_id="agent-db-id")
 
     snapshot, _rows = await exec_mod._build_prompt_block_sources_for_agent(
@@ -205,7 +205,7 @@ async def test_prompt_block_build_binds_fixture_catalog_scope(monkeypatch):
         preload_only=False,
         label="prompt_blocks",
         db_prompt_blocks=[],
-        eval_fixture_set="core",
+        eval_environment="core",
     )
 
     assert snapshot == {"available_knowledge_bases": "fixture catalog"}

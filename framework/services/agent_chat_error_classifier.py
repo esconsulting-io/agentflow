@@ -33,6 +33,7 @@ AgentChatErrorCategory = Literal[
     "request_too_large",
     "required_context",
     "response_format",
+    "run_budget",
     "session_expired",
     "stream_parse",
     "tenant_budget",
@@ -140,7 +141,24 @@ _PROVIDER_RATE_LIMIT_TYPES = {
 _PROVIDER_TIMEOUT_TYPES = {
     "Timeout",
     "StreamIdleTimeout",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "LiteLLMTimeout",
     "provider_timeout",
+}
+_NETWORK_ERROR_TYPES = {
+    "ConnectionError",
+    "ConnectionResetError",
+    "BrokenPipeError",
+    "NetworkError",
+    "ConnectError",
+    "ReadError",
+    "WriteError",
+    "RemoteProtocolError",
+    "LiteLLMAPIConnectionError",
+    "network",
 }
 _PROVIDER_UNAVAILABLE_TYPES = {
     "APIConnectionError",
@@ -290,6 +308,8 @@ def _category_from_error(
     if prefer_status_code and (status_category := _category_from_status(status_code)):
         return status_category
 
+    if error_type == "RunBudgetReached":
+        return "run_budget"
     if error_type in {
         "BudgetLimitReached",
         "TenantBudgetExceeded",
@@ -297,7 +317,7 @@ def _category_from_error(
         "tenant_budget_exceeded",
     }:
         return "tenant_budget"
-    if error_type in {"UserBudgetExceeded", "user_budget_exceeded"}:
+    if error_type in {"UserBudgetExceeded", "UserBudgetLimitReached", "user_budget_exceeded"}:
         return "user_budget"
     if error_type == "BudgetEnforcementUnavailable":
         # Fail-closed admission: no provider call can dispatch until an operator restores the budget authority.
@@ -334,6 +354,8 @@ def _category_from_error(
         return "generation_failed"
     if error_type == "ToolDraftValidationUnavailableError":
         return "tool_unavailable"
+    if error_type in _NETWORK_ERROR_TYPES:
+        return "network"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
@@ -447,6 +469,10 @@ def classify_agent_chat_error(
     elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
         result["user_message"] = (
             "The monthly AI budget has been reached. Contact an admin to request an increased budget."
+        )
+    elif effective_error_type == "UserBudgetLimitReached":
+        result["user_message"] = (
+            "Your monthly AI budget has been reached. Contact an admin to request an increased budget."
         )
     elif effective_error_type == "PromptConfigReadTimeout":
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE

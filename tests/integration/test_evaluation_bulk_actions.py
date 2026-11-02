@@ -1,0 +1,461 @@
+"""PostgreSQL and Redis coverage for rerunning every failed slot and re-judging a run in one request."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from decimal import Decimal
+import json
+from uuid import uuid4
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+from sqlalchemy import event, text
+
+from app.endpoints import evals as evals_endpoint
+from app.middleware.auth0_middleware import get_current_principal
+from framework.agents import shared_registry
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.batch.job_store import get_status, parse_metadata_dict
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.connection import get_current_tenant, get_database, tenant_context
+from framework.llm import litellm_service as llm
+from framework.llm.model_registry import ReasoningConfig
+from framework.services import ServiceRegistry
+from framework.services.evaluation_run_service import EvaluationRunService
+from framework.utils import redis_pool
+from framework.workers.batch_worker import _request_payload_from_job
+from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.test_evaluation_run_persistence import _CONFIGURED_REDIS_URL, _eventually, _SlowProviderLLM
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+_CANDIDATE = {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}
+# EvaluationJudgeAgent's configured judge, which a run without a requested judge uses.
+_RUN_JUDGE = {
+    "model_id": "openai/gpt-5.4-mini",
+    "reasoning": {"mode": "effort", "effort": "low", "reasoning_budget_tokens": None},
+}
+_OVERRIDE_JUDGE = {"model_id": "openai/gpt-5.4", "reasoning": {"mode": "effort", "effort": "high"}}
+
+
+class _ScriptedProvider(_SlowProviderLLM):
+    """The provider boundary behind real dispatch admission, each call settling an exact 0.25 USD receipt.
+
+    A candidate in ``fail_once`` raises once before anything is dispatched, so its attempt provably failed. A judge
+    of a question in ``wrong`` returns a fail verdict. A candidate in ``hang`` waits until its chat is cancelled. A
+    candidate in ``rendezvous`` answers only once every one of them is at the provider together.
+    """
+
+    def __init__(self, markers: tuple[str, ...]) -> None:
+        super().__init__(markers)
+        self.fail_once: set[str] = set()
+        self.wrong: set[str] = set()
+        self.hang: set[str] = set()
+        self.rendezvous: asyncio.Barrier | None = None
+        self.rendezvous_labels: set[str] = set()
+        self.judge_calls: list[tuple[str, str, ReasoningConfig | None]] = []
+
+    def _label(self, messages) -> tuple[str, bool]:
+        label, _ = super()._label(messages)
+        return label, label in self.hang
+
+    def _get_intelligent_response(self, messages, tools):
+        label, _ = self._label(messages)
+        if label.startswith("judge:"):
+            verdict = "fail" if label.removeprefix("judge:") in self.wrong else "pass"
+            return json.dumps(
+                {
+                    "verdict": verdict,
+                    "reason": "Compared with 42.",
+                    "turns": [{"turn": 1, "verdict": verdict, "reason": "Compared with 42."}],
+                }
+            ), None
+        return "42", None
+
+    async def create_response(self, messages, model, temperature, stream=True, context=None, **kwargs):
+        label, _ = self._label(messages)
+        if label in self.fail_once:
+            self.fail_once.remove(label)
+            self.requests.append(label)
+            raise RuntimeError("scripted provider outage before dispatch")
+        if label.startswith("judge:"):
+            self.judge_calls.append((label, model, kwargs.get("reasoning")))
+        if label in self.rendezvous_labels and self.rendezvous is not None:
+            await asyncio.wait_for(self.rendezvous.wait(), timeout=20)
+        return await super().create_response(
+            messages=messages, model=model, temperature=temperature, stream=stream, context=context, **kwargs
+        )
+
+
+class _Harness:
+    def __init__(self, client: AsyncClient, tenant: str, agent_id: str) -> None:
+        self.client = client
+        self.tenant = tenant
+        self.agent_id = agent_id
+        self.question_set_ids: list[str] = []
+
+    async def run(self, questions: list[str | list[str]], **extra) -> dict:
+        """Start a run over ``questions``, each one turn or its ordered turns, every turn expecting 42."""
+        question_set = await self.client.post(
+            "/api/v1/evals/question-sets",
+            json={
+                "name": f"Bulk {uuid4().hex}",
+                "questions": [
+                    {
+                        "turns": [
+                            {"question": turn, "expected_answer": "42"}
+                            for turn in ([question] if isinstance(question, str) else question)
+                        ]
+                    }
+                    for question in questions
+                ],
+            },
+        )
+        assert question_set.status_code == 201, question_set.text
+        self.question_set_ids.append(question_set.json()["id"])
+        created = await self.client.post(
+            "/api/v1/evals/runs",
+            headers={"Idempotency-Key": uuid4().hex},
+            json={
+                "question_set_ids": [question_set.json()["id"]],
+                "agent_id": self.agent_id,
+                "candidates": [_CANDIDATE],
+                **extra,
+            },
+        )
+        assert created.status_code == 202, created.text
+        return created.json()
+
+    async def active_job(self, run_id: str) -> dict:
+        run = await EvaluationRunService.get_run(run_id=run_id)
+        assert run is not None and run.active_job_id is not None
+        job = await get_status(run.active_job_id)
+        assert job is not None
+        return job
+
+    async def process(self, run_id: str) -> dict:
+        job = await self.active_job(run_id)
+        metadata = parse_metadata_dict(job["metadata"])
+        assert metadata is not None
+        async with tenant_context(self.tenant):
+            await evals_endpoint.process_evaluation_run_job(
+                job_id=job["id"],
+                request_payload=_request_payload_from_job(job, metadata),
+                budget_context=metadata["budget_context"],
+                tenant_id=self.tenant,
+                user_id=job["created_by_user_id"],
+            )
+        return await self.get(run_id)
+
+    async def get(self, run_id: str) -> dict:
+        response = await self.client.get(f"/api/v1/evals/runs/{run_id}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _SlowProviderLLM):
+    """The evaluation API of the funded processing tenant with ``provider`` behind its MainAgent, torn down after."""
+    from config import settings as config
+
+    context, _fence, _authority = funded_processing_tenant
+    tenant = get_current_tenant()
+    # Chat cancellation crosses requests through Redis, as deployed.
+    if not _CONFIGURED_REDIS_URL:
+        pytest.fail("REDIS_URL is required for evaluation integration tests")
+    monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
+    monkeypatch.setattr(config, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    await redis_pool.close_shared_redis()
+    register_runtime_catalog_modules()
+    database = await get_database()
+    await bootstrap_tenant(database)
+    agent = await database.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    ServiceRegistry.register("llm_service", provider)
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"eval-bulk-{uuid4().hex}"), tenant_name=tenant, runtime_budget_context=context
+    )
+    app = FastAPI()
+    app.include_router(evals_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            yield _Harness(client, tenant, agent.id), database
+    finally:
+        # The processing tenant is shared by the session; its question-set list and runs are tenant-wide.
+        async with database.async_session_factory() as session, session.begin():
+            owner = {"owner": principal.user_id}
+            await session.execute(text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), owner)
+            await session.execute(text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), owner)
+            await session.execute(text("DELETE FROM evaluation_question_sets WHERE owner_user_id = :owner"), owner)
+
+
+@pytest.fixture
+async def harness(funded_processing_tenant, monkeypatch):
+    provider = _ScriptedProvider(("Q1", "Q2", "Q3", "Q4"))
+    async for bulk, database in evaluation_harness(funded_processing_tenant, monkeypatch, provider):
+        yield bulk, provider, database
+
+
+def _slots(run: dict) -> list[list[tuple]]:
+    """Every attempt of every question slot: status, attempt number and its judges' model, reasoning and verdict."""
+    return [
+        [
+            (
+                attempt["attempt_number"],
+                attempt["status"],
+                [
+                    (
+                        judge["attempt_number"],
+                        judge["model_id"],
+                        judge["reasoning"]["effort"],
+                        judge["status"],
+                        judge["verdict"]["verdict"] if judge["verdict"] else None,
+                    )
+                    for judge in attempt["judge_attempts"]
+                ],
+            )
+            for attempt in question["candidate_attempts"]
+        ]
+        for question in run["questions"]
+    ]
+
+
+async def test_rerun_failed_and_rejudge_each_queue_one_job_that_runs_concurrently_and_records_its_judge(
+    harness, monkeypatch
+) -> None:
+    """Fails when rerun-failed misses or adds a slot (a passing or earlier attempt; a wrong-verdict or unknown one it
+    was asked to include), queues more than one job or runs its items one at a time, lets a second bulk request or a
+    single rerun into the run while it runs, or duplicates work on an Idempotency-Key replay; when a re-judge does not
+    dispatch its override judge, does not record the judge each verdict came from, re-judges attempts outside its
+    verdict filter, or numbers a new judge so it is not the newest; when the run detail hides bulk progress; or when
+    the queries a bulk request makes grow with the attempts it queues."""
+    bulk, provider, database = harness
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
+    provider.fail_once = {"candidate:Q2", "candidate:Q4"}
+    provider.wrong = {"Q3"}
+    created = await bulk.run(["Q1: six times seven?", "Q2: six times seven?", "Q3: six times seven?", "Q4: 6 x 7?"])
+    run_id = created["id"]
+    first = await bulk.process(run_id)
+    q4_attempt = first["questions"][3]["candidate_attempts"][0]
+    # Q4's outcome became unknown: the worker lost track of a call that may have reached its provider.
+    async with database.async_session_factory() as session, session.begin():
+        await session.execute(
+            text("UPDATE evaluation_candidate_attempts SET status = 'unknown' WHERE id = :id"), {"id": q4_attempt["id"]}
+        )
+    low = "low"
+    assert _slots(await bulk.get(run_id)) == [
+        [(1, "completed", [(1, _RUN_JUDGE["model_id"], low, "completed", "pass")])],
+        [(1, "failed", [(1, _RUN_JUDGE["model_id"], low, "not_run", None)])],
+        [(1, "completed", [(1, _RUN_JUDGE["model_id"], low, "completed", "fail")])],
+        [(1, "unknown", [(1, _RUN_JUDGE["model_id"], low, "not_run", None)])],
+    ]
+
+    preflights = [
+        (await bulk.client.post(f"/api/v1/evals/runs/{run_id}/rerun-failed/preflight", json=body)).json()
+        for body in ({}, {"include_unknown": False})
+    ]
+    assert [(preflight["count"], preflight["budget_status"]) for preflight in preflights] == [
+        (3, "available"),
+        (2, "available"),
+    ]
+    key = uuid4().hex
+    rerun = await bulk.client.post(
+        f"/api/v1/evals/runs/{run_id}/rerun-failed", headers={"Idempotency-Key": key}, json={}
+    )
+    assert rerun.status_code == 202, rerun.text
+    queued = await bulk.get(run_id)
+    new_attempts = [question["candidate_attempts"][-1] for question in queued["questions"][1:]]
+    assert rerun.json() == {
+        "run_id": run_id,
+        "kind": "rerun_failed",
+        "count": 3,
+        "attempt_ids": [attempt["id"] for attempt in new_attempts],
+    }
+    assert (queued["status"], queued["activity"]) == ("queued", {"kind": "rerun_failed", "enqueued": 3, "done": 0})
+    job = await bulk.active_job(run_id)
+    async with database.async_session_factory() as session:
+        items = list(
+            await session.scalars(
+                text("SELECT item_data FROM batch_job_items WHERE job_id = :job_id ORDER BY item_index"),
+                {"job_id": job["id"]},
+            )
+        )
+    assert [json.loads(item) if isinstance(item, str) else item for item in items] == [
+        {"candidate_attempt_id": attempt["id"]} for attempt in new_attempts
+    ]
+
+    # While the bulk job is queued, every other rerun of the run is refused and a replay queues nothing new.
+    refused = [
+        await bulk.client.post(
+            f"/api/v1/evals/runs/{run_id}/rejudge", headers={"Idempotency-Key": uuid4().hex}, json={}
+        ),
+        await bulk.client.post(
+            f"/api/v1/evals/runs/{run_id}/candidate-attempts/{q4_attempt['id']}/rerun",
+            headers={"Idempotency-Key": uuid4().hex},
+        ),
+    ]
+    assert [(response.status_code, response.json()["detail"]) for response in refused] == [
+        (409, "An evaluation rerun cannot be queued while its run is active")
+    ] * 2
+    replay = await bulk.client.post(
+        f"/api/v1/evals/runs/{run_id}/rerun-failed", headers={"Idempotency-Key": key}, json={}
+    )
+    assert (replay.status_code, replay.json()) == (202, rerun.json())
+    assert await bulk.get(run_id) == queued
+
+    # Both reruns must be at the provider together to answer: a job that ran them one at a time would stall here.
+    provider.rendezvous = asyncio.Barrier(2)
+    provider.rendezvous_labels = {"candidate:Q2", "candidate:Q4"}
+    rerun_done = await bulk.process(run_id)
+    judged_pass = (1, _RUN_JUDGE["model_id"], low, "completed", "pass")
+    assert (rerun_done["status"], rerun_done["activity"]) == ("completed", None)
+    assert [slot[1:] for slot in _slots(rerun_done)[1::2]] == [[(2, "completed", [judged_pass])]] * 2
+    assert _slots(rerun_done)[2][-1] == (2, "completed", [(1, _RUN_JUDGE["model_id"], low, "completed", "fail")])
+
+    queries: list[str] = []
+
+    def count_query(connection, cursor, statement, parameters, context, executemany) -> None:  # noqa: ARG001
+        queries.append(statement)
+
+    async def rejudge(body: dict) -> tuple[dict, int]:
+        preflight = await bulk.client.post(f"/api/v1/evals/runs/{run_id}/rejudge/preflight", json=body)
+        assert preflight.status_code == 200, preflight.text
+        queries.clear()
+        event.listen(database.engine.sync_engine, "before_cursor_execute", count_query)
+        try:
+            response = await bulk.client.post(
+                f"/api/v1/evals/runs/{run_id}/rejudge", headers={"Idempotency-Key": uuid4().hex}, json=body
+            )
+        finally:
+            event.remove(database.engine.sync_engine, "before_cursor_execute", count_query)
+        assert response.status_code == 202, response.text
+        assert (response.json()["count"], preflight.json()["count"]) == (len(response.json()["attempt_ids"]),) * 2
+        query_count = len(queries)
+        activity = (await bulk.get(run_id))["activity"]
+        assert activity == {"kind": "rejudge", "enqueued": response.json()["count"], "done": 0}
+        return response.json(), query_count
+
+    # Only Q3 was judged wrong; its re-judge dispatches the override judge and records it beside the run's judge.
+    only_fails, one_target_queries = await rejudge({"judge": _OVERRIDE_JUDGE, "only_verdict": "fail"})
+    rejudged = await bulk.process(run_id)
+    assert only_fails["count"] == 1
+    assert _slots(rejudged)[2] == [
+        (1, "completed", [(1, _RUN_JUDGE["model_id"], low, "completed", "fail")]),
+        (
+            2,
+            "completed",
+            [
+                (1, _RUN_JUDGE["model_id"], low, "completed", "fail"),
+                (2, _OVERRIDE_JUDGE["model_id"], "high", "completed", "fail"),
+            ],
+        ),
+    ]
+    assert provider.judge_calls[-1] == (
+        "judge:Q3",
+        _OVERRIDE_JUDGE["model_id"],
+        ReasoningConfig(**_OVERRIDE_JUDGE["reasoning"]),
+    )
+    assert rejudged["judge"] == _RUN_JUDGE
+
+    # Re-judging everything with the run's judge queues the four latest attempts in the same number of queries.
+    calls_before = len(provider.judge_calls)
+    everything, four_target_queries = await rejudge({})
+    rejudged_all = await bulk.process(run_id)
+    assert everything["count"] == 4
+    assert four_target_queries == one_target_queries
+    assert sorted(provider.judge_calls[calls_before:]) == [
+        (f"judge:{marker}", _RUN_JUDGE["model_id"], ReasoningConfig(**_RUN_JUDGE["reasoning"]))
+        for marker in ("Q1", "Q2", "Q3", "Q4")
+    ]
+    assert [slot[-1][2][-1] for slot in _slots(rejudged_all)] == [
+        (2, _RUN_JUDGE["model_id"], low, "completed", "pass"),
+        (2, _RUN_JUDGE["model_id"], low, "completed", "pass"),
+        (3, _RUN_JUDGE["model_id"], low, "completed", "fail"),
+        (2, _RUN_JUDGE["model_id"], low, "completed", "pass"),
+    ]
+    report = (await bulk.client.get(f"/api/v1/evals/runs/{run_id}/report")).json()
+    assert [(candidate["scored_attempts"], candidate["passed_attempts"]) for candidate in report["candidates"]] == [
+        (4, 3)
+    ]
+
+    provider.wrong.clear()
+    await rejudge({"only_verdict": "fail"})
+    corrected = await bulk.process(run_id)
+    assert _slots(corrected)[2][-1][2][-1][-1] == "pass"
+    clean_preflight = await bulk.client.post(f"/api/v1/evals/runs/{run_id}/rerun-failed/preflight", json={})
+    assert clean_preflight.status_code == 200
+    assert clean_preflight.json()["count"] == 0
+
+
+async def test_bulk_rerun_is_refused_when_its_projected_cost_exceeds_the_run_cap(harness) -> None:
+    """Fails when a rerun-failed that would outspend what its run cap has left is queued anyway, or its refusal does
+    not say how many attempts would run, at what projected cost, and against which budget."""
+    bulk, provider, _database = harness
+    provider.fail_once = {"candidate:Q2", "candidate:Q3"}
+    created = await bulk.run(["Q1: six times seven?", "Q2: six times seven?", "Q3: six times seven?"], max_cost_usd="1")
+    run_id = created["id"]
+    finished = await bulk.process(run_id)
+    # Q1's candidate and judge each settled 0.25 USD, so a rerun slot is projected at 0.50 and half the cap is left.
+    preflight = await bulk.client.post(f"/api/v1/evals/runs/{run_id}/rerun-failed/preflight", json={})
+    assert preflight.status_code == 200, preflight.text
+    assert (
+        preflight.json()["count"],
+        Decimal(preflight.json()["projected_cost_usd"]),
+        Decimal(preflight.json()["run_budget"]["limit"]["remaining_usd"]),
+    ) == (2, Decimal("1.0"), Decimal("0.5"))
+
+    refused = await bulk.client.post(
+        f"/api/v1/evals/runs/{run_id}/rerun-failed", headers={"Idempotency-Key": uuid4().hex}, json={}
+    )
+
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["would_run"], Decimal(detail["projected_cost_usd"])) == (2, Decimal("1.0"))
+    assert [
+        (item["budget"], Decimal(item["cap_usd"]), Decimal(item["remaining_usd"])) for item in detail["budgets"]
+    ] == [("run", Decimal("1"), Decimal("0.5"))]
+    assert await bulk.get(run_id) == finished
+
+
+async def test_cancelling_a_run_stops_its_bulk_job(harness, monkeypatch) -> None:
+    """Fails when cancelling a run whose bulk rerun is in flight does not stop the in-flight chat at its provider,
+    still dispatches the items it has not started, or leaves the run processing the job."""
+    bulk, provider, _database = harness
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
+    provider.fail_once = {"candidate:Q1", "candidate:Q2"}
+    created = await bulk.run(["Q1: six times seven?", "Q2: six times seven?"])
+    run_id = created["id"]
+    await bulk.process(run_id)
+    provider.hang = {"candidate:Q1"}
+    rerun = await bulk.client.post(
+        f"/api/v1/evals/runs/{run_id}/rerun-failed", headers={"Idempotency-Key": uuid4().hex}, json={}
+    )
+    assert rerun.status_code == 202, rerun.text
+    job_id = (await bulk.active_job(run_id))["id"]
+    worker = asyncio.create_task(bulk.process(run_id))
+
+    async def q1_rerun_in_flight() -> bool:
+        attempt = (await bulk.get(run_id))["questions"][0]["candidate_attempts"][-1]
+        return attempt["conversation_id"] is not None and provider.requests.count("candidate:Q1") == 2
+
+    await _eventually(q1_rerun_in_flight)
+    cancelled = await bulk.client.post(f"/api/v1/evals/runs/{run_id}/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    await asyncio.wait_for(worker, timeout=30)
+
+    run = await bulk.get(run_id)
+    assert (run["status"], run["activity"]) == ("cancelled", None)
+    assert [
+        (attempt["status"], attempt["error_category"])
+        for attempt in (q["candidate_attempts"][-1] for q in run["questions"])
+    ] == [("unknown", "request_cancelled"), ("not_run", None)]
+    assert provider.interrupted == ["candidate:Q1"]
+    assert Counter(provider.requests) == Counter(["candidate:Q1", "candidate:Q2", "candidate:Q1"])
+    assert (await get_status(job_id))["status"] == "cancelled"

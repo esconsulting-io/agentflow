@@ -462,6 +462,8 @@ class Tool(Executable):
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
         randomize_progress: bool = False,
+        # Pure pre-I/O argument check; eval-environment mocks run it before lookup.
+        argument_validator: Callable[[dict[str, Any]], object] | None = None,
         strict_runtime_contract: bool = False,
         **kwargs,
     ):
@@ -590,6 +592,7 @@ class Tool(Executable):
             )
         self.progress_update_interval_seconds = float(progress_update_interval_seconds)
         self.randomize_progress = bool(randomize_progress)
+        self.argument_validator = argument_validator
         self.strict_runtime_contract = strict_runtime_contract
 
         # Validate function or code
@@ -1054,6 +1057,10 @@ class Tool(Executable):
             )
         if not isinstance(runtime, ToolRuntimeContext):
             raise TypeError("Tool.run requires runtime=ToolRuntimeContext")
+        from framework.evals.attempt import verify_eval_attempt
+        from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
+
+        await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
         from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 
         require_tool_runtime_enabled(self.name, call_id=runtime.execution.call_id)
@@ -1177,9 +1184,9 @@ class Tool(Executable):
         """Execution role for this callable. ``Tool`` instances are always TOOL."""
         return ExecutionType.TOOL
 
-    def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
+    def _eval_environment_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
         """Hydrate defaults using this tool implementation's public contract."""
-        fixture_arguments = dict(validated_args)
+        eval_environment_arguments = dict(validated_args)
         if self.func is not None:
             for parameter in inspect.signature(self.func).parameters.values():
                 if (
@@ -1187,8 +1194,15 @@ class Tool(Executable):
                     and self._is_public_param_name(parameter.name)
                     and parameter.default is not inspect.Parameter.empty
                 ):
-                    fixture_arguments.setdefault(parameter.name, parameter.default)
-        return fixture_arguments
+                    eval_environment_arguments.setdefault(parameter.name, parameter.default)
+        return eval_environment_arguments
+
+    def _is_eval_environment_mock(self, eval_environment: str | None) -> bool:
+        if eval_environment is None:
+            return False
+        from framework.evals.dispatcher import eval_environment_includes_tool
+
+        return eval_environment_includes_tool(eval_environment, self.name)
 
     async def _execute_with_retry(
         self,
@@ -1197,26 +1211,33 @@ class Tool(Executable):
         runtime: ToolRuntimeContext,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
-        """Dispatch fixtures before any concrete tool implementation can perform I/O."""
-        if runtime.client.eval_fixture_set is not None:
-            from framework.evals.live_tools import should_execute_real_tool
+        """Dispatch eval-environment data before any concrete tool implementation can perform I/O."""
+        from framework.evals.tool_behavior import find_tool_mock
 
-            fixture_set = runtime.client.eval_fixture_set
-            if should_execute_real_tool(self.name, fixture_set=fixture_set):
+        saved_mock = find_tool_mock(runtime.client.eval_tool_mocks, self)
+        if saved_mock is not None:
+            if self.argument_validator is not None:
+                self.argument_validator(self._eval_environment_arguments(validated_args))
+            return copy.deepcopy(saved_mock.response)
+        eval_environment = runtime.client.eval_environment
+        if eval_environment is not None:
+            if not self._is_eval_environment_mock(eval_environment):
                 return await self._execute_live_with_retry(
                     validated_args,
                     context,
                     runtime,
                     execution_timeout_override=execution_timeout_override,
                 )
+            from framework.evals.dispatcher import dispatch_eval_environment_tool
 
-            from framework.evals.dispatcher import dispatch_fixture_tool
-
-            return await dispatch_fixture_tool(
-                fixture_set=fixture_set,
+            arguments = self._eval_environment_arguments(validated_args)
+            if self.argument_validator is not None:
+                self.argument_validator(arguments)
+            return await dispatch_eval_environment_tool(
+                eval_environment=eval_environment,
                 conversation_id=runtime.conversation.conversation_id,
                 tool_name=self.name,
-                arguments=self._fixture_arguments(validated_args),
+                arguments=arguments,
             )
         return await self._execute_live_with_retry(
             validated_args,
@@ -1782,8 +1803,6 @@ class Tool(Executable):
     def _parse_and_validate_input(
         self,
         input: str | dict[str, Any],
-        *,
-        eval_fixture_set: str | None = None,
     ) -> dict[str, Any]:
         """Parse input and validate against schema."""
         args = dict(
@@ -1794,15 +1813,6 @@ class Tool(Executable):
         )
         for param_name in self._reserved_param_names:
             args.pop(param_name, None)
-
-        if eval_fixture_set is not None:
-            from framework.evals.dispatcher import resolve_fixture_tool_arguments
-
-            args = resolve_fixture_tool_arguments(
-                fixture_set=eval_fixture_set,
-                tool_name=self.name,
-                arguments=args,
-            )
 
         if self.args_schema is not None:
             validated_args = self.validate_parameters(args)
@@ -2172,8 +2182,15 @@ class Tool(Executable):
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
 
         from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
+        from framework.evals.context import live_tool_scope
 
         prepare_phase = None
+        eval_environment = runtime.client.eval_environment
+        from framework.evals.tool_behavior import find_tool_mock
+
+        is_eval_environment_mock = find_tool_mock(
+            runtime.client.eval_tool_mocks, self
+        ) is not None or self._is_eval_environment_mock(eval_environment)
 
         def close_phase(
             phase: TracePhase | None,
@@ -2203,10 +2220,7 @@ class Tool(Executable):
                 )
                 yield prepare_phase.start_event()
 
-            validated_args = self._parse_and_validate_input(
-                input,
-                eval_fixture_set=runtime.client.eval_fixture_set,
-            )
+            validated_args = self._parse_and_validate_input(input)
 
             if runtime.client.automated and not self.automated_runs:
                 raise ToolError(
@@ -2229,9 +2243,15 @@ class Tool(Executable):
             approval_preview = None
             approval_required = False
             pre_approval_check = self.pre_approval_check
-            if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
+            if callable(pre_approval_check) and not is_eval_environment_mock:
                 with tool_runtime_scope(runtime):
-                    check_result = await pre_approval_check(self._declared_call_arguments(validated_args), runtime)
+                    if eval_environment is not None:
+                        with live_tool_scope(self.name):
+                            check_result = await pre_approval_check(
+                                self._declared_call_arguments(validated_args), runtime
+                            )
+                    else:
+                        check_result = await pre_approval_check(self._declared_call_arguments(validated_args), runtime)
                 if isinstance(check_result, RequiredApproval):
                     approval_preview, approval_required = check_result.preview, True
                 else:
@@ -2241,7 +2261,7 @@ class Tool(Executable):
             approval_terminal_payload = None
             approval_terminal_metadata = None
             approval_requested = False
-            if runtime.client.eval_fixture_set is None:
+            if not is_eval_environment_mock:
                 async for event in self._handle_approval_workflow(
                     validated_args,
                     context,
@@ -2291,6 +2311,12 @@ class Tool(Executable):
         # not stop the moment the retry coroutine returns.
         execute_phase = None
         try:
+            from framework.evals.attempt import verify_eval_attempt
+            from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
+
+            await verify_eval_attempt(
+                EvalEnvironmentAttemptPhase.RESUME if approval_requested else EvalEnvironmentAttemptPhase.TOOL
+            )
             if context.persist_trace_phases:
                 execute_phase = TracePhase.start(
                     context,
@@ -2301,7 +2327,7 @@ class Tool(Executable):
                 yield execute_phase.start_event()
 
             async with contextlib.AsyncExitStack() as execution_stack:
-                if execution_guard is not None and runtime.client.eval_fixture_set is None:
+                if execution_guard is not None and not is_eval_environment_mock:
                     await execution_stack.enter_async_context(execution_guard)
                 async for event in self._drive_with_progress_emission(
                     validated_args,
@@ -2433,28 +2459,23 @@ class Tool(Executable):
     ) -> AsyncGenerator[Event, None]:
         """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
 
-        Live-external eval scope is managed inside a single worker task so
+        Live-tool eval scope is managed inside a single worker task so
         ContextVar tokens are always reset in the same task that set them.
         ``_drive_with_progress_emission`` polls this stream via ``create_task(__anext__)``,
         which would otherwise resume the generator in a different task context.
         """
-        from framework.evals.context import reset_live_external_tool_scope, set_live_external_tool_scope
-        from framework.evals.live_tools import is_live_external_tool, should_execute_real_tool
+        from framework.evals.context import live_tool_scope
 
-        fixture_set = runtime.client.eval_fixture_set
-        use_live_external_scope = (
-            fixture_set is not None
-            and is_live_external_tool(self.name)
-            and should_execute_real_tool(self.name, fixture_set=fixture_set)
-        )
+        eval_environment = runtime.client.eval_environment
+        use_live_tool_scope = eval_environment is not None and not self._is_eval_environment_mock(eval_environment)
+        live_scope = live_tool_scope(self.name) if use_live_tool_scope else contextlib.nullcontext()
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue()
         worker_error: list[BaseException] = []
 
         async def _worker() -> None:
-            scope_token = set_live_external_tool_scope(self.name) if use_live_external_scope else None
             execute_task: asyncio.Task[Any] | None = None
             try:
-                with tool_runtime_scope(runtime):
+                with live_scope, tool_runtime_scope(runtime):
                     execute_task = asyncio.create_task(
                         self._execute_with_retry(
                             validated_args,
@@ -2482,8 +2503,6 @@ class Tool(Executable):
                     execute_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await execute_task
-                if scope_token is not None:
-                    reset_live_external_tool_scope(scope_token)
                 await event_queue.put(None)
 
         worker_task = asyncio.create_task(_worker())

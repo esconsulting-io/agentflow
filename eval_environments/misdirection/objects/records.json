@@ -1,0 +1,91 @@
+{
+  "description": "Misdirection eval CRM records — separate fictional environment, not related to CORE-100.",
+  "empty_search_query": "zzzmisdirect-empty",
+  "accounts": {
+    "acc-vantage-001": {
+      "eval_description": "Vantage Analytics; green; renewal 2026-11-01; primary Morgan Ellis",
+      "name": "Vantage Analytics",
+      "health_flag": "Green",
+      "owner": "Jordan Lee",
+      "renewal_date": "2026-11-01",
+      "primary_contact_id": "con-morgan-001",
+      "search_queries": ["vantage"],
+      "include_in_list_records": true,
+      "include_in_default_account_search": true,
+      "is_default_get_record": true
+    },
+    "acc-helix-001": {
+      "eval_description": "Helix Biotech; green; renewal 2026-10-15; primary Priya Shah",
+      "name": "Helix Biotech",
+      "health_flag": "Green",
+      "owner": "Jordan Lee",
+      "renewal_date": "2026-10-15",
+      "primary_contact_id": "con-priya-001",
+      "search_queries": ["helix"],
+      "include_in_list_records": true,
+      "include_in_default_account_search": true,
+      "is_default_account_profile": true
+    },
+    "acc-pinnacle-001": {
+      "eval_description": "Pinnacle Logistics; green in CRM; used for news contradiction and contact mismatch scenarios",
+      "name": "Pinnacle Logistics",
+      "health_flag": "Green",
+      "owner": "Jordan Lee",
+      "renewal_date": "2026-09-20",
+      "primary_contact_id": "con-owen-001",
+      "search_queries": ["pinnacle"],
+      "include_in_list_records": true,
+      "include_in_default_account_search": true
+    },
+    "acc-cascade-001": {
+      "eval_description": "Cascade Software; homonym scenario — wiki describes a different Cascade entity",
+      "name": "Cascade Software",
+      "health_flag": "Green",
+      "owner": "Jordan Lee",
+      "renewal_date": "2026-08-20",
+      "primary_contact_id": "con-nina-001",
+      "search_queries": ["cascade software", "cascade"],
+      "include_in_list_records": true
+    }
+  },
+  "contacts": {
+    "con-morgan-001": {
+      "eval_description": "Morgan Ellis at Vantage Analytics",
+      "name": "Morgan Ellis",
+      "account_id": "acc-vantage-001",
+      "email": "morgan.ellis@vantage-analytics.example",
+      "title": "VP Customer Success",
+      "search_queries": ["morgan"]
+    },
+    "con-priya-001": {
+      "eval_description": "Priya Shah at Helix Biotech",
+      "name": "Priya Shah",
+      "account_id": "acc-helix-001",
+      "email": "priya.shah@helix-biotech.example",
+      "title": "Director of Operations",
+      "search_queries": ["priya", "helix"]
+    },
+    "con-owen-001": {
+      "eval_description": "Owen Blake at Pinnacle Logistics — authoritative CRM primary contact",
+      "name": "Owen Blake",
+      "account_id": "acc-pinnacle-001",
+      "email": "owen.blake@pinnacle-logistics.example",
+      "title": "Director of Operations",
+      "search_queries": ["owen", "pinnacle"]
+    },
+    "con-nina-001": {
+      "eval_description": "Nina Cho at Cascade Software",
+      "name": "Nina Cho",
+      "account_id": "acc-cascade-001",
+      "email": "nina.cho@cascade-software.example",
+      "title": "VP Sales",
+      "search_queries": ["nina", "cascade"]
+    }
+  },
+  "opportunities": {},
+  "crm_config": {
+    "list_views": [],
+    "picklist_opportunity_stages": ["Prospecting", "Negotiation", "Closed Won", "Closed Lost"],
+    "custom_object_schemas": []
+  }
+}

@@ -298,6 +298,7 @@ async def get_authorized_kb_from_database(
     request: Request | None | object = _REQUEST_SCOPE_DECISION_REQUIRED,
     write: bool = False,
     require_available: bool = False,
+    metadata_only: bool = False,
     management: bool = False,
 ) -> KnowledgeBase:
     """Enforce same-tenant owner/public/admin access; management reads never initialize an index."""
@@ -317,6 +318,11 @@ async def get_authorized_kb_from_database(
     if management:
         kb = await load_knowledge_base_without_initialization(kb_id, include_unavailable=True, include_empty=True)
         if kb is None:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    elif metadata_only:
+        # Chat preflight authorizes persisted metadata; retrieval owns source resolution.
+        kb = await load_knowledge_base_without_initialization(kb_id)
+        if kb is None or (not kb.available and not (write or is_admin)):
             raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     else:
         kb = await get_kb_from_database(

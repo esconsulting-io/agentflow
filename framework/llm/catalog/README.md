@@ -127,3 +127,15 @@ confirmed that the keyword must appear in input messages: the separate
 `instructions` field alone was rejected by OpenAI. Both corrected requests
 returned valid objects through the pinned adapter. Provider model-not-found errors stay
 provider failures rather than being presented as missing conversations.
+
+## OpenRouter reasoning controls
+
+The October 10, 2026 review restores the native reasoning controls published in
+[OpenRouter's model metadata](https://openrouter.ai/api/v1/models). The prior
+static cutover marked supported routes unsupported, hiding their picker controls
+and rejecting valid eval candidates. Each reviewed route records the metadata
+entry hash and capture date under `upstream.reasoning_source`. The focused
+fixture retains the published reasoning fields and full-response hash; no network
+refresh happens at runtime. Mandatory reasoning remains mandatory, and models
+without published effort choices expose only the supported enable/disable controls.
+Pricing, response-format capabilities, sampling, and tenant enablement are unchanged.

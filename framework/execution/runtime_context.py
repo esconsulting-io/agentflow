@@ -58,7 +58,8 @@ class RuntimeContext:
     # children, so background-only tools are offered in exactly that run.
     background_task_id: str | None = None
     origin_type: str | None = None
-    eval_fixture_set: str | None = None
+    eval_environment: str | None = None
+    eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
     db_prompt_block_rows: list[dict[str, Any]] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
@@ -114,7 +115,12 @@ class RuntimeContext:
         self.interactive_client = _optional_bool(self.interactive_client, "interactive_client")
         self.background_task_id = _optional_string(self.background_task_id, "background_task_id")
         self.origin_type = _optional_string(self.origin_type, "origin_type")
-        self.eval_fixture_set = _optional_string(self.eval_fixture_set, "eval_fixture_set")
+        self.eval_environment = _optional_string(self.eval_environment, "eval_environment")
+        from framework.evals.tool_behavior import EvaluationToolMock
+
+        self.eval_tool_mocks = [
+            EvaluationToolMock.model_validate(item).model_dump(mode="json") for item in self.eval_tool_mocks
+        ]
         self.set_prompt_block_overrides(self.prompt_block_overrides)
         self.set_db_prompt_block_rows(self.db_prompt_block_rows)
         self.set_context_snapshots(self.context_snapshots)
@@ -230,7 +236,9 @@ class RuntimeContext:
             payload["interactive_client"] = context.interactive_client
         _set_optional(payload, "background_task_id", context.background_task_id)
         _set_optional(payload, "origin_type", context.origin_type)
-        _set_optional(payload, "eval_fixture_set", context.eval_fixture_set)
+        _set_optional(payload, "eval_environment", context.eval_environment)
+        if context.eval_tool_mocks:
+            payload["eval_tool_mocks"] = context.eval_tool_mocks
         if context.knowledge_base_scope is not None:
             payload["knowledge_base_scope"] = context.knowledge_base_scope.to_payload()
         for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies", "owner_pre_authorized_tools"):

@@ -234,6 +234,7 @@ def tool(
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
+    argument_validator: Callable[[dict[str, Any]], object] | None = None,
 ) -> Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]: ...
 
 
@@ -272,6 +273,7 @@ def tool(
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
+    argument_validator: Callable[[dict[str, Any]], object] | None = None,
 ) -> DecoratedToolFunction[P, R] | Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]:
     """
     Decorator to create a Tool from a function.
@@ -319,6 +321,8 @@ def tool(
             are promoted to users in the timeline.
         show_in_timeline: Whether this tool's container appears in the timeline.
         cache: Whether result caching is disabled, size-thresholded, or unconditional.
+        argument_validator: Pure pre-I/O argument check the tool body runs first. Eval-environment mocks run it in
+            place of the body, so a mocked call rejects arguments with the live tool's own error.
     Returns:
         DecoratedToolFunction
 
@@ -460,6 +464,7 @@ def tool(
             tool_instance.configure_unattended_contract(
                 approval_condition=approval_condition, automated_runs=automated_runs
             )
+            tool_instance.argument_validator = argument_validator
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -509,6 +514,7 @@ def tool(
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,
+                argument_validator=argument_validator,
                 strict_runtime_contract=True,
                 **retry_kwargs,
                 **tool_extra_kwargs,

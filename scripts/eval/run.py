@@ -25,10 +25,16 @@ Usage:
         --output tmp/evals/demo_smoke.tsv
 
     uv run python -m scripts.eval.run \
-        --dataset-file eval_datasets/local/core_100.json \
-        --fixture-set core \
+        --dataset-file eval_datasets/local/demo_smoke.json \
+        --scenario-id wiki_launch_checklist \
+        --auth-mode dev-bypass \
+        --output tmp/evals/demo_smoke-dev-bypass.tsv
+
+    uv run python -m scripts.eval.run \
+        --dataset-file eval_datasets/local/core.json \
+        --eval-environment core \
         --concurrency 4 \
-        --output tmp/evals/core_100.tsv
+        --output tmp/evals/core.tsv
 """
 
 from __future__ import annotations
@@ -50,7 +56,7 @@ import httpx
 
 from app.schemas.goals import GoalStartRequest
 from app.schemas.internal_evals import EvalGoalTurnResponse
-from framework.evals.dispatcher import get_fixture_initial_state_value
+from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from scripts.eval.models import EvalDataset, EvalRunResult
 from scripts.eval.utils import (
     _artifact_delta_score,
@@ -80,7 +86,7 @@ DEFAULT_CLIENT_TIMEZONE = os.environ.get("EVAL_CLIENT_TIMEZONE", "UTC")
 REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
-EVAL_FIXTURE_SET_HEADER = "X-AgentFlow-Eval-Fixture-Set"
+EVAL_ENVIRONMENT_HEADER = "X-AgentFlow-Eval-Environment"
 EVAL_GUARDRAILS_HEADER = "X-AgentFlow-Eval-Guardrails"
 STATIC_AGENT_IDS_BY_NAME = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
@@ -392,6 +398,9 @@ async def _resolve_eval_auth(client: httpx.AsyncClient, args: argparse.Namespace
     m2m_config = _m2m_config_from_args(args)
     mode = _resolve_requested_auth_mode(args, m2m_config)
 
+    if mode == "dev-bypass":
+        return EvalRequestAuth(mode="dev-bypass")
+
     if mode == "none":
         return EvalRequestAuth(mode="none")
 
@@ -475,7 +484,7 @@ def _build_request_headers(auth: EvalRequestAuth, *, content_type: str | None = 
 
 
 def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
-    endpoint_prefix = "/internal/evals" if auth.mode == "m2m" else "/api/v1/agent"
+    endpoint_prefix = "/internal/evals" if auth.mode in {"m2m", "dev-bypass"} else "/api/v1/agent"
     headers = _build_request_headers(auth, content_type=None)
     return AuthContext(
         mode=auth.mode,
@@ -486,26 +495,26 @@ def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
 
 async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespace) -> AuthContext:
     context = _auth_context_from_eval_auth(await _resolve_eval_auth(client, args))
-    return _with_fixture_set(
+    return _with_eval_environment(
         context,
-        getattr(args, "fixture_set", None),
-        allow_unauthenticated=getattr(args, "allow_unauthenticated_fixtures", False),
+        getattr(args, "eval_environment", None),
+        allow_unauthenticated=getattr(args, "allow_unauthenticated_eval_environment", False),
     )
 
 
-def _with_fixture_set(
+def _with_eval_environment(
     context: AuthContext,
-    fixture_set: str | None,
+    eval_environment: str | None,
     *,
     allow_unauthenticated: bool = False,
 ) -> AuthContext:
-    if fixture_set is None:
+    if eval_environment is None:
         return context
     if context.mode == "none":
         if not allow_unauthenticated:
             raise ValueError(
-                "--fixture-set with --auth-mode none requires the explicit "
-                "--allow-unauthenticated-fixtures opt-in and a server with DEV_AUTH_BYPASS enabled"
+                "--eval-environment with --auth-mode none requires the explicit "
+                "--allow-unauthenticated-eval-environment opt-in and a server with DEV_AUTH_BYPASS enabled"
             )
         context = AuthContext(
             mode=context.mode,
@@ -514,7 +523,8 @@ def _with_fixture_set(
         )
     elif context.mode != "m2m" or context.endpoint_prefix != "/internal/evals":
         raise ValueError(
-            "--fixture-set requires scoped M2M auth, or --auth-mode none against a server with DEV_AUTH_BYPASS enabled"
+            "--eval-environment requires scoped M2M auth, or --auth-mode none against a server "
+            "with DEV_AUTH_BYPASS enabled"
         )
     from framework.evals.actor import eval_actor_request_headers
 
@@ -523,7 +533,7 @@ def _with_fixture_set(
         endpoint_prefix=context.endpoint_prefix,
         headers={
             **context.headers,
-            EVAL_FIXTURE_SET_HEADER: fixture_set,
+            EVAL_ENVIRONMENT_HEADER: eval_environment,
             **eval_actor_request_headers(auth_mode=context.mode),
         },
     )
@@ -679,6 +689,9 @@ async def _wait_for_server(
 
 async def _check_graphql(auth: EvalRequestAuth) -> bool:
     """Verify the GraphQL API is reachable and the bearer token is valid when required."""
+    if auth.mode == "dev-bypass":
+        print(f"  {_WARN} GraphQL API: not checked in local dev-bypass mode")
+        return True
     if auth.mode == "m2m" and not os.getenv("INTERNAL_API_TOKEN"):
         print(f"  {_PASS} GraphQL API: skipped in m2m mode (server-side credentials expected)")
         return True
@@ -1278,9 +1291,6 @@ async def _replay_turn(
         "message_id": message_id,
         "stream": True,
         "verbose": True,
-        # Eval runs are trace investigations, so persist the exact AgentFlow
-        # request payload even when the provider returns an error or empty turn.
-        "debug": True,
     }
     normalized_timezone = client_timezone.strip() if isinstance(client_timezone, str) else ""
     if normalized_timezone:
@@ -1295,7 +1305,7 @@ async def _replay_turn(
         body["temperature"] = temperature
 
     headers: dict[str, str] = {"Content-Type": "application/json", **auth_context.headers}
-    if EVAL_FIXTURE_SET_HEADER in headers:
+    if EVAL_ENVIRONMENT_HEADER in headers:
         headers[EVAL_GUARDRAILS_HEADER] = "enabled" if guardrails_enabled else "disabled"
 
     start = time.perf_counter()
@@ -1462,7 +1472,7 @@ async def _replay_unattended_goal_turn(
     conversation_id: str | None,
     user_message: str,
     eval_id: str,
-    fixture_scenario_id: str,
+    scenario_id: str,
     turn_index: int,
     run_index: int,
     tag: str,
@@ -1472,20 +1482,22 @@ async def _replay_unattended_goal_turn(
     started_at = time.perf_counter()
     error_msg: str | None = None
     goal_turn: EvalGoalTurnResponse | None = None
-    fixture_set = auth_context.headers.get(EVAL_FIXTURE_SET_HEADER)
-    if auth_context.endpoint_prefix != "/internal/evals" or fixture_set is None:
-        error_msg = "Goal-mode eval scenarios require a fixture-backed internal eval context."
+    eval_environment = auth_context.headers.get(EVAL_ENVIRONMENT_HEADER)
+    if auth_context.endpoint_prefix != "/internal/evals" or eval_environment is None:
+        error_msg = "Goal-mode eval scenarios require an eval-environment-backed internal eval context."
     else:
         try:
-            goal_turns = get_fixture_initial_state_value(fixture_set, "goal_turns")
+            goal_turns = get_eval_environment_initial_state_value(eval_environment, "goal_turns")
             if not isinstance(goal_turns, dict):
-                raise ValueError(f"Fixture set {fixture_set!r} does not define goal_turns.")
-            scenario_turns = goal_turns.get(fixture_scenario_id)
+                raise ValueError(f"Eval environment {eval_environment!r} does not define goal_turns.")
+            scenario_turns = goal_turns.get(scenario_id)
             if not isinstance(scenario_turns, list):
-                raise ValueError(f"Fixture set {fixture_set!r} has no goal turns for scenario {fixture_scenario_id!r}.")
+                raise ValueError(
+                    f"Eval environment {eval_environment!r} has no goal turns for scenario {scenario_id!r}."
+                )
             if turn_index >= len(scenario_turns) or not isinstance(scenario_turns[turn_index], dict):
                 raise ValueError(
-                    f"Fixture set {fixture_set!r} has no goal turn {turn_index} for scenario {fixture_scenario_id!r}."
+                    f"Eval environment {eval_environment!r} has no goal turn {turn_index} for scenario {scenario_id!r}."
                 )
             payload = dict(scenario_turns[turn_index])
             headers = {"Content-Type": "application/json", **auth_context.headers}
@@ -1493,7 +1505,7 @@ async def _replay_unattended_goal_turn(
                 if conversation_id is not None:
                     raise ValueError("Goal start eval turns cannot reuse an existing conversation.")
                 if set(payload) != {"trigger", "goal"}:
-                    raise ValueError("Goal start fixture turns require exactly trigger and goal.")
+                    raise ValueError("Goal start eval turns require exactly trigger and goal.")
                 goal_payload = payload["goal"]
                 goal = GoalStartRequest.model_validate(goal_payload)
                 create_response = await client.post(
@@ -1962,7 +1974,7 @@ async def _replay_work_item(
                     conversation_id=conversation_id,
                     user_message=turn.user_message,
                     eval_id=eval_run_id,
-                    fixture_scenario_id=dataset.id,
+                    scenario_id=dataset.id,
                     turn_index=turn_index,
                     run_index=run_index,
                     tag=args.tag,
@@ -2090,19 +2102,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help=("IANA timezone sent as client_timezone on each replay (default: EVAL_CLIENT_TIMEZONE env or UTC)"),
     )
     parser.add_argument(
-        "--fixture-set",
+        "--eval-environment",
         choices=["demo", "core", "misdirection"],
         default=None,
         help=(
-            "Use deterministic fixtures through protected /internal/evals chat "
+            "Use a deterministic eval environment through protected /internal/evals chat "
             "(scoped M2M, or explicitly opted-in unauthenticated access for local development)"
         ),
     )
     parser.add_argument(
-        "--allow-unauthenticated-fixtures",
+        "--allow-unauthenticated-eval-environment",
+        dest="allow_unauthenticated_eval_environment",
         action="store_true",
         help=(
-            "Allow --fixture-set with --auth-mode none; use only against a local server with DEV_AUTH_BYPASS enabled"
+            "Allow --eval-environment with --auth-mode none; use only against a local server "
+            "with DEV_AUTH_BYPASS enabled"
         ),
     )
     parser.add_argument("--tag", default="baseline", help="Tag for this run")
@@ -2128,9 +2142,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--auth-mode",
-        choices=["auto", "none", "user", "m2m"],
+        choices=["auto", "none", "user", "m2m", "dev-bypass"],
         default=DEFAULT_AUTH_MODE,
-        help="Auth mode for eval replay",
+        help="Auth mode for eval replay; dev-bypass targets /internal/evals on a local DEV_AUTH_BYPASS server",
     )
     parser.add_argument("--auth-token", default=None, help="Bearer token for user-auth replay or pre-minted M2M token")
     parser.add_argument("--m2m-tenant", default=None, help=f"Tenant header value for M2M mode ({SNC_TENANT_HEADER})")
@@ -2258,10 +2272,10 @@ async def main():
     async with httpx.AsyncClient() as client:
         try:
             eval_auth = await _resolve_eval_auth(client, args)
-            auth_context = _with_fixture_set(
+            auth_context = _with_eval_environment(
                 _auth_context_from_eval_auth(eval_auth),
-                args.fixture_set,
-                allow_unauthenticated=args.allow_unauthenticated_fixtures,
+                args.eval_environment,
+                allow_unauthenticated=args.allow_unauthenticated_eval_environment,
             )
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
@@ -2294,6 +2308,8 @@ async def main():
             print(f"Auth: m2m tenant={eval_auth.tenant} user={eval_auth.user_id}")
         elif eval_auth.mode == "user":
             print("Auth: user bearer token")
+        elif eval_auth.mode == "dev-bypass":
+            print("Auth: dev-bypass (requires DEV_AUTH_BYPASS on the local server)")
         else:
             print("Auth: none (requires DEV_AUTH_BYPASS or public endpoints)")
         print(f"Selection: {args.agent_selection} | Scope: {args.agent_scope} | Roots: {root_names}")

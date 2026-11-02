@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn, load_answered_questions
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _scenario(scenario_id: str, *turns: tuple[str, str]) -> dict:
+    return {
+        "id": scenario_id,
+        "source_conversation_id": f"conversation-{scenario_id}",
+        "turns": [{"user_message": message, "reference_response": reference} for message, reference in turns],
+    }
+
+
+def test_loader_keeps_every_fully_answered_scenario_as_ordered_turns_and_counts_the_rest(tmp_path: Path) -> None:
+    """Fails when a fully answered multi-turn scenario is left out, its turns are flattened or reordered, or a
+    scenario with an unanswered turn is packaged instead of counted."""
+    dataset = tmp_path / "scenarios.json"
+    dataset.write_text(
+        json.dumps(
+            [
+                _scenario("one", ("What is 2 + 2?", "4")),
+                _scenario("two", ("Remember 17.", "I will remember 17."), ("What number?", "17.")),
+                _scenario("unanswered-later-turn", ("Find Acme.", "Acme Corp."), ("Draft an email.", "")),
+                _scenario("unanswered-only-turn", ("No reference.", "")),
+                {"id": "no-turns", "source_conversation_id": "conversation-empty", "turns": []},
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    questions, excluded = load_answered_questions(dataset)
+
+    assert questions == [
+        EvaluationQuestionInput(
+            scenario_id="one", turns=[QuestionTurn(question="What is 2 + 2?", expected_answer="4")]
+        ),
+        EvaluationQuestionInput(
+            scenario_id="two",
+            turns=[
+                QuestionTurn(question="Remember 17.", expected_answer="I will remember 17."),
+                QuestionTurn(question="What number?", expected_answer="17."),
+            ],
+        ),
+    ]
+    assert excluded == 3
+
+
+def test_loader_preserves_scenario_and_turn_constraints(tmp_path: Path) -> None:
+    dataset = tmp_path / "scenarios.json"
+    scenario = _scenario("source-id", ("Read the account.", "Its owner is Alex."))
+    scenario["eval_environment"] = "demo"
+    scenario["turns"][0].update(
+        turn_id="read-1", required_tool_calls=["get_account"], forbidden_tool_calls=["send_email"]
+    )
+    dataset.write_text(json.dumps([scenario]), encoding="utf-8")
+    questions, excluded = load_answered_questions(dataset)
+    assert excluded == 0
+    assert questions[0].model_dump(exclude_defaults=True) == {
+        "scenario_id": "source-id",
+        "eval_environment": "demo",
+        "turns": [
+            {
+                "question": "Read the account.",
+                "expected_answer": "Its owner is Alex.",
+                "turn_id": "read-1",
+                "required_tool_calls": ["get_account"],
+                "forbidden_tool_calls": ["send_email"],
+            }
+        ],
+    }
+
+
+def test_loader_rejects_unstripped_text_on_any_turn(tmp_path: Path) -> None:
+    dataset = tmp_path / "scenarios.json"
+    dataset.write_text(
+        json.dumps([_scenario("padded", ("Find Acme.", "Acme Corp."), ("Draft an email.", " A draft."))]),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="invalid reference_response"):
+        load_answered_questions(dataset)

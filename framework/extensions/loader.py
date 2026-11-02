@@ -14,6 +14,7 @@ from framework.extensions.contracts import (
     AgentFlowExtension,
 )
 from framework.extensions.contributions import extension_contribution_registry
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.registry import ExtensionRegistry, LoadedExtension, extension_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.defaults import register_default_providers
@@ -79,6 +80,18 @@ def _validate_content_root(module_name: str, descriptor: AgentFlowExtension) -> 
             f"{module_name}.{EXTENSION_EXPORT_NAME}.content_root contains no supported content "
             f"subdirectories ({supported}): {resolved}"
         )
+    for question_set in descriptor.evaluation_question_sets:
+        scenario_file = question_set.scenario_file.resolve()
+        if not scenario_file.is_relative_to(resolved / "eval_question_sets"):
+            raise ValueError(
+                f"{module_name}.{EXTENSION_EXPORT_NAME}.evaluation_question_sets[{question_set.id!r}] "
+                "must be under content_root/eval_question_sets"
+            )
+        if not scenario_file.is_file():
+            raise ValueError(
+                f"{module_name}.{EXTENSION_EXPORT_NAME}.evaluation_question_sets[{question_set.id!r}] "
+                f"does not exist: {scenario_file}"
+            )
 
 
 def _validate_migrations_root(module_name: str, descriptor: AgentFlowExtension) -> None:
@@ -166,11 +179,13 @@ def load_extensions(
     registry_snapshot = registry.snapshot()
     budget_contribution_snapshot = snapshot_budget_contributions()
     extension_contribution_snapshot = extension_contribution_registry.snapshot()
+    eval_environment_snapshot = eval_environment_registry.snapshot()
 
     def restore_registration_state() -> None:
         registry.restore(registry_snapshot)
         restore_budget_contributions(budget_contribution_snapshot)
         extension_contribution_registry.restore(extension_contribution_snapshot)
+        eval_environment_registry.restore(eval_environment_snapshot)
 
     pending_registration_ids: set[str] = set()
     for loaded in candidates:

@@ -55,7 +55,7 @@ async def test_context_usage_snapshot_counts_tokens_after_stream_open_off_loop(_
     main_thread_id = threading.get_ident()
     token_counter_threads: list[int] = []
     snapshot_tasks: list[asyncio.Task] = []
-    context = ExecutionContext(call_id="call_1")
+    context = ExecutionContext(call_id="call_1", persist_trace_phases=True)
     messages = [{"role": "user", "content": "count this message"}]
     tools = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object"}}}]
 
@@ -93,3 +93,22 @@ async def test_context_usage_snapshot_counts_tokens_after_stream_open_off_loop(_
     metrics = context.get_custom_metrics()
     assert metrics[context_usage.CONTEXT_USAGE_SUMMARY_METRIC_KEY]["version"] == 1
     assert metrics[context_usage.CONTEXT_USAGE_DETAIL_METRIC_KEY]["categories"]
+
+
+@pytest.mark.asyncio
+async def test_context_usage_snapshot_is_not_scheduled_without_debug_capture(_services):
+    context = ExecutionContext(call_id="call_without_debug")
+    snapshot_tasks: list[asyncio.Task] = []
+    agent = Agent(name="SnapshotAgent", llm_config={"model": "openai/gpt-5.4-mini"})
+
+    async for _event, _turn_payload in agent.chat(
+        messages=[{"role": "user", "content": "do not capture this"}],
+        context=context,
+        tools=[],
+        context_usage_snapshot_tasks=snapshot_tasks,
+    ):
+        pass
+
+    assert snapshot_tasks == []
+    assert context_usage.CONTEXT_USAGE_SUMMARY_METRIC_KEY not in context.get_custom_metrics()
+    assert context_usage.CONTEXT_USAGE_DETAIL_METRIC_KEY not in context.get_custom_metrics()

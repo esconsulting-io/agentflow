@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.context import BudgetContext
 from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
+from framework.budget.run_budget import RunBudget
 
 
 class AttemptFundingEvidence(BaseModel):
@@ -25,6 +26,7 @@ class AttemptFundingEvidence(BaseModel):
     context: BudgetContext | None
     user_id: str | None = Field(default=None, strict=True)
     principal_type: Literal["human", "service", "system"]
+    run_budget: RunBudget | None = None
 
     @field_validator("tenant_id", "user_id")
     @classmethod

@@ -1,0 +1,218 @@
+"""Detect authored agent/resource drift; live data and deployed code are not frozen."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.database.connection import get_async_session
+from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning
+from framework.models.enums import ExecutionType
+from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
+from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.catalog import (
+    build_agent_prompt_block_catalog,
+    default_prompt_block_ids,
+    project_prompt_block_ids,
+)
+from framework.security.redaction import is_sensitive_key, redact_text
+
+
+class EvaluationConfigurationConflict(ValueError):
+    """A saved evaluation configuration can no longer execute unchanged."""
+
+
+# SQL identifiers and projections are code-owned, never supplied by callers.
+# Every resource is read in the same statement, regardless of descendant count.
+_PROJECTIONS = {
+    "agents": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at','created_by_user_id','extra_metadata',"
+    "'icon','icon_type','prompt_chips','sub_agent_count'] || jsonb_build_object("
+    "'behavior_metadata',jsonb_build_object('require_approval',a.extra_metadata->'require_approval')) AS value "
+    "FROM agents a JOIN reachable r ON r.id=a.id",
+    "relationships": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at'] AS value "
+    "FROM agent_subagents a JOIN reachable r ON r.id=a.parent_id WHERE a.is_active",
+    "tool_assignments": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at','assignment_source'] AS value "
+    "FROM agent_tools a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
+    "tools": "SELECT jsonb_build_object('id',t.id,'name',t.name,'description',t.description,"
+    "'function_code',t.function_code,'configuration',t.configuration,'source',t.source,"
+    "'is_active',t.is_active) AS value "
+    "FROM tools t WHERE t.id IN (SELECT a.tool_id FROM agent_tools a JOIN reachable r ON r.id=a.agent_id "
+    "WHERE a.is_active)",
+    "skills": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM skills s "
+    "WHERE s.id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    "skill_files": "SELECT jsonb_build_array(s.skill_id,s.path,s.content) AS value FROM skill_files s "
+    "WHERE s.skill_id IN (SELECT a.skill_id FROM agent_skills a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    "artifacts": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM artifacts s "
+    "WHERE s.id IN (SELECT a.artifact_id FROM agent_artifacts a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    "knowledge_bases": "SELECT jsonb_build_object('id',k.id,'name',k.name,'description',k.description,"
+    "'config',k.config,'is_public',k.is_public,'available',k.available,'is_active',k.is_active,"
+    "'owner_provider',k.owner_provider,'owner_scope_type',k.owner_scope_type,'owner_scope_id',"
+    "k.owner_scope_id) AS value "
+    "FROM knowledge_bases k WHERE k.id IN (SELECT a.knowledge_base_id FROM agent_knowledge_bases a "
+    "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
+    # Guardrail assignments contain the runtime instance; the catalog is not consulted at execution.
+    "guardrails": "SELECT to_jsonb(g) - ARRAY['created_at','updated_at','created_by_user_id','updated_by_user_id',"
+    "'assignment_source'] AS value FROM agent_guardrails g JOIN reachable r ON r.id=g.agent_id WHERE g.is_active",
+    "prompt_configs": "SELECT to_jsonb(p) - ARRAY['created_at','updated_at','created_by_user_id','id',"
+    "'configuration_source'] AS value FROM (SELECT DISTINCT ON (c.agent_id) c.* FROM prompt_configs c "
+    "JOIN reachable r ON r.id=c.agent_id WHERE c.user_id IS NULL OR c.user_id=:user_id "
+    "ORDER BY c.agent_id,(c.user_id IS NOT NULL) DESC) p",
+    "prompt_blocks": "SELECT to_jsonb(p) - ARRAY['created_at','updated_at','created_by_user_id','previous','id'] "
+    "AS value "
+    "FROM prompt_blocks p WHERE p.is_active AND (p.owner_agent_id IN (SELECT id FROM reachable) "
+    "OR (p.owner_agent_id IS NULL AND (p.agents='[]'::jsonb OR EXISTS "
+    "(SELECT 1 FROM agents a JOIN reachable r ON r.id=a.id WHERE p.agents ? a.name))))",
+}
+for _table, _column in (
+    ("agent_skills", "skill_id"),
+    ("agent_artifacts", "artifact_id"),
+    ("agent_knowledge_bases", "knowledge_base_id"),
+):
+    _PROJECTIONS[_table] = (
+        f"SELECT jsonb_build_array(a.agent_id,a.{_column}) AS value FROM {_table} a "
+        "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active"
+    )
+_CONFIGURATION_QUERY = text(
+    "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "
+    "SELECT s.child_id FROM agent_subagents s JOIN reachable r ON r.id=s.parent_id "
+    "JOIN agents a ON a.id=s.child_id AND a.is_active WHERE s.is_active) SELECT jsonb_build_object("
+    + ",".join(
+        f"'{name}',(SELECT jsonb_agg(value ORDER BY value::text) FROM ({query}) rows)"
+        for name, query in _PROJECTIONS.items()
+    )
+    + ")"
+)
+
+
+def _without_secrets(value: Any, *, redact_strings: bool = True) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _without_secrets(item, redact_strings=redact_strings)
+            for key, item in value.items()
+            if not is_sensitive_key(key)
+        }
+    if isinstance(value, list):
+        return [_without_secrets(item, redact_strings=redact_strings) for item in value]
+    if isinstance(value, str) and redact_strings:
+        return redact_text(value, max_chars=max(len(value) * len("[REDACTED]"), 1))
+    return value
+
+
+async def capture_configuration(
+    agent_id: str, user_id: str, *, session: AsyncSession | None = None
+) -> EvaluationAgentConfiguration:
+    """Capture sanitized authored definitions and a stable hash in one consistent read."""
+    return (await _capture_configuration(agent_id, user_id, session=session))[0]
+
+
+async def _capture_configuration(
+    agent_id: str, user_id: str, *, session: AsyncSession | None = None
+) -> tuple[EvaluationAgentConfiguration, str]:
+    if session is None:
+        async with get_async_session() as owned_session:
+            return await _capture_configuration(agent_id, user_id, session=owned_session)
+    configuration = (
+        await session.execute(_CONFIGURATION_QUERY, {"agent_id": agent_id, "user_id": user_id})
+    ).scalar_one()
+    if not configuration["agents"]:
+        raise EvaluationConfigurationConflict("The source agent no longer exists; start a new comparison")
+    names = {agent["name"] for agent in configuration["agents"]}
+    # Static defaults matter too. Dynamic builders are never executed for this guard.
+    configuration["registered_prompts"] = sorted(
+        [
+            {
+                "name": block.name,
+                "content": block.content,
+                "message": block.message,
+                "scope": block.scope,
+                "mode": block.mode,
+                "tags": block.tags,
+                "order": block.order,
+                "ttl": block.ttl,
+                "enabled": block.enabled,
+                "default_enabled": block.default_enabled,
+                "roles": block.roles,
+                "direct_only": block.direct_only,
+                "supports_evaluation": block.supports_evaluation,
+                "agents": block.agents,
+            }
+            for block in prompt_block_registry.get_all_blocks()
+            if not block.agents or names.intersection(block.agents)
+        ],
+        key=lambda block: block["name"],
+    )
+    legacy_encoded = json.dumps(
+        _without_secrets(configuration, redact_strings=False), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    legacy_fingerprint = hashlib.sha256(legacy_encoded.encode()).hexdigest()
+    for tool in configuration["tools"] or []:
+        schema = (tool["configuration"] or {}).get("args_schema")
+        if schema is not None:
+            # Schema property names can look like credentials; retain their contract without storing secret defaults.
+            tool["args_schema_fingerprint"] = hashlib.sha256(
+                json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+            ).hexdigest()
+    definition = _without_secrets(configuration)
+    encoded = json.dumps(definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    agent = next(row for row in definition["agents"] if row["id"] == agent_id)
+    prompt_rows = [
+        {**row, "type": row["block_type"], "order": row["order_index"]} for row in definition["prompt_blocks"] or []
+    ]
+    catalog = build_agent_prompt_block_catalog(
+        agent_name=agent["name"],
+        owner_agent_id=agent_id,
+        role=ExecutionType.AGENT,
+        db_prompt_blocks=prompt_rows,
+    )
+    prompt_config = next((row for row in definition["prompt_configs"] or [] if row["agent_id"] == agent_id), None)
+    block_ids = (
+        project_prompt_block_ids(catalog, prompt_config["block_ids"])
+        if prompt_config is not None
+        else default_prompt_block_ids(catalog, agent_name=agent["name"])
+    )
+    counts = EvaluationConfigurationCounts(
+        tools=sum(row["agent_id"] == agent_id for row in definition["tool_assignments"] or []),
+        prompt_blocks=len(block_ids),
+        skills=sum(row[0] == agent_id for row in definition["agent_skills"] or []),
+        artifacts=sum(row[0] == agent_id for row in definition["agent_artifacts"] or []),
+        knowledge_bases=sum(row[0] == agent_id for row in definition["agent_knowledge_bases"] or []),
+        sub_agents=sum(row["parent_id"] == agent_id for row in definition["relationships"] or []),
+        guardrails=sum(row["agent_id"] == agent_id for row in definition["guardrails"] or []),
+    )
+    return EvaluationAgentConfiguration(
+        agent_id=agent_id,
+        name=agent["name"],
+        captured_at=datetime.now(timezone.utc),
+        fingerprint=hashlib.sha256(encoded.encode()).hexdigest(),
+        definition=definition,
+        counts=counts,
+        model_id=agent["llm_config"].get("model"),
+        reasoning=configured_llm_reasoning(agent["llm_config"]) or ReasoningConfig(),
+    ), legacy_fingerprint
+
+
+async def configuration_fingerprint(agent_id: str, user_id: str, *, session: AsyncSession | None = None) -> str:
+    return (await _capture_configuration(agent_id, user_id, session=session))[1]
+
+
+async def require_configuration_fingerprint(
+    agent_id: str, user_id: str, expected: str | None, *, session: AsyncSession | None = None, snapshot: bool = False
+) -> None:
+    if expected is None:
+        raise EvaluationConfigurationConflict(
+            "This comparison has no preserved agent configuration; start a new comparison"
+        )
+    actual = (
+        (await capture_configuration(agent_id, user_id, session=session)).fingerprint
+        if snapshot
+        else await configuration_fingerprint(agent_id, user_id, session=session)
+    )
+    if actual != expected:
+        raise EvaluationConfigurationConflict(
+            "The agent or its assigned resources changed; start a new comparison before continuing"
+        )

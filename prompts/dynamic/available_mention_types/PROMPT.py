@@ -43,6 +43,7 @@ def _render_xml(definitions: Sequence[MentionDefinition]) -> str:
     category="capabilities",
     configurable=True,
     cache_scope="tenant",
+    supports_evaluation=True,
     agent_cache_scope="shared",
     description="XML catalog of the mention types registered for this workspace.",
 )

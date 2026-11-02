@@ -18,8 +18,13 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from framework.budget.context import BudgetContext
+from framework.budget.run_budget import RunBudget
 
 PrincipalKind = Literal["human", "service", "system"]
+
+LOCAL_DEV_PROVIDER = "agentflow-dev"
+LOCAL_DEV_ISSUER = "agentflow://local-development"
+DEFAULT_LOCAL_DEV_SUBJECT = "dev|local-dev-user"
 
 
 def _optional_profile_text(value: object) -> str | None:
@@ -116,6 +121,16 @@ class PrincipalRef(BaseModel):
         )
 
 
+def local_dev_principal_ref(*, subject: str = DEFAULT_LOCAL_DEV_SUBJECT) -> PrincipalRef:
+    """Return the principal used by the local development auth bypass."""
+    return PrincipalRef(
+        provider=LOCAL_DEV_PROVIDER,
+        issuer=LOCAL_DEV_ISSUER,
+        subject=subject,
+        kind="human",
+    )
+
+
 class DelegatedActor(BaseModel):
     """Signed on-behalf-of human identity carried by a service credential."""
 
@@ -156,6 +171,7 @@ class AuthenticatedPrincipal(BaseModel):
     runtime_scope_path: tuple[dict[str, Any], ...] = ()
     runtime_effective_config: dict[str, Any] = Field(default_factory=dict)
     runtime_budget_context: BudgetContext | None = None
+    runtime_run_budget: RunBudget | None = None
     runtime_context: dict[str, Any] = Field(default_factory=dict)
     token_claims: dict[str, Any] = Field(default_factory=dict)
     raw_token: str | None = Field(default=None, repr=False)

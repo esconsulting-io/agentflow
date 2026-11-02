@@ -260,16 +260,20 @@ class McpTool(Tool):
             schema["required"] = [name for name in required if name != "blocking"]
         return compact_tool_schema(schema)
 
-    def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
+    def _eval_environment_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
         """Hydrate MCP defaults from its JSON Schema, not the no-arg placeholder."""
-        fixture_arguments = dict(validated_args)
+        eval_environment_arguments = dict(validated_args)
         properties = self._mcp_input_schema.get("properties")
         if not isinstance(properties, dict):
-            return fixture_arguments
+            return eval_environment_arguments
         for name, property_schema in properties.items():
-            if name not in fixture_arguments and isinstance(property_schema, dict) and "default" in property_schema:
-                fixture_arguments[name] = copy.deepcopy(property_schema["default"])
-        return fixture_arguments
+            if (
+                name not in eval_environment_arguments
+                and isinstance(property_schema, dict)
+                and "default" in property_schema
+            ):
+                eval_environment_arguments[name] = copy.deepcopy(property_schema["default"])
+        return eval_environment_arguments
 
     def _parse_and_validate_input(self, input: str | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         args = super()._parse_and_validate_input(input, **kwargs)

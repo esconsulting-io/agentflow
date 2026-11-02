@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from framework.exceptions import ToolExecutionError
+from framework.exceptions import ToolError, ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -301,6 +301,62 @@ async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.Mo
     assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
     assert any(event.type == EventType.END for event in events)
     assert lifecycle == ["entered", "side_effect", "exited"]
+
+
+@pytest.mark.asyncio
+async def test_unmocked_eval_tool_keeps_live_approval_and_execution_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.evals.context import active_live_tool, eval_environment_scope, guard_business_egress
+
+    with eval_environment_scope("demo"), pytest.raises(ToolError) as exc_info:
+        guard_business_egress(boundary="test_outside_tool")
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_EGRESS_BLOCKED"
+
+    lifecycle: list[str] = []
+
+    @asynccontextmanager
+    async def authority_context():
+        lifecycle.append("guard_entered")
+        try:
+            yield
+        finally:
+            lifecycle.append("guard_exited")
+
+    async def pre_approval_check(_arguments, _runtime):
+        guard_business_egress(boundary="test_pre_approval")
+        lifecycle.append("pre_approval")
+
+    async def live_tool():
+        guard_business_egress(boundary="test_live_tool")
+        lifecycle.append(f"live:{active_live_tool()}")
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: _ApprovedApprovalManager(),
+    )
+    monkeypatch.setattr("framework.tools.tool.is_interactive_client", lambda: True)
+    tool = Tool(
+        name="search_web",
+        description="live eval tool",
+        func=live_tool,
+        approval_config=ApprovalConfig(timeout_seconds=30),
+    )
+    tool.pre_approval_check = pre_approval_check
+
+    events = [
+        event
+        async for event in tool.run(
+            runtime=_runtime(RuntimeContext(eval_environment="demo"), call_id="live_eval_call"),
+            input="{}",
+            call_id="live_eval_call",
+            execution_guard=authority_context(),
+        )
+    ]
+
+    assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
+    assert any(event.type == EventType.END for event in events)
+    assert lifecycle == ["pre_approval", "guard_entered", "live:search_web", "guard_exited"]
+    assert active_live_tool() is None
 
 
 @pytest.mark.asyncio

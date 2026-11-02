@@ -196,13 +196,13 @@ async def test_user_cannot_enable_fixture_execution_on_goal_seed(monkeypatch: py
     )
     monkeypatch.setattr(conversations.GoalService, "create_goal", create_goal)
 
-    with pytest.raises(HTTPException, match="Fixture-backed goal seed requires a machine eval principal"):
+    with pytest.raises(HTTPException, match="Eval-backed goal seed requires a machine eval principal"):
         await conversations.start_conversation_goal(
             _request(),
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
             current_user=_user(),
-            eval_fixture_set="core",
+            eval_environment="core",
         )
 
     create_goal.assert_not_awaited()
@@ -237,7 +237,7 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
             current_user=_user(),
-            eval_fixture_set="core",
+            eval_environment="core",
         )
 
     assert raised.value is driver_failure

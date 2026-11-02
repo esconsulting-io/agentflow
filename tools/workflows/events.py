@@ -20,7 +20,7 @@ from pydantic import Field
 from framework.artifacts import ProgressPhrase
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_id, get_user_id
 from framework.decorators.tool import tool
-from framework.evals.context import active_fixture_set
+from framework.evals.context import active_eval_environment
 from framework.exceptions import ToolError
 from framework.extensions.workflow_events import require_workflow_event_provider
 from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog
@@ -234,7 +234,7 @@ def _cached_catalog(
 async def load_workflow_event_catalog(surface: WorkflowEventSurface, *, tool_name: str) -> dict[str, Any]:
     """Cache validated provider responses only inside the same caller authority."""
     global _catalog_cache
-    if active_fixture_set() is not None:
+    if active_eval_environment() is not None:
         return parse_workflow_event_catalog(
             await fetch_workflow_event_catalog(tool_name=tool_name), surface=surface, tool_name=tool_name
         )

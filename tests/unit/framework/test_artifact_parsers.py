@@ -481,3 +481,44 @@ def test_malformed_xml_raising_expat_error_is_caught_not_propagated() -> None:
     assert parsed["raw_xml"] == xml_content
     assert "parse_error" in parsed
     assert parsed["parse_error"]
+
+
+@pytest.mark.parametrize(
+    ("artifact_type", "xml_content", "key"),
+    [
+        (
+            "draft_email",
+            "<draft_email><to>john.carter@example.com</to><subject>Q2 review</subject>"
+            "<body><![CDATA[\nHi John,\n\nSee you at the Q2 review.\n\nBest,\nAlex\n  ]]></body></draft_email>",
+            "body",
+        ),
+        (
+            "report",
+            "<report><title><![CDATA[Q2 <Review> & Outlook]]></title><summary>Done</summary></report>",
+            "title",
+        ),
+    ],
+)
+def test_parse_xml_fields_stores_the_text_inside_a_cdata_section(
+    artifact_type: str, xml_content: str, key: str
+) -> None:
+    """Regression: art_531d0154b962 (openai/gpt-5.4, core eval run) stored a draft_email body as the literal
+    ``<![CDATA[ ... ]]>`` string. The raw-text field path must unwrap the section the way expat does on the
+    xmltodict path, for every artifact type."""
+    parsed = parse_artifact_xml(artifact_type, xml_content)
+
+    expected = {
+        "body": "Hi John,\n\nSee you at the Q2 review.\n\nBest,\nAlex",
+        "title": "Q2 <Review> & Outlook",
+    }[key]
+    assert parsed[key] == expected
+    assert parse_artifact_xml(artifact_type, xml_content, partial=True)[key] == expected
+
+
+def test_parse_xml_fields_rejects_a_cdata_section_that_does_not_close() -> None:
+    xml_content = "<draft_email><to>a@example.com</to><subject>S</subject><body><![CDATA[Hi John</body></draft_email>"
+
+    parsed = parse_artifact_xml("draft_email", xml_content)
+
+    assert parsed["raw_xml"] == xml_content
+    assert "CDATA" in parsed["parse_error"]

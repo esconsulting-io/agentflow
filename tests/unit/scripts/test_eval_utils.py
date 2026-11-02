@@ -507,7 +507,7 @@ def test_base_eval_scenario_id_strips_root_suffix_and_turn_index():
 
 
 def test_dashboard_scenario_id_strips_local_dataset_namespace():
-    namespaced = "local/core_100/core_greeting_01__root_mainagent_t0"
+    namespaced = "local/core/core_greeting_01__root_mainagent_t0"
     assert dashboard_scenario_id(namespaced) == "core_greeting_01"
     assert dashboard_scenario_id("customer_tier__root_mainagent_t0") == "customer_tier"
     assert dashboard_scenario_id("customer_tier__root_t0") == "customer_tier"
@@ -520,8 +520,8 @@ def test_split_eval_turn_suffix_does_not_strip_root_slug_turn_marker():
 
 def test_resolve_reference_for_eval_id_matches_dashboard_id_for_local_runs():
     reference = {"user_message": "hello"}
-    lookup = {"local/core_100/core_greeting_01_t0": reference}
-    eval_id = "local/core_100/core_greeting_01__root_mainagent_t0"
+    lookup = {"local/core/core_greeting_01_t0": reference}
+    eval_id = "local/core/core_greeting_01__root_mainagent_t0"
     assert resolve_reference_for_eval_id(eval_id, lookup) is reference
 
 

@@ -1,26 +1,30 @@
 """Agent Lab endpoints.
 
 Agent Lab is a lightweight comparison surface over existing AgentFlow conversations:
-one parent lab conversation stores the session, and one lane conversation per
-selected agent stores that agent's normal persisted response history.
+one parent experiment conversation stores the selected candidates and one candidate
+conversation per candidate stores that candidate's normal persisted response history.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from typing import Any, Literal
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.endpoints.conversation_title_generation import (
     generate_title_background,
     log_title_generation_error,
 )
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -38,6 +42,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.llm.model_registry import (
     LLM_CONFIG_KEYS,
+    LLMGenerationConfig,
     build_llm_config,
     get_model_spec,
     supported_reasoning_efforts_payload,
@@ -56,18 +61,18 @@ from framework.models.agent_lab_recommendations import (
 )
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.enums import ExecutionType
+from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.prompts.catalog import build_prompt_block_catalog
 from framework.prompts.catalog_projection import build_agent_prompt_catalog
 from framework.registry import tool_registry
 from framework.services import conversation_title_store
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
-    AGENT_LAB_RECORD_TYPE_KEY,
-    AGENT_LAB_SESSION_RECORD_TYPE,
-    agent_lab_uses_legacy_target_format,
-    is_agent_lab_child_conversation,
+    is_agent_lab_candidate_conversation,
     is_agent_lab_session_conversation,
 )
 from framework.services.agent_lab_reads import (
@@ -103,8 +108,6 @@ from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
-    get_available_chat_model_ids,
-    get_tenant_llm_service,
     resolve_tenant_model,
 )
 from framework.services.tool_service import ToolService, tool_runtime_from_data
@@ -118,11 +121,11 @@ logger = get_logger()
 _AGENT_LAB_EVENT_KEY = "agent_lab_event"
 _AGENT_LAB_MESSAGE_EVENT = "message"
 _MIN_CANDIDATES = 1
-_MAX_CANDIDATES = 3
+_MAX_CANDIDATES = 6
 _TITLE_MAX_CHARS = 120
 _PROMPT_MAX_CHARS = 20000
 _SESSION_MESSAGE_PART_LIMIT = 100
-_LANE_ORIGIN_ID_PREFIX = AGENT_LAB_METADATA_KEY
+_CANDIDATE_ORIGIN_ID_PREFIX = AGENT_LAB_METADATA_KEY
 _DEFAULT_AGENT_LAB_TITLE = "Agent Lab"
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
 _TITLE_MODE_AUTO = "auto"
@@ -131,7 +134,7 @@ _OBSERVED_RESPONSE_MAX_CHARS = 100_000
 
 
 def _runtime_defaults_from_agent_config(agent: AgentConfig) -> AgentRuntimeOverrides | None:
-    """Snapshot the runtime settings that Agent Lab can vary per lane."""
+    """Snapshot the runtime settings that Agent Lab can vary per candidate."""
     values = {
         field_name: agent.llm_config[field_name]
         for field_name in AgentRuntimeOverrides.model_fields
@@ -174,18 +177,22 @@ class AgentLabCandidate(AgentLabStoredCandidate):
     is_available: bool = True
 
 
-class AgentLabLane(BaseModel):
+class AgentLabExperimentCandidate(AgentLabStoredCandidate):
     model_config = ConfigDict(extra="forbid")
 
-    candidate_id: str
     conversation_id: str
 
 
-class AgentLabStoredMessageLane(BaseModel):
+class AgentLabSessionCandidate(AgentLabCandidate):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str
+
+
+class AgentLabStoredMessageResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     candidate_id: str
-    conversation_id: str
     message_id: str
     content: str = ""
     observed: bool = False
@@ -195,7 +202,7 @@ class AgentLabStoredMessageLane(BaseModel):
     recommended_reason: str | None = Field(default=None, max_length=2000)
 
 
-class AgentLabMessageLane(AgentLabStoredMessageLane):
+class AgentLabMessageResponse(AgentLabStoredMessageResponse):
     status: ConversationRunStatus | Literal["idle", "dispatch_pending"] | None = None
     error_info: dict[str, Any] | None = None
 
@@ -206,7 +213,7 @@ class AgentLabMessage(BaseModel):
     id: str
     prompt: str
     created_at: str
-    lanes: list[AgentLabMessageLane]
+    responses: list[AgentLabMessageResponse]
 
 
 class AgentLabSession(BaseModel):
@@ -216,11 +223,14 @@ class AgentLabSession(BaseModel):
     title: str
     created_at: str
     updated_at: str
-    candidates: list[AgentLabCandidate]
-    lanes: list[AgentLabLane]
+    candidates: list[AgentLabSessionCandidate]
     read_only: bool = False
     source_conversation_id: str | None = None
     source_seed: AgentLabSeedAudit | None = None
+    evaluation_source: EvaluationLabSource | None = None
+    evaluation_runs: list[EvaluationLabRunReference] = Field(default_factory=list)
+    created_agents: list[AgentLabCreatedAgent] = Field(default_factory=list)
+    execution_issues: list[str] = Field(default_factory=list)
     messages: list[AgentLabMessage] = Field(default_factory=list)
     messages_has_more: bool = False
     auto: AgentLabAutoState = Field(default_factory=AgentLabAutoState)
@@ -370,6 +380,14 @@ class AgentLabPromotionRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=2000)
+    evaluation_run_id: str | None = Field(default=None, min_length=1, max_length=255)
+    candidate_position: int | None = Field(default=None, strict=True, ge=0)
+
+    @model_validator(mode="after")
+    def evaluated_selection(self) -> AgentLabPromotionRequest:
+        if (self.evaluation_run_id is None) != (self.candidate_position is None):
+            raise ValueError("Select both the evaluation run and configuration position")
+        return self
 
     @field_validator("name")
     @classmethod
@@ -385,6 +403,10 @@ class AgentLabPromotedAgent(BaseModel):
     description: str
 
 
+class AgentLabCreatedAgent(AgentLabPromotedAgent):
+    candidate_id: str
+
+
 class AgentLabUpdateCandidateOverridesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -397,7 +419,7 @@ class AgentLabUpdateCandidateOverridesRequest(BaseModel):
         return self
 
 
-class AgentLabUpdateMessageLaneRequest(BaseModel):
+class AgentLabUpdateMessageResponseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message_id: str
@@ -417,26 +439,26 @@ class AgentLabUpdateMessageLaneRequest(BaseModel):
         return _validate_exact_string(value, "recommended_reason", max_chars=2000)
 
 
-class AgentLabUpdateMessageLaneResponse(BaseModel):
+class AgentLabUpdateMessageResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    lane: AgentLabStoredMessageLane
+    response: AgentLabStoredMessageResponse
 
 
-def _stored_message_lane_payload(lane: AgentLabStoredMessageLane) -> dict[str, Any]:
-    payload = lane.model_dump()
-    if not lane.content:
+def _stored_message_response_payload(response: AgentLabStoredMessageResponse) -> dict[str, Any]:
+    payload = response.model_dump()
+    if not response.content:
         payload.pop("content", None)
-    if not lane.observed:
+    if not response.observed:
         payload.pop("observed", None)
-    if lane.runtime_overrides is None:
+    if response.runtime_overrides is None:
         payload.pop("runtime_overrides", None)
     else:
-        payload["runtime_overrides"] = lane.runtime_overrides.model_dump(exclude_none=True)
-    if lane.effective_config is None:
+        payload["runtime_overrides"] = response.runtime_overrides.model_dump(exclude_none=True)
+    if response.effective_config is None:
         payload.pop("effective_config", None)
     else:
-        payload["effective_config"] = lane.effective_config.model_dump(exclude_none=True)
+        payload["effective_config"] = response.effective_config.model_dump(exclude_none=True)
     return payload
 
 
@@ -474,34 +496,22 @@ def _agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
                 },
             )
         return {}
-    if payload.get(AGENT_LAB_RECORD_TYPE_KEY) != AGENT_LAB_SESSION_RECORD_TYPE:
+    if not isinstance(payload.get(AGENT_LAB_CANDIDATES_KEY), list):
         return {}
     return payload
 
 
-def _candidate_lane_payload(item: Any) -> Any:
-    if not isinstance(item, dict) or "target_id" not in item or "candidate_id" in item:
-        return item
-    return {
-        "candidate_id": item["target_id"],
-        **{key: value for key, value in item.items() if key != "target_id"},
-    }
-
-
 def _agent_lab_metadata(
     *,
-    candidates: list[AgentLabCandidate],
-    lanes: list[AgentLabLane],
+    candidates: Sequence[AgentLabStoredCandidate],
     title_mode: str,
     source_conversation_id: str | None = None,
     source_seed: AgentLabSeedAudit | None = None,
     auto: AgentLabAutoState | None = None,
 ) -> dict[str, Any]:
-    candidate_lane_metadata = _candidate_lane_metadata(candidates, lanes)
     payload = {
         AGENT_LAB_METADATA_KEY: {
-            AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
-            **candidate_lane_metadata,
+            AGENT_LAB_CANDIDATES_KEY: [_stored_candidate_payload(candidate) for candidate in candidates],
             "title_mode": title_mode,
             "auto": (auto or AgentLabAutoState()).model_dump(exclude_none=True),
         }
@@ -513,17 +523,9 @@ def _agent_lab_metadata(
     return payload
 
 
-def _candidate_lane_metadata(
-    candidates: list[AgentLabCandidate | AgentLabStoredCandidate],
-    lanes: list[AgentLabLane],
+def _stored_candidate_payload(
+    candidate: AgentLabStoredCandidate,
 ) -> dict[str, Any]:
-    return {
-        "candidates": [_stored_candidate_payload(candidate) for candidate in candidates],
-        "lanes": [lane.model_dump() for lane in lanes],
-    }
-
-
-def _stored_candidate_payload(candidate: AgentLabCandidate | AgentLabStoredCandidate) -> dict[str, Any]:
     return candidate.model_dump(exclude={"tool_count", "is_available"}, exclude_none=True)
 
 
@@ -634,10 +636,18 @@ def _internal_system_sub_agent_names() -> set[str]:
 
 
 def _is_hidden_unparented_agent(agent: AgentConfig, internal_system_sub_agent_names: set[str]) -> bool:
+    if agent.is_system_agent and agent.name in internal_system_sub_agent_names:
+        return True
     metadata = agent.metadata or {}
     if isinstance(metadata, dict) and metadata.get("ui_created") is True:
-        return True
-    return agent.is_system_agent and agent.name in internal_system_sub_agent_names
+        # Adopted agents are intentional independent roots, not orphaned sub-agents.
+        return not any(
+            isinstance(origin := metadata.get(key), dict)
+            and isinstance(origin.get(identifier), str)
+            and bool(origin[identifier])
+            for key, identifier in (("agent_lab_origin", "session_id"), ("evaluation_origin", "run_id"))
+        )
+    return False
 
 
 async def _agent_lab_candidates() -> list[AgentLabCandidate]:
@@ -686,25 +696,12 @@ def _stored_candidates(
     conversation: ConversationData,
     *,
     payload: dict[str, Any] | None = None,
-) -> list[AgentLabStoredCandidate]:
+) -> list[AgentLabExperimentCandidate]:
     session_payload = payload if payload is not None else _agent_lab_payload(conversation)
-    raw_candidates = (
-        session_payload.get("candidates") if "candidates" in session_payload else session_payload.get("targets")
-    )
+    raw_candidates = session_payload.get(AGENT_LAB_CANDIDATES_KEY)
     if not isinstance(raw_candidates, list):
         return []
-    return [AgentLabStoredCandidate.model_validate(item) for item in raw_candidates]
-
-
-def _conversation_lanes(
-    conversation: ConversationData,
-    *,
-    payload: dict[str, Any] | None = None,
-) -> list[AgentLabLane]:
-    raw_lanes = (payload if payload is not None else _agent_lab_payload(conversation)).get("lanes")
-    if not isinstance(raw_lanes, list):
-        return []
-    return [AgentLabLane.model_validate(_candidate_lane_payload(item)) for item in raw_lanes]
+    return [AgentLabExperimentCandidate.model_validate(item) for item in raw_candidates]
 
 
 def _conversation_to_session(
@@ -720,27 +717,21 @@ def _conversation_to_session(
     visible_stored_candidates = stored_candidates[:_MAX_CANDIDATES]
     visible_candidate_ids = {candidate.id for candidate in visible_stored_candidates}
     candidates = [
-        AgentLabCandidate(
+        AgentLabSessionCandidate(
             **candidate.model_dump(),
             tool_count=assignments_by_agent_id.get(candidate.agent_id, 0),
             is_available=candidate.agent_id in available_agent_ids,
         )
         for candidate in visible_stored_candidates
     ]
-    stored_lanes = _conversation_lanes(conversation, payload=payload)
-    should_filter_legacy_candidates = len(stored_candidates) > _MAX_CANDIDATES
-    visible_lanes = (
-        [lane for lane in stored_lanes if lane.candidate_id in visible_candidate_ids]
-        if should_filter_legacy_candidates
-        else stored_lanes
-    )
+    should_filter_excess_candidates = len(stored_candidates) > _MAX_CANDIDATES
     visible_messages = [
         message.model_copy(
             update={
-                "lanes": (
-                    [lane for lane in message.lanes if lane.candidate_id in visible_candidate_ids]
-                    if should_filter_legacy_candidates
-                    else message.lanes
+                "responses": (
+                    [response for response in message.responses if response.candidate_id in visible_candidate_ids]
+                    if should_filter_excess_candidates
+                    else message.responses
                 ),
             }
         )
@@ -752,15 +743,15 @@ def _conversation_to_session(
         created_at=_iso(conversation.created_at),
         updated_at=_iso(conversation.updated_at),
         candidates=candidates,
-        lanes=visible_lanes,
-        read_only=agent_lab_uses_legacy_target_format(conversation)
-        or any(candidate.agent_id not in available_agent_ids for candidate in stored_candidates),
+        read_only=any(candidate.agent_id not in available_agent_ids for candidate in stored_candidates),
         source_conversation_id=payload.get("source_conversation_id"),
         source_seed=(
             AgentLabSeedAudit.model_validate(payload["source_seed"])
             if isinstance(payload.get("source_seed"), dict)
             else None
         ),
+        evaluation_source=payload.get("evaluation_source"),
+        evaluation_runs=[],
         messages=visible_messages,
         messages_has_more=messages_has_more,
         auto=agent_lab_auto_state(conversation),
@@ -785,7 +776,10 @@ async def _require_agent_lab_session(
     return conversation
 
 
-async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], bool]:
+async def _session_messages(
+    session_id: str,
+    candidates: list[AgentLabExperimentCandidate],
+) -> tuple[list[AgentLabMessage], bool]:
     parts = await ConversationService.get_conversation_parts(
         session_id,
         part_type="system_event",
@@ -794,48 +788,59 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
     )
     visible_parts = parts[:_SESSION_MESSAGE_PART_LIMIT]
     has_more = len(parts) > _SESSION_MESSAGE_PART_LIMIT
-    stored_messages: list[tuple[Any, list[AgentLabStoredMessageLane]]] = []
+    conversation_id_by_candidate_id = {candidate.id: candidate.conversation_id for candidate in candidates}
+    stored_messages: list[tuple[Any, list[AgentLabStoredMessageResponse]]] = []
     for part in visible_parts:
         metadata = part.extra_metadata or {}
         if not isinstance(metadata, dict):
             continue
-        raw_lanes = metadata.get("lanes")
-        lanes = (
-            [AgentLabStoredMessageLane.model_validate(_candidate_lane_payload(item)) for item in raw_lanes]
-            if isinstance(raw_lanes, list)
+        raw_responses = metadata.get("responses")
+        responses = (
+            [AgentLabStoredMessageResponse.model_validate(item) for item in raw_responses]
+            if isinstance(raw_responses, list)
             else []
         )
-        stored_messages.append((part, lanes))
+        stored_messages.append((part, responses))
 
     message_ids_by_conversation: dict[str, list[str]] = {}
-    for _, lanes in stored_messages:
-        for lane in lanes:
-            if lane.observed:
+    for _, responses in stored_messages:
+        for response in responses:
+            conversation_id = conversation_id_by_candidate_id.get(response.candidate_id)
+            if conversation_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Agent Lab message references unknown candidate '{response.candidate_id}' "
+                        f"in experiment '{session_id}'"
+                    ),
+                )
+            if response.observed:
                 continue
-            message_ids_by_conversation.setdefault(lane.conversation_id, []).append(lane.message_id)
+            message_ids_by_conversation.setdefault(conversation_id, []).append(response.message_id)
     unique_message_ids_by_conversation = {
         conversation_id: tuple(dict.fromkeys(message_ids))
         for conversation_id, message_ids in message_ids_by_conversation.items()
     }
-    runs_by_lane_message_id = await get_agent_lab_run_states(unique_message_ids_by_conversation)
+    runs_by_response_message_id = await get_agent_lab_run_states(unique_message_ids_by_conversation)
 
     messages: list[AgentLabMessage] = []
-    for part, stored_lanes in stored_messages:
+    for part, stored_responses in stored_messages:
         metadata = part.extra_metadata
-        lanes = []
-        has_observed_lane = any(lane.observed for lane in stored_lanes)
-        for lane in stored_lanes:
-            run = runs_by_lane_message_id.get((lane.conversation_id, lane.message_id))
-            lanes.append(
-                AgentLabMessageLane(
-                    **lane.model_dump(),
+        responses = []
+        has_observed_response = any(response.observed for response in stored_responses)
+        for response in stored_responses:
+            conversation_id = conversation_id_by_candidate_id[response.candidate_id]
+            run = runs_by_response_message_id.get((conversation_id, response.message_id))
+            responses.append(
+                AgentLabMessageResponse(
+                    **response.model_dump(),
                     status=(
                         "completed"
-                        if lane.observed
+                        if response.observed
                         else run.status
                         if run is not None
                         else "idle"
-                        if has_observed_lane
+                        if has_observed_response
                         else "dispatch_pending"
                     ),
                     error_info=run.error_info if run is not None else None,
@@ -846,7 +851,7 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
                 id=str(metadata.get("message_id") or part.id),
                 prompt=part.content or "",
                 created_at=_iso(part.started_at or part.completed_at),
-                lanes=lanes,
+                responses=responses,
             )
         )
     return messages, has_more
@@ -956,35 +961,33 @@ async def _cleanup_agent_lab_conversations(conversation_ids: list[str]) -> None:
             )
 
 
-async def _create_agent_lab_child_conversation(
+async def _create_agent_lab_candidate_conversation(
     *,
     user_id: str,
     title: str,
-    session_id: str,
+    experiment_id: str,
     candidate: AgentLabCandidate,
 ) -> tuple[AgentLabCandidate, ConversationData]:
-    lane = await ConversationService.create_conversation(
+    candidate_conversation = await ConversationService.create_conversation(
         owner_user_id=user_id,
         title=f"{title} - {candidate.display_name}",
         agent_id=candidate.agent_id,
         origin_type=AGENT_LAB_ORIGIN_TYPE,
-        origin_id=f"{_LANE_ORIGIN_ID_PREFIX}:{uuid.uuid4().hex}",
+        origin_id=f"{_CANDIDATE_ORIGIN_ID_PREFIX}:{uuid.uuid4().hex}",
         metadata={
             AGENT_LAB_METADATA_KEY: {
-                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
-                "session_id": session_id,
-                "candidate": _stored_candidate_payload(candidate),
+                AGENT_LAB_EXPERIMENT_ID_KEY: experiment_id,
+                AGENT_LAB_CANDIDATE_ID_KEY: candidate.id,
             }
         },
     )
-    return candidate, lane
+    return candidate, candidate_conversation
 
 
 async def _create_seeded_agent_lab_message(
     *,
     session_id: str,
-    lanes: list[AgentLabLane],
-    candidates: list[AgentLabCandidate],
+    candidates: list[AgentLabExperimentCandidate],
     seed: AgentLabSeed,
 ) -> AgentLabMessage:
     message_id = f"labmsg_{uuid.uuid4().hex}"
@@ -993,22 +996,21 @@ async def _create_seeded_agent_lab_message(
         raise ValueError(f"Seed source agent '{seed.source_agent_id}' is not selected")
     source_candidate_id = source_candidate.id
     runtime_overrides_by_candidate_id = {candidate.id: candidate.runtime_overrides for candidate in candidates}
-    stored_lanes = [
-        AgentLabStoredMessageLane(
-            candidate_id=lane.candidate_id,
-            conversation_id=lane.conversation_id,
+    stored_responses = [
+        AgentLabStoredMessageResponse(
+            candidate_id=candidate.id,
             message_id=f"{message_id}_{index}",
-            content=seed.response if lane.candidate_id == source_candidate_id else "",
-            observed=lane.candidate_id == source_candidate_id,
-            runtime_overrides=runtime_overrides_by_candidate_id.get(lane.candidate_id),
+            content=seed.response if candidate.id == source_candidate_id else "",
+            observed=candidate.id == source_candidate_id,
+            runtime_overrides=runtime_overrides_by_candidate_id.get(candidate.id),
         )
-        for index, lane in enumerate(lanes)
+        for index, candidate in enumerate(candidates)
     ]
     return await _persist_agent_lab_message(
         session_id=session_id,
         message_id=message_id,
         prompt=seed.prompt,
-        stored_lanes=stored_lanes,
+        stored_responses=stored_responses,
     )
 
 
@@ -1039,10 +1041,15 @@ async def _available_agent_lab_agent_ids() -> set[str]:
 
 
 async def _require_writable_agent_lab_session(conversation: ConversationData) -> None:
-    if agent_lab_uses_legacy_target_format(conversation):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Agent Lab session is read-only because it uses the legacy target format",
+    source = _agent_lab_payload(conversation).get("evaluation_source")
+    if source is not None:
+        from app.endpoints.agent_lab_evaluations import _require_source_unchanged
+
+        payload = _agent_lab_payload(conversation)
+        await _require_source_unchanged(
+            EvaluationLabSource.model_validate(source),
+            payload["source_seed"]["source_agent_id"],
+            conversation.owner_user_id,
         )
     available_agent_ids = await _available_agent_lab_agent_ids()
     unavailable_candidates = [
@@ -1065,11 +1072,11 @@ async def _require_writable_agent_lab_conversation(
     *,
     parent_conversation: ConversationData | None = None,
 ) -> None:
-    """Apply the Agent Lab write policy to a session or one of its lanes."""
+    """Apply the Agent Lab write policy to an experiment or candidate conversation."""
     if is_agent_lab_session_conversation(conversation):
         await _require_writable_agent_lab_session(conversation)
         return
-    if not is_agent_lab_child_conversation(conversation):
+    if not is_agent_lab_candidate_conversation(conversation):
         if getattr(conversation, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1077,12 +1084,12 @@ async def _require_writable_agent_lab_conversation(
             )
         return
     metadata = conversation.metadata.get(AGENT_LAB_METADATA_KEY, {})
-    session_id = metadata.get("session_id") if isinstance(metadata, dict) else None
-    parent = parent_conversation or await ConversationService.get_conversation(session_id)
+    experiment_id = metadata.get(AGENT_LAB_EXPERIMENT_ID_KEY) if isinstance(metadata, dict) else None
+    parent = parent_conversation or await ConversationService.get_conversation(experiment_id)
     if parent is None or not is_agent_lab_session_conversation(parent):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Agent Lab parent session '{session_id}' is no longer available",
+            detail=f"Agent Lab experiment '{experiment_id}' is no longer available",
         )
     await _require_writable_agent_lab_session(parent)
 
@@ -1097,12 +1104,12 @@ async def _session_message_parts_for_mutation(session_id: str) -> list[Any]:
     return parts
 
 
-def _stored_message_lanes(part: Any) -> list[AgentLabStoredMessageLane]:
+def _stored_message_responses(part: Any) -> list[AgentLabStoredMessageResponse]:
     metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
-    raw_lanes = metadata.get("lanes")
-    if not isinstance(raw_lanes, list):
+    raw_responses = metadata.get("responses")
+    if not isinstance(raw_responses, list):
         return []
-    return [AgentLabStoredMessageLane.model_validate(_candidate_lane_payload(item)) for item in raw_lanes]
+    return [AgentLabStoredMessageResponse.model_validate(item) for item in raw_responses]
 
 
 def _stored_message_id(part: Any) -> str:
@@ -1111,15 +1118,15 @@ def _stored_message_id(part: Any) -> str:
     return str(message_id or part.id)
 
 
-async def _replace_seeded_message_lanes(
+async def _replace_seeded_message_responses(
     message_parts: list[Any],
-    lanes: list[AgentLabStoredMessageLane],
+    responses: list[AgentLabStoredMessageResponse],
 ) -> None:
     if not message_parts:
         return
     part = message_parts[0]
     metadata = dict(part.extra_metadata) if isinstance(part.extra_metadata, dict) else {}
-    metadata["lanes"] = [_stored_message_lane_payload(lane) for lane in lanes]
+    metadata["responses"] = [_stored_message_response_payload(response) for response in responses]
     await ConversationService.add_system_event_part(
         conversation_id=part.conversation_id,
         content=part.content or "",
@@ -1130,7 +1137,7 @@ async def _replace_seeded_message_lanes(
 
 def _candidate_with_next_slot_id(
     candidate: AgentLabCandidate,
-    existing_candidates: list[AgentLabStoredCandidate],
+    existing_candidates: Sequence[AgentLabStoredCandidate],
 ) -> AgentLabCandidate:
     occurrence = sum(item.agent_id == candidate.agent_id for item in existing_candidates) + 1
     if occurrence == 1:
@@ -1138,7 +1145,7 @@ def _candidate_with_next_slot_id(
     return candidate.model_copy(update={"id": f"{candidate.id}__agent_lab_slot_{occurrence}"})
 
 
-def _seed_candidate_id(payload: dict[str, Any], candidates: list[AgentLabStoredCandidate]) -> str | None:
+def _seed_candidate_id(payload: dict[str, Any], candidates: Sequence[AgentLabStoredCandidate]) -> str | None:
     source_seed = payload.get("source_seed")
     if not isinstance(source_seed, dict):
         return None
@@ -1150,14 +1157,13 @@ def _seed_candidate_id(payload: dict[str, Any], candidates: list[AgentLabStoredC
 
 def _candidate_change_metadata(
     conversation: ConversationData,
-    candidates: list[AgentLabStoredCandidate],
-    lanes: list[AgentLabLane],
+    candidates: Sequence[AgentLabExperimentCandidate],
 ) -> dict[str, Any]:
     payload = _agent_lab_payload(conversation)
     return {
         AGENT_LAB_METADATA_KEY: {
             **payload,
-            **_candidate_lane_metadata(candidates, lanes),
+            AGENT_LAB_CANDIDATES_KEY: [_stored_candidate_payload(candidate) for candidate in candidates],
         }
     }
 
@@ -1194,14 +1200,72 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
         [candidate.agent_id for candidate in candidates],
     )
     available_agent_ids = await _available_agent_lab_agent_ids()
-    messages, messages_has_more = await _session_messages(conversation.id)
-    return _conversation_to_session(
+    messages, messages_has_more = await _session_messages(conversation.id, candidates)
+    result = _conversation_to_session(
         conversation,
         assignments_by_agent_id,
         messages,
         messages_has_more=messages_has_more,
         available_agent_ids=available_agent_ids,
     )
+    if result.evaluation_source is not None:
+        from framework.services.evaluation_run_service import EvaluationRunService
+
+        result.evaluation_runs = await EvaluationRunService.list_lab_evaluations(session_id=conversation.id)
+        if not result.evaluation_source.baseline_configuration_verified:
+            result.execution_issues.append(
+                "The original run has no saved agent configuration. "
+                "New comparisons check for changes from this Lab session; "
+                "they cannot verify the original agent configuration."
+            )
+        if result.source_conversation_id:
+            from framework.security.redaction import redact_text, redact_value
+
+            parts = await ConversationService.get_conversation_parts(result.source_conversation_id, limit=None)
+            for part in parts:
+                if part.part_type != "tool_response":
+                    continue
+                error = part.error_info or (
+                    part.output_data.get("error") if isinstance(part.output_data, dict) else None
+                )
+                if error:
+                    result.execution_issues.append(
+                        redact_text(f"{part.tool_name}: {redact_value(error)}", max_chars=500)
+                    )
+        result.created_agents = await _created_agents_for_session(conversation.id)
+    return result
+
+
+async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAgent]:
+    from sqlalchemy import select
+
+    from framework.database.connection import get_async_session
+    from framework.database.migration_models import Agent as AgentRow
+
+    async with get_async_session() as session:
+        agents = (
+            (
+                await session.execute(
+                    select(AgentRow)
+                    .where(
+                        AgentRow.extra_metadata["agent_lab_origin"]["session_id"].as_string() == session_id,
+                        AgentRow.is_active.is_(True),
+                    )
+                    .order_by(AgentRow.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return [
+        AgentLabCreatedAgent(
+            agent_id=agent.id,
+            name=agent.name,
+            description=agent.description,
+            candidate_id=agent.extra_metadata["agent_lab_origin"]["candidate_id"],
+        )
+        for agent in agents
+    ]
 
 
 async def _persist_agent_lab_message(
@@ -1209,9 +1273,9 @@ async def _persist_agent_lab_message(
     session_id: str,
     message_id: str,
     prompt: str,
-    stored_lanes: list[AgentLabStoredMessageLane],
+    stored_responses: list[AgentLabStoredMessageResponse],
 ) -> AgentLabMessage:
-    has_observed_lane = any(lane.observed for lane in stored_lanes)
+    has_observed_response = any(response.observed for response in stored_responses)
     await ConversationService.add_system_event_part(
         conversation_id=session_id,
         content=prompt,
@@ -1219,21 +1283,46 @@ async def _persist_agent_lab_message(
         extra_metadata={
             _AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT,
             "message_id": message_id,
-            "lanes": [_stored_message_lane_payload(lane) for lane in stored_lanes],
+            "responses": [_stored_message_response_payload(response) for response in stored_responses],
         },
     )
     return AgentLabMessage(
         id=message_id,
         prompt=prompt,
         created_at=_iso(datetime.now(timezone.utc)),
-        lanes=[
-            AgentLabMessageLane(
-                **lane.model_dump(),
-                status=("completed" if lane.observed else "idle" if has_observed_lane else "dispatch_pending"),
+        responses=[
+            AgentLabMessageResponse(
+                **response.model_dump(),
+                status=("completed" if response.observed else "idle" if has_observed_response else "dispatch_pending"),
             )
-            for lane in stored_lanes
+            for response in stored_responses
         ],
     )
+
+
+def _source_response_request_snapshot(trace: dict[str, Any], call_id: str | None) -> dict[str, Any]:
+    successful = [
+        call
+        for call in trace.get("calls", [])
+        if isinstance(call, dict)
+        and call_id is not None
+        and call.get("call_id") == call_id
+        and isinstance(call.get("usage"), dict)
+        and call["usage"].get("success") is True
+    ]
+    selected = successful[0] if len(successful) == 1 else None
+    if len(successful) > 1:
+        try:
+            dates = [datetime.fromisoformat(call["usage"]["created_at"]) for call in successful]
+            if all(date.tzinfo is not None for date in dates) and dates.count(max(dates)) == 1:
+                # A tool-using root response has several provider requests. Its final
+                # successful request owns the answer; earlier requests remain in the trace.
+                selected = successful[dates.index(max(dates))]
+        except (KeyError, TypeError, ValueError):
+            pass
+    if selected is None or not isinstance(selected.get("request_snapshot"), dict):
+        raise HTTPException(409, "The source response request snapshot is unavailable or ambiguous")
+    return selected["request_snapshot"]
 
 
 async def _build_agent_lab_recommendation_evidence(
@@ -1279,21 +1368,7 @@ async def _build_agent_lab_recommendation_evidence(
 
     source_trace = await get_conversation_trace(source_conversation.id)
     source_call_id = getattr(source_assistant_part, "call_id", None)
-    successful_source_calls = [
-        call
-        for call in source_trace.get("calls", [])
-        if isinstance(call, dict)
-        and call.get("call_id") == source_call_id
-        and isinstance(call.get("request_snapshot"), dict)
-        and isinstance(call.get("usage"), dict)
-        and call["usage"].get("success") is True
-    ]
-    if len(successful_source_calls) != 1:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="The source response request snapshot is unavailable or ambiguous",
-        )
-    observed_request_snapshot = successful_source_calls[0]["request_snapshot"]
+    observed_request_snapshot = _source_response_request_snapshot(source_trace, source_call_id)
     source_trace["execution_metrics"] = [
         metric.model_dump(mode="json")
         for metric in await ExecutionService.get_conversation_metrics(source_conversation.id)
@@ -1393,8 +1468,11 @@ async def _build_agent_lab_recommendation_evidence(
         for block in prompt_catalog
     ]
 
-    model_policy = await get_tenant_llm_service().get_model_policy(tenant_id)
-    available_models = sorted(get_available_chat_model_ids(model_policy))
+    available_models = sorted(model["id"] for model in await tenant_model_payloads(current_user) if model["available"])
+    if not available_models:
+        raise HTTPException(
+            409, "No accessible models are available for recommendations. Check model access and retry."
+        )
     model_details = {}
     for model_id in available_models:
         spec = get_model_spec(model_id)
@@ -1416,6 +1494,16 @@ async def _build_agent_lab_recommendation_evidence(
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,
         }
     current_agent_config = source_agent.model_dump(mode="json", exclude_none=True)
+    # Evaluation recommendations must inherit the exact original execution, not
+    # the agent catalog defaults which may since have changed.
+    evaluation_source = payload.get("evaluation_source")
+    if isinstance(evaluation_source, dict):
+        current_agent_config["llm_config"] = {
+            **current_agent_config.get("llm_config", {}),
+            **evaluation_source["runtime_overrides"],
+        }
+        if "reasoning" in evaluation_source["runtime_overrides"]:
+            current_agent_config["llm_config"].pop("reasoning_effort", None)
     current_agent_config.update(
         {
             "prompt_configuration": {
@@ -1441,6 +1529,7 @@ async def _build_agent_lab_recommendation_evidence(
             source_assistant_part_id=seed.source_assistant_part_id,
             source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
             current_agent_config=current_agent_config,
+            evaluation_context=payload.get("evaluation_source"),
             source_trace=source_trace,
             observed_request_snapshot=observed_request_snapshot,
             feedback=feedback,
@@ -1458,12 +1547,41 @@ async def _build_agent_lab_recommendation_evidence(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
+@dataclass(frozen=True)
+class AgentLabResolutionContext:
+    source_agent: AgentConfig
+    tool_ids: set[str]
+    skill_ids: set[str]
+    artifact_ids: set[str]
+
+
+async def _load_agent_lab_resolution_context(db: Any, agent_id: str) -> AgentLabResolutionContext:
+    source_agent = await db.get_agent(agent_id)
+    if source_agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source agent not found")
+    assignments = await get_active_agent_tool_assignments(db, [agent_id])
+    skill_ids, artifact_ids = await get_agent_lab_available_resource_ids(
+        db,
+        agent_id,
+        include_skills=True,
+        include_artifacts=True,
+    )
+    return AgentLabResolutionContext(
+        source_agent=source_agent,
+        tool_ids=set(assignments[agent_id].tool_ids) if agent_id in assignments else set(),
+        skill_ids=skill_ids,
+        artifact_ids=artifact_ids,
+    )
+
+
 async def _resolve_agent_lab_effective_config(
     config: AgentLabEffectiveConfig,
     *,
     db: Any,
     agent_id: str,
     tenant_id: str,
+    runtime_defaults: dict[str, Any] | None = None,
+    context: AgentLabResolutionContext | None = None,
 ) -> AgentLabEffectiveConfig:
     """Validate one recommendation against the current agent and tenant policy."""
     try:
@@ -1474,18 +1592,8 @@ async def _resolve_agent_lab_effective_config(
             detail=f"Recommendation runtime settings are invalid: {exc}",
         ) from exc
 
-    source_agent = await db.get_agent(agent_id)
-    if source_agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source agent not found")
-
-    assignments = await get_active_agent_tool_assignments(db, [agent_id])
-    allowed_tool_ids = set(assignments.get(agent_id).tool_ids) if agent_id in assignments else set()
-    allowed_skill_ids, allowed_artifact_ids = await get_agent_lab_available_resource_ids(
-        db,
-        agent_id,
-        include_skills=bool(config.skills),
-        include_artifacts=bool(config.artifacts),
-    )
+    if context is None:
+        context = await _load_agent_lab_resolution_context(db, agent_id)
 
     def resolve_values(
         values: list[str] | None,
@@ -1508,11 +1616,13 @@ async def _resolve_agent_lab_effective_config(
             )
         return list(values)
 
-    selected_tools = resolve_values(config.selected_tools, "tools", allowed_tool_ids)
-    selected_skills = resolve_values(config.skills, "skills", allowed_skill_ids)
-    selected_artifacts = resolve_values(config.artifacts, "artifacts", allowed_artifact_ids)
+    selected_tools = resolve_values(config.selected_tools, "tools", context.tool_ids)
+    selected_skills = resolve_values(config.skills, "skills", context.skill_ids)
+    selected_artifacts = resolve_values(config.artifacts, "artifacts", context.artifact_ids)
 
-    source_llm_config = dict(source_agent.llm_config or {})
+    source_llm_config = dict(
+        runtime_defaults if runtime_defaults is not None else context.source_agent.llm_config or {}
+    )
     requested_model = runtime_overrides.model or source_llm_config.get("model")
     if not isinstance(requested_model, str) or not requested_model:
         raise HTTPException(
@@ -1530,7 +1640,7 @@ async def _resolve_agent_lab_effective_config(
     require_json_object = (
         isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_object"
     )
-    require_tools = bool(selected_tools if selected_tools is not None else allowed_tool_ids)
+    require_tools = bool(selected_tools if selected_tools is not None else context.tool_ids)
     try:
         resolved_model = await resolve_tenant_model(
             tenant_id,
@@ -1548,6 +1658,12 @@ async def _resolve_agent_lab_effective_config(
     if runtime_overrides.model is not None:
         runtime_overrides = runtime_overrides.model_copy(update={"model": resolved_model.model})
 
+    # A proposal replaces the inherited reasoning choice. Both fields supplied
+    # in the proposal itself remain invalid and are rejected by the config owner.
+    if runtime_overrides.reasoning_effort is not None and runtime_overrides.reasoning is None:
+        source_llm_config.pop("reasoning", None)
+    elif runtime_overrides.reasoning is not None and runtime_overrides.reasoning_effort is None:
+        source_llm_config.pop("reasoning_effort", None)
     merged_llm_config = {
         **source_llm_config,
         **{
@@ -1558,10 +1674,20 @@ async def _resolve_agent_lab_effective_config(
     }
     try:
         build_llm_config(merged_llm_config, field_name="Agent Lab runtime settings")
+        LLMGenerationConfig.model_validate(
+            {key: value for key, value in merged_llm_config.items() if key != "response_format"}
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Recommendation runtime settings are incompatible with the selected model: {exc}",
+            detail=(
+                "These settings cannot run: "
+                + (
+                    exc.errors(include_url=False)[0]["msg"].removeprefix("Value error, ")
+                    if isinstance(exc, ValidationError)
+                    else str(exc)
+                )
+            ),
         ) from exc
 
     try:
@@ -1573,7 +1699,10 @@ async def _resolve_agent_lab_effective_config(
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Recommendation prompt blocks are invalid: {exc}",
+            detail=(
+                "This recommendation has incompatible instruction settings. "
+                "Generate new recommendations or edit its prompt blocks."
+            ),
         ) from exc
 
     return config.model_copy(
@@ -1614,6 +1743,7 @@ async def get_agent_lab_seed(
 )
 async def generate_agent_lab_recommendations(
     request: AgentLabRecommendationRequest,
+    http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
@@ -1642,6 +1772,10 @@ async def generate_agent_lab_recommendations(
             }
         )
         conversation = await _update_agent_lab_auto(conversation, auto, expected_auto=previous_auto)
+    execution_principal = await get_execution_principal(http_request, current_user)
+    funding = execution_principal.runtime_budget_context
+    if funding is None:
+        raise HTTPException(409, "Recommendation generation requires the caller's trusted budget context")
     snapshot = await _build_agent_lab_recommendation_evidence(
         conversation=conversation,
         feedback=request.feedback,
@@ -1683,6 +1817,7 @@ async def generate_agent_lab_recommendations(
             evidence_part_id=evidence_part_id,
             user_id=current_user.user_id,
             tenant_id=tenant_id,
+            budget_context=funding,
         )
     except Exception:
         if updated is not None:
@@ -1837,7 +1972,7 @@ async def approve_agent_lab_recommendation(
     if len(candidates) >= _MAX_CANDIDATES:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Agent Lab supports at most {_MAX_CANDIDATES} lanes",
+            detail=f"Agent Lab supports at most {_MAX_CANDIDATES} candidates",
         )
     source_seed = AgentLabSeedAudit.model_validate(payload.get("source_seed") or {})
     resolved_source_candidates = await _resolve_candidates([source_seed.source_agent_id])
@@ -1854,15 +1989,15 @@ async def approve_agent_lab_recommendation(
         db=db,
         agent_id=source_seed.source_agent_id,
         tenant_id=getattr(current_user, "tenant_name", ""),
+        runtime_defaults=payload.get("evaluation_source", {}).get("runtime_overrides"),
     )
     runtime_overrides = AgentRuntimeOverrides.model_validate(effective_config.runtime_overrides)
     next_candidate = next_candidate.model_copy(update={"runtime_overrides": runtime_overrides})
-    stored_candidate = AgentLabStoredCandidate(**_stored_candidate_payload(next_candidate))
     approved_proposals = [
         item.model_copy(
             update={
                 "status": "approved",
-                "approved_candidate_id": stored_candidate.id,
+                "approved_candidate_id": next_candidate.id,
                 "proposal": _proposal_with_effective_config(item.proposal, effective_config),
             }
         )
@@ -1875,25 +2010,26 @@ async def approve_agent_lab_recommendation(
     if not message_parts:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The seeded Lab response is unavailable")
     message_part = message_parts[0]
-    existing_message_lanes = _stored_message_lanes(message_part)
-    next_candidates = [*candidates, stored_candidate]
-    child_origin_id = f"{AGENT_LAB_METADATA_KEY}:recommendation:{session_id}:{proposal_id}"
-    child_id = f"conv_{uuid.uuid5(uuid.NAMESPACE_URL, child_origin_id).hex[:12]}"
-    lane = AgentLabLane(candidate_id=stored_candidate.id, conversation_id=child_id)
-    lane_message = AgentLabStoredMessageLane(
-        candidate_id=stored_candidate.id,
-        conversation_id=child_id,
-        message_id=f"{_stored_message_id(message_part)}_{len(existing_message_lanes)}",
+    existing_message_responses = _stored_message_responses(message_part)
+    candidate_origin_id = f"{AGENT_LAB_METADATA_KEY}:recommendation:{session_id}:{proposal_id}"
+    candidate_conversation_id = f"conv_{uuid.uuid5(uuid.NAMESPACE_URL, candidate_origin_id).hex[:12]}"
+    experiment_candidate = AgentLabExperimentCandidate(
+        **_stored_candidate_payload(next_candidate),
+        conversation_id=candidate_conversation_id,
+    )
+    response = AgentLabStoredMessageResponse(
+        candidate_id=experiment_candidate.id,
+        message_id=f"{_stored_message_id(message_part)}_{len(existing_message_responses)}",
         runtime_overrides=runtime_overrides,
         effective_config=effective_config,
     )
-    next_lanes = [*_conversation_lanes(conversation), lane]
-    next_message_lanes = [*existing_message_lanes, lane_message]
+    next_candidates = [*candidates, experiment_candidate]
+    next_message_responses = [*existing_message_responses, response]
     session_metadata = {
         **conversation.metadata,
         AGENT_LAB_METADATA_KEY: {
             **payload,
-            **_candidate_lane_metadata(next_candidates, next_lanes),
+            AGENT_LAB_CANDIDATES_KEY: [_stored_candidate_payload(candidate) for candidate in next_candidates],
             "auto": approved_auto.model_dump(exclude_none=True),
         },
     }
@@ -1902,20 +2038,19 @@ async def approve_agent_lab_recommendation(
             session_id=session_id,
             owner_user_id=current_user.user_id,
             agent_id=next_candidate.agent_id,
-            child_id=child_id,
+            child_id=candidate_conversation_id,
             child_title=f"{conversation.title or _DEFAULT_AGENT_LAB_TITLE} - {next_candidate.display_name}",
-            child_origin_id=child_origin_id,
+            child_origin_id=candidate_origin_id,
             child_metadata={
                 AGENT_LAB_METADATA_KEY: {
-                    AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
-                    "session_id": session_id,
-                    "candidate": _stored_candidate_payload(next_candidate),
+                    AGENT_LAB_EXPERIMENT_ID_KEY: session_id,
+                    AGENT_LAB_CANDIDATE_ID_KEY: next_candidate.id,
                 }
             },
             session_metadata=session_metadata,
             expected_agent_lab_metadata=payload,
             message_id=message_part.id,
-            message_lanes=[_stored_message_lane_payload(item) for item in next_message_lanes],
+            message_responses=[_stored_message_response_payload(item) for item in next_message_responses],
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -1926,16 +2061,16 @@ async def approve_agent_lab_recommendation(
         if latest_proposal.status == "approved":
             return await _agent_lab_session_response(latest)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The Agent Lab recommendation changed")
-    updated, _child_conversation = approval_result
+    updated, _candidate_conversation = approval_result
     return await _agent_lab_session_response(updated)
 
 
 @router.post(
-    "/sessions/{session_id}/messages/{message_id}/lanes/{candidate_id}/promote",
+    "/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/promote",
     response_model=AgentLabPromotedAgent,
     status_code=status.HTTP_201_CREATED,
 )
-async def promote_agent_lab_lane(
+async def promote_agent_lab_response(
     request: AgentLabPromotionRequest,
     http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
@@ -1949,48 +2084,144 @@ async def promote_agent_lab_lane(
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
     if part is None or not isinstance(part.extra_metadata, dict):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab message not found")
-    lanes = _stored_message_lanes(part)
-    lane = next((item for item in lanes if item.candidate_id == candidate_id), None)
-    if lane is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab lane not found")
-    if lane.observed:
+    responses = _stored_message_responses(part)
+    response = next((item for item in responses if item.candidate_id == candidate_id), None)
+    if response is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab response not found")
+    if response.observed:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The original response cannot be promoted")
-    runs = await ConversationService.list_runs(lane.conversation_id, message_ids=(lane.message_id,), limit=1)
-    if not runs or runs[0].status != "completed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Only a completed comparison lane can be promoted",
-        )
     candidate = next((item for item in _stored_candidates(conversation) if item.id == candidate_id), None)
     if candidate is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent Lab candidate not found")
+    evaluated_runtime = None
+    if request.evaluation_run_id is not None and "evaluation_source" not in _agent_lab_payload(conversation):
+        raise HTTPException(status_code=409, detail="This Lab session has no evaluation configuration to select")
+    if "evaluation_source" in _agent_lab_payload(conversation):
+        from app.endpoints.agent_lab_evaluations import require_evaluated_lab_winner
+
+        evaluated_runtime = await require_evaluated_lab_winner(
+            conversation,
+            candidate_id,
+            response,
+            evaluation_run_id=request.evaluation_run_id,
+            candidate_position=request.candidate_position,
+        )
+    else:
+        runs = await ConversationService.list_runs(
+            candidate.conversation_id, message_ids=(response.message_id,), limit=1
+        )
+        if not runs or runs[0].status != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only a completed candidate response can be promoted",
+            )
+    effective_config = response.effective_config
+    if evaluated_runtime is not None:
+        from app.endpoints.agent_lab_evaluations import _execution_config
+
+        _, _, evaluated_overrides = _execution_config(
+            EvaluationLabSource.model_validate(_agent_lab_payload(conversation)["evaluation_source"]),
+            response,
+        )
+        effective_config = AgentLabEffectiveConfig(
+            **{
+                key: value
+                for key, value in evaluated_overrides.items()
+                if key in AgentLabEffectiveConfig.model_fields and key != "runtime_overrides"
+            },
+        )
+    return await _create_improved_agent(
+        source_agent_id=candidate.agent_id,
+        parent_agent_id=candidate.parent_agent_id or candidate.agent_id,
+        name=request.name,
+        description=request.description,
+        current_user=current_user,
+        effective_config=effective_config,
+        runtime_overrides=response.runtime_overrides.model_dump(exclude_none=True)
+        if response.runtime_overrides
+        else {},
+        tested_runtime={**evaluated_overrides, **evaluated_runtime.model_dump(exclude_none=True)}
+        if evaluated_runtime is not None
+        else None,
+        source_config_fingerprint=_agent_lab_payload(conversation)["evaluation_source"]["source_config_fingerprint"]
+        if evaluated_runtime is not None
+        else None,
+        runtime_defaults=_agent_lab_payload(conversation).get("evaluation_source", {}).get("runtime_overrides"),
+        creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
+    )
+
+
+def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, Any]) -> AgentRuntimeOverrides:
+    """Reject per-call settings that canonical agent creation cannot preserve."""
+    persistent_fields = (set(AgentRuntimeOverrides.model_fields) - {"reasoning_summary"}) | {
+        "selected_tools",
+        "skills",
+        "artifacts",
+        "prompt_blocks",
+        "prompt_block_removals",
+        "max_turns",
+        "voice",
+        "style",
+        "verbosity",
+    }
+    unsupported = sorted(set(overrides) - persistent_fields)
+    if unsupported:
+        raise HTTPException(
+            409, "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported)
+        )
+    return AgentRuntimeOverrides.model_validate(
+        {
+            "model": model,
+            "reasoning": reasoning,
+            **{key: value for key, value in overrides.items() if key in AgentRuntimeOverrides.model_fields},
+        }
+    )
+
+
+async def _create_improved_agent(
+    *,
+    source_agent_id: str,
+    parent_agent_id: str,
+    name: str,
+    description: str | None,
+    current_user: AuthenticatedPrincipal,
+    effective_config: AgentLabEffectiveConfig | None,
+    runtime_overrides: dict[str, Any],
+    tested_runtime: dict[str, Any] | None,
+    source_config_fingerprint: str | None,
+    runtime_defaults: dict[str, Any] | None,
+    creation_metadata: dict[str, Any],
+    fingerprint_snapshot: bool = False,
+) -> AgentLabPromotedAgent:
+    """Materialize a reviewed configuration through the canonical agent creation path."""
     db = await get_database()
-    source_agent = await db.get_agent(candidate.agent_id)
+    source_agent = await db.get_agent(source_agent_id)
     if source_agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The lane agent no longer exists")
-    parent_agent_id = candidate.parent_agent_id or candidate.agent_id
-    effective_config = lane.effective_config
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The candidate agent no longer exists")
     if effective_config is not None:
         effective_config = await _resolve_agent_lab_effective_config(
             effective_config,
             db=db,
-            agent_id=candidate.agent_id,
+            agent_id=source_agent_id,
             tenant_id=getattr(current_user, "tenant_name", ""),
+            runtime_defaults=runtime_defaults,
         )
-    assignments = await get_active_agent_tool_assignments(db, [candidate.agent_id])
+    assignments = await get_active_agent_tool_assignments(db, [source_agent_id])
     if effective_config is not None and effective_config.selected_tools is not None:
         tool_ids = list(effective_config.selected_tools)
     else:
-        tool_ids = list(assignments.get(candidate.agent_id).tool_ids) if candidate.agent_id in assignments else []
-    effective_runtime = lane.runtime_overrides.model_dump(exclude_none=True) if lane.runtime_overrides else {}
+        tool_ids = list(assignments.get(source_agent_id).tool_ids) if source_agent_id in assignments else []
+    effective_runtime = runtime_overrides
     if effective_config is not None:
         effective_runtime = {
             **effective_runtime,
             **effective_config.runtime_overrides,
         }
+    if tested_runtime is not None:
+        effective_runtime = tested_runtime
     prompt_config_service = await get_prompt_config_service()
     source_prompt_config = await prompt_config_service.get_effective_prompt_config(
-        agent_id=candidate.agent_id,
+        agent_id=source_agent_id,
         user_id=current_user.user_id,
     )
     block_ids = source_prompt_config.get("block_ids") if isinstance(source_prompt_config, dict) else None
@@ -2042,7 +2273,7 @@ async def promote_agent_lab_lane(
             selected_block_ids.append(inline_block.name)
         block_ids = selected_block_ids
         _, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
-            agent_id=candidate.agent_id,
+            agent_id=source_agent_id,
             agent_name=source_agent.name,
             role=ExecutionType.SUB_AGENT,
             block_ids=selected_block_ids,
@@ -2059,20 +2290,24 @@ async def promote_agent_lab_lane(
     skill_ids = (
         list(effective_config.skills)
         if effective_config is not None and effective_config.skills is not None
-        else await db.get_skills(candidate.agent_id)
+        else await db.get_skills(source_agent_id)
     )
     artifact_ids = (
         list(effective_config.artifacts)
         if effective_config is not None and effective_config.artifacts is not None
-        else await db.get_artifacts(candidate.agent_id)
+        else await db.get_artifacts(source_agent_id)
     )
     llm_config = {
         **(source_agent.llm_config or {}),
         **{key: value for key, value in effective_runtime.items() if key in LLM_CONFIG_KEYS},
     }
+    if effective_runtime.get("reasoning_effort") is not None and effective_runtime.get("reasoning") is None:
+        llm_config.pop("reasoning", None)
+    elif effective_runtime.get("reasoning") is not None and effective_runtime.get("reasoning_effort") is None:
+        llm_config.pop("reasoning_effort", None)
     enable_reflection = effective_runtime.get("enable_reflection", source_agent.enable_reflection)
     memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
-    kb_ids = list(source_agent.knowledge_bases or await db.get_knowledge_bases(candidate.agent_id))
+    kb_ids = list(source_agent.knowledge_bases or await db.get_knowledge_bases(source_agent_id))
     assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
     if kb_ids:
         assignment_authorization = await assignment_authorizer(kb_ids, None)
@@ -2081,36 +2316,47 @@ async def promote_agent_lab_lane(
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=parent_agent_id,
             user_id=current_user.user_id,
-            name=request.name,
-            description=request.description,
+            name=name,
+            description=source_agent.description if description is None else description,
             tool_ids=tool_ids,
             kb_ids=kb_ids,
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
-            guardrail_ids=await db.get_guardrails(candidate.agent_id),
+            guardrail_ids=await db.get_guardrails(source_agent_id),
             llm_config=llm_config,
             memory_policy=memory_policy,
             kb_retrieval_options=source_agent.kb_retrieval_options,
             retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
+            **(
+                {
+                    key: effective_runtime[key]
+                    for key in ("max_turns", "voice", "style", "verbosity")
+                    if key in effective_runtime
+                }
+                if tested_runtime is not None
+                else {}
+            ),
             enable_reflection=enable_reflection,
             max_reflection_attempts=source_agent.max_reflection_attempts,
             reflection_model=source_agent.reflection_model,
             reflection_criteria=source_agent.reflection_criteria,
-            parent_ids=[parent_agent_id],
+            parent_ids=[] if tested_runtime is not None else [parent_agent_id],
             block_ids=block_ids,
             block_mutations=block_mutations or None,
+            creation_metadata=creation_metadata,
             authorize_kb_assignment=assignment_authorizer,
+            **(
+                {
+                    "clone_source_agent_id": source_agent_id,
+                    "clone_source_config_fingerprint": source_config_fingerprint,
+                    "clone_fingerprint_snapshot": fingerprint_snapshot,
+                }
+                if tested_runtime is not None
+                else {}
+            ),
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="The promoted agent contains unavailable configuration",
-        ) from exc
-    logger.info(
-        f"Promoted Agent Lab lane: {session_id}/{candidate_id}",
-        event="agent_lab_lane_promoted",
-        data={"session_id": session_id, "candidate_id": candidate_id, "created_agent_id": created.id},
-    )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return AgentLabPromotedAgent(agent_id=created.id, name=created.name, description=created.description)
 
 
@@ -2127,7 +2373,7 @@ async def list_agent_lab_sessions(
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ) -> AgentLabSessionListResponse:
-    session_metadata_filter = {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE}}
+    session_metadata_filter = {AGENT_LAB_METADATA_KEY: {AGENT_LAB_CANDIDATES_KEY: []}}
     sessions, total = await asyncio.gather(
         ConversationService.list_conversations(
             user_id=current_user.user_id,
@@ -2206,7 +2452,7 @@ async def create_agent_lab_session(
         if seed is not None
         else None
     )
-    lane_title = request.title or _DEFAULT_AGENT_LAB_TITLE
+    candidate_title = request.title or _DEFAULT_AGENT_LAB_TITLE
     main_agent = next((candidate for candidate in candidates if candidate.kind == "agent"), None) or candidates[0]
     session = await ConversationService.create_conversation(
         owner_user_id=current_user.user_id,
@@ -2215,45 +2461,48 @@ async def create_agent_lab_session(
         agent_id=main_agent.agent_id,
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata=_agent_lab_metadata(
-            candidates=candidates,
-            lanes=[],
+            candidates=[],
             title_mode=title_mode,
             source_conversation_id=source_conversation_id,
             source_seed=source_seed,
         ),
     )
-    lanes: list[AgentLabLane] = []
+    experiment_candidates: list[AgentLabExperimentCandidate] = []
     created_conversation_ids = [session.id]
     seeded_message: AgentLabMessage | None = None
     try:
-        lane_results = await asyncio.gather(
+        candidate_results = await asyncio.gather(
             *(
-                _create_agent_lab_child_conversation(
+                _create_agent_lab_candidate_conversation(
                     user_id=current_user.user_id,
-                    title=lane_title,
-                    session_id=session.id,
+                    title=candidate_title,
+                    experiment_id=session.id,
                     candidate=candidate,
                 )
                 for candidate in candidates
             ),
             return_exceptions=True,
         )
-        lane_error: BaseException | None = None
-        for lane_result in lane_results:
-            if isinstance(lane_result, BaseException):
-                lane_error = lane_error or lane_result
+        candidate_error: BaseException | None = None
+        for candidate_result in candidate_results:
+            if isinstance(candidate_result, BaseException):
+                candidate_error = candidate_error or candidate_result
                 continue
-            candidate, lane = lane_result
-            created_conversation_ids.append(lane.id)
-            lanes.append(AgentLabLane(candidate_id=candidate.id, conversation_id=lane.id))
-        if lane_error:
-            raise lane_error
+            candidate, candidate_conversation = candidate_result
+            created_conversation_ids.append(candidate_conversation.id)
+            experiment_candidates.append(
+                AgentLabExperimentCandidate(
+                    **_stored_candidate_payload(candidate),
+                    conversation_id=candidate_conversation.id,
+                )
+            )
+        if candidate_error:
+            raise candidate_error
 
         updated = await ConversationService.update_conversation(
             session.id,
             metadata=_agent_lab_metadata(
-                candidates=candidates,
-                lanes=lanes,
+                candidates=experiment_candidates,
                 title_mode=title_mode,
                 source_conversation_id=source_conversation_id,
                 source_seed=source_seed,
@@ -2264,8 +2513,7 @@ async def create_agent_lab_session(
         if seed is not None:
             seeded_message = await _create_seeded_agent_lab_message(
                 session_id=updated.id,
-                lanes=lanes,
-                candidates=candidates,
+                candidates=experiment_candidates,
                 seed=seed,
             )
     except Exception:
@@ -2278,7 +2526,7 @@ async def create_agent_lab_session(
             "session_id": updated.id,
             "user_id": current_user.user_id,
             "candidate_ids": [candidate.id for candidate in candidates],
-            "lane_count": len(lanes),
+            "candidate_count": len(experiment_candidates),
         },
     )
     db = await get_database()
@@ -2313,49 +2561,52 @@ async def add_agent_lab_candidate(
         )
 
     candidate = _candidate_with_next_slot_id((await _resolve_candidates([request.candidate_id]))[0], candidates)
-    lane_candidate, child_conversation = await _create_agent_lab_child_conversation(
+    resolved_candidate, candidate_conversation = await _create_agent_lab_candidate_conversation(
         user_id=current_user.user_id,
         title=conversation.title or _DEFAULT_AGENT_LAB_TITLE,
-        session_id=session_id,
+        experiment_id=session_id,
         candidate=candidate,
     )
-    lanes = _conversation_lanes(conversation)
-    next_lanes = [*lanes, AgentLabLane(candidate_id=lane_candidate.id, conversation_id=child_conversation.id)]
-    next_candidates = [*candidates, lane_candidate]
+    experiment_candidate = AgentLabExperimentCandidate(
+        **_stored_candidate_payload(resolved_candidate),
+        conversation_id=candidate_conversation.id,
+    )
+    next_candidates = [*candidates, experiment_candidate]
     original_metadata = conversation.metadata
     has_seed_message = isinstance(payload.get("source_seed"), dict)
-    original_seed_lanes = _stored_message_lanes(message_parts[0]) if has_seed_message and message_parts else None
+    original_seed_responses = (
+        _stored_message_responses(message_parts[0]) if has_seed_message and message_parts else None
+    )
     try:
         updated = await ConversationService.update_conversation(
             session_id,
-            metadata=_candidate_change_metadata(conversation, next_candidates, next_lanes),
+            metadata=_candidate_change_metadata(conversation, next_candidates),
         )
         if updated is None:
             raise RuntimeError(f"Agent Lab session '{session_id}' was not updated")
         if has_seed_message and message_parts:
-            stored_lanes = _stored_message_lanes(message_parts[0])
-            stored_lanes.append(
-                AgentLabStoredMessageLane(
-                    candidate_id=lane_candidate.id,
-                    conversation_id=child_conversation.id,
-                    message_id=f"{_stored_message_id(message_parts[0])}_{len(stored_lanes)}",
+            stored_responses = _stored_message_responses(message_parts[0])
+            stored_responses.append(
+                AgentLabStoredMessageResponse(
+                    candidate_id=experiment_candidate.id,
+                    message_id=f"{_stored_message_id(message_parts[0])}_{len(stored_responses)}",
                 )
             )
-            await _replace_seeded_message_lanes(message_parts, stored_lanes)
+            await _replace_seeded_message_responses(message_parts, stored_responses)
     except Exception:
         await ConversationService.update_conversation(
             session_id,
             metadata={AGENT_LAB_METADATA_KEY: original_metadata.get(AGENT_LAB_METADATA_KEY, {})},
         )
-        if original_seed_lanes is not None:
-            await _replace_seeded_message_lanes(message_parts, original_seed_lanes)
-        await _cleanup_agent_lab_conversations([child_conversation.id])
+        if original_seed_responses is not None:
+            await _replace_seeded_message_responses(message_parts, original_seed_responses)
+        await _cleanup_agent_lab_conversations([candidate_conversation.id])
         raise
 
     logger.info(
-        f"Added Agent Lab candidate: {session_id}/{lane_candidate.id}",
+        f"Added Agent Lab candidate: {session_id}/{experiment_candidate.id}",
         event="agent_lab_candidate_added",
-        data={"session_id": session_id, "candidate_id": lane_candidate.id, "user_id": current_user.user_id},
+        data={"session_id": session_id, "candidate_id": experiment_candidate.id, "user_id": current_user.user_id},
     )
     return await _agent_lab_session_response(updated)
 
@@ -2386,7 +2637,10 @@ async def replace_agent_lab_candidate(
 
     current_candidate = candidates[candidate_index]
     requested_candidate = (await _resolve_candidates([request.candidate_id]))[0]
-    next_candidate = requested_candidate.model_copy(
+    next_candidate = AgentLabExperimentCandidate(
+        **_stored_candidate_payload(requested_candidate),
+        conversation_id=current_candidate.conversation_id,
+    ).model_copy(
         update={
             "id": current_candidate.id,
             "runtime_overrides": (
@@ -2396,69 +2650,61 @@ async def replace_agent_lab_candidate(
             ),
         }
     )
-    lanes = _conversation_lanes(conversation)
-    lane = next((lane for lane in lanes if lane.candidate_id == candidate_id), None)
-    if lane is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Agent Lab candidate '{candidate_id}' has no child lane",
-        )
 
     next_candidates = [*candidates]
     next_candidates[candidate_index] = next_candidate
     original_metadata = conversation.metadata
-    original_child_metadata = None
-    child_conversation = await ConversationService.get_conversation(lane.conversation_id)
-    if child_conversation is None:
+    original_candidate_metadata = None
+    candidate_conversation = await ConversationService.get_conversation(current_candidate.conversation_id)
+    if candidate_conversation is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Agent Lab candidate '{candidate_id}' child lane is unavailable",
+            detail=f"Agent Lab candidate '{candidate_id}' conversation is unavailable",
         )
-    original_child_metadata = child_conversation.metadata
-    original_seed_lanes = _stored_message_lanes(message_parts[0]) if message_parts else None
+    original_candidate_metadata = candidate_conversation.metadata
+    original_seed_responses = _stored_message_responses(message_parts[0]) if message_parts else None
     try:
         await ConversationService.update_conversation(
-            lane.conversation_id,
+            current_candidate.conversation_id,
             agent_id=next_candidate.agent_id,
             metadata={
                 AGENT_LAB_METADATA_KEY: {
-                    AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
-                    "session_id": session_id,
-                    "candidate": _stored_candidate_payload(next_candidate),
+                    AGENT_LAB_EXPERIMENT_ID_KEY: session_id,
+                    AGENT_LAB_CANDIDATE_ID_KEY: candidate_id,
                 }
             },
         )
         updated = await ConversationService.update_conversation(
             session_id,
-            metadata=_candidate_change_metadata(conversation, next_candidates, lanes),
+            metadata=_candidate_change_metadata(conversation, next_candidates),
         )
         if updated is None:
             raise RuntimeError(f"Agent Lab session '{session_id}' was not updated")
         if message_parts:
-            stored_lanes = [
-                stored_lane.model_copy(
+            stored_responses = [
+                stored_response.model_copy(
                     update={
                         "runtime_overrides": next_candidate.runtime_overrides,
                     }
                 )
-                if stored_lane.candidate_id == candidate_id
-                else stored_lane
-                for stored_lane in _stored_message_lanes(message_parts[0])
+                if stored_response.candidate_id == candidate_id
+                else stored_response
+                for stored_response in _stored_message_responses(message_parts[0])
             ]
-            await _replace_seeded_message_lanes(message_parts, stored_lanes)
+            await _replace_seeded_message_responses(message_parts, stored_responses)
     except Exception:
         await ConversationService.update_conversation(
             session_id,
             metadata={AGENT_LAB_METADATA_KEY: original_metadata.get(AGENT_LAB_METADATA_KEY, {})},
         )
-        if original_child_metadata is not None:
+        if original_candidate_metadata is not None:
             await ConversationService.update_conversation(
-                lane.conversation_id,
-                agent_id=child_conversation.agent_id,
-                metadata={AGENT_LAB_METADATA_KEY: original_child_metadata.get(AGENT_LAB_METADATA_KEY, {})},
+                current_candidate.conversation_id,
+                agent_id=candidate_conversation.agent_id,
+                metadata={AGENT_LAB_METADATA_KEY: original_candidate_metadata.get(AGENT_LAB_METADATA_KEY, {})},
             )
-        if original_seed_lanes is not None:
-            await _replace_seeded_message_lanes(message_parts, original_seed_lanes)
+        if original_seed_responses is not None:
+            await _replace_seeded_message_responses(message_parts, original_seed_responses)
         raise
 
     logger.info(
@@ -2501,44 +2747,39 @@ async def remove_agent_lab_candidate(
             status_code=status.HTTP_409_CONFLICT,
             detail="The original Agent Lab response is read-only",
         )
-    lanes = _conversation_lanes(conversation)
-    lane = next((lane for lane in lanes if lane.candidate_id == candidate_id), None)
-    if lane is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Agent Lab candidate '{candidate_id}' has no child lane",
-        )
+    current_candidate = candidates[candidate_index]
     next_candidates = [candidate for candidate in candidates if candidate.id != candidate_id]
-    next_lanes = [lane_item for lane_item in lanes if lane_item.candidate_id != candidate_id]
     original_metadata = conversation.metadata
-    original_seed_lanes = _stored_message_lanes(message_parts[0]) if message_parts else None
+    original_seed_responses = _stored_message_responses(message_parts[0]) if message_parts else None
     try:
         updated = await ConversationService.update_conversation(
             session_id,
-            metadata=_candidate_change_metadata(conversation, next_candidates, next_lanes),
+            metadata=_candidate_change_metadata(conversation, next_candidates),
         )
         if updated is None:
             raise RuntimeError(f"Agent Lab session '{session_id}' was not updated")
         if message_parts:
-            stored_lanes = [
-                stored_lane
-                for stored_lane in _stored_message_lanes(message_parts[0])
-                if stored_lane.candidate_id != candidate_id
+            stored_responses = [
+                stored_response
+                for stored_response in _stored_message_responses(message_parts[0])
+                if stored_response.candidate_id != candidate_id
             ]
-            await _replace_seeded_message_lanes(
+            await _replace_seeded_message_responses(
                 message_parts,
-                stored_lanes,
+                stored_responses,
             )
-        deleted = await ConversationService.delete_conversation(lane.conversation_id)
+        deleted = await ConversationService.delete_conversation(current_candidate.conversation_id)
         if not deleted:
-            raise RuntimeError(f"Agent Lab candidate lane '{lane.conversation_id}' was not deleted")
+            raise RuntimeError(
+                f"Agent Lab candidate conversation '{current_candidate.conversation_id}' was not deleted"
+            )
     except Exception:
         await ConversationService.update_conversation(
             session_id,
             metadata={AGENT_LAB_METADATA_KEY: original_metadata.get(AGENT_LAB_METADATA_KEY, {})},
         )
-        if original_seed_lanes is not None:
-            await _replace_seeded_message_lanes(message_parts, original_seed_lanes)
+        if original_seed_responses is not None:
+            await _replace_seeded_message_responses(message_parts, original_seed_responses)
         raise
 
     logger.info(
@@ -2555,20 +2796,7 @@ async def get_agent_lab_session(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id)
-    messages, messages_has_more = await _session_messages(session_id)
-    db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_counts(
-        db,
-        [candidate.agent_id for candidate in _stored_candidates(conversation)],
-    )
-    available_agent_ids = await _available_agent_lab_agent_ids()
-    return _conversation_to_session(
-        conversation,
-        assignments_by_agent_id,
-        messages,
-        messages_has_more=messages_has_more,
-        available_agent_ids=available_agent_ids,
-    )
+    return await _agent_lab_session_response(conversation)
 
 
 @router.patch(
@@ -2659,9 +2887,7 @@ async def create_agent_lab_message(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Agent Lab sessions cannot run more than {_MAX_CANDIDATES} candidates; start a new experiment",
         )
-    lanes = _conversation_lanes(conversation)
-    selected_lanes = lanes
-    if not selected_lanes:
+    if not candidates:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Agent Lab message must select at least one configured run",
@@ -2669,20 +2895,19 @@ async def create_agent_lab_message(
 
     message_id = f"labmsg_{uuid.uuid4().hex}"
     runtime_overrides_by_candidate_id = {candidate.id: candidate.runtime_overrides for candidate in candidates}
-    stored_lane_messages = [
-        AgentLabStoredMessageLane(
-            candidate_id=lane.candidate_id,
-            conversation_id=lane.conversation_id,
+    stored_response_messages = [
+        AgentLabStoredMessageResponse(
+            candidate_id=candidate.id,
             message_id=f"{message_id}_{index}",
-            runtime_overrides=runtime_overrides_by_candidate_id.get(lane.candidate_id),
+            runtime_overrides=runtime_overrides_by_candidate_id.get(candidate.id),
         )
-        for index, lane in enumerate(selected_lanes)
+        for index, candidate in enumerate(candidates)
     ]
     message = await _persist_agent_lab_message(
         session_id=session_id,
         message_id=message_id,
         prompt=request.message,
-        stored_lanes=stored_lane_messages,
+        stored_responses=stored_response_messages,
     )
     await _schedule_agent_lab_title_generation(
         conversation, request.message, user_id=current_user.user_id, budget_context=current_user.runtime_budget_context
@@ -2694,23 +2919,23 @@ async def create_agent_lab_message(
             "session_id": session_id,
             "message_id": message_id,
             "user_id": current_user.user_id,
-            "lane_count": len(stored_lane_messages),
+            "candidate_count": len(stored_response_messages),
         },
     )
     return AgentLabCreateMessageResponse(message=message)
 
 
 @router.patch(
-    "/sessions/{session_id}/messages/{message_id}/lanes/{candidate_id}",
-    response_model=AgentLabUpdateMessageLaneResponse,
+    "/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}",
+    response_model=AgentLabUpdateMessageResponse,
 )
-async def update_agent_lab_message_lane(
-    request: AgentLabUpdateMessageLaneRequest,
+async def update_agent_lab_message_response(
+    request: AgentLabUpdateMessageResponseRequest,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     message_id: str = Path(..., description="Agent Lab message ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> AgentLabUpdateMessageLaneResponse:
+) -> AgentLabUpdateMessageResponse:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
@@ -2721,43 +2946,45 @@ async def update_agent_lab_message_lane(
     if metadata.get(_AGENT_LAB_EVENT_KEY) != _AGENT_LAB_MESSAGE_EVENT:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab message '{message_id}' not found")
 
-    raw_lanes = metadata.get("lanes")
-    lanes = (
-        [AgentLabStoredMessageLane.model_validate(item) for item in raw_lanes] if isinstance(raw_lanes, list) else []
+    raw_responses = metadata.get("responses")
+    responses = (
+        [AgentLabStoredMessageResponse.model_validate(item) for item in raw_responses]
+        if isinstance(raw_responses, list)
+        else []
     )
-    updated_lanes: list[AgentLabStoredMessageLane] = []
-    updated_lane: AgentLabStoredMessageLane | None = None
-    for lane in lanes:
-        if lane.candidate_id != candidate_id:
-            if request.recommended is True and lane.recommended:
-                updated_lanes.append(lane.model_copy(update={"recommended": False, "recommended_reason": None}))
+    updated_responses: list[AgentLabStoredMessageResponse] = []
+    updated_response: AgentLabStoredMessageResponse | None = None
+    for response in responses:
+        if response.candidate_id != candidate_id:
+            if request.recommended is True and response.recommended:
+                updated_responses.append(response.model_copy(update={"recommended": False, "recommended_reason": None}))
             else:
-                updated_lanes.append(lane)
+                updated_responses.append(response)
             continue
         if request.recommended is None:
-            next_recommended = lane.recommended
-            next_recommended_reason = lane.recommended_reason
+            next_recommended = response.recommended
+            next_recommended_reason = response.recommended_reason
         else:
             next_recommended = request.recommended
             next_recommended_reason = request.recommended_reason if request.recommended else None
-        if lane.observed and request.message_id != lane.message_id:
+        if response.observed and request.message_id != response.message_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="The original Agent Lab response content is read-only",
             )
-        updated_lane = lane.model_copy(
+        updated_response = response.model_copy(
             update={
-                "message_id": lane.message_id if lane.observed else request.message_id,
+                "message_id": response.message_id if response.observed else request.message_id,
                 "recommended": next_recommended,
                 "recommended_reason": next_recommended_reason,
             }
         )
-        updated_lanes.append(updated_lane)
+        updated_responses.append(updated_response)
 
-    if updated_lane is None:
+    if updated_response is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Agent Lab lane '{candidate_id}' not found for message '{message_id}'",
+            detail=f"Agent Lab response '{candidate_id}' not found for message '{message_id}'",
         )
 
     stored_message_id = metadata.get("message_id")
@@ -2771,21 +2998,21 @@ async def update_agent_lab_message_lane(
         extra_metadata={
             **metadata,
             "message_id": stored_message_id,
-            "lanes": [_stored_message_lane_payload(lane) for lane in updated_lanes],
+            "responses": [_stored_message_response_payload(response) for response in updated_responses],
         },
     )
     logger.info(
-        f"Updated Agent Lab message lane: {message_id}/{candidate_id}",
-        event="agent_lab_message_lane_updated",
+        f"Updated Agent Lab message response: {message_id}/{candidate_id}",
+        event="agent_lab_message_response_updated",
         data={
             "session_id": session_id,
             "message_id": message_id,
             "candidate_id": candidate_id,
-            "lane_message_id": request.message_id,
-            "recommended": updated_lane.recommended,
-            "recommended_reason_present": updated_lane.recommended_reason is not None,
-            "recommended_reason_characters": len(updated_lane.recommended_reason or ""),
+            "response_message_id": request.message_id,
+            "recommended": updated_response.recommended,
+            "recommended_reason_present": updated_response.recommended_reason is not None,
+            "recommended_reason_characters": len(updated_response.recommended_reason or ""),
             "user_id": current_user.user_id,
         },
     )
-    return AgentLabUpdateMessageLaneResponse(lane=updated_lane)
+    return AgentLabUpdateMessageResponse(response=updated_response)

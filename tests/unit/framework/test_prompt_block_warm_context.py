@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
@@ -7,6 +8,7 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.database.base import PromptBlockData
+from framework.evals.context import active_prompt_eval_environment, eval_environment_prompt_catalog_scope
 from framework.prompts import db_blocks
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
@@ -766,3 +768,40 @@ async def test_build_blocks_does_not_propagate_prompt_block_empty_with_raise_on_
     # Must not bubble PromptBlockEmpty even when raise_on_error is set.
     result = await registry.build_blocks("Agent", raise_on_error=True)
     assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_evaluation_excludes_enrichment_before_cache_and_partitions_supported_builder_content():
+    """Warmed human/tenant content cannot enter candidate or judge prompts, including body overrides."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="prompt-eval-test", user_id=canonical_test_user_id("prompt-owner")
+    )
+    registry = PromptBlockRegistry()
+    calls: list[str] = []
+
+    async def private_context() -> str:
+        calls.append("private")
+        return "HUMAN_PRIVATE_CANARY"
+
+    async def catalog() -> str:
+        environment = active_prompt_eval_environment()
+        calls.append(f"catalog:{environment}")
+        return f"Catalog for {environment}"
+
+    registry._register(PromptBlockRegistration(name="private_context", builder=private_context, cache_scope="tenant"))
+    registry._register(
+        PromptBlockRegistration(name="catalog", builder=catalog, cache_scope="tenant", supports_evaluation=True)
+    )
+    ordinary = await registry.build_blocks("Agent")
+    assert "HUMAN_PRIVATE_CANARY" in ordinary["private_context"]
+    assert "Catalog for None" in ordinary["catalog"]
+
+    for environment in ("core", "other-world", None):
+        with eval_environment_prompt_catalog_scope(environment, is_evaluation=True):
+            rendered = await registry.build_blocks(
+                "Agent", metadata_overrides={"private_context": {"content": "OVERRIDE_PRIVATE_CANARY"}}
+            )
+            assert rendered == {"catalog": f"<catalog>\n\nCatalog for {environment}\n\n</catalog>"}
+            assert await registry.build_blocks("Agent") == rendered
+    assert Counter(calls) == {"private": 1, "catalog:None": 2, "catalog:core": 1, "catalog:other-world": 1}
+    assert await registry.build_blocks("Agent") == ordinary

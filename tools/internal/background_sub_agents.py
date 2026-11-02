@@ -18,6 +18,7 @@ from typing import Any
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
 from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
+from framework.evals.reference import eval_environment_now
 from framework.services.sub_agent_continuation import continue_sub_agent, finished_attempt_is_incomplete
 from framework.services.sub_agent_messaging_service import (
     MESSAGE_WAIT_DEFAULT_SECONDS,
@@ -181,6 +182,7 @@ async def message_sub_agent(
         timeout_seconds=wait_seconds,
         continue_after_reply=continue_after_reply,
         source_agent_id=scope.agent_id,
+        started_at=eval_environment_now(runtime.client.eval_environment),
     )
 
 

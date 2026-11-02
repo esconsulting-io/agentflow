@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 import os
 import uuid
 
@@ -11,6 +12,9 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
+
+# The reused-attachment retry re-persists the message; it must keep the instant the caller chose.
+_SENT_AT = datetime(2026, 7, 15, 12, 0)
 
 pytestmark = [
     pytest.mark.integration,
@@ -75,6 +79,7 @@ async def test_reused_attachment_persists_message_and_keeps_original_part_link()
             content="compare both files",
             seq=1,
             log_label="integration test",
+            started_at=_SENT_AT,
             user_turn_metadata={
                 "attachments": [
                     {"file_id": reused_id, "filename": "old.txt", "file_type": "txt"},
@@ -87,6 +92,7 @@ async def test_reused_attachment_persists_message_and_keeps_original_part_link()
         reused = await db.get_attachment(reused_id)
         fresh = await db.get_attachment(fresh_id)
         assert persisted.id == message_id
+        assert persisted.started_at == _SENT_AT
         assert persisted.extra_metadata["attachment_reference_ids"] == [reused_id]
         assert reused is not None
         assert reused.conversation_id == conversation.id
@@ -139,6 +145,7 @@ async def test_cross_conversation_attachment_reuse_persists_reference() -> None:
             content="reuse the source file",
             seq=0,
             log_label="integration test",
+            started_at=_SENT_AT,
             user_turn_metadata={"attachments": [{"file_id": reused_id, "filename": "source.txt", "file_type": "txt"}]},
             attachment_ids=[reused_id],
         )

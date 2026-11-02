@@ -63,37 +63,37 @@ def test_count_completed_scenarios_waits_for_all_turns(tmp_path: Path) -> None:
     )
 
 
-def test_resolve_dataset_file_uses_bundled_core_100() -> None:
+def test_resolve_dataset_file_uses_bundled_core() -> None:
     job = runner_module.EvalJob(
         id="job-1",
         batch_id="batch-1",
-        dataset_id="core_100",
+        dataset_id="core",
         model="openai/gpt-5.5",
         tag="test",
         config={},
     )
     dataset_file = runner_module._resolve_dataset_file(job, job.config)
     assert dataset_file is not None
-    assert dataset_file.endswith("eval_datasets/local/core_100.json")
+    assert dataset_file.endswith("eval_datasets/local/core.json")
 
 
 def test_count_completed_scenarios_supports_local_dataset_namespace(tmp_path: Path) -> None:
     results_path = tmp_path / "results.tsv"
     results_path.write_text(
         "eval_id\trun_index\n"
-        "local/core_100/core_greeting_01__root_mainagent_t0\t0\n"
-        "local/core_100/core_format_01__root_mainagent_t0\t0\n",
+        "local/core/core_greeting_01__root_mainagent_t0\t0\n"
+        "local/core/core_format_01__root_mainagent_t0\t0\n",
         encoding="utf-8",
     )
 
     completed_turns = runner_module._count_completed_turns(
         results_path,
-        "core_100",
+        "core",
         {"agent_selection": "single"},
     )
     completed_scenarios = runner_module._count_completed_scenarios(
         results_path,
-        "core_100",
+        "core",
         {"agent_selection": "single"},
     )
 
@@ -132,7 +132,7 @@ def test_build_run_cmd_forwards_repeat_flag() -> None:
     job = runner_module.EvalJob(
         id="job-1",
         batch_id="batch-1",
-        dataset_id="core_100",
+        dataset_id="core",
         model="openai/gpt-5.5",
         tag="test",
         config={"repeat": 3},
@@ -147,7 +147,7 @@ def test_forced_base_url_overrides_localhost_job_config(monkeypatch) -> None:
     job = runner_module.EvalJob(
         id="job-1",
         batch_id="batch-1",
-        dataset_id="core_100",
+        dataset_id="core",
         model="openai/gpt-5.5",
         tag="test",
         config={"base_url": "http://localhost:8001", "auth_mode": "none", "repeat": 1},
@@ -170,7 +170,7 @@ def test_build_run_cmd_forwards_encoded_model_target() -> None:
     job = runner_module.EvalJob(
         id="job-1",
         batch_id="batch-1",
-        dataset_id="core_100",
+        dataset_id="core",
         model="openai/gpt-5.4@high",
         tag="test",
         config={},
@@ -200,7 +200,7 @@ def test_job_replay_id_is_the_job_that_ran_the_agent() -> None:
     job = runner_module.EvalJob(
         id="job-1",
         batch_id="batch-1",
-        dataset_id="core_100",
+        dataset_id="core",
         model="openai/gpt-5.5",
         tag="test",
         config={"replay_id": "should-not-override-the-actual-replay"},
@@ -209,7 +209,7 @@ def test_job_replay_id_is_the_job_that_ran_the_agent() -> None:
 
 
 def test_judge_run_tag_is_unique_per_judge_when_a_job_has_several() -> None:
-    tag = "dashboard_abc_core_100_gpt_5_5"
+    tag = "dashboard_abc_core_gpt_5_5"
     assert runner_module._judge_run_tag(tag, "openai/gpt-5.4", judge_count=1) == tag
     assert runner_module._judge_run_tag(tag, "openai/gpt-5.4", judge_count=2) == f"{tag}_openai_gpt_5_4"
     assert (
@@ -225,7 +225,7 @@ def test_build_judge_cmd_passes_explicit_judge_model() -> None:
     job = runner_module.EvalJob(
         id="job-1",
         batch_id="batch-1",
-        dataset_id="core_100",
+        dataset_id="core",
         model="openai/gpt-5.5",
         tag="test",
         config={"judge_model": "openai/gpt-5.4"},
@@ -247,7 +247,7 @@ def test_build_upload_cmd_includes_judge_replay_and_optional_traces(tmp_path: Pa
     job = runner_module.EvalJob(
         id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
         batch_id="batch-1",
-        dataset_id="core_100",
+        dataset_id="core",
         model="openai/gpt-5.5",
         tag="dashboard_tag",
         config={},

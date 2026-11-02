@@ -1,7 +1,7 @@
 """Open-window diagnostics must stream live, not after the provider stream opens.
 
 The agent opens the provider stream inside a single ``await create_response()``.
-For debug / agent-lab streams (``persist_trace_phases``) the agent runs that open
+For debug streams (``persist_trace_phases``) the agent runs that open
 as a task and drains diagnostic phases from a channel, so each phase's ``start``
 event reaches the client while the phase is still running instead of after the
 whole provider-connect window. The default path keeps the inline await (no

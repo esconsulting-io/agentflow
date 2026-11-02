@@ -481,3 +481,10 @@ acquiring the lease, which binds the turn's run in the same transaction; reloadi
 acquisition so history reflects every earlier turn; enriching the already admitted user message; and releasing
 the lease. Admission only moves the sequence reservation and user-message insert ahead of acquisition, and write
 fences reuse their caller's transaction. A contended turn adds one acquisition attempt per poll while it waits.
+
+The eval fixture is a cancelled run created and cancelled before sampling, with no candidate or judge
+provider calls. It supplies the saved question-set/run IDs, and the tool catalog supplies a real mock
+editor ID. Nonempty eval list/detail/report and mock-template reads each take two checkouts, independent
+of the number of questions or attempts: list plus count, run plus batched metrics, or tool catalog plus
+saved-result lookup. The eval fixture runs only for the local dev-bypass database with the disposable-run
+marker set by `run_local.sh`; ordinary and API-only seed targets retain their behavior.

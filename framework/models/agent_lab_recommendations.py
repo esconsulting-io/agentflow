@@ -63,6 +63,7 @@ class AgentLabEvidenceSnapshot(BaseModel):
     source_assistant_part_id: str = Field(max_length=128)
     source_assistant_call_id: str | None = Field(default=None, max_length=128)
     current_agent_config: dict[str, Any]
+    evaluation_context: dict[str, Any] | None = None
     source_trace: dict[str, Any]
     observed_request_snapshot: dict[str, Any] | None = None
     user_feedback: AgentLabFeedback
@@ -70,13 +71,16 @@ class AgentLabEvidenceSnapshot(BaseModel):
     available_options: dict[str, Any]
 
 
-class AgentLabConfigChange(BaseModel):
+class AgentLabChangeExplanation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: AgentLabChangePath
     operation: Literal["add", "remove", "replace", "set"]
-    value: Any
     rationale: str = Field(min_length=1, max_length=2000)
+
+
+class AgentLabConfigChange(AgentLabChangeExplanation):
+    value: Any
 
 
 def _prompt_block_value(value: Any) -> dict[str, Any]:

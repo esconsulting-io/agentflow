@@ -2,7 +2,7 @@
 
 Usage:
     uv run python -m scripts.eval.failure_report \\
-        --dataset core_100 \\
+        --dataset core \\
         --evals-root ../agentflow-evals
 
 Re-run after new eval results — summaries are cached under the output directory.
@@ -198,7 +198,7 @@ async def _run(args: argparse.Namespace) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate eval failure analysis PDF from local dashboard data")
-    parser.add_argument("--dataset", default="core_100", help="Dataset id (default: core_100)")
+    parser.add_argument("--dataset", default="core", help="Dataset id (default: core)")
     parser.add_argument(
         "--evals-root",
         default=str(DEFAULT_EVALS_ROOT),

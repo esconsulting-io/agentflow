@@ -20,6 +20,14 @@ pytestmark = [
 class TestModelValidation:
     """Test model validation end-to-end."""
 
+    def test_agent_request_accepts_large_prompts_but_keeps_a_payload_bound(self):
+        message = "x" * 262_144
+        request = BaseAgentRequest(message=message, message_id="large-message")
+        assert request.message == message
+
+        with pytest.raises(ValidationError):
+            BaseAgentRequest(message=f"{message}x", message_id="oversized-message")
+
     def test_valid_openai_models_accepted(self):
         """Every advertised OpenAI model is accepted by both is_supported_model and BaseAgentRequest."""
         supported_models = get_supported_model_ids()

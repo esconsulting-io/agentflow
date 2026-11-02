@@ -1,6 +1,7 @@
 """Internal eval endpoints for agent chat and agent listing."""
 
 from typing import Any
+from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
@@ -21,10 +22,10 @@ from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
-from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_fixture
-from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
-from framework.evals.context import fixture_scope
-from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
+from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
+from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.context import eval_environment_scope
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.services.goal_continuation_runner import (
@@ -47,13 +48,13 @@ class EvalConversationRunContextResponse(BaseModel):
     guardrails: dict[str, Any] | None = None
 
 
-def _validate_fixture_set_header(fixture_set: str | None) -> str | None:
-    if fixture_set is None:
+def _validate_eval_environment_header(eval_environment: str | None) -> str | None:
+    if eval_environment is None:
         return None
-    register_builtin_eval_fixture_sets()
-    if eval_fixture_set_registry.get(fixture_set) is None:
-        raise HTTPException(status_code=422, detail=f"Unknown eval fixture set {fixture_set!r}.")
-    return fixture_set
+    register_builtin_eval_environments()
+    if eval_environment_registry.get(eval_environment) is None:
+        raise HTTPException(status_code=422, detail=f"Unknown eval environment {eval_environment!r}.")
+    return eval_environment
 
 
 @internal_router.get("/runs/{run_id}", response_model=EvalConversationRunContextResponse)
@@ -92,7 +93,7 @@ async def chat_with_agent_internal(
     id: str = Path(..., description="The agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-    fixture_set: str | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
+    eval_environment: str | None = Header(default=None, alias="X-AgentFlow-Eval-Environment"),
     eval_guardrails: str | None = Header(default=None, alias="X-AgentFlow-Eval-Guardrails"),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
@@ -101,7 +102,7 @@ async def chat_with_agent_internal(
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval chat endpoint requires a machine principal.",
     )
-    fixture_set = _validate_fixture_set_header(fixture_set)
+    eval_environment = _validate_eval_environment_header(eval_environment)
     return await _chat_with_agent_impl(
         request=request,
         id=id,
@@ -109,8 +110,9 @@ async def chat_with_agent_internal(
         credentials=credentials,
         http_request=http_request,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
-        eval_fixture_set=fixture_set,
-        eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, fixture_set=fixture_set),
+        eval_environment=eval_environment,
+        eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, eval_environment=eval_environment),
+        experiment_id=str(uuid4()),
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
         ),
@@ -122,22 +124,22 @@ async def run_goal_turn_internal(
     request: EvalGoalTurnRequest,
     id: str = Path(..., description="The root agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
-    fixture_set: str | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
+    eval_environment: str | None = Header(default=None, alias="X-AgentFlow-Eval-Environment"),
 ) -> EvalGoalTurnResponse:
-    """Run one fixture-backed unattended goal turn through its production driver."""
+    """Run one eval-environment-backed unattended goal turn through its production driver."""
     require_scoped_machine_principal(
         current_principal,
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval goal turn endpoint requires a machine principal.",
     )
-    fixture_set = _validate_fixture_set_header(fixture_set)
-    if fixture_set is None:
-        raise HTTPException(status_code=400, detail="Internal eval goal turns require a fixture set.")
+    eval_environment = _validate_eval_environment_header(eval_environment)
+    if eval_environment is None:
+        raise HTTPException(status_code=400, detail="Internal eval goal turns require an eval environment.")
 
     conversation = await ConversationService.get_conversation(request.conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation {request.conversation_id} not found")
-    eval_principal = principal_for_eval_fixture(current_principal, fixture_set=fixture_set)
+    eval_principal = principal_for_eval_environment(current_principal, eval_environment=eval_environment)
     if conversation.owner_user_id not in {current_principal.user_id, eval_principal.user_id}:
         raise HTTPException(status_code=403, detail="Internal eval goal turn conversation owner mismatch.")
     if conversation.agent_id != id:
@@ -181,7 +183,7 @@ async def run_goal_turn_internal(
                     wake_reason=WakeReason.EVENT_FIRED,
                 )
                 root_call_id = goal_wake_follow_up_call_id(record)
-                with fixture_scope(fixture_set):
+                with eval_environment_scope(eval_environment):
                     result = await run_goal_wake_follow_up(record)
             else:
                 timer_job_id = goal_timer_job_id(continuation.id, request.branch_id)
@@ -202,7 +204,7 @@ async def run_goal_turn_internal(
                     or not isinstance(config.get("wake_payload"), dict)
                 ):
                     raise HTTPException(status_code=409, detail="Active continuation has no matching persisted timer.")
-                with fixture_scope(fixture_set):
+                with eval_environment_scope(eval_environment):
                     wake = await process_goal_timer_job(
                         job_id=timer_job_id,
                         goal_id=snapshot.goal.id,

@@ -10,6 +10,7 @@ import uuid
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from framework.mcp.service import McpService
@@ -19,7 +20,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_expired_nonrefreshable_summary_and_worker_candidates_are_consistent():
-    engine = create_async_engine(os.environ["DATABASE_URL"])
+    database_url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+asyncpg")
+    engine = create_async_engine(database_url)
     try:
         async with engine.connect() as connection, connection.begin():
             await connection.execute(

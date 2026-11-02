@@ -20,6 +20,7 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import exact_usd
+from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -291,7 +292,7 @@ async def deliver_funder_events(
     limit: int = MAX_BATCH,
     attempt_id: uuid.UUID | None = None,
 ) -> int:
-    """At most 100 outcomes (funder and user), two short DB transactions.
+    """At most 100 outcomes (funder, user and run), two short DB transactions.
 
     Claims expire after 30 seconds; lost replies retry with the same event identity.
     Only one predecessor per attempt is claimed, preventing correction reordering.
@@ -329,6 +330,7 @@ async def deliver_funder_events(
                    b.evidence_digest, e.sequence,
                    p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
                    p.evidence #>> '{dispatch_evidence,funding,principal_type}' AS principal_type,
+                   p.evidence #>> '{dispatch_evidence,funding,run_budget,run_id}' AS run_id,
                    a.environment, a.shard_key, a.subject_key, a.period_start,
                    a.generation, a.policy_digest, a.cap_usd
             FROM claimed e JOIN funder_attempt_bindings b USING(attempt_id)
@@ -380,6 +382,14 @@ async def deliver_funder_events(
                     row["sequence"],
                     row["budget_charge_usd"],
                 )
+            if row["run_id"] is not None:
+                await RunRedisCounter(authority.redis).outcome(
+                    RunCounter(fence.shard, row["run_id"]),
+                    row["attempt_id"],
+                    row["evidence_digest"],
+                    row["sequence"],
+                    row["budget_charge_usd"],
+                )
             succeeded.append(row["event_id"])
             logger.info(
                 "Funder outcome applied to Redis; durable delivery acknowledgement follows",
@@ -392,6 +402,7 @@ async def deliver_funder_events(
                     "kind": row["kind"],
                     "budget_charge_usd": str(row["budget_charge_usd"]),
                     "user_accounted": row["principal_type"] == "human",
+                    "run_accounted": row["run_id"] is not None,
                 },
             )
         except AuthorityUnavailable as exc:

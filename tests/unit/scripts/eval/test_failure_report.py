@@ -87,9 +87,9 @@ def _runs_db(tmp_path: Path) -> sqlite3.Connection:
             run_id TEXT
         );
         INSERT INTO runs VALUES
-            ('run_low', 'core_100', 'dashboard_gpt_5_5_low', 'openai/gpt-5.5@low', 'completed', '2026-08-24'),
-            ('run_high', 'core_100', 'dashboard_gpt_5_5_high', 'openai/gpt-5.5@high', 'completed', '2026-08-24'),
-            ('run_other', 'core_100', 'dashboard_other', 'openai/gpt-5.4@low', 'completed', '2026-08-24');
+            ('run_low', 'core', 'dashboard_gpt_5_5_low', 'openai/gpt-5.5@low', 'completed', '2026-08-24'),
+            ('run_high', 'core', 'dashboard_gpt_5_5_high', 'openai/gpt-5.5@high', 'completed', '2026-08-24'),
+            ('run_other', 'core', 'dashboard_other', 'openai/gpt-5.4@low', 'completed', '2026-08-24');
         INSERT INTO scores (run_id) VALUES ('run_low'), ('run_high'), ('run_other');
         """
     )
@@ -100,7 +100,7 @@ def test_resolve_runs_by_id_or_tag(tmp_path: Path) -> None:
     db = _runs_db(tmp_path)
     resolved = resolve_runs_by_id_or_tag(
         db,
-        "core_100",
+        "core",
         ["dashboard_gpt_5_5_low", "run_high"],
     )
     assert set(resolved) == {"openai/gpt-5.5@low", "openai/gpt-5.5@high"}
@@ -112,7 +112,7 @@ def test_resolve_runs_by_id_or_tag(tmp_path: Path) -> None:
 def test_resolve_runs_by_id_or_tag_missing(tmp_path: Path) -> None:
     db = _runs_db(tmp_path)
     with pytest.raises(RuntimeError, match="missing_run"):
-        resolve_runs_by_id_or_tag(db, "core_100", ["missing_run"])
+        resolve_runs_by_id_or_tag(db, "core", ["missing_run"])
     db.close()
 
 

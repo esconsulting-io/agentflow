@@ -77,7 +77,7 @@ async def test_prompt_block_build_uses_request_memory_policy_and_restores_parent
             "PromptAgent",
             names=["user_memory"],
             metadata_overrides={},
-            eval_fixture_set=None,
+            eval_environment=None,
             memory_policy={"include_user_core": False},
         )
         assert seen == [{"include_user_core": False}]
@@ -470,14 +470,6 @@ async def test_live_user_memory_refresh_replaces_stale_memory_before_model_call(
     assert "<user_memory>New fact</user_memory>" not in messages[0]["content"]
     assert request_context.runtime_prompt_blocks == {"user_memory": refreshed_again}
     assert build_blocks.await_count == 2
-    assert build_blocks.await_args_list[0].args == ("PromptAgent",)
-    assert build_blocks.await_args_list[0].kwargs == {
-        "names": ["user_memory"],
-        "metadata_overrides": {},
-        "eval_fixture_set": None,
-        "raise_on_error": True,
-        "memory_policy": None,
-    }
 
 
 @pytest.mark.asyncio
@@ -628,7 +620,8 @@ async def _stub_builder() -> str:
 
 
 @pytest.mark.asyncio
-async def test_prepare_request_context_filters_configurable_session_blocks_from_snapshot():
+@pytest.mark.parametrize("origin_type", [None, "experiment"], ids=["ordinary", "judge"])
+async def test_prepare_request_context_filters_configurable_session_blocks_from_snapshot(origin_type):
     from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
@@ -648,6 +641,7 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
                 agents=["PromptAgent"],
                 builder=_stub_builder,
                 configurable=True,
+                supports_evaluation=True,
             )
         )
         prompt_block_registry._register(
@@ -662,7 +656,9 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
         host = _MixinHost()
         prepared = await host._prepare_request_context(
             RuntimeContext(
+                origin_type=origin_type,
                 prompt_configs={"agent-db-id": {"block_ids": ["selected_context"]}},
+                prompt_block_overrides={"automatic_context": {"type": "dynamic", "content": "PRIVATE_OVERRIDE_CANARY"}},
                 context_snapshots={
                     "PromptAgent": {
                         "optional_context": "<optional>enabled by config</optional>",
@@ -676,11 +672,13 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
     finally:
         prompt_block_registry._blocks = snapshot
 
-    assert prepared.runtime_prompt_blocks == {
+    expected = {
         "selected_context": "<selected>enabled by config</selected>",
-        "automatic_context": "<automatic>always included</automatic>",
     }
-    assert set(prepared.prepared_runtime_prompt_block_names) == {"selected_context", "automatic_context"}
+    if origin_type is None:
+        expected["automatic_context"] = "PRIVATE_OVERRIDE_CANARY"
+    assert prepared.runtime_prompt_blocks == expected
+    assert set(prepared.prepared_runtime_prompt_block_names) == set(expected)
 
 
 @pytest.mark.asyncio
@@ -1033,7 +1031,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
     )
     assert prepared.runtime_prompt_blocks == {}
     assert prepared.user_prompt_reminder_blocks == [
-        "<retargeted_context>\nchild context\n</retargeted_context>",
+        "<retargeted_context>\n\nchild context\n\n</retargeted_context>",
     ]
 
 

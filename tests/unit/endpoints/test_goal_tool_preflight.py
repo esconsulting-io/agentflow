@@ -165,6 +165,7 @@ async def test_fresh_origin_forced_goal_failure_precedes_conversation_or_assignm
     with pytest.raises(HTTPException, match=GOAL_TOOL):
         await execution_module._resolve_origin_conversation_before_sync(
             current_user=_machine_user(),
+            owner_user_id=_machine_user().user_id,
             agent_id="MainAgent",
             title="New Conversation",
             metadata={},
@@ -224,6 +225,7 @@ async def test_origin_create_race_reloads_goal_visibility_before_staged_sync(
 
     resolve_result = await execution_module._resolve_origin_conversation_before_sync(
         current_user=_machine_user(),
+        owner_user_id=_machine_user().user_id,
         agent_id="MainAgent",
         title="New Conversation",
         metadata={},

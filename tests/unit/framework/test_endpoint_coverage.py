@@ -623,6 +623,8 @@ class TestRemovedFieldsRejected:
         assert kwargs["user_id"] == "auth0|user"
         assert kwargs["agent_id"] == "agent-123"
         assert kwargs["limit"] == 2 + CONVERSATION_RECALL_OVERFETCH_BUFFER
+        assert kwargs["min_score"] == 0.20
+        assert kwargs["exclude_origin_type"] == "system_chat,experiment"
         assert kwargs["exclude_conversation_id"] == "conv-current"
 
     @pytest.mark.asyncio

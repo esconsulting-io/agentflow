@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from datetime import datetime
 from html import escape
 import json
 import time
@@ -18,6 +17,7 @@ from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
 )
+from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
@@ -111,14 +111,15 @@ async def _build_prompt_blocks_for_request(
     *,
     names: list[str] | None,
     metadata_overrides: dict[str, dict[str, Any]],
-    eval_fixture_set: str | None,
+    eval_environment: str | None,
+    is_evaluation: bool = False,
     raise_on_error: bool = False,
     memory_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     from framework.context.tool_context import get_memory_policy, set_memory_policy
-    from framework.evals.context import fixture_prompt_catalog_scope
+    from framework.evals.context import eval_environment_prompt_catalog_scope
 
-    with fixture_prompt_catalog_scope(eval_fixture_set):
+    with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
         previous_policy = get_memory_policy()
         if memory_policy is not None:
             set_memory_policy(dict(memory_policy))
@@ -522,7 +523,8 @@ class PromptMixin:
                 self.name,
                 names=["user_memory"],
                 metadata_overrides=request_context.prompt_block_overrides,
-                eval_fixture_set=request_context.eval_fixture_set,
+                eval_environment=request_context.eval_environment,
+                is_evaluation=request_context.origin_type == "experiment",
                 raise_on_error=True,
                 memory_policy=request_context.memory_policy,
             )
@@ -690,6 +692,13 @@ class PromptMixin:
                         **registered_prompt_block_overrides(db_prompt_blocks),
                     }
                     ctx.set_prompt_block_overrides(agent_prompt_block_overrides)
+            is_evaluation = ctx.eval_environment is not None or ctx.origin_type == "experiment"
+            if is_evaluation:
+                agent_prompt_block_overrides = {
+                    name: override
+                    for name, override in agent_prompt_block_overrides.items()
+                    if prompt_block_registry.is_evaluation_enabled(name)
+                }
             agent_prompt_block_overrides = render_prompt_block_templates(
                 agent_prompt_block_overrides,
                 agent_name=self.name,
@@ -733,7 +742,8 @@ class PromptMixin:
                     self.name,
                     names=registry_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
-                    eval_fixture_set=ctx.eval_fixture_set,
+                    eval_environment=ctx.eval_environment,
+                    is_evaluation=ctx.origin_type == "experiment",
                     memory_policy=ctx.memory_policy,
                 )
                 if self.role == ExecutionType.SUB_AGENT:
@@ -780,6 +790,12 @@ class PromptMixin:
                 allowed_dynamic_block_names = set(registry_block_names)
                 registry_blocks = {
                     name: content for name, content in registry_blocks.items() if name in allowed_dynamic_block_names
+                }
+            if is_evaluation:
+                registry_blocks = {
+                    name: body
+                    for name, body in registry_blocks.items()
+                    if prompt_block_registry.is_evaluation_enabled(name)
                 }
             routed_blocks = route_registered_prompt_blocks(
                 registry_blocks,
@@ -887,7 +903,9 @@ class PromptMixin:
                 context_lines.append("Manages a team: Yes")
             if request_context.user_timezone:
                 context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
-                if local_date := _local_date_line(request_context.user_timezone):
+                if local_date := _local_date_line(
+                    request_context.user_timezone, eval_environment=request_context.eval_environment
+                ):
                     context_lines.append(local_date)
             if personalization_location:
                 # A self-declared location takes precedence over the browser's
@@ -1080,7 +1098,7 @@ class PromptMixin:
         )
 
 
-def _local_date_line(timezone_name: str) -> str | None:
+def _local_date_line(timezone_name: str, *, eval_environment: str | None = None) -> str | None:
     """The user's calendar date. Turn anchors are UTC (``<sent_at utc>``), so late evening in the Americas already
     reads as tomorrow; relative dates ("tomorrow", "Friday") must be worked out from this local date instead."""
     try:
@@ -1090,5 +1108,5 @@ def _local_date_line(timezone_name: str) -> str | None:
             "Unknown client timezone; no local date in <current_user>", event="prompt.local_date.unknown_zone"
         )
         return None
-    today = datetime.now(zone).date()
+    today = eval_environment_now(eval_environment).astimezone(zone).date()
     return f"Local date: {today.strftime('%A')}, {today.isoformat()}"

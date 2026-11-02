@@ -22,11 +22,15 @@ async def lookup_kb_document_reference(
     if not document_id:
         return None
 
+    from framework.evals.knowledge import knowledge_document_table
+
+    table_name = await knowledge_document_table(kb_id)
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                """
+                f"""
                 SELECT document_id,
                        MIN(source_file) AS source_file,
                        CASE
@@ -50,7 +54,7 @@ async def lookup_kb_document_reference(
                        COUNT(DISTINCT (s3_key, file_hash, chunk_metadata->>'kb_cache_fingerprint')) AS originals,
                        MIN(file_hash) AS original_sha256,
                        MIN(chunk_metadata->>'kb_cache_fingerprint') AS processing_fingerprint
-                FROM kb_documents
+                FROM {table_name}
                 WHERE kb_id = :kb_id AND document_id = :document_id
                 GROUP BY document_id
                 ORDER BY MIN(chunk_index) ASC

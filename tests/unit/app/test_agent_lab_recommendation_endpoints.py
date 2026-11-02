@@ -26,7 +26,16 @@ def _session_with_seed() -> ConversationData:
         origin_type="agent_lab",
         metadata={
             "agent_lab": {
-                "record_type": "session",
+                "candidates": [
+                    {
+                        "id": "agent-1",
+                        "kind": "agent",
+                        "agent_id": "agent-1",
+                        "name": "Test Agent",
+                        "display_name": "Test Agent",
+                        "conversation_id": "agent-1-conversation",
+                    }
+                ],
                 "source_seed": {
                     "source_conversation_id": "source-conversation",
                     "source_assistant_part_id": "assistant-candidate",
@@ -208,10 +217,6 @@ def _install_evidence_sources(
         async def get_effective_prompt_config(self, **_kwargs):
             return {"block_ids": [], "custom_instructions": None}
 
-    class FakeTenantLlmService:
-        async def get_model_policy(self, _tenant_id):
-            return object()
-
     monkeypatch.setattr(agent_lab, "get_database", get_database)
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation", get_conversation)
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_part", get_part)
@@ -222,8 +227,16 @@ def _install_evidence_sources(
     monkeypatch.setattr(agent_lab.ExecutionService, "get_conversation_metrics", get_execution_metrics)
     monkeypatch.setattr(agent_lab, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService()))
     monkeypatch.setattr(agent_lab, "build_agent_prompt_catalog", AsyncMock(return_value=[]))
-    monkeypatch.setattr(agent_lab, "get_tenant_llm_service", lambda: FakeTenantLlmService())
-    monkeypatch.setattr(agent_lab, "get_available_chat_model_ids", lambda _policy: ["openai/gpt-5.4"])
+    monkeypatch.setattr(
+        agent_lab,
+        "tenant_model_payloads",
+        AsyncMock(
+            return_value=[
+                {"id": "openai/gpt-5.4", "available": True},
+                {"id": "xai/grok-4.3", "available": False},
+            ]
+        ),
+    )
     monkeypatch.setattr(agent_lab, "get_model_spec", get_code_model_spec)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=catalog))
     monkeypatch.setattr(
@@ -258,8 +271,16 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     ]
     trace = {
         "conversation_id": "source-conversation",
-        "call_count": 3,
+        "call_count": 4,
         "calls": [
+            {
+                "call_id": "call-source",
+                "usage": {"success": True, "created_at": "2026-10-12T12:00:00+00:00"},
+                "request_snapshot": {
+                    "messages": [{"role": "user", "content": "Before the tool"}],
+                    "params": {"model": "openai/gpt-5.4"},
+                },
+            },
             {
                 "call_id": "call-other",
                 "usage": {"success": False},
@@ -278,7 +299,7 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
             },
             {
                 "call_id": "call-source",
-                "usage": {"success": True},
+                "usage": {"success": True, "created_at": "2026-10-12T12:00:03+00:00"},
                 "request_snapshot": {
                     "messages": [{"role": "user", "content": "The source call"}],
                     # Large enough to be referenced if repeats were collapsed in evidence that fits.
@@ -311,7 +332,7 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     assert snapshot.source_trace["conversation_id"] == "source-conversation"
     assert snapshot.source_trace["execution_metrics"][0]["total_cost"] == 0.02
     assert snapshot.source_trace["execution_metrics"][0]["custom_metrics"]["primary_context_usage_percentage"] == 42.0
-    assert snapshot.observed_request_snapshot == snapshot.source_trace["calls"][2]["request_snapshot"]
+    assert snapshot.observed_request_snapshot == snapshot.source_trace["calls"][3]["request_snapshot"]
     assert snapshot.available_options["tools"][0]["definition"] == _TOOL_DEFINITION
     assert [tool["id"] for tool in snapshot.available_options["tools"]] == ["tool-1"]
     assert snapshot.available_options["models"] == ["openai/gpt-5.4"]
@@ -622,7 +643,12 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
     class FakeDb:
         async def get_agent(self, _agent_id):
             return SimpleNamespace(
-                llm_config={"model": "openai/gpt-5.4", "temperature": 0.2, "response_format": response_format}
+                llm_config={
+                    "model": "openai/gpt-5.4",
+                    "temperature": 0.2,
+                    "response_format": response_format,
+                    "reasoning": {"mode": "effort", "effort": "low"},
+                }
             )
 
         async def list_db_skills(self):
@@ -648,13 +674,22 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
     monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
 
     resolved = await agent_lab._resolve_agent_lab_effective_config(
-        AgentLabEffectiveConfig(runtime_overrides={"model": "openai/gpt-5.4", "response_format": None}),
+        AgentLabEffectiveConfig(
+            runtime_overrides={"model": "openai/gpt-5.4", "response_format": None, "reasoning_effort": "high"}
+        ),
         db=FakeDb(),
         agent_id="agent-1",
         tenant_id="tenant-1",
+        runtime_defaults={
+            "model": "openai/gpt-5.4-mini",
+            "temperature": 1.0,
+            "response_format": response_format,
+            "reasoning": {"mode": "effort", "effort": "medium"},
+        },
     )
 
     assert resolved.runtime_overrides["model"] == "openai/gpt-5.4-mini"
+    assert resolved.runtime_overrides["reasoning_effort"] == "high"
 
 
 @pytest.mark.asyncio
@@ -780,3 +815,27 @@ def test_duplicate_agent_slots_use_one_canonical_id_rule():
 
     assert first.id == "agent-1"
     assert second.id == "agent-1__agent_lab_slot_2"
+
+
+@pytest.mark.parametrize("missing_final_snapshot,tied", [(False, False), (True, False), (False, True)])
+def test_response_snapshot_uses_final_root_provider_request_and_refuses_missing_or_tied_evidence(
+    missing_final_snapshot, tied
+):
+    earlier = {
+        "call_id": "root",
+        "usage": {"success": True, "created_at": "2026-10-12T12:00:00+00:00"},
+        "request_snapshot": {"messages": ["before tool"]},
+    }
+    final = {
+        "call_id": "root",
+        "usage": {"success": True, "created_at": "2026-10-12T12:00:00+00:00" if tied else "2026-10-12T12:00:03+00:00"},
+        "request_snapshot": None if missing_final_snapshot else {"messages": ["tool result included"]},
+    }
+    from app.endpoints.agent_lab import _source_response_request_snapshot
+
+    if missing_final_snapshot or tied:
+        with pytest.raises(HTTPException) as failure:
+            _source_response_request_snapshot({"calls": [final, earlier]}, "root")
+        assert failure.value.status_code == 409
+    else:
+        assert _source_response_request_snapshot({"calls": [final, earlier]}, "root") == final["request_snapshot"]

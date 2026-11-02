@@ -1,57 +1,52 @@
-"""Tests for eval fixture ContextVar scoping helpers."""
+"""Tests for eval environment ContextVar scoping helpers."""
 
 from __future__ import annotations
 
 import pytest
 
 from framework.evals.context import (
-    active_fixture_set,
-    active_prompt_fixture_set,
-    bypass_integration_gating_for_fixture_eval,
-    fixture_eval_tool_catalog_scope,
-    fixture_prompt_catalog_scope,
-    fixture_scope,
+    active_eval_environment,
+    active_eval_tool_catalog,
+    active_prompt_eval_environment,
+    eval_environment_prompt_catalog_scope,
+    eval_environment_scope,
+    eval_environment_tool_catalog_scope,
+    evaluation_prompt_active,
+    guard_business_egress,
 )
+from framework.exceptions import ToolError
 
 
-def test_fixture_eval_tool_catalog_scope_is_noop_when_none() -> None:
-    assert bypass_integration_gating_for_fixture_eval() is False
-    with fixture_eval_tool_catalog_scope(None):
-        assert bypass_integration_gating_for_fixture_eval() is False
-    assert bypass_integration_gating_for_fixture_eval() is False
+def test_eval_environment_tool_catalog_scope_is_exact_and_resets_after_exception() -> None:
+    with eval_environment_scope("outer"):
+        with pytest.raises(ValueError, match="boom"), eval_environment_tool_catalog_scope("core"):
+            assert active_eval_tool_catalog() == "core"
+            assert active_eval_environment() == "outer"
+            raise ValueError("boom")
+        assert active_eval_tool_catalog() is None
+        assert active_eval_environment() == "outer"
+
+    with eval_environment_tool_catalog_scope(None):
+        assert active_eval_tool_catalog() is None
 
 
-def test_fixture_eval_tool_catalog_scope_resets_after_exception() -> None:
-    assert bypass_integration_gating_for_fixture_eval() is False
-    with pytest.raises(ValueError, match="boom"), fixture_eval_tool_catalog_scope("core"):
-        assert bypass_integration_gating_for_fixture_eval() is True
-        raise ValueError("boom")
-    assert bypass_integration_gating_for_fixture_eval() is False
+def test_eval_environment_prompt_catalog_scope_is_independent_and_resets() -> None:
+    assert active_prompt_eval_environment() is None
+    assert active_eval_environment() is None
+
+    with eval_environment_prompt_catalog_scope("core"):
+        assert active_prompt_eval_environment() == "core"
+        assert evaluation_prompt_active() is True
+        assert active_eval_environment() is None
+
+    assert active_prompt_eval_environment() is None
+    assert evaluation_prompt_active() is False
 
 
-def test_fixture_eval_tool_catalog_scope_does_not_set_active_fixture_set() -> None:
-    assert active_fixture_set() is None
-    with fixture_eval_tool_catalog_scope("core"):
-        assert bypass_integration_gating_for_fixture_eval() is True
-        assert active_fixture_set() is None
-    assert bypass_integration_gating_for_fixture_eval() is False
-
-
-def test_fixture_eval_tool_catalog_scope_preserves_active_fixture_set() -> None:
-    with fixture_scope("outer"):
-        with fixture_eval_tool_catalog_scope("core"):
-            assert active_fixture_set() == "outer"
-            assert bypass_integration_gating_for_fixture_eval() is True
-        assert active_fixture_set() == "outer"
-        assert bypass_integration_gating_for_fixture_eval() is False
-
-
-def test_fixture_prompt_catalog_scope_is_independent_and_resets() -> None:
-    assert active_prompt_fixture_set() is None
-    assert active_fixture_set() is None
-
-    with fixture_prompt_catalog_scope("core"):
-        assert active_prompt_fixture_set() == "core"
-        assert active_fixture_set() is None
-
-    assert active_prompt_fixture_set() is None
+@pytest.mark.parametrize("environment", ["core", None], ids=["candidate", "judge"])
+def test_evaluation_prompt_builders_cannot_read_live_business_data(environment):
+    with eval_environment_prompt_catalog_scope(environment, is_evaluation=True):
+        with pytest.raises(ToolError) as exc:
+            guard_business_egress(boundary="profile", operation="MeProfile")
+        assert exc.value.error_type == "EVAL_ENVIRONMENT_EGRESS_BLOCKED"
+    guard_business_egress(boundary="profile", operation="MeProfile")

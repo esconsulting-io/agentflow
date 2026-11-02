@@ -14,9 +14,9 @@ from framework.database.base import (
     validate_conversation_grant_values,
 )
 from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
-    AGENT_LAB_RECORD_TYPE_KEY,
-    AGENT_LAB_SESSION_RECORD_TYPE,
 )
 from framework.services.conversation_service import ConversationService
 
@@ -845,13 +845,9 @@ async def test_delete_conversation_removes_agent_lab_children_before_parent():
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
             AGENT_LAB_METADATA_KEY: {
-                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
-                "lanes": [
-                    {"conversation_id": "conv_lane_a"},
-                    {"conversation_id": "conv_lane_b"},
-                    {"conversation_id": "conv_lane_a"},
-                    {"conversation_id": "conv_lab"},
-                    {"bad": "shape"},
+                AGENT_LAB_CANDIDATES_KEY: [
+                    {AGENT_LAB_CONVERSATION_ID_KEY: "conv_lane_a"},
+                    {AGENT_LAB_CONVERSATION_ID_KEY: "conv_lane_b"},
                 ],
             }
         },
@@ -871,26 +867,18 @@ async def test_delete_conversation_removes_agent_lab_children_before_parent():
         call("conv_lane_b"),
         call("conv_lab"),
     ]
-    assert history_cache.await_args_list == [
-        call("conv_lane_a"),
-        call("conv_lane_b"),
-        call("conv_lab"),
-    ]
-    assert db.delete_conversation.await_args_list == [
-        call("conv_lane_a"),
-        call("conv_lane_b"),
-        call("conv_lab"),
-    ]
+    assert history_cache.await_args_list == [call("conv_lane_a"), call("conv_lane_b"), call("conv_lab")]
+    assert db.delete_conversation.await_args_list == [call("conv_lane_a"), call("conv_lane_b"), call("conv_lab")]
 
 
-def test_agent_lab_child_cleanup_requires_session_record_type():
+def test_agent_lab_candidate_cleanup_ignores_candidate_metadata():
     conversation = SimpleNamespace(
         id="conv_lab",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={AGENT_LAB_METADATA_KEY: {"lanes": [{"conversation_id": "conv_lane_a"}]}},
     )
 
-    assert ConversationService._agent_lab_child_conversation_ids(conversation) == []
+    assert ConversationService._agent_lab_candidate_conversation_ids(conversation) == []
 
 
 @pytest.mark.asyncio

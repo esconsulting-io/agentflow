@@ -84,6 +84,10 @@ async def discover_fixtures(client: httpx.AsyncClient, *, agent_name: str, tenan
         "artifact_type_name": _first(await get("/api/v1/artifact-types"), "name"),
         "mention_type_key": _first(await get("/api/v1/mention-types"), "key"),
     }
+    runs = (await get("/api/v1/evals/runs?limit=1"))["runs"]
+    if runs:
+        candidates["run_id"] = runs[0]["id"]
+        candidates["question_set_id"] = runs[0]["question_set_ids"][0]
     # Overlay fixtures: {"name": {"path": "/api/v1/things", "items": "things", "field": "id"}}.
     for name, lookup in load_config()["fixtures"].items():
         payload = await get(lookup["path"])
