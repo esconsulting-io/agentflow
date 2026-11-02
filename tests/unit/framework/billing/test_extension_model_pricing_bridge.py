@@ -275,7 +275,8 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     assert attempt is not None and attempt.price_snapshot is not None
     assert attempt.price_snapshot.model_name == _MODEL
     assert attempt.price_snapshot.conservative is False
-    assert attempt.price_snapshot.ceiling_usd == Decimal("0.0045")
+    # Input is bounded at the priciest input-side meter: the card's 1h cache write (2x input).
+    assert attempt.price_snapshot.ceiling_usd == Decimal("0.0075")
     assert attempt.price_snapshot.source_reference == plan.rate_card_id
     assert attempt.price_snapshot.source_version == "xplor-bedrock-2026-08-01"
     assert attempt.price_snapshot.digest
