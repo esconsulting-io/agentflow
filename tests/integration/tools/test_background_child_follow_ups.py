@@ -28,6 +28,7 @@ from framework.cancellation import wait_for_call_inactive
 from framework.database.connection import get_database
 from framework.models.executable import reserve_owned_seq_block
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from tests.integration.tools.background_children import (
@@ -274,7 +275,7 @@ async def test_a_follow_up_that_cannot_be_enqueued_leaves_the_job_unfinished(chi
     )
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    call_id = task_id.removeprefix("sub_agent_")
+    call_id = await harness.call_id_of(task_id)
     await _until(
         lambda: any(call.agent == "ResearchAgent" for call in harness.provider.calls), "the child's turn", harness
     )
@@ -282,7 +283,7 @@ async def test_a_follow_up_that_cannot_be_enqueued_leaves_the_job_unfinished(chi
 
     assert (await harness.job(task_id))["status"] == "processing"
     parts = await harness.parts()
-    (request,) = [part for part in parts if part.id == call_id]
+    (request,) = [part for part in parts if part.id == build_execution_part_id(harness.conversation_id, call_id)]
     assert request.status == "running"
     assert background_follow_up_seed_part_id(task_id) not in {part.id for part in parts}
     assert await _outbox_rows(harness, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP) == []
@@ -299,7 +300,7 @@ async def test_a_stray_terminal_outcome_in_a_result_body_does_not_strand_finaliz
 
     harness: BackgroundChildren = await children(script)
     task_id = await harness.queue_deferred_child()
-    call_id = task_id.removeprefix("sub_agent_")
+    call_id = await harness.call_id_of(task_id)
     seq, _ = await reserve_owned_seq_block(harness.conversation_id)
     await ExecutionService.start_execution_part(
         call_id,
@@ -332,7 +333,7 @@ async def test_a_stray_terminal_outcome_in_a_result_body_does_not_strand_finaliz
 
     assert (await harness.job(task_id))["status"] == "completed"
     parts = await harness.parts()
-    (request,) = [part for part in parts if part.id == call_id]
+    (request,) = [part for part in parts if part.id == build_execution_part_id(harness.conversation_id, call_id)]
     assert request.status == "completed"
     (response,) = [part for part in parts if part.call_id == call_id and part.part_type == "sub_agent_response"]
     assert response.status == "completed"

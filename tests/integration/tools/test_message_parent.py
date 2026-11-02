@@ -88,7 +88,7 @@ async def test_a_background_child_sends_and_the_parent_is_woken(children) -> Non
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"completed"})
     await harness.wait_for(
         lambda _parts: any(
@@ -142,7 +142,7 @@ async def test_send_and_wait_receives_the_parent_reply_exactly_once(children) ->
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"completed"})
 
     parts = await harness.parts()
@@ -204,7 +204,7 @@ async def test_a_parent_that_runs_without_replying_reads_as_parent_ran_no_reply(
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"completed"})
 
     (result,) = _tool_responses(await harness.parts(), "message_parent", child_call_id)
@@ -237,7 +237,7 @@ async def test_message_parent_errors_and_budget(children) -> None:
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"processing"})
 
     async def scope_parts() -> int:
@@ -272,7 +272,8 @@ async def test_message_parent_errors_and_budget(children) -> None:
     no_conversation = harness.runtime(
         agent="ResearchAgent", conversation_id=None, parent_call_id=child_call_id, background_task_id=task_id
     )
-    (await harness.run_tool("message_parent", {"message": "hi"}, no_conversation)).failed("MISSING_CONTEXT")
+    # The own-task id is derived from the conversation, so without one the run cannot be verified as background.
+    (await harness.run_tool("message_parent", {"message": "hi"}, no_conversation)).failed("NOT_BACKGROUND_SUB_AGENT")
     renamed_mode = await harness.run_tool(
         "message_parent", {"message": "hi", "mode": "send_and_continue"}, harness.child_runtime(child_call_id)
     )
@@ -335,7 +336,7 @@ async def test_a_stored_send_and_continue_call_still_replays(children) -> None:
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"completed"})
     await harness.wait_for_parent_wake()
 
@@ -425,8 +426,8 @@ async def test_the_conversation_budget_and_an_unobserved_wake(children, monkeypa
     task_a, task_b = await harness.background_task_ids("ResearchAgent")
     await harness.wait_for_status(task_a, {"processing"})
     await harness.wait_for_status(task_b, {"processing"})
-    runtime_a = harness.child_runtime(task_a.removeprefix("sub_agent_"))
-    runtime_b = harness.child_runtime(task_b.removeprefix("sub_agent_"))
+    runtime_a = harness.child_runtime(await harness.call_id_of(task_a))
+    runtime_b = harness.child_runtime(await harness.call_id_of(task_b))
 
     assert (await harness.run_tool("message_parent", {"message": "A: first"}, runtime_a)).ok()["sent"] is True
     loop = asyncio.get_running_loop()

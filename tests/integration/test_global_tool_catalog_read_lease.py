@@ -227,7 +227,22 @@ async def test_failed_mcp_server_name_lookup_does_not_abort_catalog_reads(monkey
                     "INSERT INTO tools(id,name,description,source,is_active,configuration) "
                     "VALUES (:id,:name,'Fixture','mcp_server',true,CAST(:config AS jsonb))"
                 ),
-                {"id": tool_id, "name": runtime.name, "config": json.dumps({"mcp": {"server_id": str(server_id)}})},
+                {
+                    "id": tool_id,
+                    "name": runtime.name,
+                    "config": json.dumps(
+                        {
+                            "mcp": {
+                                "server_id": str(server_id),
+                                "remote_tool_name": "fixture",
+                                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                                "tool_digest": "a" * 64,
+                                "credential_scope_policy": "tenant_required",
+                                "catalog_status": "active",
+                            }
+                        }
+                    ),
+                },
             )
             await session.execute(
                 text("INSERT INTO agents (id,name,is_system_agent,is_active) VALUES (:id,:name,false,true)"),

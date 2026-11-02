@@ -85,7 +85,7 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
     harness: BackgroundChildren = await children(_script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for(
         lambda parts: any(
             part.parent_call_id == child_call_id and part.extra_metadata.get("message_kind") == "child_agent_message"
@@ -179,7 +179,7 @@ async def test_progress_is_scoped_bounded_and_fails_closed(children) -> None:
     harness: BackgroundChildren = await children(script)
     await harness.root_turn("START")
     (task_id,) = await harness.background_task_ids("ResearchAgent")
-    child_call_id = task_id.removeprefix("sub_agent_")
+    child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"processing"})
 
     base = await ConversationService.reserve_conversation_part_seq_block(harness.conversation_id, block_size=2000)

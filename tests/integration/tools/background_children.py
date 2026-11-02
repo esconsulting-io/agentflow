@@ -342,6 +342,10 @@ class BackgroundChildren:
         assert job is not None, task_id
         return job
 
+    async def call_id_of(self, task_id: str) -> str:
+        """The provider tool-call id of a background dispatch; job ids are conversation-scoped digests of it."""
+        return (await self.job(task_id))["metadata"]["config"]["tool_call_id"]
+
     async def wait_for(self, predicate: Callable[[list[ConversationPartData]], bool], what: str) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
@@ -452,6 +456,7 @@ class BackgroundChildren:
                     "tool_name": tool_name,
                     "parent_call_id": "orch_test_root",
                     "root_call_id": "orch_test_root",
+                    "request_context": RuntimeContext(background_task_id=task_id).to_payload(),
                 },
                 tenant_id=self.tenant,
             ),

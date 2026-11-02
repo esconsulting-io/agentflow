@@ -184,7 +184,6 @@ async def test_an_unregistered_call_is_stopped_through_the_run_stop_fallback(chi
     reads as confirmed."""
     harness: BackgroundChildren = await children(_held_script(asyncio.Event()))
     task_id = await _claimed_unregistered(harness)
-    call_id = task_id.removeprefix("sub_agent_")
 
     with pytest.MonkeyPatch.context() as redis_opt_in:
         redis_opt_in.setattr(config_settings, "REDIS_URL", _TEST_REDIS_URL)
@@ -193,8 +192,8 @@ async def test_an_unregistered_call_is_stopped_through_the_run_stop_fallback(chi
             stopped = (await harness.run_tool("stop_sub_agent", {"task_id": task_id}, harness.runtime())).ok()
             redis = await get_shared_redis()
             assert redis is not None
-            marker = await redis.get(_cancel_key(call_id))
-            await redis.delete(_cancel_key(call_id))
+            marker = await redis.get(_cancel_key(task_id))
+            await redis.delete(_cancel_key(task_id))
         finally:
             await close_shared_redis()
     assert stopped == {
@@ -267,15 +266,15 @@ async def test_a_stop_that_reaches_only_the_job_row_is_unconfirmed_and_halts_the
         await harness.wait_for_status(quick_id, {"completed"})
         await harness.wait_for_status(long_id, {"processing"})
         await _wait_for_held_call(harness)
-        call_id = long_id.removeprefix("sub_agent_")
+        call_id = await harness.call_id_of(long_id)
 
         async with _ACTIVE_CALLS_LOCK:
-            registration = ACTIVE_CALLS.pop(call_id)
+            registration = ACTIVE_CALLS.pop(long_id)
         try:
             stopped = (await harness.run_tool("stop_sub_agent", {"task_id": long_id}, harness.runtime())).ok()
         finally:
             async with _ACTIVE_CALLS_LOCK:
-                ACTIVE_CALLS[call_id] = registration
+                ACTIVE_CALLS[long_id] = registration
         assert stopped == {
             "task_id": long_id,
             "stopped": True,
@@ -284,7 +283,7 @@ async def test_a_stop_that_reaches_only_the_job_row_is_unconfirmed_and_halts_the
             "note": _STOP_RECORDED,
         }
         assert (await harness.job(long_id))["status"] == "cancelled"
-        assert await wait_for_call_inactive(call_id, timeout=SETTLE_TIMEOUT_SECONDS), "the run kept going"
+        assert await wait_for_call_inactive(long_id, timeout=SETTLE_TIMEOUT_SECONDS), "the run kept going"
         held_calls = _long_child_calls(harness)
     finally:
         gate.set()

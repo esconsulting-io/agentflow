@@ -35,6 +35,7 @@ from framework.database.connection import get_database
 from framework.identity.principal import canonical_principal_id
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.utils.async_tasks import drain_background_tasks
@@ -166,19 +167,21 @@ async def _run_background_job(sub_agent: SubAgent, conversation_id: str, call_id
     )
 
 
-async def _request_status(call_id: str) -> str | None:
+async def _request_status(conversation_id: str, call_id: str) -> str | None:
     db = await get_database()
-    part = await db.get_conversation_part(call_id)
+    part = await db.get_conversation_part(build_execution_part_id(conversation_id, call_id))
     assert part is not None, f"sub_agent_request row for {call_id} is missing"
     return part.status
 
 
-async def _wait_for_status(call_id: str, status: str) -> None:
+async def _wait_for_status(conversation_id: str, call_id: str, status: str) -> None:
     for _ in range(200):
-        if await _request_status(call_id) == status:
+        if await _request_status(conversation_id, call_id) == status:
             return
         await asyncio.sleep(0.05)
-    raise AssertionError(f"{call_id} never reached status {status!r}; last {await _request_status(call_id)!r}")
+    raise AssertionError(
+        f"{call_id} never reached status {status!r}; last {await _request_status(conversation_id, call_id)!r}"
+    )
 
 
 @pytest.fixture
@@ -227,7 +230,7 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
         research.gate(_TASK_A)
         task_a_job = asyncio.create_task(_run_background_job(research, conversation_id, call_a))
         await asyncio.wait_for(research.started_event(_TASK_A).wait(), timeout=10)
-        await _wait_for_status(call_a, "running")
+        await _wait_for_status(conversation_id, call_a, "running")
 
         # Turn two dispatches same-named child B while A runs. The parent's seq
         # counter is past A's whole block, so only the lifecycle filter keeps
@@ -248,12 +251,12 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
         await _run_background_job(research, conversation_id, call_b)
         assert _TASK_B in research.received
         assert "BLUEFIN" not in _history_text(research.received[_TASK_B]), research.received[_TASK_B]
-        assert await _request_status(call_b) == "completed"
+        assert await _request_status(conversation_id, call_b) == "completed"
 
         # A finishes. A blocking call of the same sub-agent now remembers it.
         research.gate(_TASK_A).set()
         await asyncio.wait_for(task_a_job, timeout=10)
-        assert await _request_status(call_a) == "completed"
+        assert await _request_status(conversation_id, call_a) == "completed"
 
         turn_three = ExecutionContext(
             call_id=build_call_id("turn_three"),

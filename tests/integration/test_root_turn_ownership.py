@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from framework.services.conversation_root_turn_service import (
     release_root_turn,
 )
 from framework.services.conversation_service import ConversationService
+from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.utils import async_tasks, conversation_serializer, redis_pool
 from framework.utils.conversation_serializer import hold_root_turn
@@ -276,24 +278,41 @@ async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
     prepared_run = SimpleNamespace(
         should_auto_title=True,
         capability_query="Quarterly pipeline review for Acme",
-        request_context=SimpleNamespace(budget_context=None),
+        initial_seq=1,
+        request_context=SimpleNamespace(budget_context=None, automated=False),
     )
-    await ConversationService.update_conversation(conversation.id, title="New Conversation")
+    # An ordinary rename is manual; an untitled conversation is the automatic-title case.
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversations SET title='New Conversation', extra_metadata=extra_metadata || "
+                "jsonb_build_object(CAST(:key AS text), CAST(:state AS jsonb)) WHERE id=:id"
+            ),
+            {"id": conversation.id, "key": TITLE_STATE_KEY, "state": json.dumps(TitleState().model_dump())},
+        )
+        await session.commit()
     pending = await ConversationService.get_conversation(conversation.id)
     title_service = conversation_title_generation.title_service
-    # The shared service's admission lock binds to the first loop that waits on it; each test owns its loop.
-    monkeypatch.setattr(title_service, "_inflight_lock", asyncio.Lock())
+    # Gate the shared service's generation so the title writes only once the turn is ending.
+    title_gate = asyncio.Event()
+    generate = title_service._do_generate_title
+
+    async def gated_generate(*args, **kwargs):
+        await title_gate.wait()
+        return await generate(*args, **kwargs)
+
+    monkeypatch.setattr(title_service, "_do_generate_title", gated_generate)
     already_running = set(async_tasks._background_tasks)
 
     async def run_title() -> None:
-        title_service._inflight_lock.release()
+        title_gate.set()
         (title_task,) = set(async_tasks._background_tasks) - already_running
         await asyncio.wait_for(title_task, timeout=30)
 
     async def held_turn() -> RootTurnLease:
         async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
             with bind_root_turn(lease):
-                _schedule_auto_title_if_needed(prepared_run, conversation=pending)
+                _schedule_auto_title_if_needed(prepared_run, conversation=pending, user_settings={})
                 if turn_end == "authority_lost":
                     lease.revoke(RootTurnAuthorityLost("Root-turn lease was expired or replaced"))
         return lease
@@ -303,14 +322,12 @@ async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
         assert grant is not None
         lease = RootTurnLease(grant.authority, time.monotonic() + 60)
         with bind_root_turn(lease):
-            _schedule_auto_title_if_needed(prepared_run, conversation=pending)
+            _schedule_auto_title_if_needed(prepared_run, conversation=pending, user_settings={})
             # The database no longer names this owner, but the owner has not yet marked its lease released.
             await release_root_turn(grant.authority)
             await run_title()
         return lease
 
-    # Hold the title service's admission so the title writes only once the turn is ending.
-    await title_service._inflight_lock.acquire()
     turn = turn_releasing_while_title_writes() if turn_end == "release_in_flight" else held_turn()
     (outcome,) = await asyncio.gather(asyncio.create_task(turn), return_exceptions=True)
     if turn_end == "authority_lost":

@@ -89,7 +89,7 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
     is not continued exactly once."""
     child = HeldChild()
     harness, task_id = await _dispatch(children, child)
-    scope_call_id = task_id.removeprefix("sub_agent_")
+    scope_call_id = await harness.call_id_of(task_id)
 
     sent = await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "use red"}, harness.runtime())
     assert sent.ok() == {"sent": True, "task_id": task_id, "status": "running", "note": _SEND_NOTE}
@@ -180,7 +180,8 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
         ),
     }
     await harness.wait_for_status(successor_id, {"completed"})
-    assert _parent_messages(await harness.parts(), successor_id.removeprefix("sub_agent_")) == ["again"]
+    successor_call_id = await harness.call_id_of(successor_id)
+    assert _parent_messages(await harness.parts(), successor_call_id) == ["again"]
 
     parts_after = len(await harness.parts())
     finished = (
@@ -208,9 +209,8 @@ async def test_send_and_wait_returns_the_bounded_labelled_reply(children) -> Non
             harness.runtime(),
         )
     )
-    await harness.wait_for(
-        lambda parts: _parent_messages(parts, task_id.removeprefix("sub_agent_")) == ["use red"], "the saved message"
-    )
+    scope_call_id = await harness.call_id_of(task_id)
+    await harness.wait_for(lambda parts: _parent_messages(parts, scope_call_id) == ["use red"], "the saved message")
     child.first_call.set()
     outcome = await asyncio.wait_for(wait, SETTLE_TIMEOUT_SECONDS)
 
@@ -283,9 +283,8 @@ async def test_a_child_that_fails_during_the_wait_reports_task_failed_with_the_e
             harness.runtime(),
         )
     )
-    await harness.wait_for(
-        lambda parts: _parent_messages(parts, task_id.removeprefix("sub_agent_")) == ["use red"], "the saved message"
-    )
+    scope_call_id = await harness.call_id_of(task_id)
+    await harness.wait_for(lambda parts: _parent_messages(parts, scope_call_id) == ["use red"], "the saved message")
     child.first_call.set()
     outcome = (await asyncio.wait_for(wait, SETTLE_TIMEOUT_SECONDS)).ok()
 

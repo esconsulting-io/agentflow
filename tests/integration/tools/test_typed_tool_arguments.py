@@ -78,6 +78,7 @@ class Tenant:
             request_context=RuntimeContext(
                 goal_mode_active=goal_mode,
                 budget_context=tenant_budget_context(self.name),
+                interactive_client=True,
             ),
         )
 

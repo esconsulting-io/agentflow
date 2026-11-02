@@ -328,7 +328,12 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
         )
 
         events: list[Event] = []
-        async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            request_context=RuntimeContext(interactive_client=True),
+        ):
             events.append(event)
             if event.type is EventType.APPROVAL_REQUIRED:
                 assert sub.run_kwargs == {}
@@ -1286,7 +1291,12 @@ async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypa
         )
 
         events: list[Event] = []
-        async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            request_context=RuntimeContext(interactive_client=True),
+        ):
             events.append(event)
             if event.type is EventType.APPROVAL_REQUIRED:
                 assert sub.run_kwargs == {}

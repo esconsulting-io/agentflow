@@ -235,7 +235,7 @@ async def test_delete_wiki_pauses_for_approval_with_the_page_args_and_deletes_on
     assert request["arguments"] == {"path": _PAGE_PATH, "expected_updated_at": token}
     assert page_while_pending == [(_PAGE_CONTENT, token)]
     assert EventType.APPROVAL_APPROVED in [event.type for event in run.events]
-    assert run.tool_result == f"Wiki page deleted: {_PAGE_PATH}"
+    assert run.tool_result == f"Wiki page deleted: {_PAGE_PATH}. The user can restore it from Wiki › Trash for 30 days."
     assert await _page(tenant) is None
 
 
@@ -315,5 +315,5 @@ async def test_delete_wiki_per_agent_opt_out_deletes_without_asking(tenant: Tena
 
     assert run.approval_requests == []
     assert not [event for event in run.events if event.type.value.startswith("approval_")]
-    assert run.tool_result == f"Wiki page deleted: {_PAGE_PATH}"
+    assert run.tool_result == f"Wiki page deleted: {_PAGE_PATH}. The user can restore it from Wiki › Trash for 30 days."
     assert await _page(tenant) is None

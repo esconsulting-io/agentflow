@@ -90,6 +90,8 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
                 conversation_id=conversation_id,
                 objective="Send the reviewed draft",
                 created_by_user_id=creator_id,
+                actor_type="user",
+                actor_id=creator_id,
             )
         )
         waiting = await GoalService.record_checkpoint(
