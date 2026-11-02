@@ -483,7 +483,7 @@ holds one lease per query (29 checkouts); plain pooled sessions bundle up to two
 checkouts). All-history requests omit the comparison query and use 28 queries, with 28 managed
 checkouts or 14 plain-pool checkouts. The load budget permits at most 29 checkouts.
 
-The chat budget is 53 checkouts per completed stand-in turn. PostgreSQL root-turn ownership
+The chat budget is 54 checkouts per completed stand-in turn. PostgreSQL root-turn ownership
 (`docs/root-turn-ownership.md`) adds four checkouts to every uncontended turn, independent of history size:
 acquiring the lease, which binds the turn's run in the same transaction; reloading the conversation after
 acquisition so history reflects every earlier turn; enriching the already admitted user message; and releasing
@@ -491,6 +491,8 @@ the lease. Admission only moves the sequence reservation and user-message insert
 fences reuse their caller's transaction. A contended turn adds one acquisition attempt per poll while it waits. Background
 turns add nothing to an ordinary chat turn: receipt state is read in the acquisition transaction and written only
 when the turn's input held a receipt, inside the run's own finalization transaction.
+The run-level resource catalog (`runtime_resource_catalog`, bound once per run) adds one read, independent of
+the number of assigned tools, skills or artifacts.
 
 The eval fixture is a cancelled run created and cancelled before sampling, with no candidate or judge
 provider calls. It supplies the saved question-set/run IDs, and the tool catalog supplies a real mock
