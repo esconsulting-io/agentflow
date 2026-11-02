@@ -23,6 +23,7 @@ from framework.services.agent_lab_resource_reads import (
     get_agent_lab_available_resource_ids,
     get_agent_lab_resource_options,
 )
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.tool_service import ToolService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -31,6 +32,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @pytest.mark.parametrize("catalog_size", [1, 1201])
 async def test_lab_resources_preserve_hidden_assignments_and_only_offer_available_assigned_rows(
     processing_tenant,
+    processing_tool_catalog,
     monkeypatch,
     catalog_size,
 ):
@@ -59,7 +61,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                     body="body" * 2000,
                     enabled=index != 1,
                     is_active=index != 2,
-                    required_tools=["fixture_tool"],
+                    required_tools=[str(tools[0])],
                 )
                 for index, ident in enumerate(skills)
             ]
@@ -113,6 +115,9 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
             ]
         )
         await session.commit()
+    # Tenant convergence grants the loaders the agent's selected skills and artifacts require.
+    await sync_agent_tool_requirements(db, agent_ids=[agent_id])
+    loaders = await ToolService.list_tools_by_names(["load_artifact_spec", "load_skill"])
     engine = db.engine.sync_engine
     try:
         counts = {"sql": 0, "checkouts": 0}
@@ -135,7 +140,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         assert catalog.artifact_ids == set(map(str, artifacts[:3]))
         assert [row["id"] for row in catalog.skills] == [str(skills[0])]
         assert catalog.skills[0]["body"] == "body" * 2000
-        assert catalog.skills[0]["required_tools"] == ["fixture_tool"]
+        assert catalog.skills[0]["required_tools"] == [str(tools[0])]
         assert [row["id"] for row in catalog.artifacts] == [str(artifacts[0])]
         assert set(catalog.artifacts[0]) == {"id", "name", "description", "body", "label"}
         assert await get_agent_lab_available_resource_ids(
@@ -147,15 +152,28 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
             assert str(tools[0]) not in {tool.id for tool in await ToolService.list_tools()}
         monkeypatch.setattr(agent_lab, "resolve_tenant_model", _resolve_model)
         monkeypatch.setattr(agent_lab, "build_llm_config", lambda config, **_kwargs: config)
+        # A run's tool scope must carry every tool its selected skills and artifacts depend on.
+        complete_tools = [str(tools[0]), *(tool.id for tool in loaders)]
         accepted = await agent_lab._resolve_agent_lab_effective_config(
             agent_lab.AgentLabEffectiveConfig(
-                selected_tools=[str(tools[0])], skills=[str(skills[0])], artifacts=[str(artifacts[0])]
+                selected_tools=complete_tools, skills=[str(skills[0])], artifacts=[str(artifacts[0])]
             ),
             db=db,
             agent_id=agent_id,
             tenant_id=processing_tenant,
         )
-        assert accepted.selected_tools == [str(tools[0])]
+        assert accepted.selected_tools == complete_tools
+        with pytest.raises(HTTPException) as incomplete:
+            await agent_lab._resolve_agent_lab_effective_config(
+                agent_lab.AgentLabEffectiveConfig(
+                    selected_tools=[str(tools[0])], skills=[str(skills[0])], artifacts=[str(artifacts[0])]
+                ),
+                db=db,
+                agent_id=agent_id,
+                tenant_id=processing_tenant,
+            )
+        assert incomplete.value.status_code == 422
+        assert incomplete.value.detail == "Run tool scope excludes required tool dependencies: load_artifact_spec"
         assert accepted.skills == [str(skills[0])]
         assert accepted.artifacts == [str(artifacts[0])]
         for field, label, invalid_values in [
