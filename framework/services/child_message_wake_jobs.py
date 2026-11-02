@@ -127,6 +127,7 @@ async def _load_wake_source(
 ) -> tuple[Any, Any]:
     """Validate once, under root authority: lease fence first, then the job claim, then the source."""
     from framework.batch.job_store import lock_processing_claim_in_session
+    from framework.batch.subtree_cancellation import require_background_source_not_stopped
     from framework.database.connection import get_async_session
     from framework.services.conversation_root_turn_service import fence_current_root_turn
 
@@ -151,6 +152,13 @@ async def _load_wake_source(
                 )
             )
         ).one_or_none()
+        if source is not None:
+            await require_background_source_not_stopped(
+                session,
+                conversation_id=request["conversation_id"],
+                root_call_id=source.metadata["config"].get("root_call_id"),
+                user_id=user_id,
+            )
     if source is None:
         raise PermissionError("Child-message source is no longer owned in an editable conversation")
     metadata = source.metadata
@@ -196,17 +204,22 @@ def child_message_wake_prompt(*, job_id: str, child_call_id: str, sender: str, m
 async def _reply_instruction(*, job_id: str, agent_id: str, child_terminal: bool, wants_reply: bool) -> str:
     if child_terminal:
         return (
-            "The sub-agent has already finished. Take its message into account, but do not attempt to reply to "
-            "the completed task."
+            "This is a delayed notification from a sub-agent that has already finished. Take the message into "
+            "account, but do not attempt to reply to the completed task."
         )
     if not await _conversation_root_agent_has_tool(agent_id, _SUB_AGENT_MESSAGING_TOOL):
         return "You have no sub-agent messaging tool; treat this as a notification."
     if wants_reply:
         return (
-            f"Call message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task "
-            "still accepts messages."
+            "The sub-agent requested a reply when it sent this message. Call "
+            f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still "
+            "accepts messages. If it has already finished, treat this as a delayed notification instead of claiming "
+            "it remains blocked."
         )
-    return "Reply with message_sub_agent(task_id=...) only if the task is still active and needs guidance."
+    return (
+        "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
+        "needs guidance."
+    )
 
 
 async def wake_parent_with_child_message(

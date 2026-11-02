@@ -1,0 +1,256 @@
+"""Stop on a terminal root fences its owned background subtree and settles its live calls.
+
+Real PostgreSQL, Redis, batch worker, outbox and cancellation registry; only the provider SDK is substituted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+from fastapi import HTTPException
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints.cancellation import _cancel_conversation_run
+from framework import cancellation
+from framework.batch import job_store
+from framework.cancellation import cancelled_outcome, deregister_call, register_call
+from framework.context.tool_context import get_auth_principal
+from framework.database.connection import get_async_session
+from framework.execution.runtime_partition import bound_scope_partition
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
+from framework.services.execution_service import ExecutionService
+from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.redis_pool import get_shared_redis
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.integration.conftest import CompletionIntent
+from tests.integration.test_background_completion_coalescing import queue_follow_up
+from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+
+ROOT = "original_root"
+
+
+async def background_child(
+    state: CompletionIntent,
+    *,
+    parent_call_id: str = ROOT,
+    root_call_id: str = ROOT,
+    owner: str | None = None,
+    status: str = "processing",
+    depth: int = 1,
+) -> tuple[str, str]:
+    """A background sub-agent job with its running request row; returns (call_id, job_id)."""
+    call_id = f"stop_child_{uuid.uuid4().hex}"
+    job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
+    await job_store.create_job(
+        job_id,
+        owner or state.owner,
+        [],
+        job_store.JobMetadata(
+            operation="sub_agent_async",
+            tenant_id=state.tenant,
+            config={
+                "agent_id": state.agent_id,
+                "conversation_id": state.cid,
+                "tool_call_id": call_id,
+                "tool_name": state.child_name,
+                "parent_call_id": parent_call_id,
+                "root_call_id": root_call_id,
+                "depth": depth,
+            },
+        ),
+    )
+    with bound_scope_partition(state.partition):
+        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+        await ExecutionService.start_execution_part(
+            call_id,
+            state.cid,
+            state.child_name,
+            "sub_agent_request",
+            {"input": "Keep working"},
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            seq=seq,
+        )
+    if status == "processing":
+        assert await job_store.mark_processing(job_id) is not None
+    return call_id, job_id
+
+
+async def root_run(state: CompletionIntent, *, status: str, root_call_id: str = ROOT) -> str:
+    run_id = f"run_{uuid.uuid4().hex}"
+    async with get_async_session() as session:
+        await session.execute(
+            sa.text(
+                "INSERT INTO conversation_runs (id, conversation_id, root_call_id, user_id, status, extra_metadata) "
+                "VALUES (:id, :cid, :root, :owner, :status, CAST(:meta AS jsonb))"
+            ),
+            {
+                "id": run_id,
+                "cid": state.cid,
+                "root": root_call_id,
+                "owner": state.owner,
+                "status": status,
+                "meta": f'{{"agent_id": "{state.agent_id}", "execution_kind": "foreground"}}',
+            },
+        )
+        await session.commit()
+    return run_id
+
+
+async def statuses(*job_ids: str) -> dict[str, str]:
+    async with get_async_session() as session:
+        rows = await session.execute(
+            sa.text("SELECT id, status FROM batch_jobs WHERE id = ANY(:ids)"), {"ids": list(job_ids)}
+        )
+    return {row.id: row.status for row in rows}
+
+
+async def stop_run(state: CompletionIntent, run_id: str) -> dict:
+    set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
+    with bound_scope_partition(state.partition):
+        principal = get_auth_principal()
+        assert principal is not None
+        return await _cancel_conversation_run(run_id, principal)
+
+
+async def live_call(state: CompletionIntent, call_id: str, *, linger: float = 0.0) -> asyncio.Task[str]:
+    """A worker-held background registration (under its job id) that unwinds ``linger`` seconds after its Stop."""
+    token = await register_call(call_id, tenant=state.tenant, user_id=state.owner, require_distributed=True)
+    assert not token.is_set()
+
+    async def hold() -> str:
+        try:
+            await token.wait()
+            await asyncio.sleep(linger)
+            return cancelled_outcome(token)
+        finally:
+            await deregister_call(call_id)
+
+    return asyncio.create_task(hold())
+
+
+async def test_real_redis_activity_lease_is_generation_fenced_and_keeps_stop_tombstone(completion_intent):
+    """Fails if an expired lease renews, a stale owner erases its replacement, or retirement drops a Stop."""
+    redis = await get_shared_redis()
+    call_id = f"lease_proof_{uuid.uuid4().hex}"
+    active_key = cancellation._active_key(call_id)
+    cancel_key = cancellation._cancel_key(call_id)
+    owner = {"tenant": completion_intent.tenant, "user_id": completion_intent.owner}
+    try:
+        lease = cancellation._DISTRIBUTED_ACTIVE_LEASE_SECONDS
+        assert await cancellation._write_distributed_active_call(call_id, **owner, generation="old", ttl_seconds=lease)
+        assert 0 < await redis.ttl(active_key) <= lease
+        assert await cancellation.queue_call_cancellation(call_id, **owner)
+        await redis.expire(active_key, 0)
+        assert await cancellation._renew_distributed_active_call(call_id, "old") is False
+        assert await redis.get(active_key) is None
+
+        assert await cancellation._write_distributed_active_call(
+            call_id, **owner, generation="replacement", ttl_seconds=lease
+        )
+        await cancellation._retire_distributed_active_call(call_id, "old")
+        assert await redis.get(active_key) is not None
+        assert await cancellation._renew_distributed_active_call(call_id, "replacement") is True
+        await cancellation._retire_distributed_active_call(call_id, "replacement")
+        assert await redis.get(active_key) is None
+        assert await redis.get(cancel_key) is not None
+    finally:
+        await redis.delete(active_key, cancel_key)
+
+
+async def cancellation_event(run_id: str) -> str | None:
+    async with get_async_session() as session:
+        return await session.scalar(
+            sa.text("SELECT content FROM conversation_parts WHERE id=:id"), {"id": f"user_cancel_run_{run_id}"}
+        )
+
+
+@pytest.mark.parametrize("root_status", ["completed", "cancelled"])
+async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_work(completion_intent, root_status):
+    """Fails if Stop misses a nested or queued delivery, touches another root or owner, rewrites the root,
+    or confirms a completed root as stopped (the SPA reconciles a completion that won Stop on 409)."""
+    state = completion_intent
+    run_id = await root_run(state, status=root_status)
+    manager_call, manager_job = await background_child(state)
+    leaf_call, leaf_job = await background_child(state, parent_call_id=manager_call, depth=2)
+    other_root = f"other_root_{uuid.uuid4().hex}"
+    _, other_root_job = await background_child(state, parent_call_id=other_root, root_call_id=other_root)
+    _, foreign_job = await background_child(state, owner=canonical_test_user_id(f"foreign_{uuid.uuid4().hex}"))
+    delivery_job = await queue_follow_up(state, state.payload)
+    manager_worker = await live_call(state, manager_job, linger=0.3)
+    leaf_worker = await live_call(state, leaf_job)
+
+    if root_status == "completed":
+        with pytest.raises(HTTPException) as conflict:
+            await stop_run(state, run_id)
+        assert conflict.value.status_code == 409
+        assert conflict.value.detail == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
+    else:
+        assert (await stop_run(state, run_id))["fully_cancelled"] is True
+    assert await cancellation_event(run_id) is not None
+    assert await asyncio.wait_for(manager_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED
+    assert await asyncio.wait_for(leaf_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED
+    assert await statuses(manager_job, leaf_job, delivery_job, other_root_job, foreign_job, state.source_id) == {
+        manager_job: "cancelled",
+        leaf_job: "cancelled",
+        delivery_job: "cancelled",
+        other_root_job: "processing",
+        foreign_job: "processing",
+        state.source_id: "completed",
+    }
+    async with get_async_session() as session:
+        root = (
+            await session.execute(
+                sa.text("SELECT status, extra_metadata FROM conversation_runs WHERE id=:id"), {"id": run_id}
+            )
+        ).one()
+        parts = dict(
+            (
+                await session.execute(
+                    sa.text("SELECT id, status FROM conversation_parts WHERE id = ANY(:ids)"),
+                    {"ids": [build_execution_part_id(state.cid, call) for call in (manager_call, leaf_call)]},
+                )
+            ).all()
+        )
+    assert (root.status, root.extra_metadata["background_cancelled"]) == (root_status, True)
+    assert parts == {
+        build_execution_part_id(state.cid, manager_call): "cancelled",
+        build_execution_part_id(state.cid, leaf_call): "cancelled",
+    }
+
+    # A completion that reaches the root after Stop is cancelled, never delivered.
+    await job_store.mark_cancelled(delivery_job)
+    async with get_async_session() as session:
+        await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": delivery_job})
+        await session.commit()
+    late = await queue_follow_up(state, state.payload)
+    await run_queued_jobs(state)
+    assert (await statuses(late))[late] == "cancelled"
+    assert state.provider_calls == []
+    await drain_background_tasks(timeout=10)
+
+
+async def test_completed_root_with_only_settled_history_conflicts_without_a_stop_notice(completion_intent):
+    """Fails if Stop on a finished root reports stopped work it never stopped, or re-signals old cancellations."""
+    state = completion_intent
+    run_id = await root_run(state, status="completed")
+    old_call, old_job = await background_child(state, status="queued")
+    assert await job_store.mark_cancelled(old_job)
+    await drain_background_tasks(timeout=10)
+    stale = await register_call(old_job, tenant=state.tenant, user_id=state.owner, require_distributed=True)
+    redis = await get_shared_redis()
+    try:
+        with pytest.raises(HTTPException) as conflict:
+            await stop_run(state, run_id)
+
+        assert conflict.value.status_code == 409
+        assert await cancellation_event(run_id) is None
+        assert not stale.is_set()
+        assert await redis.get(cancellation._cancel_key(old_job)) is None
+    finally:
+        await deregister_call(old_job)

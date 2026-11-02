@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import Select, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.migration_models import BatchJob, Conversation
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
@@ -174,3 +175,71 @@ def background_completion_prompt(
             "Use the returned task_id for subsequent messages. Verify the actual result before claiming completion."
         )
     return prompt
+
+
+# The parent job id in SQL: ``async_job_id("sub_agent", conversation_id, parent_call_id)``.
+_PARENT_JOB_ID_SQL = (
+    "'sub_agent_xp_' || left(encode(sha256(convert_to("
+    "(batch_jobs.metadata->'config'->>'conversation_id') || E'\\n'"
+    " || (batch_jobs.metadata->'config'->>'parent_call_id')"
+    ", 'UTF8')), 'hex'), 32)"
+)
+
+
+async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, job_id: str, user_id: str) -> None:
+    """Tell a still-running manager's conversation that its nested child was cancelled.
+
+    Cancelled root children send nothing: the root itself issued the Stop. The
+    source must still be owned in an editable conversation, its parent sub-agent
+    must still be running, and its root must not have been Stopped.
+    """
+    from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+    from framework.services.outbox_service import enqueue_outbox_in_session
+
+    source = (
+        await session.execute(
+            owned_background_source(source_job_id=job_id, user_id=user_id)
+            .add_columns(BatchJob.completed_at)
+            .where(
+                BatchJob.status == "cancelled",
+                BatchJob.job_metadata["operation"].astext == "sub_agent_async",
+                text(f"""EXISTS (
+                    SELECT 1 FROM batch_jobs parent
+                    WHERE parent.id = {_PARENT_JOB_ID_SQL}
+                      AND parent.created_by_user_id = batch_jobs.created_by_user_id
+                      AND parent.status IN ('queued', 'processing')
+                      AND parent.metadata->>'tenant_id' = batch_jobs.metadata->>'tenant_id'
+                      AND parent.metadata->'config'->>'conversation_id'
+                          = batch_jobs.metadata->'config'->>'conversation_id'
+                      AND parent.metadata->'config'->>'tool_call_id' = batch_jobs.metadata->'config'->>'parent_call_id'
+                )"""),
+                text("""NOT EXISTS (
+                    SELECT 1 FROM conversation_runs root
+                    WHERE root.conversation_id = batch_jobs.metadata->'config'->>'conversation_id'
+                      AND root.root_call_id = batch_jobs.metadata->'config'->>'root_call_id'
+                      AND root.user_id = batch_jobs.created_by_user_id
+                      AND root.extra_metadata->'background_cancelled' = 'true'::jsonb
+                )"""),
+            )
+        )
+    ).one_or_none()
+    if source is None:
+        return
+    job_config = source.metadata["config"]
+    payload = build_background_completion_follow_up_payload(
+        job_id=job_id,
+        conversation_id=job_config["conversation_id"],
+        role="sub-agent",
+        tool_name=job_config["tool_name"],
+        tool_call_id=job_config["tool_call_id"],
+        success=False,
+        result={
+            "cancelled": True,
+            "status": "cancelled",
+            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+            "completed_at": source.completed_at.isoformat(),
+        },
+        trigger_display="Background sub-agent cancelled",
+        knowledge_base_scope=knowledge_base_scope_from_async_job_config(job_config),
+    )
+    await enqueue_outbox_in_session(session, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, payload)

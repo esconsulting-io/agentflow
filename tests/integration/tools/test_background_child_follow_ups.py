@@ -92,7 +92,7 @@ async def _outbox_rows(harness: BackgroundChildren, handler: str) -> list[dict[s
 
 async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(children) -> None:
     """Fails when a wake whose parent turn failed is dropped or marked done instead of requeued with its error,
-    or when the retry does not run the parent's turn."""
+    or when its message never reaches a later root turn."""
     retry_gate = asyncio.Event()
 
     async def script(call: ProviderCall) -> Any:
@@ -129,7 +129,12 @@ async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(childr
         return job is not None and job["status"] == "completed"
 
     await _until(delivered, "the retried wake to complete", harness)
-    assert _wake_calls(harness) == 2
+    # The message reaches a later root turn: the retried wake, or a successful root turn whose input
+    # already held its unconsumed receipt (which consumes it, so the retry then finishes without a call).
+    assert (
+        sum(1 for call in harness.provider.calls if call.agent == "MainAgent" and "Interim finding." in call.all_text())
+        >= 2
+    )
     harness.assert_clean()
 
 

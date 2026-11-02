@@ -72,7 +72,6 @@ def test_cancel_background_task_allows_scoped_machine_principal():
     with (
         patch.object(cancellation, "get_status", new=AsyncMock(return_value=job)),
         patch.object(cancellation, "mark_cancelled", new=AsyncMock(return_value=True)),
-        patch.object(cancellation.ExecutionService, "update_execution_part_status", new=AsyncMock()),
         patch.object(cancellation, "cancel_call", new=AsyncMock()),
     ):
         response = client.post("/cancel/background-task/tool_call_123")
@@ -98,11 +97,6 @@ def test_cancel_background_task_requests_cancellation_for_processing_job():
         patch.object(cancellation, "get_status", new=AsyncMock(return_value=job)),
         patch.object(cancellation, "cancel_call", new=AsyncMock(return_value=True)) as cancel_call_mock,
         patch.object(cancellation, "mark_cancelled", new=AsyncMock()) as mark_cancelled_mock,
-        patch.object(
-            cancellation.ExecutionService,
-            "update_execution_part_status",
-            new=AsyncMock(),
-        ) as update_part_mock,
     ):
         response = client.post("/cancel/background-task/tool_call_456")
 
@@ -114,7 +108,6 @@ def test_cancel_background_task_requests_cancellation_for_processing_job():
         "tool_call_456", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")
     )
     mark_cancelled_mock.assert_not_awaited()
-    update_part_mock.assert_not_awaited()
 
 
 @pytest.mark.core

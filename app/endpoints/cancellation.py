@@ -28,6 +28,12 @@ from framework.batch.job_store import (
     mark_cancelled,
     validate_async_job_access,
 )
+from framework.batch.processor import process_async_job
+from framework.batch.subtree_cancellation import (
+    RootCancellationScope,
+    enqueue_subtree_cancellation_job_in_session,
+    subtree_stopped_since,
+)
 from framework.cancellation import (
     cancel_all_calls,
     cancel_call,
@@ -35,8 +41,9 @@ from framework.cancellation import (
     queue_call_cancellation,
     wait_for_call_inactive,
 )
-from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData
+from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
 from framework.database.connection import get_database
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import EventType
@@ -47,7 +54,6 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
-    build_execution_part_id,
     is_execution_request_part_type,
 )
 from framework.services.execution_service import ExecutionService
@@ -71,6 +77,7 @@ _SCOPE_LABELS = {
     "call": "execution",
     "run": "conversation run",
     "all": "executions for this conversation",
+    "descendants": "background work",
 }
 
 
@@ -135,7 +142,7 @@ async def _record_user_cancellation_event(
     *,
     conversation_id: str,
     cancelled_call_ids: list[str],
-    scope: Literal["call", "run", "all"],
+    scope: Literal["call", "run", "all", "descendants"],
     triggered_by_user_id: str,
     root_call_id: str | None = None,
     run_id: str | None = None,
@@ -246,6 +253,61 @@ class CancelConversationMessageRequest(BaseModel):
     message_id: str = Field(..., min_length=1, max_length=128)
 
 
+async def _stop_terminal_run_descendants(
+    run: ConversationRunData, current_user: AuthenticatedPrincipal
+) -> tuple[bool, bool]:
+    """Stop a terminal root's background descendants; returns ``(settled, stopped_any)``.
+
+    The Stop is a durable job: an attempt that cannot settle within its bound
+    stays queued, and the batch worker retries it.
+    """
+    if run.user_id != current_user.user_id:
+        raise HTTPException(status_code=403, detail="Background cancellation requires the run's exact owner")
+    agent_id = run.metadata.get("agent_id")
+    if not run.root_call_id or not isinstance(agent_id, str):
+        # A run persisted without its root identity predates subtree Stop; its children settled above.
+        return True, False
+    scope = RootCancellationScope(
+        root_call_id=run.root_call_id,
+        agent_id=agent_id,
+        scope_partition_key=current_runtime_scope_partition(),
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
+            session,
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.user_id,
+            conversation_id=run.conversation_id,
+            parent_call_id=scope.root_call_id,
+            root_scope=scope,
+        )
+    try:
+        # Own task: the job binds its internal principal in a context copy, not this request's.
+        await asyncio.create_task(
+            process_async_job(
+                job_id,
+                request_payload=request_payload,
+                tenant_id=current_user.tenant_name,
+                user_id=current_user.user_id,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 — the queued job stays durable; report Stop as unconfirmed
+        logger.warning(f"Background cancellation attempt failed for run {run.id}: {redact_value(str(exc))}")
+    job = await get_status(job_id)
+    if job is None:
+        raise RuntimeError(f"Subtree cancellation job disappeared: {job_id}")
+    stopped_any = await subtree_stopped_since(
+        conversation_id=run.conversation_id,
+        parent_call_id=scope.root_call_id,
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.user_id,
+        since=job["created_at"],
+        root_scope=scope,
+    )
+    return job["status"] == "completed", stopped_any
+
+
 async def _cancel_conversation_run(
     run_id: str,
     current_user: AuthenticatedPrincipal,
@@ -292,23 +354,40 @@ async def _cancel_conversation_run(
             "system_event_written": system_event_written,
         }
 
-    if run.status == "cancelled":
-        children_fully_cancelled = (
-            True
-            if not run.root_call_id
-            else await _safe_mark_children_cancelled(
-                run.conversation_id,
-                run.root_call_id,
+    async def terminal_response(terminal_run: ConversationRunData, *, conflict_detail: str) -> dict[str, Any]:
+        # The root's in-process children and approvals settle with the root (#1110); its
+        # background subtree settles through a durable Stop job.
+        children_settled = (
+            await _safe_mark_children_cancelled(
+                terminal_run.conversation_id,
+                terminal_run.root_call_id,
                 tenant=current_user.tenant_name,
                 user_id=current_user.user_id,
             )
+            if terminal_run.status == "cancelled" and terminal_run.root_call_id
+            else True
         )
-        return await cancellation_response(children_fully_cancelled)
-    if run.status in {"completed", "failed"}:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Conversation run '{run_id}' is already {run.status} and cannot be cancelled",
-        )
+        subtree_settled, stopped_any = await _stop_terminal_run_descendants(terminal_run, current_user)
+        if terminal_run.status == "cancelled":
+            return await cancellation_response(children_settled and subtree_settled)
+        # A root that completed or failed won the race with Stop: its answer is not
+        # cancelled (the SPA reconciles on 409), but its remaining background work is.
+        if stopped_any:
+            await _record_user_cancellation_event(
+                conversation_id=run.conversation_id,
+                cancelled_call_ids=[],
+                scope="descendants",
+                triggered_by_user_id=current_user.user_id,
+                root_call_id=run.root_call_id,
+                run_id=run_id,
+            )
+        raise HTTPException(status_code=409, detail=conflict_detail)
+
+    def already_finished(status: str) -> str:
+        return f"Conversation run '{run_id}' is already {status} and cannot be cancelled"
+
+    if run.status in {"cancelled", "completed", "failed"}:
+        return await terminal_response(run, conflict_detail=already_finished(run.status))
     if not run.root_call_id:
         raise HTTPException(
             status_code=409,
@@ -322,20 +401,8 @@ async def _cancel_conversation_run(
     )
     if not success:
         fresh_run = await ConversationService.get_run(run_id)
-        fresh_status = fresh_run.status if fresh_run is not None else "unknown"
-        if fresh_status == "cancelled":
-            children_fully_cancelled = await _safe_mark_children_cancelled(
-                run.conversation_id,
-                run.root_call_id,
-                tenant=current_user.tenant_name,
-                user_id=current_user.user_id,
-            )
-            return await cancellation_response(children_fully_cancelled)
-        if fresh_status in {"completed", "failed"}:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Conversation run '{run_id}' is already {fresh_status} and cannot be cancelled",
-            )
+        if fresh_run is not None and fresh_run.status in {"cancelled", "completed", "failed"}:
+            return await terminal_response(fresh_run, conflict_detail=already_finished(fresh_run.status))
         queued = await queue_call_cancellation(
             run.root_call_id,
             tenant=current_user.tenant_name,
@@ -351,7 +418,7 @@ async def _cancel_conversation_run(
         # closes the former race; the run row remains the confirmation source.
         return await cancellation_response(False)
 
-    children_fully_cancelled = await _safe_mark_children_cancelled(
+    await _safe_mark_children_cancelled(
         run.conversation_id,
         run.root_call_id,
         tenant=current_user.tenant_name,
@@ -360,30 +427,16 @@ async def _cancel_conversation_run(
 
     # The run row is the authority used by timeline, metadata and reconnect.
     # Deregistration can precede finalization, so it cannot confirm Stop.
-    run_fully_cancelled = False
     for _ in range(4):
         fresh_run = await ConversationService.get_run(run_id)
-        if fresh_run is not None and fresh_run.status == "cancelled":
-            run_fully_cancelled = True
-            break
-        if fresh_run is not None and fresh_run.status in {"completed", "failed"}:
-            raise HTTPException(status_code=409, detail=f"Conversation run '{run_id}' finished as {fresh_run.status}")
+        if fresh_run is not None and fresh_run.status in {"cancelled", "completed", "failed"}:
+            return await terminal_response(
+                fresh_run, conflict_detail=f"Conversation run '{run_id}' finished as {fresh_run.status}"
+            )
         await asyncio.sleep(0.25)
 
-    if run_fully_cancelled and not children_fully_cancelled:
-        children_fully_cancelled = await _safe_mark_children_cancelled(
-            run.conversation_id,
-            run.root_call_id,
-            tenant=current_user.tenant_name,
-            user_id=current_user.user_id,
-        )
-    fully_cancelled = run_fully_cancelled and children_fully_cancelled
-
-    logger.info(
-        f"Cancellation requested for conversation run {run_id} "
-        f"(root_call_id={run.root_call_id}, fully_cancelled={fully_cancelled})"
-    )
-    return await cancellation_response(fully_cancelled)
+    logger.info(f"Cancellation requested for conversation run {run_id} (root_call_id={run.root_call_id})")
+    return await cancellation_response(False)
 
 
 async def _mark_active_execution_children_cancelled(
@@ -431,6 +484,10 @@ async def _mark_active_execution_children_cancelled(
                     conversation_id,
                     part.call_id,
                 )
+                job = await get_status(job_id) if user_id is not None else None
+                if job is not None and job["created_by_user_id"] != user_id:
+                    # Another user's background work under this root is not this Stop's to end.
+                    continue
                 cancellation_delivered = await cancel_call(job_id, tenant=tenant, user_id=user_id)
                 job_cancelled = await mark_cancelled(job_id, reason=_ROOT_EXECUTION_CANCELLATION_REASON)
             if not cancellation_delivered and not job_cancelled:
@@ -764,7 +821,6 @@ async def cancel_background_task(
     config = metadata.get("config", {})
 
     tool_call_id = config.get("tool_call_id")
-    conversation_id = config.get("conversation_id")
 
     if status == "queued":
         cancelled = await mark_cancelled(task_id)
@@ -775,14 +831,6 @@ async def cancel_background_task(
                 status_code=409,
                 detail=f"Background task '{task_id}' could not be cancelled from state '{fresh_status}'",
             )
-
-        if isinstance(tool_call_id, str) and tool_call_id.strip() and isinstance(conversation_id, str):
-            try:
-                await ExecutionService.update_execution_part_status(
-                    build_execution_part_id(conversation_id, tool_call_id.strip()), "cancelled"
-                )
-            except Exception as exc:  # noqa: BLE001 — best-effort row flip; mark_cancelled already succeeded
-                logger.warning(f"Failed to update execution part status for {tool_call_id}: {redact_value(str(exc))}")
 
         logger.info("Queued background task cancelled", extra={"task_id": task_id, "user_id": current_user.user_id})
         return {

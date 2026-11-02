@@ -211,7 +211,6 @@ def test_timeline_preserves_executable_auth_details_through_dispatch_persistence
         terminal_error_seen=True,
         terminal_outcome=None,
         terminal_part_seq=21,
-        request_cancelled=False,
     )
     parts = [
         _part(part_type="user", seq=0, part_id="user", started_at=now, content="Get workspace"),

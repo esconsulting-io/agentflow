@@ -229,10 +229,17 @@ async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, 
         raise ValueError("Artifact action context part must be an artifact action")
 
 
-async def _complete_execution_part(payload: dict[str, Any], *, session: Any | None = None) -> None:
+async def _complete_execution_part(payload: dict[str, Any], *, session: Any | None = None) -> OutboxPostCommit | None:
     extra_metadata = None
     if payload.get("extra_metadata") is not None:
         extra_metadata = _outbox_json_object(payload["extra_metadata"], "extra_metadata")
+    cleanup = None
+    if payload.get("descendant_cancellation") is not None:
+        if session is None:
+            raise RuntimeError("Descendant cancellation must commit with its parent's terminal row")
+        if payload["status"] not in {"failed", "cancelled"}:
+            raise ValueError("Only an unsuccessful sub-agent cancels its descendants")
+        cleanup = _outbox_json_object(payload["descendant_cancellation"], "descendant_cancellation")
     await ExecutionService.complete_execution_part(
         part_id=payload["part_id"],
         output_data=payload.get("output_data"),
@@ -245,6 +252,26 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
         completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
         session=session,
     )
+    if cleanup is None:
+        return None
+    from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
+
+    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+    user_id = require_non_empty_str(cleanup.get("user_id"), "user_id")
+    job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        conversation_id=require_non_empty_str(cleanup.get("conversation_id"), "conversation_id"),
+        parent_call_id=require_non_empty_str(cleanup.get("parent_call_id"), "parent_call_id"),
+    )
+
+    async def _dispatch() -> None:
+        from framework.batch.processor import process_async_job
+
+        await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+
+    return OutboxPostCommit(callback=_dispatch, description="subtree_cancellation.dispatch")
 
 
 async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | None = None) -> None:

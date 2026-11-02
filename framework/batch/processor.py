@@ -29,6 +29,7 @@ from framework.batch.background_follow_up import (
     background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
+    enqueue_cancelled_child_notice_in_session,
     is_cancelled_background_result,
 )
 from framework.batch.job_store import (
@@ -76,6 +77,12 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
     validate_provider_batch_model,
 )
+from framework.batch.subtree_cancellation import (
+    SUBTREE_CANCELLATION_OPERATION,
+    enqueue_subtree_cancellation_job_in_session,
+    process_subtree_cancellation_job,
+    schedule_subtree_cancellation,
+)
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
 from framework.billing.provider_receipts import (
@@ -84,7 +91,7 @@ from framework.billing.provider_receipts import (
     xai_batch_cost_receipt,
 )
 from framework.budget.context import BudgetContext, budget_context_scope
-from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     build_internal_proxy_principal,
@@ -147,8 +154,9 @@ from framework.services.executable_approval import (
 from framework.services.execution_contract import (
     TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
-    TERMINAL_OUTCOME_USER_STOPPED,
+    TERMINAL_OUTCOME_INCOMPLETE,
     build_execution_part_id,
+    execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
@@ -177,6 +185,7 @@ if TYPE_CHECKING:
 logger = get_logger()
 _GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
+BACKGROUND_JOB_DEFER_SECONDS = 2.0
 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
 _APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
@@ -1712,6 +1721,7 @@ async def process_async_job(
         return
     if operation in {
         CHILD_MESSAGE_WAKE_OPERATION,
+        SUBTREE_CANCELLATION_OPERATION,
         "goal_check_now",
         "goal_continuation_follow_up",
         GOAL_PROGRESS_FOLLOW_UP_OPERATION,
@@ -1776,6 +1786,14 @@ async def process_async_job(
             return
         if operation == CHILD_MESSAGE_WAKE_OPERATION:
             await process_child_message_wake_job(
+                job_id=job_id,
+                request_payload=request_payload,
+                tenant_id=resolved_tenant_id,
+                user_id=resolved_user_id,
+            )
+            return
+        if operation == SUBTREE_CANCELLATION_OPERATION:
+            await process_subtree_cancellation_job(
                 job_id=job_id,
                 request_payload=request_payload,
                 tenant_id=resolved_tenant_id,
@@ -3151,7 +3169,7 @@ async def _await_background_runner_result(
                 runner_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await runner_task
-                raise OperationCancelled(tool_call_id)
+                raise OperationCancelled(tool_call_id, cancellation_token=cancellation_token)
             if interaction_state_task in done:
                 interaction_key, is_pending = interaction_state_task.result()
                 if is_pending:
@@ -3360,6 +3378,7 @@ async def _finalize_background_job(
 
     terminal_applied = False
     outbox_id: str | None = None
+    subtree_stop: tuple[str, dict[str, Any], str, str] | None = None
     try:
         async with db.async_session_factory() as session:
             try:
@@ -3388,6 +3407,20 @@ async def _finalize_background_job(
                             HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
                             follow_up_payload,
                         )
+                    if role == "sub-agent" and terminal_status in {"failed", "cancelled"}:
+                        # A manager that did not complete must not leave its own background work running.
+                        tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+                        user_id = require_non_empty_str(get_user_id(), "user_id")
+                        if is_cancelled:
+                            await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=user_id)
+                        subtree_job_id, subtree_payload = await enqueue_subtree_cancellation_job_in_session(
+                            session,
+                            tenant_id=tenant_id,
+                            user_id=user_id,
+                            conversation_id=conversation_id,
+                            parent_call_id=tool_call_id,
+                        )
+                        subtree_stop = (subtree_job_id, subtree_payload, tenant_id, user_id)
                     await session.commit()
             except Exception:
                 await session.rollback()
@@ -3434,6 +3467,10 @@ async def _finalize_background_job(
             f"Failed to clear stale last_response_id after background {role} completion",
             extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
         )
+
+    if subtree_stop is not None:
+        subtree_job_id, subtree_payload, tenant_id, user_id = subtree_stop
+        schedule_subtree_cancellation(subtree_job_id, subtree_payload, tenant_id=tenant_id, user_id=user_id)
 
     if outbox_id is not None and follow_up_payload is not None:
         try:
@@ -3488,6 +3525,18 @@ async def _execute_background_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id},
         )
         return
+    if cancellation_token.is_set() and cancelled_outcome(cancellation_token) == TERMINAL_OUTCOME_INCOMPLETE:
+        # Fail-closed registration: run only once remote Stop can observe this job.
+        with contextlib.suppress(Exception):
+            if hasattr(runner, "aclose"):
+                await runner.aclose()
+        try:
+            await defer_processing_job(
+                ownership, "Cancellation registration unavailable", delay_seconds=BACKGROUND_JOB_DEFER_SECONDS
+            )
+        finally:
+            await deregister_call(job_id)
+        return
     try:
         # The job has just been claimed and nothing runs between here and the
         # runner, so this is when the work begins. The request row's
@@ -3534,15 +3583,20 @@ async def _execute_background_job(
             ownership,
             _single_result(success, background_result, status=result_status),
         )
-    except OperationCancelled:
-        background_terminal_status = "cancelled"
+    except OperationCancelled as exc:
+        background_terminal_status = execution_status_for_terminal_outcome(exc.terminal_outcome)
         background_result = {
-            "cancelled": True,
-            "status": "cancelled",
-            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+            "cancelled": background_terminal_status == "cancelled",
+            "status": background_terminal_status,
+            "terminal_outcome": exc.terminal_outcome,
         }
         try:
-            await save_results(ownership, _single_result(False, background_result, status="cancelled"))
+            await save_results(
+                ownership,
+                _single_result(
+                    False, background_result, status="cancelled" if background_result["cancelled"] else None
+                ),
+            )
         except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
     except asyncio.TimeoutError:
@@ -3637,7 +3691,7 @@ async def process_sub_agent_job(
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
-    cancellation_token = await register_call(job_id)
+    cancellation_token = await register_call(job_id, require_distributed=True)
     try:
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
@@ -3760,7 +3814,7 @@ async def process_tool_job(
     expected_tool_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
-    cancellation_token = await register_call(job_id)
+    cancellation_token = await register_call(job_id, require_distributed=True)
     try:
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")

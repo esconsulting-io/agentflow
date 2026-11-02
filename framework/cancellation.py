@@ -9,6 +9,11 @@ Callers of cancel/list pass their own tenant+user and the registry filters to
 only those calls the caller actually owns. A caller passing (None, None)
 acts as an admin wildcard — intended for internal paths like SSE disconnect
 that cancel their own stream without re-resolving the owner.
+
+Background jobs register with ``require_distributed=True``: with REDIS_URL
+configured they cannot run without a renewed shared activity lease, so a
+missing lease is proof that no replica still runs them. Ordinary foreground
+calls keep the optional cross-process mirror and never depend on Redis.
 """
 
 import asyncio
@@ -20,9 +25,14 @@ import time
 from typing import TypeVar
 import uuid
 
+from config import settings as config_settings
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, validate_terminal_outcome
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    validate_terminal_outcome,
+)
 from framework.utils.redis_pool import redis_key_segment
 
 logger = get_logger()
@@ -39,17 +49,45 @@ class _ActiveCall:
     terminal_outcome: str = TERMINAL_OUTCOME_USER_STOPPED
 
 
+class _OwnedCancellationToken(asyncio.Event):
+    """Keep the registration's terminal outcome readable after it deregisters."""
+
+    def __init__(self, owner: _ActiveCall):
+        super().__init__()
+        self._owner = owner
+
+    @property
+    def terminal_outcome(self) -> str:
+        return self._owner.terminal_outcome
+
+
 # Global registry of active calls: call_id → _ActiveCall
 ACTIVE_CALLS: dict[str, _ActiveCall] = {}
 _ACTIVE_CALLS_LOCK = asyncio.Lock()
 
 DEFAULT_STALE_CALL_MAX_AGE_SECONDS = 24 * 3600
 _DISTRIBUTED_CANCEL_TTL_SECONDS = DEFAULT_STALE_CALL_MAX_AGE_SECONDS
+_DISTRIBUTED_ACTIVE_LEASE_SECONDS = 60
+_DISTRIBUTED_ACTIVE_RENEW_SECONDS = 20
+
+_ACTIVE_OWNER_LUA = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local active = cjson.decode(raw)
+if active.generation ~= ARGV[1] then return 0 end
+"""
+_RENEW_ACTIVE_LUA = _ACTIVE_OWNER_LUA + "return redis.call('EXPIRE', KEYS[1], ARGV[2])"
+_RETIRE_ACTIVE_LUA = _ACTIVE_OWNER_LUA + "return redis.call('DEL', KEYS[1])"
 
 
 _DISTRIBUTED_KEY_NAMESPACE = redis_key_segment(settings.ENVIRONMENT)
 _DISTRIBUTED_CANCEL_KEY_PREFIX = f"agentflow:{_DISTRIBUTED_KEY_NAMESPACE}:cancel:"
 _DISTRIBUTED_ACTIVE_KEY_PREFIX = f"agentflow:{_DISTRIBUTED_KEY_NAMESPACE}:active_call:"
+
+
+def cancelled_outcome(token: asyncio.Event) -> str:
+    """The terminal outcome that set a ``register_call`` token (``user_stopped`` by default)."""
+    return token.terminal_outcome if isinstance(token, _OwnedCancellationToken) else TERMINAL_OUTCOME_USER_STOPPED
 
 
 class OperationCancelled(Exception):
@@ -59,10 +97,18 @@ class OperationCancelled(Exception):
     caller omits it (guardrail blocks record ``blocked`` via ``cancel_call``).
     """
 
-    def __init__(self, call_id: str, *, terminal_outcome: str | None = None):
+    def __init__(
+        self,
+        call_id: str,
+        *,
+        terminal_outcome: str | None = None,
+        cancellation_token: asyncio.Event | None = None,
+    ):
         self.call_id = call_id
         if terminal_outcome is not None:
             self.terminal_outcome = terminal_outcome
+        elif cancellation_token is not None:
+            self.terminal_outcome = cancelled_outcome(cancellation_token)
         else:
             active = ACTIVE_CALLS.get(call_id)
             self.terminal_outcome = active.terminal_outcome if active is not None else TERMINAL_OUTCOME_USER_STOPPED
@@ -90,7 +136,7 @@ async def await_with_cancellation(
         runner_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await runner_task
-        raise OperationCancelled(call_id)
+        raise OperationCancelled(call_id, cancellation_token=cancellation_token)
 
     cancel_task = asyncio.create_task(cancellation_token.wait())
     try:
@@ -105,7 +151,7 @@ async def await_with_cancellation(
             runner_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await runner_task
-            raise OperationCancelled(call_id)
+            raise OperationCancelled(call_id, cancellation_token=cancellation_token)
 
         runner_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -180,13 +226,31 @@ async def _write_distributed_active_call(
     tenant: str | None,
     user_id: str | None,
     generation: str | None,
+    ttl_seconds: int,
 ) -> bool:
     redis = await _get_redis()
     if redis is None:
         return False
     payload = json.dumps({"tenant": tenant, "user_id": user_id, "generation": generation}, separators=(",", ":"))
-    await redis.setex(_active_key(call_id), _DISTRIBUTED_CANCEL_TTL_SECONDS, payload)
+    await redis.setex(_active_key(call_id), ttl_seconds, payload)
     return True
+
+
+async def _renew_distributed_active_call(call_id: str, generation: str) -> bool:
+    redis = await _get_redis()
+    if redis is None:
+        raise ConnectionError("Active-call lease renewal is unavailable")
+    key = _active_key(call_id)
+    renewed = await redis.eval(_RENEW_ACTIVE_LUA, 1, key, generation, _DISTRIBUTED_ACTIVE_LEASE_SECONDS)
+    return renewed == 1
+
+
+async def _retire_distributed_active_call(call_id: str, generation: str | None) -> None:
+    """Delete only this registration's activity key, never a replacement's."""
+    redis = await _get_redis()
+    if redis is None or generation is None:
+        return
+    await redis.eval(_RETIRE_ACTIVE_LUA, 1, _active_key(call_id), generation)
 
 
 async def _read_distributed_active_call(call_id: str) -> _ActiveCall | None:
@@ -283,13 +347,6 @@ async def _distributed_cancel_outcome(
     return TERMINAL_OUTCOME_USER_STOPPED
 
 
-async def _delete_distributed_active_call(call_id: str) -> None:
-    redis = await _get_redis()
-    if redis is None:
-        return
-    await redis.delete(_active_key(call_id))
-
-
 async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
     redis = await _get_redis()
     if redis is None:
@@ -312,22 +369,46 @@ async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
     return calls
 
 
+async def _lose_activity_lease(call_id: str, token: asyncio.Event, reason: str) -> None:
+    async with _ACTIVE_CALLS_LOCK:
+        active = ACTIVE_CALLS.get(call_id)
+        if active is not None and active.token is token and not token.is_set():
+            active.terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
+            token.set()
+    logger.error(f"Active-call lease {reason}: {call_id}")
+
+
 async def _poll_distributed_cancel(
     call_id: str,
     token: asyncio.Event,
-    generation: str | None = None,
+    generation: str,
     *,
     tenant: str | None = None,
     user_id: str | None = None,
+    lease_deadline: float | None = None,
 ) -> None:
-    while not token.is_set():
+    """Observe remote Stop; a leased registration also renews its activity lease.
+
+    A leased call keeps renewing after Stop until it deregisters, so its key
+    disappears only once it has really finished. When renewal cannot succeed
+    before the lease expires, the call stops as ``incomplete``.
+    """
+    renew_at = time.monotonic() + _DISTRIBUTED_ACTIVE_RENEW_SECONDS
+    while lease_deadline is not None or not token.is_set():
         try:
-            terminal_outcome = await _distributed_cancel_outcome(
-                call_id,
-                generation,
-                tenant=tenant,
-                user_id=user_id,
-            )
+            async with asyncio.timeout(None if lease_deadline is None else lease_deadline - time.monotonic()):
+                if lease_deadline is not None and time.monotonic() >= renew_at:
+                    renewal_started_at = time.monotonic()
+                    if not await _renew_distributed_active_call(call_id, generation):
+                        await _lose_activity_lease(call_id, token, "ownership lost")
+                        return
+                    renew_at = renewal_started_at + _DISTRIBUTED_ACTIVE_RENEW_SECONDS
+                    lease_deadline = renewal_started_at + _DISTRIBUTED_ACTIVE_LEASE_SECONDS
+                terminal_outcome = None
+                if not token.is_set():
+                    terminal_outcome = await _distributed_cancel_outcome(
+                        call_id, generation, tenant=tenant, user_id=user_id
+                    )
             if terminal_outcome is not None:
                 async with _ACTIVE_CALLS_LOCK:
                     active = ACTIVE_CALLS.get(call_id)
@@ -336,11 +417,11 @@ async def _poll_distributed_cancel(
                     active.terminal_outcome = terminal_outcome
                     token.set()
                 logger.info(f"Distributed cancellation observed for call: {call_id}")
-                return
-        except Exception as exc:  # noqa: BLE001 — Redis is optional; local cancellation still works
+        except Exception as exc:  # noqa: BLE001 — unleased calls keep local cancellation; leases expire below
             logger.debug(f"Distributed cancellation poll failed for {call_id}: {exc}")
-            await asyncio.sleep(1.0)
-            continue
+        if lease_deadline is not None and time.monotonic() >= lease_deadline:
+            await _lose_activity_lease(call_id, token, "expired before renewal")
+            return
         await asyncio.sleep(1.0)
 
 
@@ -349,6 +430,7 @@ async def register_call(
     *,
     tenant: str | None = None,
     user_id: str | None = None,
+    require_distributed: bool = False,
 ) -> asyncio.Event:
     """Register a new active call and return its cancellation token.
 
@@ -356,8 +438,12 @@ async def register_call(
     auto-captured from the current request ContextVars independently if the
     caller didn't pass it — so `register_call(cid, tenant=t)` still picks up
     the caller's user identity, and vice versa.
+
+    ``require_distributed`` is for background jobs that remote Stop must be
+    able to settle. With REDIS_URL configured, a failed shared registration
+    returns a token already set with the ``incomplete`` outcome; the job must
+    not run invisibly to another replica's Stop.
     """
-    cancellation_token = asyncio.Event()
     if tenant is None or user_id is None:
         ctx_tenant, ctx_user = _current_owner()
         if tenant is None:
@@ -371,33 +457,46 @@ async def register_call(
         async with _ACTIVE_CALLS_LOCK:
             if call_id in ACTIVE_CALLS:
                 raise ValueError(f"Call already registered: {call_id}")
-            ACTIVE_CALLS[call_id] = _ActiveCall(
-                token=cancellation_token,
+            registration = _ActiveCall(
+                token=asyncio.Event(),
                 registered_at=time.monotonic(),
                 tenant=tenant,
                 user_id=user_id,
                 generation=generation,
             )
+            cancellation_token = _OwnedCancellationToken(registration)
+            registration.token = cancellation_token
+            ACTIVE_CALLS[call_id] = registration
             inserted = True
+        lease_deadline = registration.registered_at + _DISTRIBUTED_ACTIVE_LEASE_SECONDS
         try:
-            distributed_active = await _write_distributed_active_call(
-                call_id,
-                tenant=tenant,
-                user_id=user_id,
-                generation=generation,
-            )
-        except Exception as exc:  # noqa: BLE001 — Redis is an optional cross-process mirror
-            distributed_active = False
-            logger.warning(f"Distributed active-call registration failed for {call_id}; using local registry: {exc}")
-        if distributed_active:
-            try:
-                terminal_outcome = await _distributed_cancel_outcome(
+            async with asyncio.timeout(lease_deadline - time.monotonic() if require_distributed else None):
+                distributed_active = await _write_distributed_active_call(
                     call_id,
-                    generation,
                     tenant=tenant,
                     user_id=user_id,
+                    generation=generation,
+                    ttl_seconds=_DISTRIBUTED_ACTIVE_LEASE_SECONDS
+                    if require_distributed
+                    else _DISTRIBUTED_CANCEL_TTL_SECONDS,
                 )
-            except Exception as exc:  # noqa: BLE001 — Redis remains optional for local execution
+        except Exception as exc:  # noqa: BLE001 — optional mirror for foreground; leased calls fail closed below
+            distributed_active = False
+            logger.warning(f"Distributed active-call registration failed for {call_id}: {exc}")
+        if require_distributed and config_settings.REDIS_URL and not distributed_active:
+            registration.terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
+            cancellation_token.set()
+            logger.error(f"Background call cannot start without its shared activity lease: {call_id}")
+        if distributed_active:
+            try:
+                async with asyncio.timeout(lease_deadline - time.monotonic() if require_distributed else None):
+                    terminal_outcome = await _distributed_cancel_outcome(
+                        call_id,
+                        generation,
+                        tenant=tenant,
+                        user_id=user_id,
+                    )
+            except Exception as exc:  # noqa: BLE001 — the poller retries the lookup
                 terminal_outcome = None
                 logger.warning(f"Queued cancellation lookup failed for {call_id}; continuing with poller: {exc}")
             if terminal_outcome is not None:
@@ -413,6 +512,7 @@ async def register_call(
                     generation,
                     tenant=tenant,
                     user_id=user_id,
+                    lease_deadline=lease_deadline if require_distributed else None,
                 )
             )
             async with _ACTIVE_CALLS_LOCK:
@@ -435,7 +535,7 @@ async def register_call(
                 if active is not None and active.token is cancellation_token:
                     ACTIVE_CALLS.pop(call_id, None)
             with contextlib.suppress(Exception):
-                await _delete_distributed_active_call(call_id)
+                await _retire_distributed_active_call(call_id, generation)
         raise
     logger.debug(f"Registered active call: {call_id}")
     return cancellation_token
@@ -452,7 +552,7 @@ async def deregister_call(call_id: str) -> bool:
         with contextlib.suppress(asyncio.CancelledError):
             await active.poll_task
     with contextlib.suppress(Exception):
-        await _delete_distributed_active_call(call_id)
+        await _retire_distributed_active_call(call_id, active.generation)
     logger.debug(f"Deregistered active call: {call_id}")
     return True
 
@@ -556,6 +656,26 @@ async def queue_call_cancellation(
         return False
 
 
+async def deliver_call_cancellation(
+    call_id: str,
+    *,
+    tenant: str,
+    user_id: str,
+    terminal_outcome: str = TERMINAL_OUTCOME_USER_STOPPED,
+) -> bool:
+    """Stop a live registration, or leave the tombstone its next registration consumes.
+
+    Callers must first fence the durable row that owns ``call_id``. Returns
+    ``False`` only when Redis is configured and neither delivery succeeded;
+    without Redis there is no other replica to reach.
+    """
+    if await cancel_call(call_id, tenant=tenant, user_id=user_id, terminal_outcome=terminal_outcome):
+        return True
+    if not config_settings.REDIS_URL:
+        return True
+    return await queue_call_cancellation(call_id, tenant=tenant, user_id=user_id, terminal_outcome=terminal_outcome)
+
+
 async def cancel_all_calls(
     *,
     tenant: str | None = None,
@@ -636,12 +756,14 @@ async def is_call_active(call_id: str) -> bool:
         return False
 
 
-async def _call_activity_state(call_id: str) -> bool | None:
+async def _call_activity_state(call_id: str, *, require_visibility: bool) -> bool | None:
     """Return active/inactive, or None when distributed visibility is unknown."""
     async with _ACTIVE_CALLS_LOCK:
         if call_id in ACTIVE_CALLS:
             return True
     try:
+        if require_visibility and config_settings.REDIS_URL and await _get_redis() is None:
+            return None
         return await _read_distributed_active_call(call_id) is not None
     except Exception as exc:  # noqa: BLE001 — unknown state must remain conservative for settlement waits
         logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
@@ -653,12 +775,18 @@ async def wait_for_call_inactive(
     *,
     timeout: float,
     poll_interval: float = 0.05,
+    require_visibility: bool = False,
 ) -> bool:
     """Wait for local and distributed registries to agree that a call is inactive.
 
     Returns ``True`` only after a known inactive observation. A transient
     distributed lookup failure is an unknown state and cannot satisfy the
     wait. ``False`` means this bounded wait expired; callers may retry.
+
+    With ``require_visibility`` (background Stop settlement), a wait that ends
+    with distributed state still unknown raises ``OperationCancelled`` with the
+    ``incomplete`` outcome, so the caller defers instead of reading the
+    outage as either active or finished.
     """
     if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout < 0:
         raise ValueError("timeout must be a non-negative number")
@@ -667,12 +795,14 @@ async def wait_for_call_inactive(
 
     deadline = time.monotonic() + float(timeout)
     while True:
-        activity = await _call_activity_state(call_id)
+        activity = await _call_activity_state(call_id, require_visibility=require_visibility)
         if activity is False:
             return True
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if activity is None and require_visibility:
+                raise OperationCancelled(call_id, terminal_outcome=TERMINAL_OUTCOME_INCOMPLETE)
             return False
         await asyncio.sleep(min(float(poll_interval), remaining))
 
@@ -704,19 +834,21 @@ async def cleanup_stale_calls(max_age_seconds: int = DEFAULT_STALE_CALL_MAX_AGE_
     """Remove leaked ACTIVE_CALLS entries older than the scan window."""
     now = time.monotonic()
     stale_ids: list[str] = []
+    stale_registrations: list[tuple[str, _ActiveCall]] = []
     stale_tasks: list[asyncio.Task[None]] = []
     async with _ACTIVE_CALLS_LOCK:
         for call_id, active in list(ACTIVE_CALLS.items()):
             old_enough = now - active.registered_at > max_age_seconds
             if old_enough:
                 stale_ids.append(call_id)
+                stale_registrations.append((call_id, active))
                 if active.poll_task and not active.poll_task.done():
                     stale_tasks.append(active.poll_task)
                     active.poll_task.cancel()
                 del ACTIVE_CALLS[call_id]
-    for call_id in stale_ids:
+    for call_id, active in stale_registrations:
         with contextlib.suppress(Exception):
-            await _delete_distributed_active_call(call_id)
+            await _retire_distributed_active_call(call_id, active.generation)
     for task in stale_tasks:
         with contextlib.suppress(asyncio.CancelledError):
             await task

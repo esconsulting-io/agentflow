@@ -23,6 +23,7 @@ from framework.batch.job_store import (
     is_terminal_async_job_status,
     lock_processing_claim_in_session,
 )
+from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
 from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -157,6 +158,13 @@ async def _validate_completion_source(ownership: BatchJobOwnership, request: Bac
             raise PermissionError("Background completion source is no longer owned in an editable conversation")
         if not is_terminal_async_job_status(source.status):
             raise PermissionError("Background completion source has not finished")
+        # A late notification from a Stopped root's subtree must not wake the conversation.
+        await require_background_source_not_stopped(
+            session,
+            conversation_id=request.conversation_id,
+            root_call_id=source.metadata["config"].get("root_call_id"),
+            user_id=request.user_id,
+        )
 
 
 async def deliver_background_completion(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> str:

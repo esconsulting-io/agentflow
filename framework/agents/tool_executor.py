@@ -32,7 +32,7 @@ from framework.batch.job_store import (
     get_status,
     public_async_job_status,
 )
-from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.cancellation import OperationCancelled, await_with_cancellation, cancelled_outcome
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     bind_client_capabilities_from_request_context,
@@ -776,12 +776,14 @@ def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -
     }
 
 
-def _cancelled_tool_result() -> dict[str, Any]:
-    return {
-        "cancelled": True,
-        "status": "cancelled",
-        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
-    }
+def _interrupted_tool_result(outcome: str) -> dict[str, Any]:
+    """The result of a call stopped by its cancellation token, carrying the token's real outcome."""
+    status = execution_status_for_terminal_outcome(outcome)
+    result: dict[str, Any] = {"cancelled": status == "cancelled", "status": status, "terminal_outcome": outcome}
+    if status == "failed":
+        result["error_type"] = "OperationIncomplete"
+        result["error_message"] = "Execution stopped because its cancellation state could not be verified"
+    return result
 
 
 def _incomplete_tool_result(tool_name: str | None) -> dict[str, Any]:
@@ -811,7 +813,6 @@ def _normalize_terminal_tool_dispatch_outcome(
     terminal_error_seen: bool,
     terminal_outcome: str | None,
     terminal_part_seq: int | None,
-    request_cancelled: bool,
 ) -> _TerminalToolDispatchOutcome:
     """Normalize existing execution signals into one closed dispatch outcome."""
 
@@ -845,7 +846,9 @@ def _normalize_terminal_tool_dispatch_outcome(
         or background_status == "cancelled"
     )
     background_pending = background_status in {"queued", "running"}
-    if explicitly_cancelled or (request_cancelled and background_pending):
+    # A committed background admission belongs to its job, not to the
+    # cancellation token of the turn that returned its handle.
+    if explicitly_cancelled:
         kind: _TerminalToolDispatchKind = "cancelled"
         normalized_outcome = normalized_outcome or TERMINAL_OUTCOME_USER_STOPPED
         if isinstance(normalized_result, dict) and normalized_result.get("cancelled") is not True:
@@ -1926,13 +1929,18 @@ class ToolExecutor:
                 if tool_call_id in batch.tool_results:
                     return
 
-                request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
+                token = context.cancellation_token
+                request_cancelled = token is not None and token.is_set()
                 tool_name = _tool_call_function_name(call)
-                result = _cancelled_tool_result() if request_cancelled else _incomplete_tool_result(tool_name)
+                result = (
+                    _interrupted_tool_result(cancelled_outcome(token))
+                    if token is not None and request_cancelled
+                    else _incomplete_tool_result(tool_name)
+                )
                 batch.tool_results[tool_call_id] = {
                     "tool_name": tool_name,
                     "result": result,
-                    "success": request_cancelled,
+                    "success": request_cancelled and result["status"] == "cancelled",
                     "retrieval_source": _response_part_type_for_dispatch(False),
                 }
                 if request_cancelled:
@@ -1944,7 +1952,7 @@ class ToolExecutor:
                             root_call_id=context.root_call_id,
                             metadata=(context.metadata or EventMetadata(content_type="json"))
                             .with_content_type("json")
-                            .with_terminal_outcome(TERMINAL_OUTCOME_USER_STOPPED, execution_status="cancelled"),
+                            .with_terminal_outcome(result["terminal_outcome"], execution_status=result["status"]),
                             seq=context.next_seq(),
                         )
                     )
@@ -2194,7 +2202,8 @@ class ToolExecutor:
                         "ToolExecutor tasks did not unwind within 5s after abort; "
                         "some tool-result messages may be missing"
                     )
-                request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
+                token = context.cancellation_token
+                request_cancelled = token is not None and token.is_set()
                 for tool_call in tool_calls:
                     # ``tool_calls`` is the filtered well-formed set, so every
                     # ``id`` is a non-empty string.
@@ -2202,11 +2211,15 @@ class ToolExecutor:
                     if tool_call_id in batch.tool_results:
                         continue
                     tool_name = _tool_call_function_name(tool_call)
-                    result = _cancelled_tool_result() if request_cancelled else _incomplete_tool_result(tool_name)
+                    result = (
+                        _interrupted_tool_result(cancelled_outcome(token))
+                        if token is not None and request_cancelled
+                        else _incomplete_tool_result(tool_name)
+                    )
                     batch.tool_results[tool_call_id] = {
                         "tool_name": tool_name,
                         "result": result,
-                        "success": request_cancelled,
+                        "success": request_cancelled and result["status"] == "cancelled",
                         "retrieval_source": _response_part_type_for_dispatch(False),
                     }
                 while not batch.event_queue.empty():
@@ -3344,7 +3357,7 @@ class ToolExecutor:
             )
             _emit_trace_phase(tool_result_finalize_phase.start_event())
 
-        async def _record_cancelled_tool_result() -> None:
+        async def _record_interrupted_tool_result(outcome: str) -> None:
             nonlocal final_result, terminal_end_seen, terminal_event_seen, terminal_outcome, terminal_part_seq
 
             already_emitted_terminal = terminal_event_seen or (
@@ -3353,8 +3366,8 @@ class ToolExecutor:
             if already_emitted_terminal:
                 return
             safe_call_id = tool_call_id or context.call_id
-            terminal_outcome = TERMINAL_OUTCOME_USER_STOPPED
-            final_result = _cancelled_tool_result()
+            terminal_outcome = outcome
+            final_result = _interrupted_tool_result(outcome)
             terminal_event_seen = True
             terminal_end_seen = True
             terminal_part_seq = context.next_seq()
@@ -3366,7 +3379,7 @@ class ToolExecutor:
                     root_call_id=context.root_call_id,
                     metadata=(context.metadata or EventMetadata(content_type="json"))
                     .with_content_type("json")
-                    .with_terminal_outcome(TERMINAL_OUTCOME_USER_STOPPED, execution_status="cancelled"),
+                    .with_terminal_outcome(outcome, execution_status=final_result["status"]),
                     seq=terminal_part_seq,
                 )
             )
@@ -3550,7 +3563,7 @@ class ToolExecutor:
 
             # Check for cancellation before executing the tool
             if context.cancellation_token and context.cancellation_token.is_set():
-                raise OperationCancelled(tool_call_id)
+                raise OperationCancelled(tool_call_id, cancellation_token=context.cancellation_token)
 
             if tool_blocking:
                 if _start_part_coro is not None and batch.trace_parent_call_id is not None:
@@ -3716,8 +3729,8 @@ class ToolExecutor:
 
             tool_result_ready_time = time.perf_counter()
 
-        except OperationCancelled:
-            await _record_cancelled_tool_result()
+        except OperationCancelled as exc:
+            await _record_interrupted_tool_result(exc.terminal_outcome)
             return
 
         except Exception as e:  # noqa: BLE001 — top-level task handler, must record all errors
@@ -3791,12 +3804,11 @@ class ToolExecutor:
 
         except asyncio.CancelledError:
             if context.cancellation_token and context.cancellation_token.is_set():
-                await _record_cancelled_tool_result()
+                await _record_interrupted_tool_result(cancelled_outcome(context.cancellation_token))
                 return
             raise
 
         finally:
-            was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
             empty_output_marker = terminal_end_seen and final_result is None
             dispatch_outcome = _normalize_terminal_tool_dispatch_outcome(
                 tool_name=tool_name,
@@ -3807,7 +3819,6 @@ class ToolExecutor:
                 terminal_error_seen=terminal_error_seen,
                 terminal_outcome=terminal_outcome,
                 terminal_part_seq=terminal_part_seq,
-                request_cancelled=was_request_cancelled,
             )
             # Mark an already-settled failure before any cache, setup, or
             # persistence await can be interrupted by cancellation.
@@ -3909,32 +3920,37 @@ class ToolExecutor:
                             # at apply time, so a seq that was reserved before
                             # intervening commits can never collide with the unique
                             # ``idx_cp_conversation_seq`` and park the outbox row forever.
+                            completion_payload: dict[str, Any] = {
+                                "part_id": build_execution_part_id(context.conversation_id, tool_call_id),
+                                "output_data": (
+                                    # A cached declared dataset's tool_response part is the durable
+                                    # source ref views bind to, so it keeps every row instead of the
+                                    # client-bounded preview; history replays the cached profile.
+                                    _tool_persistence_output_data(
+                                        get_full_tool_result(dispatch_outcome.llm_result),
+                                        is_sub_agent=is_sub_agent,
+                                    )
+                                    if cached_summary is not None
+                                    and "cache_id" in cached_summary
+                                    and tool_name is not None
+                                    and dataset_declaration(tool_name) is not None
+                                    else dispatch_outcome.persistence_output_data
+                                ),
+                                "error_info": dispatch_outcome.persistence_error_info,
+                                "status": dispatch_outcome.persistence_status,
+                                "extra_metadata": cached_meta,
+                                "completed_at": tool_completed_at.isoformat(),
+                            }
+                            if is_sub_agent and dispatch_outcome.persistence_status in {"failed", "cancelled"}:
+                                # The stopped sub-agent's background descendants stop with it.
+                                completion_payload["descendant_cancellation"] = {
+                                    "conversation_id": context.conversation_id,
+                                    "parent_call_id": tool_call_id,
+                                    "user_id": get_user_id(),
+                                }
                             outbox_started_at = time.perf_counter()
                             try:
-                                await enqueue_outbox(
-                                    HANDLER_COMPLETE_EXECUTION_PART,
-                                    {
-                                        "part_id": build_execution_part_id(context.conversation_id, tool_call_id),
-                                        "output_data": (
-                                            # A cached declared dataset's tool_response part is the durable
-                                            # source ref views bind to, so it keeps every row instead of the
-                                            # client-bounded preview; history replays the cached profile.
-                                            _tool_persistence_output_data(
-                                                get_full_tool_result(dispatch_outcome.llm_result),
-                                                is_sub_agent=is_sub_agent,
-                                            )
-                                            if cached_summary is not None
-                                            and "cache_id" in cached_summary
-                                            and tool_name is not None
-                                            and dataset_declaration(tool_name) is not None
-                                            else dispatch_outcome.persistence_output_data
-                                        ),
-                                        "error_info": dispatch_outcome.persistence_error_info,
-                                        "status": dispatch_outcome.persistence_status,
-                                        "extra_metadata": cached_meta,
-                                        "completed_at": tool_completed_at.isoformat(),
-                                    },
-                                )
+                                await enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, completion_payload)
                             finally:
                                 record_outbox_enqueue_duration_metric(
                                     context,

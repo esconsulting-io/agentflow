@@ -64,14 +64,14 @@ async def run_internal_wake_job(
         return
     call_id = f"batch_{job_id}"
     try:
-        cancellation_token = await register_call(call_id, tenant=tenant_id, user_id=user_id)
+        cancellation_token = await register_call(call_id, tenant=tenant_id, user_id=user_id, require_distributed=True)
     except Exception as exc:  # noqa: BLE001 - registration is transient infrastructure; the job stays durable
         await _defer(ownership, f"Cancellation registration failed: {type(exc).__name__}", role=role)
         return
     try:
         try:
             if cancellation_token.is_set():
-                raise OperationCancelled(call_id)
+                raise OperationCancelled(call_id, cancellation_token=cancellation_token)
             from framework.batch.processor import (
                 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
                 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,

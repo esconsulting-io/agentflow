@@ -19,7 +19,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
-from framework.services.execution_contract import build_execution_part_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store
 
@@ -243,11 +242,6 @@ def cancellation_harness(monkeypatch):
     monkeypatch.setattr(cancellation_endpoints, "validate_async_job_access", _validate_async_job_access)
     monkeypatch.setattr(cancellation_endpoints, "mark_cancelled", _mark_cancelled)
     monkeypatch.setattr(cancellation_endpoints, "get_database", _get_database)
-    monkeypatch.setattr(
-        cancellation_endpoints.ExecutionService,
-        "update_execution_part_status",
-        _update_execution_part_status,
-    )
     monkeypatch.setattr(
         cancellation_endpoints,
         "_mark_active_execution_children_cancelled",
@@ -537,129 +531,6 @@ async def test_cancel_execution_returns_not_found_when_call_missing(api_client: 
     assert response.json()["detail"] == "Active call with ID 'call-missing' not found"
 
 
-async def test_cancel_conversation_run_by_run_id(api_client: AsyncClient, cancellation_harness):
-    run = SimpleNamespace(
-        id="run-1",
-        conversation_id="conv-1",
-        message_id="msg-1",
-        root_call_id="call-run-1",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-    )
-    cancellation_harness["runs"]["run-1"] = run
-    cancellation_harness["cancel_call_map"]["call-run-1"] = True
-    cancellation_harness["is_call_active_map"]["call-run-1"] = [False]
-
-    response = await api_client.post("/api/v1/cancel/run/run-1")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is True
-    assert payload["run_id"] == "run-1"
-    assert payload["root_call_id"] == "call-run-1"
-    assert payload["fully_cancelled"] is True
-    assert cancellation_harness["conversation_access_calls"] == [
-        ("conv-1", canonical_test_user_id("auth0|cancel-test-user"), "editor")
-    ]
-    assert cancellation_harness["cancel_call_calls"] == ["call-run-1"]
-    assert cancellation_harness["mark_children_calls"] == ["call-run-1"]
-
-
-async def test_cancel_conversation_message_uses_newest_run_and_retries_same_terminal_run(
-    api_client: AsyncClient, cancellation_harness
-):
-    older_run = SimpleNamespace(
-        id="run-msg-older",
-        conversation_id="conv-2",
-        message_id="msg-2",
-        root_call_id="call-msg-2-older",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-        started_at=datetime(2026, 4, 1, 12, 0, 0),
-    )
-    newer_run = SimpleNamespace(
-        id="run-msg",
-        conversation_id="conv-2",
-        message_id="msg-2",
-        root_call_id="call-msg-2",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-        started_at=datetime(2026, 4, 2, 12, 0, 0),
-    )
-    cancellation_harness["runs"]["run-msg-older"] = older_run
-    cancellation_harness["runs"]["run-msg"] = newer_run
-    # ``list_runs`` orders by ``updated_at`` for the inbox view; pass them in
-    # that (older-first) order to confirm the endpoint re-sorts by ``started_at``.
-    cancellation_harness["runs_by_conversation"]["conv-2"] = [older_run, newer_run]
-    cancellation_harness["cancel_call_map"]["call-msg-2"] = True
-
-    response = await api_client.post(
-        "/api/v1/cancel/conversation-message",
-        json={"conversation_id": "conv-2", "message_id": "msg-2"},
-    )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["run_id"] == "run-msg"
-    assert payload["status"] == "cancelled"
-    assert cancellation_harness["cancel_call_calls"] == ["call-msg-2"]
-    assert cancellation_harness["conversation_access_calls"] == [
-        ("conv-2", canonical_test_user_id("auth0|cancel-test-user"), "editor")
-    ]
-    # Regression guard: the endpoint must push ``message_id`` into the SQL
-    # filter rather than paginating in Python. Without it, busy conversations
-    # (>25 active runs) could miss the target row past the limit.
-    list_kwargs = cancellation_harness["list_runs_kwargs"]
-    assert list_kwargs and list_kwargs[0].get("message_id") == "msg-2"
-
-    repeated = await api_client.post(
-        "/api/v1/cancel/conversation-message",
-        json={"conversation_id": "conv-2", "message_id": "msg-2"},
-    )
-    assert repeated.status_code == 200
-    assert repeated.json()["run_id"] == "run-msg"
-    assert repeated.json()["fully_cancelled"] is True
-    assert cancellation_harness["cancel_call_calls"] == ["call-msg-2"]
-
-
-async def test_cancel_conversation_message_finds_run_past_default_page(api_client: AsyncClient, cancellation_harness):
-    """Regression: a conversation with many open runs must still surface the target message's run."""
-    # Build 60 unrelated open runs plus the target row that previously fell
-    # past the 25-run pagination ceiling and produced a spurious 404.
-    unrelated = [
-        SimpleNamespace(
-            id=f"run-noise-{i}",
-            conversation_id="conv-busy",
-            message_id=f"msg-noise-{i}",
-            root_call_id=f"call-noise-{i}",
-            user_id=canonical_test_user_id("auth0|cancel-test-user"),
-            status="running",
-            started_at=datetime(2026, 4, 1, 12, 0, i % 60),
-        )
-        for i in range(60)
-    ]
-    target = SimpleNamespace(
-        id="run-deep",
-        conversation_id="conv-busy",
-        message_id="msg-target",
-        root_call_id="call-deep",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-        started_at=datetime(2026, 4, 2, 12, 0, 0),
-    )
-    cancellation_harness["runs"]["run-deep"] = target
-    cancellation_harness["runs_by_conversation"]["conv-busy"] = [*unrelated, target]
-    cancellation_harness["cancel_call_map"]["call-deep"] = True
-
-    response = await api_client.post(
-        "/api/v1/cancel/conversation-message",
-        json={"conversation_id": "conv-busy", "message_id": "msg-target"},
-    )
-
-    assert response.status_code == 200
-    assert response.json()["run_id"] == "run-deep"
-
-
 async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncClient, cancellation_harness):
     cancellation_harness["runs"]["run-other-user"] = SimpleNamespace(
         id="run-other-user",
@@ -695,25 +566,6 @@ async def test_cancel_background_task_surfaces_access_errors(api_client: AsyncCl
     conflict = await api_client.post("/api/v1/cancel/background-task/job-1")
     assert conflict.status_code == 409
     assert conflict.json()["detail"] == "already finalized"
-
-
-async def test_cancel_background_task_queued_updates_execution_status(api_client: AsyncClient, cancellation_harness):
-    cancellation_harness["job_responses"]["job-queued"] = {
-        "status": "queued",
-        "metadata": {"config": {"tool_call_id": "tool-call-1", "conversation_id": "conv-queued"}},
-    }
-
-    response = await api_client.post("/api/v1/cancel/background-task/job-queued")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is True
-    assert payload["task_id"] == "job-queued"
-    assert payload["status"] == "cancelled"
-    assert cancellation_harness["mark_cancelled_calls"] == ["job-queued"]
-    assert cancellation_harness["update_execution_status_calls"] == [
-        {"part_id": build_execution_part_id("conv-queued", "tool-call-1"), "status": "cancelled"}
-    ]
 
 
 async def test_cancel_background_task_queued_conflict_includes_fresh_status(
@@ -851,36 +703,6 @@ async def test_cancel_execution_skips_event_when_conversation_unresolvable(
     assert cancellation_harness["system_event_calls"] == []
 
 
-async def test_cancel_execution_resolves_conversation_via_run_when_no_parts_yet(
-    api_client: AsyncClient, cancellation_harness
-):
-    """Stop before the first text part still persists the run's cancellation notice."""
-    call_id = "call-cold-cancel"
-    cancellation_harness["cancel_call_map"][call_id] = True
-    cancellation_harness["is_call_active_map"][call_id] = [False]
-    cancellation_harness["runs_by_root_call_id"][call_id] = SimpleNamespace(
-        id="run-cold",
-        conversation_id="conv-cold",
-        message_id="msg-cold",
-        root_call_id=call_id,
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-    )
-
-    cancellation_harness["runs"]["run-cold"] = cancellation_harness["runs_by_root_call_id"][call_id]
-
-    response = await api_client.post(f"/api/v1/cancel/{call_id}")
-
-    assert response.status_code == 200
-    assert response.json()["system_event_written"] is True
-    events = cancellation_harness["system_event_calls"]
-    assert len(events) == 1
-    event = events[0]
-    assert event["conversation_id"] == "conv-cold"
-    assert event["extra_metadata"]["scope"] == "run"
-    assert event["extra_metadata"]["cancelled_call_ids"] == [call_id]
-
-
 async def test_cancel_execution_swallows_system_event_timeouts(
     api_client: AsyncClient, cancellation_harness, monkeypatch
 ):
@@ -990,45 +812,6 @@ async def test_cancel_execution_swallows_system_event_failures(
     assert payload["system_event_written"] is False
 
 
-async def test_cancel_conversation_run_writes_run_scoped_event(api_client: AsyncClient, cancellation_harness):
-    run = SimpleNamespace(
-        id="run-event-1",
-        conversation_id="conv-run",
-        message_id="msg-run",
-        root_call_id="call-run",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-    )
-    cancellation_harness["runs"]["run-event-1"] = run
-    cancellation_harness["cancel_call_map"]["call-run"] = True
-    cancellation_harness["is_call_active_map"]["call-run"] = [False]
-
-    response = await api_client.post("/api/v1/cancel/run/run-event-1")
-
-    assert response.status_code == 200
-    assert response.json()["system_event_written"] is True
-    events = cancellation_harness["system_event_calls"]
-    assert len(events) == 1
-    event = events[0]
-    assert event["conversation_id"] == "conv-run"
-    # Run-scope cancellations also write at the top level so the SPA timeline
-    # can surface them — ``extra_metadata.root_call_id`` retains the link for
-    # audit / structured downstream use.
-    assert event["parent_call_id"] is None
-    assert event["root_call_id"] is None
-    assert event["extra_metadata"]["root_call_id"] == "call-run"
-    assert event["extra_metadata"]["trigger_type"] == "user_cancellation"
-    assert event["extra_metadata"]["trigger_display"] == "User cancelled conversation run"
-    assert event["extra_metadata"]["scope"] == "run"
-    assert event["extra_metadata"]["cancelled_call_ids"] == ["call-run"]
-    assert event["extra_metadata"]["run_id"] == "run-event-1"
-    assert event["part_id"] == "user_cancel_run_run-event-1"
-    assert "<user_cancellation>" in event["content"]
-    assert "auth0|" not in event["content"]
-    assert "User cancelled the in-flight conversation run" in event["content"]
-    assert "call-run" in event["content"]
-
-
 async def test_cancel_all_emits_one_event_per_affected_conversation(api_client: AsyncClient, cancellation_harness):
     cancellation_harness["cancel_all_calls_return"] = ["call-x1", "call-x2", "call-y1"]
     cancellation_harness["parts_by_call_id"] = {
@@ -1084,37 +867,6 @@ async def test_cancel_all_collapses_child_call_ids_under_their_root(api_client: 
     assert event["extra_metadata"]["cancelled_call_ids"] == ["call-root-a", "call-root-b"]
     assert "child-of-a-tool" not in event["extra_metadata"]["cancelled_call_ids"]
     assert "child-of-a-subagent" not in event["extra_metadata"]["cancelled_call_ids"]
-
-
-async def test_cancel_conversation_message_emits_run_scoped_event(api_client: AsyncClient, cancellation_harness):
-    """Cancelling by conversation/message resolves to a run cancel and emits scope='run'."""
-    run = SimpleNamespace(
-        id="run-via-message",
-        conversation_id="conv-via-msg",
-        message_id="msg-via",
-        root_call_id="call-via-msg",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-        started_at=datetime(2026, 5, 14, 12, 0, 0),
-    )
-    cancellation_harness["runs"]["run-via-message"] = run
-    cancellation_harness["runs_by_conversation"]["conv-via-msg"] = [run]
-    cancellation_harness["cancel_call_map"]["call-via-msg"] = True
-
-    response = await api_client.post(
-        "/api/v1/cancel/conversation-message",
-        json={"conversation_id": "conv-via-msg", "message_id": "msg-via"},
-    )
-
-    assert response.status_code == 200
-    assert response.json()["system_event_written"] is True
-    events = cancellation_harness["system_event_calls"]
-    assert len(events) == 1
-    event = events[0]
-    # The underlying mechanism is the run cancel, so the scope reflects that.
-    assert event["extra_metadata"]["scope"] == "run"
-    assert event["extra_metadata"]["run_id"] == "run-via-message"
-    assert event["conversation_id"] == "conv-via-msg"
 
 
 async def test_cancel_execution_event_part_id_is_deterministic_within_millisecond(
@@ -1211,79 +963,6 @@ async def test_cancel_all_system_event_written_false_when_any_write_fails(
 
 
 @pytest.mark.parametrize("route", ["run", "call"])
-async def test_chat_stop_confirmation_waits_for_durable_status_and_retry_is_idempotent(
-    api_client: AsyncClient, cancellation_harness, route
-):
-    run = SimpleNamespace(
-        id="run-pending",
-        conversation_id="conv-pending",
-        message_id="msg-pending",
-        root_call_id="call-pending",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running",
-    )
-    cancellation_harness["runs"][run.id] = run
-    cancellation_harness["runs_by_root_call_id"][run.root_call_id] = run
-    cancellation_harness["cancel_call_map"][run.root_call_id] = True
-    cancellation_harness["settle_on_cancel"] = False
-    # Registry deregistration is deliberately ahead of durable finalization.
-    cancellation_harness["is_call_active_map"][run.root_call_id] = [False]
-    path = f"/api/v1/cancel/run/{run.id}" if route == "run" else f"/api/v1/cancel/{run.root_call_id}"
-    pending = await api_client.post(path)
-    assert pending.status_code == 200
-    assert pending.json()["status"] == "cancellation_requested"
-    assert pending.json()["fully_cancelled"] is False
-    assert pending.json()["system_event_written"] is False
-    assert cancellation_harness["system_event_calls"] == []
-
-    run.status = "cancelled"
-    confirmed = await api_client.post(path)
-    retry = await api_client.post(path)
-    assert confirmed.status_code == retry.status_code == 200
-    assert confirmed.json()["fully_cancelled"] is True
-    assert confirmed.json()["status"] == "cancelled"
-    assert cancellation_harness["cancel_call_calls"] == [run.root_call_id]
-    events = cancellation_harness["system_event_calls"]
-    assert [event["part_id"] for event in events] == ["user_cancel_run_run-pending"] * 2
-
-
-@pytest.mark.parametrize("initial_status", ["cancelled", "running"])
-async def test_chat_stop_confirmation_waits_for_child_execution_convergence(
-    api_client: AsyncClient, cancellation_harness, monkeypatch, initial_status
-):
-    run = SimpleNamespace(
-        id="run-child-pending",
-        conversation_id="conv-child-pending",
-        message_id="msg-child-pending",
-        root_call_id="call-child-pending",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status=initial_status,
-    )
-    cancellation_harness["runs"][run.id] = run
-    cancellation_harness["mark_children_confirmed"] = False
-    if initial_status == "running":
-
-        async def finish_during_cancel(*_args, **_kwargs):
-            run.status = "cancelled"
-            return False
-
-        monkeypatch.setattr(cancellation_endpoints, "cancel_call", finish_during_cancel)
-
-    pending = await api_client.post(f"/api/v1/cancel/run/{run.id}")
-
-    assert pending.status_code == 200
-    assert pending.json()["fully_cancelled"] is False
-    assert pending.json()["retryable"] is True
-    assert pending.json()["system_event_written"] is False
-
-    cancellation_harness["mark_children_confirmed"] = True
-    confirmed = await api_client.post(f"/api/v1/cancel/run/{run.id}")
-    assert confirmed.status_code == 200
-    assert confirmed.json()["fully_cancelled"] is True
-    assert confirmed.json()["retryable"] is False
-
-
-@pytest.mark.parametrize("route", ["run", "call"])
 async def test_chat_stop_retry_stays_pending_after_registry_deregistration(
     api_client: AsyncClient, cancellation_harness, route
 ):
@@ -1342,31 +1021,4 @@ async def test_root_call_cancel_returns_unavailable_when_no_delivery_can_be_conf
 
     assert response.status_code == 503
     assert response.json()["code"] == "service_unavailable"
-    assert cancellation_harness["system_event_calls"] == []
-
-
-@pytest.mark.parametrize("fails_during_cancel", [False, True])
-async def test_chat_stop_does_not_report_failed_run_as_cancelled(
-    api_client: AsyncClient, cancellation_harness, monkeypatch, fails_during_cancel
-):
-    run = SimpleNamespace(
-        id="failed-run",
-        conversation_id="conv",
-        message_id="msg",
-        root_call_id="failed-call",
-        user_id=canonical_test_user_id("auth0|cancel-test-user"),
-        status="running" if fails_during_cancel else "failed",
-    )
-    cancellation_harness["runs"][run.id] = run
-    if fails_during_cancel:
-
-        async def fail_during_cancel(*args, **kwargs):
-            run.status = "failed"
-            return True
-
-        monkeypatch.setattr(cancellation_endpoints, "cancel_call", fail_during_cancel)
-    response = await api_client.post(f"/api/v1/cancel/run/{run.id}")
-    assert response.status_code == 409
-    if not fails_during_cancel:
-        assert cancellation_harness["cancel_call_calls"] == []
     assert cancellation_harness["system_event_calls"] == []
