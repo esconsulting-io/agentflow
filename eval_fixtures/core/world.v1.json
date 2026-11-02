@@ -25,6 +25,7 @@
                   {
                     "id": "threadId",
                     "name": "Thread ID",
+                    "label": "Thread ID",
                     "type": "string",
                     "allowedOperators": [
                       "eq",
@@ -5673,7 +5674,8 @@
               ]
             },
             "catalog_lookup": {
-              "tool": "list_goal_wait_events",
+              "tool": "search_workflow_events",
+              "surface": "goal_wait",
               "event_id": "mail.email_received"
             },
             "wait_for_any_branch": {
@@ -5696,7 +5698,7 @@
                 ]
               }
             },
-            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for mail.email_received."
+            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless search_workflow_events exposes those exact filter_fields for mail.email_received."
           }
         ],
         "action_handle": {

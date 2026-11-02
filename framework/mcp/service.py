@@ -53,6 +53,7 @@ from framework.mcp.models import (
     validate_uuid_string,
 )
 from framework.security.redaction import redact_text
+from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED, ToolService
 from framework.utils.datetime_utils import utc_now_naive
@@ -778,10 +779,10 @@ class McpService:
             return await fetch(read_session)
 
     @staticmethod
-    async def list_server_display_names() -> dict[str, str]:
+    async def list_server_display_names(*, session: AsyncSession | None = None) -> dict[str, str]:
         """Tool catalog enrichment needs only server identities and labels."""
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(sa.text("SELECT id::text AS id, display_name FROM mcp_servers"))
+        async with session_scope(await get_database(), session) as scoped_session:
+            result = await scoped_session.execute(sa.text("SELECT id::text AS id, display_name FROM mcp_servers"))
             rows = result.mappings().all()
         return {row["id"]: row["display_name"] for row in rows}
 

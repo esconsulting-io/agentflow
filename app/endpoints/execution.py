@@ -82,7 +82,7 @@ from app.endpoints.shared import (
     _presented_artifacts_payload,
     _public_agent_text_response_payload,
     _resolve_agent_db_id,
-    _workflow_approval_requests_payload,
+    _workflow_run_record_payload,
     _workflow_updated_context_from_events,
     conflict_error,
     conversation_access_policy_to_grants,
@@ -1028,7 +1028,7 @@ async def _chat_response_payload(
         **agent_chat_runtime.terminal_error_response_flags(error_info),
         **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
-        **await _workflow_approval_requests_payload(conversation_id, origin_metadata),
+        **await _workflow_run_record_payload(conversation_id, origin_metadata),
     }
     if run_status == "completed" and root_call_id is not None and tenant_id and user_id:
         budget_warning = await project_completed_turn(

@@ -181,14 +181,16 @@ async def test_an_unattended_denial_records_the_outcome_and_does_not_run_the_too
     assert stored.status == ApprovalStatus.DENIED
 
     # The workflow engine reads the outcome from the run's chat response.
-    from app.endpoints.shared import _workflow_approval_requests_payload
+    from app.endpoints.shared import _workflow_run_record_payload
 
-    assert await _workflow_approval_requests_payload(run.conversation_id, {"node_key": "agent_chat"}) == {
+    assert await _workflow_run_record_payload(run.conversation_id, {"node_key": "agent_chat"}) == {
+        "tool_calls": [],
+        "artifacts_created": [],
         "approval_requests": [
             {"approval_request_id": stored.id, "tool_name": "delete_records_probe", "status": "denied"}
-        ]
+        ],
     }
-    assert await _workflow_approval_requests_payload(run.conversation_id, None) == {}
+    assert await _workflow_run_record_payload(run.conversation_id, None) == {}
 
 
 @pytest.mark.asyncio

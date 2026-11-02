@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import NAMESPACE_DNS, uuid4, uuid5
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -19,6 +19,7 @@ from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
     TOOL_INACTIVE_REASON_KEY,
+    ToolCatalogRow,
     ToolData,
     ToolService,
 )
@@ -764,7 +765,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
         list_calls.append(kwargs)
         return persisted_rows
 
-    async def fake_active_agents_by_tool_id():
+    async def fake_active_agents_by_tool_id(*, tool_ids=None, session=None):
         return {}
 
     availability_batches: list[list[str]] = []
@@ -800,6 +801,8 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             "mcp_retail_demo_return_policy": mcp_tool,
         }[persisted.name]
 
+    monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
+    monkeypatch.setattr(management, "_mcp_server_name_map", AsyncMock(return_value={}))
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
     monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fake_ensure_catalog)
     monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
@@ -817,7 +820,10 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     finally:
         extension_contribution_registry.restore(snapshot)
 
-    assert list_calls == [{"include_system": True, "include_inactive": True}]
+    assert len(list_calls) == 1
+    assert list_calls[0]["include_system"] is True
+    assert list_calls[0]["include_inactive"] is True
+    assert list_calls[0]["catalog_only"] is True
     by_name = {tool.name: tool for tool in result}
     assert by_name["search_web"].id == "system-tool-id"
     assert by_name["search_web"].enabled is False
@@ -2444,3 +2450,205 @@ async def test_build_tool_info_exposes_created_by_user_id_for_custom_tool() -> N
 
     assert info.source == "custom"
     assert info.created_by_user_id == "auth0|creator"
+
+
+@pytest.mark.parametrize("path", ["/tools/catalog/summaries", "/tools/catalog/00000000-0000-0000-0000-000000000001"])
+async def test_catalog_read_routes_reject_non_admin_before_database_work(monkeypatch, path):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    async def forbidden():
+        raise AssertionError("Denied catalog reads must not acquire a database connection")
+
+    monkeypatch.setattr(management, "get_database", forbidden)
+    app = FastAPI()
+    app.include_router(management.router)
+    app.dependency_overrides[management.get_current_user] = lambda: authenticated_principal_fixture(
+        user_id="auth0|non-admin", tenant_name="catalog-contract", token_scopes=[]
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        response = await client.get("/agent" + path)
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Tenant admin permission required for agent control-plane changes."}
+
+
+async def test_catalog_detail_rejects_malformed_identifier_before_database_work(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    async def forbidden():
+        raise AssertionError("Malformed identifiers must fail before acquiring a connection")
+
+    monkeypatch.setattr(management, "get_database", forbidden)
+    app = FastAPI()
+    app.include_router(management.router)
+    app.dependency_overrides[management.get_current_user] = lambda: authenticated_principal_fixture(
+        user_id="auth0|admin", tenant_name="catalog-contract", token_scopes=["agentflow:admin"]
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        response = await client.get("/agent/tools/catalog/not-a-uuid")
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["type"] == "uuid_parsing"
+
+
+def _wire_runtime_less_catalog(monkeypatch, rows: list[ToolData]) -> None:
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    summary_keys = ("display_name", "group", "tags", "icon", "icon_color", "icon_variant")
+    metadata = [
+        ToolCatalogRow(
+            id=row.id,
+            name=row.name,
+            description=row.description,
+            source=row.source,
+            created_by_user_id=row.created_by_user_id,
+            is_active=row.is_active,
+            configuration={
+                key: value
+                for key, value in (row.configuration or {}).items()
+                if key in (*summary_keys, "require_approval", "approval_timeout")
+            },
+            default_requires_approval=False,
+            is_custom_api=False,
+        )
+        for row in rows
+    ]
+    db = SimpleNamespace(async_session_factory=lambda: _Session())
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", AsyncMock())
+    monkeypatch.setattr(management, "_mcp_server_name_map", AsyncMock(return_value={}))
+    monkeypatch.setattr(management, "_active_agents_by_tool_id", AsyncMock(return_value={}))
+    monkeypatch.setattr(management, "_tool_integration_availability_map_for_response", AsyncMock(return_value={}))
+    monkeypatch.setattr(management.tool_registry, "get_tool", lambda _name: None)
+    monkeypatch.setattr(management.tool_registry, "list_all_tools", lambda: [])
+    monkeypatch.setattr(ToolService, "list_tools", AsyncMock(return_value=rows))
+    monkeypatch.setattr(ToolService, "list_catalog_metadata", AsyncMock(return_value=metadata))
+
+
+def _runtime_less_tool(name: str, *, description: str | None = "Fixture", **configuration: Any) -> ToolData:
+    return ToolData(
+        id=str(uuid5(NAMESPACE_DNS, name)),
+        name=name,
+        description=description,
+        function_code="async def run():\n    return 'ok'\n",
+        configuration=configuration,
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_approval",
+    [{"require_approval": "true"}, {"require_approval": True, "approval_timeout": 5}],
+    ids=["non_boolean_require_approval", "approval_timeout_out_of_range"],
+)
+async def test_tool_summaries_skip_the_invalid_approval_rows_the_full_list_skips(monkeypatch, invalid_approval):
+    rows = [_runtime_less_tool("summary_good"), _runtime_less_tool("summary_bad", **invalid_approval)]
+    _wire_runtime_less_catalog(monkeypatch, rows)
+
+    legacy = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    summaries = await management.list_global_tool_summaries(include_disabled=True, current_user=SimpleNamespace())
+
+    assert [tool.name for tool in legacy] == ["summary_good"]
+    assert [tool.name for tool in summaries] == ["summary_good"]
+
+
+async def test_tool_summaries_keep_failing_for_invalid_approval_on_a_registered_tool(monkeypatch):
+    rows = [_runtime_less_tool("summary_registered", require_approval="true")]
+    _wire_runtime_less_catalog(monkeypatch, rows)
+    runtime = _runtime_tool("summary_registered", source="custom")
+    monkeypatch.setattr(management.tool_registry, "get_tool", lambda _name: runtime)
+    monkeypatch.setattr(management.tool_registry, "list_all_tools", lambda: [runtime])
+
+    for read in (management.list_global_tools, management.list_global_tool_summaries):
+        with pytest.raises(HTTPException) as raised:
+            await read(include_disabled=True, current_user=SimpleNamespace())
+        assert raised.value.status_code == 500
+
+
+@pytest.mark.parametrize("description", [None, ""])
+async def test_tool_summaries_describe_runtime_less_rows_like_the_full_list(monkeypatch, description):
+    _wire_runtime_less_catalog(monkeypatch, [_runtime_less_tool("summary_undescribed", description=description)])
+
+    legacy = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    summaries = await management.list_global_tool_summaries(include_disabled=True, current_user=SimpleNamespace())
+
+    assert legacy[0].description == "Executable: summary_undescribed"
+    assert [tool.model_dump() for tool in summaries] == [
+        {key: getattr(tool, key) for key in management.ToolSummary.model_fields} for tool in legacy
+    ]
+
+
+# The order ``ToolInfo`` had before the catalog summary existed. Pydantic
+# serializes (and documents in OpenAPI) fields in declaration order, so this is
+# the key order of every existing tool response.
+_TOOL_INFO_FIELD_ORDER = (
+    "id",
+    "name",
+    "display_name",
+    "description",
+    "parameters",
+    "parameter_type_hints",
+    "group",
+    "tags",
+    "icon",
+    "icon_type",
+    "icon_url",
+    "icon_display",
+    "icon_variant",
+    "icon_color",
+    "animation_type",
+    "timeline_source",
+    "show_in_timeline",
+    "show_in_panel",
+    "runtime_visibility",
+    "examples",
+    "requires_approval",
+    "execution_timeout",
+    "execution_timeout_overridden",
+    "enabled",
+    "assignment_enabled",
+    "runtime_available",
+    "auth",
+    "supports_async",
+    "client_dependencies",
+    "integration_dependencies",
+    "integration_availability",
+    "has_credentials",
+    "source",
+    "created_by_user_id",
+    "default_for_new_agent",
+    "required_for",
+    "agents",
+    "mcp_server_id",
+    "mcp_server_name",
+    "revision",
+    "version",
+    "updated_at",
+)
+
+
+def test_tool_info_keeps_its_field_order():
+    assert tuple(management.ToolInfo.model_fields) == _TOOL_INFO_FIELD_ORDER
+
+    tool = management.ToolInfo(id="tool-1", name="lookup", display_name="Lookup", enabled=True, source="system")
+    assert tuple(tool.model_dump()) == _TOOL_INFO_FIELD_ORDER
+    assert tuple(management.ToolInfo.model_json_schema()["properties"]) == _TOOL_INFO_FIELD_ORDER
+
+
+def test_tool_summary_fields_are_a_typed_subset_of_tool_info():
+    full = management.ToolInfo.model_fields
+
+    assert set(management.ToolSummary.model_fields) <= set(full)
+    for name, field in management.ToolSummary.model_fields.items():
+        assert field.annotation == full[name].annotation, name
+        assert field.is_required() == full[name].is_required(), name
+        assert field.get_default(call_default_factory=True) == full[name].get_default(call_default_factory=True), name

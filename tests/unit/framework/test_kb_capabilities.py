@@ -178,9 +178,20 @@ async def test_converged_bundle_is_visible_to_manifest_and_direct_run_authority(
     await sync_knowledge_base_capability_assignments(session, agent_ids=["specialist"], session=session)
 
     class _Agent:
+        tool_manager = SimpleNamespace(get_effective_approval_config=lambda _name: None)
+
         def get_tools(self):
             return [
-                SimpleNamespace(name=name, role=ExecutionType.TOOL, id=f"tool-{name}", supports_async=False, auth=None)
+                SimpleNamespace(
+                    name=name,
+                    role=ExecutionType.TOOL,
+                    id=f"tool-{name}",
+                    supports_async=False,
+                    auth=None,
+                    approval_config=None,
+                    approval_condition=None,
+                    automated_runs=True,
+                )
                 for name in KB_CAPABILITY_TOOL_NAMES
             ]
 

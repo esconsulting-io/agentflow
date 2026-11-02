@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
@@ -46,6 +47,7 @@ from app.endpoints.shared import (
     ToolGenerationResponse,
     ToolInfo,
     ToolRegistrationRequest,
+    ToolSummary,
     ToolUpdateRequest,
     _resolve_agent_db_id,
     _uses_toolkit_integration_dependencies,
@@ -133,6 +135,7 @@ from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
     TOOL_INACTIVE_REASON_KEY,
+    ToolCatalogRow,
     ToolData,
     ToolService,
     tool_runtime_from_data,
@@ -147,6 +150,7 @@ from framework.tools.catalog import (
     validate_tool_source,
 )
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
+from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.db_session import session_scope
 
@@ -253,7 +257,7 @@ def _validated_parameter_type_hints(tool: Any) -> dict[str, str]:
 
 
 def _catalog_approval_config_from_persisted(
-    persisted_tool: ToolData | None,
+    persisted_tool: ToolData | ToolCatalogRow | None,
     *,
     tool_name: str,
 ) -> ApprovalConfig | None | Any:
@@ -573,20 +577,24 @@ async def _build_agent_info(
     )
 
 
-async def _mcp_server_name_map() -> dict[str, str]:
+async def _mcp_server_name_map(*, session: AsyncSession | None = None) -> dict[str, str]:
     """Return ``{server_id: display_name}`` for all MCP servers in the tenant.
 
     Built once per list endpoint and threaded into ``_build_tool_info`` so MCP
     tools can name their source server without an N+1 lookup per tool.
+
+    A failed statement is swallowed here but leaves a borrowed ``session``'s
+    transaction aborted, so callers that pass one must make this their last
+    read on it.
     """
     try:
-        return await McpService.list_server_display_names()
+        return await McpService.list_server_display_names(session=session)
     except Exception as exc:  # noqa: BLE001 - display enrichment must never break the tool catalog
         logger.warning(f"Could not resolve MCP server names for tool catalog: {exc}")
         return {}
 
 
-def _mcp_server_id_for_tool(tool, persisted_tool: ToolData | None) -> str | None:
+def _mcp_server_id_for_tool(tool, persisted_tool: ToolData | ToolCatalogRow | None) -> str | None:
     """Extract the source MCP ``server_id`` for an MCP tool, else None.
 
     Prefers the runtime ``McpTool.mcp_config``; falls back to the persisted row's
@@ -1134,15 +1142,17 @@ async def _ensure_tool_catalog_for_settings() -> None:
     await tool_registry.ensure_system_tools_synced_to_db(db, raise_on_error=False)
 
 
-async def _active_agents_by_tool_id(tool_id: str | None = None) -> dict[str, list[ToolAgentInfo]]:
+async def _active_agents_by_tool_id(
+    tool_id: str | None = None, *, tool_ids: list[str] | None = None, session: AsyncSession | None = None
+) -> dict[str, list[ToolAgentInfo]]:
     """Return active direct assignments for catalog display.
 
     ``tool_id`` narrows the query to one catalog tool for single-tool
     mutation responses; the list endpoint omits it to fetch the whole map.
     """
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
             text("""
                 SELECT at.tool_id::text AS tool_id, a.id::text AS agent_id, a.name AS agent_name
                 FROM agent_tools at
@@ -1150,9 +1160,11 @@ async def _active_agents_by_tool_id(tool_id: str | None = None) -> dict[str, lis
                 JOIN tools t ON t.id = at.tool_id
                 WHERE at.is_active = true AND a.is_active = true AND t.is_active = true
                   AND (CAST(:tool_id AS text) IS NULL OR at.tool_id = CAST(:tool_id AS uuid))
+                  AND (CAST(:tool_ids AS text[]) IS NULL
+                       OR at.tool_id = ANY(CAST(CAST(:tool_ids AS text[]) AS uuid[])))
                 ORDER BY lower(a.name), a.id
             """),
-            {"tool_id": tool_id},
+            {"tool_id": tool_id, "tool_ids": tool_ids},
         )
     agents_by_tool_id: dict[str, list[ToolAgentInfo]] = {}
     for row in result.fetchall():
@@ -1441,7 +1453,31 @@ async def list_global_tools(
     await _require_agent_control_plane_admin(current_user)
     await _ensure_tool_catalog_for_settings()
 
-    persisted_tools = await ToolService.list_tools(include_system=True, include_inactive=include_disabled)
+    return await _list_global_tools(include_disabled=include_disabled)
+
+
+async def _list_global_tools(*, include_disabled: bool):
+    runtime_snapshot = {tool.name: tool for tool in tool_registry.list_all_tools()}
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        persisted_tools = await ToolService.list_tools(
+            include_system=True,
+            include_inactive=include_disabled,
+            catalog_only=True,
+            session=session,
+            catalog_runtime_names=list(runtime_snapshot),
+        )
+        agents_by_tool_id = (
+            await _active_agents_by_tool_id(tool_ids=[row.id for row in persisted_tools], session=session)
+            if any(row.is_active for row in persisted_tools)
+            else {}
+        )
+        # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
+        mcp_server_names = (
+            await _mcp_server_name_map(session=session)
+            if any(row.source == MCP_SERVER_TOOL_SOURCE for row in persisted_tools)
+            else {}
+        )
     catalog_tools: list[tuple[Any, ToolData]] = []
     for persisted in persisted_tools:
         if not is_tool_exposed_in_catalog(persisted.name):
@@ -1449,7 +1485,9 @@ async def list_global_tools(
         if not _belongs_in_global_tool_catalog(persisted):
             continue
         try:
-            runtime_tool = _runtime_tool_from_catalog_row(persisted)
+            runtime_tool = runtime_snapshot.get(persisted.name)
+            if runtime_tool is None:
+                runtime_tool = _runtime_tool_from_catalog_row(persisted)
         except ValueError as exc:
             logger.warning(f"Skipping global tool '{persisted.name}' with invalid runtime config: {exc}")
             continue
@@ -1458,11 +1496,7 @@ async def list_global_tools(
         catalog_tools.append((runtime_tool, persisted))
 
     runtime_tools = [runtime_tool for runtime_tool, _persisted in catalog_tools]
-    mcp_server_names, agents_by_tool_id, integration_availability_by_tool_name = await asyncio.gather(
-        _mcp_server_name_map(),
-        _active_agents_by_tool_id(),
-        _tool_integration_availability_map_for_response(runtime_tools),
-    )
+    integration_availability_by_tool_name = await _tool_integration_availability_map_for_response(runtime_tools)
     tool_infos: list[ToolInfo] = []
     for runtime_tool, persisted in catalog_tools:
         tool_infos.append(
@@ -1479,6 +1513,138 @@ async def list_global_tools(
         )
 
     return sorted(tool_infos, key=lambda tool: tool.display_name.lower())
+
+
+@router.get("/tools/catalog/summaries", response_model=list[ToolSummary])
+async def list_global_tool_summaries(
+    include_disabled: Annotated[bool, Query()] = False,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    await _require_agent_control_plane_admin(current_user)
+    await _ensure_tool_catalog_for_settings()
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = await ToolService.list_catalog_metadata(include_inactive=include_disabled, session=session)
+        assignments = (
+            await _active_agents_by_tool_id(tool_ids=[row.id for row in rows], session=session)
+            if any(row.is_active for row in rows)
+            else {}
+        )
+        # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
+        server_names = (
+            await _mcp_server_name_map(session=session)
+            if any(row.source == MCP_SERVER_TOOL_SOURCE for row in rows)
+            else {}
+        )
+    summaries = []
+    for row in rows:
+        if not is_tool_exposed_in_catalog(row.name):
+            continue
+        runtime = tool_registry.get_tool(row.name)
+        if runtime is None and row.source == SYSTEM_TOOL_SOURCE:
+            continue
+        try:
+            approval = _catalog_approval_config_from_persisted(row, tool_name=row.name)
+        except HTTPException as exc:
+            if runtime is not None or not isinstance(row.configuration, dict):
+                raise
+            # The full list drops a runtime-less row whose approval config cannot build a tool.
+            logger.warning(f"Skipping global tool '{row.name}' with invalid runtime config: {exc.detail}")
+            continue
+        if approval is _UNSET:
+            if runtime is None:
+                requires_approval = row.default_requires_approval
+            else:
+                approval = getattr(runtime, "approval_config", None)
+                requires_approval = approval.enabled if isinstance(approval, ApprovalConfig) else False
+        else:
+            requires_approval = approval.enabled if isinstance(approval, ApprovalConfig) else False
+        config = row.configuration
+        if row.is_custom_api:
+            from framework.integrations.custom_api_runtime import CustomApiTool
+
+            label, group, tags, icon, icon_variant, icon_color = (
+                None,
+                CustomApiTool.CATALOG_GROUP,
+                [],
+                CustomApiTool.CATALOG_ICON,
+                None,
+                None,
+            )
+        else:
+            label, group, tags, icon, icon_variant, icon_color = (
+                config.get("display_name"),
+                config.get("group", "MCP" if row.source == MCP_SERVER_TOOL_SOURCE else None),
+                config.get("tags"),
+                config.get("icon"),
+                config.get("icon_variant"),
+                config.get("icon_color"),
+            )
+        server_id = _mcp_server_id_for_tool(runtime, row) if row.source == MCP_SERVER_TOOL_SOURCE else None
+        summaries.append(
+            ToolSummary(
+                id=row.id,
+                name=row.name,
+                display_name=resolve_tool_display_name(
+                    name=row.name,
+                    decorator_label=getattr(runtime, "label", label),
+                ),
+                description=(
+                    (row.description or f"Executable: {row.name}")
+                    if runtime is None
+                    else (getattr(runtime, "description", None) or "")
+                ),
+                group=getattr(runtime, "group", group),
+                tags=getattr(runtime, "tags", tags) or [],
+                icon=getattr(runtime, "icon", icon or Tool._default_icon),
+                icon_variant=getattr(runtime, "icon_variant", icon_variant),
+                icon_color=getattr(runtime, "icon_color", icon_color),
+                requires_approval=requires_approval,
+                enabled=row.is_active,
+                source=row.source,
+                created_by_user_id=row.created_by_user_id,
+                default_for_new_agent=is_default_for_new_agent(row.name),
+                required_for=list(required_for_resource_labels(row.name)),
+                agents=assignments.get(row.id, []),
+                mcp_server_id=server_id,
+                mcp_server_name=server_names.get(server_id) if server_id else None,
+            )
+        )
+    return sorted(summaries, key=lambda tool: tool.display_name.lower())
+
+
+@router.get("/tools/catalog/{tool_identifier}", response_model=ToolInfo)
+async def get_global_tool_detail(
+    tool_identifier: UUID,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    catalog_id = str(tool_identifier)
+    await _require_agent_control_plane_admin(current_user)
+    await _ensure_tool_catalog_for_settings()
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        persisted = await ToolService.get_tool(catalog_id, session=session)
+        if persisted is None or not _belongs_in_global_tool_catalog(persisted):
+            raise HTTPException(status_code=404, detail="Tool not found in catalog")
+        _require_catalog_exposed_tool(persisted.name, catalog_id)
+        assignments = await _active_agents_by_tool_id(catalog_id, session=session)
+        # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
+        server_names = await _mcp_server_name_map(session=session) if persisted.source == MCP_SERVER_TOOL_SOURCE else {}
+    try:
+        runtime_tool = _runtime_tool_from_catalog_row(persisted)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=redact_text(str(exc), max_chars=500)) from exc
+    if runtime_tool is None:
+        raise HTTPException(status_code=404, detail="Tool not available in runtime catalog")
+    return await _build_tool_info(
+        runtime_tool,
+        None,
+        None,
+        enabled=persisted.is_active,
+        persisted_tool=persisted,
+        mcp_server_names=server_names,
+        assigned_agents=assignments.get(persisted.id, []),
+    )
 
 
 @router.patch("/tools/catalog/{tool_identifier}/enabled", response_model=ToolInfo)

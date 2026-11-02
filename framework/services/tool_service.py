@@ -199,6 +199,21 @@ class ToolData:
         return parse_mcp_tool_configuration(self.configuration).catalog_status == "active"
 
 
+@dataclass(frozen=True)
+class ToolCatalogRow:
+    """Read-only settings metadata, deliberately lacking executable code and credentials."""
+
+    id: str
+    name: str
+    description: str | None
+    source: ToolSource
+    created_by_user_id: str | None
+    is_active: bool
+    configuration: dict[str, Any]
+    default_requires_approval: bool
+    is_custom_api: bool
+
+
 def tool_runtime_from_data(tool_data: "ToolData"):
     """Build a runtime Tool from a persisted ToolData row.
 
@@ -989,6 +1004,9 @@ class ToolService:
         include_inactive: bool = False,
         limit: int = 1000,
         offset: int = 0,
+        catalog_only: bool = False,
+        catalog_runtime_names: list[str] | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ToolData]:
         """List tools in tenant's database.
 
@@ -1005,15 +1023,74 @@ class ToolService:
         if not include_inactive:
             conditions.append("is_active = true")
 
+        if catalog_only:
+            conditions.append(
+                "(is_active = true OR source = 'system' OR extra_metadata->>'inactive_reason' = 'global_disabled')"
+            )
         where_clause = " AND ".join(conditions) or "TRUE"
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
+        projection = "*"
+        if catalog_runtime_names is not None:
+            params["runtime_names"] = catalog_runtime_names
+            projection = """
+                id, name, description, source, created_by_user_id, created_at, updated_at, is_active,
+                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) THEN NULL ELSE function_code END AS function_code,
+                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) AND jsonb_typeof(configuration::jsonb) = 'object'
+                    THEN (SELECT COALESCE(jsonb_object_agg(key, CASE WHEN key = 'mcp'
+                              THEN jsonb_build_object('server_id', value->'server_id') ELSE value END), '{}'::jsonb)
+                          FROM jsonb_each(configuration::jsonb)
+                          WHERE key IN ('require_approval', 'approval_timeout', 'mcp'))
+                    ELSE configuration::jsonb END AS configuration,
+                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) AND jsonb_typeof(extra_metadata::jsonb) = 'object'
+                    THEN (SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb)
+                          FROM jsonb_each(extra_metadata::jsonb)
+                          WHERE key IN ('version', 'inactive_reason'))
+                    ELSE extra_metadata::jsonb END AS extra_metadata
+            """
+        async with session_scope(await get_database(), session) as scoped_session:
+            result = await scoped_session.execute(
                 sa.text(
-                    f"SELECT * FROM tools WHERE {where_clause} ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+                    f"SELECT {projection} FROM tools WHERE {where_clause} "
+                    "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
                 ),
                 params,
             )
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+
+    @staticmethod
+    async def list_catalog_metadata(*, include_inactive: bool, session: AsyncSession) -> list[ToolCatalogRow]:
+        result = await session.execute(
+            sa.text("""
+            SELECT id::text AS id, name, description, source, created_by_user_id, is_active,
+                   (source = 'mcp_server'
+                    OR (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)))
+                       AS default_requires_approval,
+                   (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)) AS is_custom_api,
+                   CASE WHEN jsonb_typeof(configuration::jsonb) = 'object' THEN
+                       (SELECT COALESCE(jsonb_object_agg(key, CASE WHEN key = 'mcp'
+                           THEN jsonb_build_object('server_id', value->'server_id') ELSE value END), '{}'::jsonb)
+                        FROM jsonb_each(configuration::jsonb)
+                        WHERE key IN ('display_name', 'group', 'tags', 'icon', 'icon_color', 'icon_variant',
+                                      'require_approval', 'approval_timeout', 'mcp'))
+                       ELSE COALESCE(configuration::jsonb, '{}'::jsonb) END AS configuration
+            FROM tools
+            WHERE (is_active OR :include_inactive)
+              AND (is_active OR source = 'system' OR extra_metadata->>'inactive_reason' = 'global_disabled')
+            ORDER BY created_at DESC LIMIT 1000
+        """),
+            {"include_inactive": include_inactive},
+        )
+        # A stored JSON null (or any other empty value) reads as an empty object,
+        # exactly as _row_to_tool_data does for the full list.
+        return [
+            ToolCatalogRow(
+                **{
+                    **dict(row),
+                    "source": validate_tool_source(row["source"]),
+                    "configuration": row["configuration"] or {},
+                }
+            )
+            for row in result.mappings()
+        ]
 
     @staticmethod
     async def list_tools_by_names(tool_names: list[str], *, session: AsyncSession | None = None) -> list[ToolData]:

@@ -110,7 +110,7 @@ Use the right waiting mechanism:
 - `wait_until`: when the goal should resume after one timer, date, or catalogued event condition.
 - `wait_for_any`: when the goal should resume after the first matching branch wins, such as a reply/event branch racing a timeout branch.
 - For record/status/field changes, query the catalog for the owned `event_id` and filter fields; do not invent property-change wait types or filters.
-- For email reply waits after `send_email`, use the returned `available_goal_waits[].wait_for_any_branch` and confirm `mail.email_received` with `list_goal_wait_events(event_id="mail.email_received")`; do not approximate same-thread replies with subject text. If no canonical `thread_id`/wait recipe is available, get the canonical thread id or ask.
+- For email reply waits after `send_email`, use the returned `available_goal_waits[].wait_for_any_branch` and confirm `mail.email_received` with `search_workflow_events(surface="goal_wait", event_id="mail.email_received")`; do not approximate same-thread replies with subject text. If no canonical `thread_id`/wait recipe is available, get the canonical thread id or ask.
 - Do not use `deadline_at` for reply-or-timeout timers; it is only a true goal due date.
 - `wait_for_artifact_response`: call `create_artifact_for_review` with the complete artifact content, then wait on its returned `artifact_id` and present that same id in `<artifact ref="..." />`. Do not also checkpoint the same review request.
 - `ask_question` or approval tools: when missing information or explicit permission is the next blocker.

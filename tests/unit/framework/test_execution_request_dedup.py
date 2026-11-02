@@ -63,8 +63,11 @@ FILE_1_ID = "11111111-1111-4111-8111-111111111111"
 @pytest.fixture(autouse=True)
 def _direct_run_authority(monkeypatch):
     monkeypatch.setattr(direct_run_mod, "get_database", AsyncMock(return_value=object()))
-    # Workflow responses list the run's approval requests from the tenant store.
+    # The replay/dedup tests own empty run records; persisted record contents
+    # are covered by the workflow run integration tests.
     monkeypatch.setattr(ArtifactService, "list_approval_requests", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
+    monkeypatch.setattr(shared_mod.ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
     monkeypatch.setattr(exec_mod, "prepare_prompt_guardrails", AsyncMock(return_value=GuardrailExecutionPlan()))
 
     @contextlib.asynccontextmanager

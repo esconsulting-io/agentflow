@@ -50,6 +50,9 @@ async def _bounded_body(response: aiohttp.ClientResponse) -> bytes:
 class CustomApiTool(Tool):
     """A fixed-method, fixed-path operation projected into the tool catalog."""
 
+    CATALOG_GROUP = "API Integrations"
+    CATALOG_ICON = "plug-2"
+
     def __init__(
         self,
         *,
@@ -68,8 +71,8 @@ class CustomApiTool(Tool):
             func=_custom_api_runtime_placeholder,
             function_code=None,
             source="custom",
-            group="API Integrations",
-            icon="plug-2",
+            group=self.CATALOG_GROUP,
+            icon=self.CATALOG_ICON,
             secure_execution=False,
             execution_timeout=execution_timeout,
             timeout=execution_timeout,

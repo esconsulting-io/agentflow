@@ -221,6 +221,8 @@ def tool(
     requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     pre_approval_check: PreApprovalCheck | None = None,
+    approval_condition: str | None = None,
+    automated_runs: bool = True,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
     timeline_source: str | None = None,
@@ -257,6 +259,8 @@ def tool(
     requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     pre_approval_check: PreApprovalCheck | None = None,
+    approval_condition: str | None = None,
+    automated_runs: bool = True,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
     timeline_source: str | None = None,
@@ -304,6 +308,9 @@ def tool(
         require_approval: Whether tool requires user approval before execution.
         pre_approval_check: Async check run with the call's typed arguments and runtime before any approval is
             requested. Raise a typed ToolError from it to fail a call that would fail anyway, with no approval card.
+        approval_condition: When a call needs approval although the tool declares none (its pre_approval_check
+            returns RequiredApproval), in plain words. Published in the agent manifest for authoring.
+        automated_runs: False keeps the tool out of automated (unattended workflow) runs.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
         timeline_source: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
@@ -450,6 +457,9 @@ def tool(
                 validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {func_name!r}")
             )
             tool_instance.requires_background_run = requires_background_run
+            tool_instance.configure_unattended_contract(
+                approval_condition=approval_condition, automated_runs=automated_runs
+            )
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -494,6 +504,8 @@ def tool(
                 requires_sub_agents=requires_sub_agents,
                 required_artifacts=required_artifacts,
                 requires_background_run=requires_background_run,
+                approval_condition=approval_condition,
+                automated_runs=automated_runs,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,
