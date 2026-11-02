@@ -27,7 +27,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
-from framework.database.connection import get_async_session, get_current_tenant
+from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_root_turn_service import fence_current_root_turn
@@ -169,7 +169,9 @@ async def _validate_completion_source(ownership: BatchJobOwnership, request: Bac
         )
 
 
-async def deliver_background_completion(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> str:
+async def deliver_background_completion(
+    ownership: BatchJobOwnership, request: BackgroundFollowUpPayload, *, tenant_id: str
+) -> str:
     """Continue the root conversation with one background result; returns the saved job status."""
     from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
     from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
@@ -191,7 +193,7 @@ async def deliver_background_completion(ownership: BatchJobOwnership, request: B
             success=completion.success,
         ),
         message_kind="background_completion",
-        tenant_id=require_non_empty_str(get_current_tenant(), "tenant_id"),
+        tenant_id=tenant_id,
         user_id=request.user_id,
     )
     if delivery is ManagerDelivery.DELIVERED:
@@ -300,7 +302,7 @@ async def process_background_follow_up_job(
             agent_id=request.agent_id,
             auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=request.user_id),
         )
-        return await deliver_background_completion(ownership, request)
+        return await deliver_background_completion(ownership, request, tenant_id=tenant_id)
 
     try:
         await run_internal_wake_job(

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from framework.services.background_follow_up_jobs import background_follow_up_job_id
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
@@ -182,6 +183,8 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
     await harness.wait_for_status(successor_id, {"completed"})
     successor_call_id = await harness.call_id_of(successor_id)
     assert _parent_messages(await harness.parts(), successor_call_id) == ["again"]
+    # The successor's completion reaches the root through its own follow-up turn; let it settle first.
+    await harness.wait_for_status(background_follow_up_job_id(successor_id), {"completed"})
 
     parts_after = len(await harness.parts())
     finished = (

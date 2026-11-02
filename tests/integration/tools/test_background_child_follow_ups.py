@@ -209,11 +209,11 @@ async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkey
             return ["noted"]
         text = call.all_text()
         if "Child X reports twice." in text:
-            if "X second." in text:
+            # The child's own messages are tool inputs, which its later requests carry only as tool_use blocks.
+            sent = list(call._tool_names_by_id().values()).count("message_parent")
+            if sent >= 2:
                 return ["finished"]
-            if call.last_tool_results():
-                return [ToolUse("message_parent", {"message": "X second."})]
-            return [ToolUse("message_parent", {"message": "X first."})]
+            return [ToolUse("message_parent", {"message": "X second." if sent else "X first."})]
         if "Child Y reports." in text and not call.last_tool_results():
             return [ToolUse("message_parent", {"message": "Y only."})]
         return ["finished"]

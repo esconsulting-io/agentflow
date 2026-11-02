@@ -66,6 +66,10 @@ async def completion(processing_tenant, monkeypatch, request):
             config={
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,
+                "tool_call_id": f"call_{suffix}",
+                "tool_name": "search_web",
+                "parent_call_id": f"root_{suffix}",
+                "root_call_id": f"root_{suffix}",
                 runtime_field: runtime_payload,
             },
         ),
