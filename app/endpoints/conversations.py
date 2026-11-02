@@ -1473,7 +1473,7 @@ async def _list_conversation_stream_runs(
 
 
 async def _mark_conversation_run_stale(run: ConversationRunData) -> None:
-    await ConversationService.fail_stale_run(run)
+    await ConversationService.reap_orphaned_run(run)
 
 
 async def _build_conversation_stream_change_state(conversation_id: str, user_id: str) -> dict[str, Any]:

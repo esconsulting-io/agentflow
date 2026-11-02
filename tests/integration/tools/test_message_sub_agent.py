@@ -86,7 +86,7 @@ def _parent_messages(parts: list[Any], scope_call_id: str) -> list[str]:
 
 async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_caller(children) -> None:
     """Fails when send is mis-shaped, when a foreign caller can see or write the task, or when a finished task
-    still accepts messages."""
+    is not continued exactly once."""
     child = HeldChild()
     harness, task_id = await _dispatch(children, child)
     scope_call_id = task_id.removeprefix("sub_agent_")
@@ -163,14 +163,34 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
     answers = [part.content for part in parts if part.parent_call_id == scope_call_id and part.content == "done: red"]
     assert answers == ["done: red"]
 
+    # A finished attempt continues once, as a new task with its saved history.
+    parent_runtime = harness.runtime(parent_call_id="call_main_root")
+    continued = (
+        await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "again"}, parent_runtime)
+    ).ok()
+    successor_id = continued["task_id"]
+    assert successor_id != task_id
+    assert continued == {
+        "sent": True,
+        "task_id": successor_id,
+        "continued_from_task_id": task_id,
+        "status": "queued",
+        "note": (
+            "Continuation queued with saved history and a fresh turn budget. Use this task_id for further messages."
+        ),
+    }
+    await harness.wait_for_status(successor_id, {"completed"})
+    assert _parent_messages(await harness.parts(), successor_id.removeprefix("sub_agent_")) == ["again"]
+
+    parts_after = len(await harness.parts())
     finished = (
-        await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "again"}, harness.runtime())
+        await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "twice"}, parent_runtime)
     ).failed("TASK_NOT_RUNNING")
     assert finished["error_message"] == (
-        "The task is already completed; nothing was sent. Its result arrives in a follow-up turn; do not resend."
+        f"This attempt already has a continuation; nothing was sent. Send your message to task_id={successor_id}."
     )
-    assert finished["error_info"]["details"] == {"status": "completed"}
-    assert len(await harness.parts()) == len(parts)
+    assert finished["error_info"]["details"] == {"status": "completed", "continuation_task_id": successor_id}
+    assert len(await harness.parts()) == parts_after
     harness.assert_clean()
 
 

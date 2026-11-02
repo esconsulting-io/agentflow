@@ -313,7 +313,7 @@ async def test_goal_start_job_blocks_and_fails_when_conflict_retries_are_exhaust
     monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
     monkeypatch.setattr(
-        "framework.services.agent_chat_runtime.finish_conversation_run_best_effort",
+        "framework.services.agent_chat_runtime.settle_conversation_run",
         finish_run,
     )
 
@@ -691,6 +691,8 @@ async def _run_child_message_wake_and_capture_prompt(
         "get_effective_tools_for_agent",
         AsyncMock(return_value=[SimpleNamespace(name=name) for name in effective_tool_names]),
     )
+    # Wakes run inside their batch job's tenant context.
+    monkeypatch.setattr(processor, "get_current_tenant", lambda: "tenant_1")
 
     await processor.wake_parent_with_child_message(
         job_id="child_job_1",
@@ -757,6 +759,7 @@ async def test_child_message_wake_restores_child_kb_scope_without_an_active_goal
     monkeypatch.setattr(processor, "trigger_agent_follow_up", trigger)
     monkeypatch.setattr(processor, "_conversation_root_agent_has_tool", AsyncMock(return_value=True))
     monkeypatch.setattr(goal_follow_up_context, "load_goal_follow_up_context", load_goal_context)
+    monkeypatch.setattr(processor, "get_current_tenant", lambda: "tenant_1")
 
     await processor.wake_parent_with_child_message(
         job_id="child_job_1",
@@ -1098,20 +1101,22 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
         get_approval_manager.cache_clear()
 
 
-async def test_background_sub_agent_job_passes_blocking_false_to_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_background_sub_agent_job_uses_saved_controls_without_approval(monkeypatch: pytest.MonkeyPatch) -> None:
     class HandoffInput(BaseModel):
         message: str
         blocking: bool = True
+        temperature: float
+        include_reasoning: bool
 
     class FakeSubAgent:
         args_schema = HandoffInput
-        control_field_names = frozenset({"blocking"})
+        control_field_names = frozenset({"blocking", "temperature", "include_reasoning"})
 
         def __init__(self) -> None:
-            self.blocking = None
+            self.controls = {}
 
         async def execute_as_tool(self, message: str, **kwargs):
-            self.blocking = kwargs.get("blocking")
+            self.controls = {key: kwargs[key] for key in self.control_field_names}
             yield Event.end(
                 call_id=kwargs["call_id"],
                 parent_call_id=kwargs["parent_call_id"],
@@ -1132,7 +1137,7 @@ async def test_background_sub_agent_job_passes_blocking_false_to_runner(monkeypa
     await processor.process_sub_agent_job(
         job_id="job-bg",
         sub_agent=sub_agent,
-        raw_args='{"message":"go","blocking":false}',
+        raw_args='{"message":"go","blocking":false,"temperature":0.2,"include_reasoning":false}',
         tool_call_id="call-bg",
         tool_name="FakeSubAgent",
         conversation_id=None,
@@ -1141,9 +1146,11 @@ async def test_background_sub_agent_job_passes_blocking_false_to_runner(monkeypa
         root_call_id="root-bg",
         scoped_history=[],
         depth=1,
+        temperature=0.9,
+        include_reasoning=True,
     )
 
-    assert sub_agent.blocking is False
+    assert sub_agent.controls == {"blocking": False, "temperature": 0.2, "include_reasoning": False}
 
 
 async def test_background_execution_timeout_pauses_while_waiting_for_user() -> None:

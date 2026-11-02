@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.models.question_models import QuestionPermissionError
+from framework.services.nonblocking_questions import answer_nonblocking_question
 from framework.services.question_manager import get_question_manager
 
 router = APIRouter(
@@ -36,6 +37,9 @@ async def respond_to_question(
 ) -> dict[str, Any]:
     """
     Submit answers to a pending structured question request.
+
+    A live blocking request resolves its waiting tool call. Otherwise the id
+    may name a durable non-blocking question, answered exactly once.
     """
     manager = get_question_manager()
     try:
@@ -44,6 +48,12 @@ async def respond_to_question(
             responder=current_user.user_id,
             answers=response_data.answers,
         )
+        if not success:
+            success = await answer_nonblocking_question(
+                request_id=question_id,
+                responder=current_user.user_id,
+                answers=response_data.answers,
+            )
     except QuestionPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to respond to this question") from None
     except ValueError as e:

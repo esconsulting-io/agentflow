@@ -76,7 +76,7 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
     validate_provider_batch_model,
 )
-from framework.batch.wake_throttle import interim_wake_slot
+from framework.batch.wake_throttle import interim_wake_conversation_slot, interim_wake_slot
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
 from framework.billing.provider_receipts import (
@@ -87,6 +87,7 @@ from framework.billing.provider_receipts import (
 from framework.budget.context import BudgetContext, budget_context_scope
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import (
+    apply_tool_approval_policy,
     build_internal_proxy_principal,
     clear_context,
     current_auth_principal,
@@ -144,6 +145,7 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.services.execution_contract import (
+    TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -1904,6 +1906,13 @@ async def process_async_job(
             if entry is None or entry.role != ExecutionType.SUB_AGENT:
                 raise ValueError(f"Sub-agent '{tool_name}' not found on parent agent '{parent_agent.name}'")
             sub_agent = entry
+            if "continued_from_task_id" in request_payload:
+                approval_config = apply_tool_approval_policy(
+                    tool_name,
+                    parent_agent.tool_manager.get_effective_approval_config(tool_name),
+                    policy=request_payload["continuation_approval_policy"],
+                    declared_approval_config=sub_agent.approval_config,
+                )
             scoped_history = request_payload.get("scoped_history")
             if scoped_history is None:
                 scoped_history = []
@@ -1942,6 +1951,11 @@ async def process_async_job(
                 frequency_penalty=request_payload.get("frequency_penalty"),
                 presence_penalty=request_payload.get("presence_penalty"),
                 reasoning=request_payload.get("reasoning"),
+                include_reasoning=(
+                    _optional_bool_from_payload(request_payload["include_reasoning"], "include_reasoning")
+                    if request_payload.get("include_reasoning") is not None
+                    else None
+                ),
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
                 verbosity=request_payload.get("verbosity"),
@@ -2403,9 +2417,9 @@ async def process_goal_start_follow_up_job(
         busy_snapshot = await record_goal_start_busy_failure(snapshot)
         if busy_snapshot is None:
             raise RuntimeError("Goal start busy checkpoint was not recorded") from exc
-        from framework.services.agent_chat_runtime import finish_conversation_run_best_effort
+        from framework.services.agent_chat_runtime import settle_conversation_run
 
-        await finish_conversation_run_best_effort(
+        await settle_conversation_run(
             run_id=conversation_run_id,
             status="failed",
             error_info={"error_type": type(exc).__name__, "error_message": str(exc)},
@@ -2630,7 +2644,7 @@ async def process_artifact_goal_follow_up_job(
     tenant_id: str | None,
     user_id: str | None,
 ) -> None:
-    """Run a persisted artifact-triggered goal continuation from worker state."""
+    """Run a persisted hidden root follow-up (artifact action, goal progress, or question answer)."""
     from framework.artifacts.follow_up import (
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
@@ -2640,6 +2654,11 @@ async def process_artifact_goal_follow_up_job(
         trigger_goal_progress_after_artifact_action,
     )
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+    from framework.services.question_answer_follow_up import (
+        QUESTION_ANSWER_FOLLOW_UP_OPERATION,
+        fail_question_answer_follow_up_run,
+        trigger_question_answer_follow_up,
+    )
 
     ownership = await mark_processing(job_id)
     if ownership is None:
@@ -2704,8 +2723,13 @@ async def process_artifact_goal_follow_up_job(
                 ),
                 knowledge_base_scope=knowledge_base_scope,
             )
+        elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
+            await trigger_question_answer_follow_up(
+                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+            )
         else:
-            raise ValueError(f"Unsupported artifact goal operation {operation!r}")
+            raise ValueError(f"Unsupported root follow-up operation {operation!r}")
 
         completed = await mark_completed(ownership)
         if not completed:
@@ -2736,6 +2760,11 @@ async def process_artifact_goal_follow_up_job(
             )
             if busy_snapshot is None:
                 raise RuntimeError("Artifact goal progress busy checkpoint was not recorded") from exc
+        elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
+            await fail_question_answer_follow_up_run(
+                request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+                error=str(exc),
+            )
         await mark_failed(ownership, str(exc))
     except BatchJobClaimLost:
         return
@@ -2799,6 +2828,9 @@ async def _trigger_agent_background_follow_up(
     """
     if follow_up_prompt is None:
         status = "cancelled" if _is_cancelled_result(result) else ("completed" if success else "failed")
+        incomplete = isinstance(result, dict) and result.get("terminal_outcome") == "incomplete"
+        if incomplete:
+            status = "incomplete"
         follow_up_prompt = (
             f"A non-blocking {role} call you initiated has finished.\n"
             f"- name: {tool_name}\n"
@@ -2812,6 +2844,13 @@ async def _trigger_agent_background_follow_up(
             "Do not re-run work that already succeeded. "
             "Do not dump raw JSON."
         )
+
+        if incomplete and role == "sub-agent":
+            follow_up_prompt += (
+                " This attempt exhausted its execution budget; the task is NOT complete. "
+                "Use message_sub_agent with this task_id and instructions to continue from its saved history. "
+                "Use the returned task_id for subsequent messages. Verify the actual result before claiming completion."
+            )
 
     from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 
@@ -2991,10 +3030,14 @@ async def wake_parent_with_child_message(
 
     # Acquire the interim-wake semaphore HERE, inside the detached wake task, so
     # it caps how many parent-wake turns run at once without ever blocking the
-    # child's calling path (the child fired this task and returned). Sub-agent
-    # completion follow-ups never pass through here, so they stay bounded only by
-    # the batch worker pool.
-    async with interim_wake_slot():
+    # child's calling path (the child fired this task and returned). The
+    # same-conversation lock comes first, so one chat's queued wakes hold at most
+    # one global permit. Sub-agent completion follow-ups never pass through here,
+    # so they stay bounded only by the batch worker pool.
+    async with (
+        interim_wake_conversation_slot(tenant_id=get_current_tenant(), conversation_id=conversation_id),
+        interim_wake_slot(),
+    ):
         goal_context = None
         try:
             from framework.services.goal_follow_up_context import load_goal_follow_up_context
@@ -3300,28 +3343,27 @@ async def _consume_background_runner_events(
                 )
         if event.call_id not in {tool_call_id, root_call_id}:
             continue
-        if event.type == EventType.END and isinstance(event.content, dict):
-            background_result = get_full_tool_result(event.content.get("result"))
-            _, metadata_status = terminal_outcome_from_metadata(
-                event.metadata.additional_data if event.metadata else None
+        if event.type == EventType.ERROR or (event.type == EventType.END and isinstance(event.content, dict)):
+            background_result = (
+                event.content if event.type == EventType.ERROR else get_full_tool_result(event.content.get("result"))
             )
+            terminal_metadata = event.metadata.additional_data if event.metadata else {}
+            terminal_outcome, metadata_status = terminal_outcome_from_metadata(terminal_metadata)
+            if terminal_outcome is not None:
+                if role == "sub-agent":
+                    background_result = sub_agent_result_for_parent(background_result)
+                background_result = {
+                    **(background_result if isinstance(background_result, dict) else {"result": background_result}),
+                    "terminal_outcome": terminal_outcome,
+                    **{key: terminal_metadata[key] for key in TERMINAL_DETAIL_KEYS if key in terminal_metadata},
+                }
             status = metadata_status or (
                 "failed"
-                if isinstance(background_result, dict) and background_result.get("success") is False
+                if event.type == EventType.ERROR
+                or (isinstance(background_result, dict) and background_result.get("success") is False)
                 else "completed"
             )
-        elif event.type == EventType.ERROR:
-            background_result = event.content
-            status = "failed"
     return background_result, status
-
-
-def _sub_agent_runner(sub_agent: Any, *, message: str, **kwargs: Any) -> Any:
-    """Use the SubAgent tool adapter when present; fall back for protocol fakes in tests."""
-    execute_as_tool = getattr(sub_agent, "execute_as_tool", None)
-    if callable(execute_as_tool):
-        return execute_as_tool(message=message, **kwargs)
-    return sub_agent.run(input=message, **kwargs)
 
 
 def _validate_sub_agent_approval_arguments(
@@ -3343,13 +3385,13 @@ def _validate_sub_agent_approval_arguments(
         ) from exc
 
 
-def _apply_approved_sub_agent_controls(
+def _apply_sub_agent_controls(
     *,
     sub_agent: Any,
     tool_args: dict[str, Any],
     runner_kwargs: dict[str, Any],
 ) -> None:
-    """Replace pre-approval controls with the approved explicit values."""
+    """Apply explicit handoff controls over queued execution options."""
 
     active_fields = getattr(sub_agent, "control_field_names", frozenset())
     overrides = resolve_sub_agent_tool_overrides(tool_args, active_fields)
@@ -3436,11 +3478,18 @@ async def _approved_sub_agent_runner(
 
     if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
         tool_args["blocking"] = False
-    _apply_approved_sub_agent_controls(
+    _apply_sub_agent_controls(
         sub_agent=sub_agent,
         tool_args=tool_args,
         runner_kwargs=runner_kwargs,
     )
+    # The request is the replay source for explicit continuations. Save the
+    # approved handoff before running so a successor cannot restore rejected input.
+    if conversation_id is not None:
+        db = await get_database()
+        updated = await db.update_conversation_part(tool_call_id, {"input_data": tool_args})
+        if updated is None:
+            raise RuntimeError(f"Sub-agent execution request {tool_call_id!r} is missing")
     approved_raw_args = json.dumps(tool_args, ensure_ascii=False)
     child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
     if parent_agent_id is not None and child_id is None:
@@ -3455,11 +3504,11 @@ async def _approved_sub_agent_runner(
         else None
     )
     if execution_guard_context is None:
-        async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
+        async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
             yield event
         return
     async with execution_guard_context:
-        async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
+        async for event in sub_agent.execute_as_tool(message=approved_raw_args, **runner_kwargs):
             yield event
 
 
@@ -4037,6 +4086,11 @@ async def process_sub_agent_job(
         }
         if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
             runner_kwargs["blocking"] = False
+        _apply_sub_agent_controls(
+            sub_agent=sub_agent,
+            tool_args=parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args),
+            runner_kwargs=runner_kwargs,
+        )
         if approval_config and approval_config.enabled:
             runner = _approved_sub_agent_runner(
                 sub_agent=sub_agent,
@@ -4055,8 +4109,7 @@ async def process_sub_agent_job(
                 unattended=request_context is not None and request_context.automated,
             )
         else:
-            runner = _sub_agent_runner(
-                sub_agent,
+            runner = sub_agent.execute_as_tool(
                 message=raw_args,
                 **runner_kwargs,
             )

@@ -7,7 +7,7 @@ LLM features and retry logic handled by dedicated modules.
 
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -35,6 +35,7 @@ from framework.services.agent_chat_error_classifier import (
     error_part_extra_metadata,
 )
 from framework.services.execution_contract import (
+    TERMINAL_DETAIL_KEYS,
     execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
     validate_terminal_outcome,
@@ -137,6 +138,12 @@ USER_INTERACTION_WAIT_START_EVENTS: frozenset[EventType] = frozenset(
         EventType.QUESTION_REQUIRED,
     }
 )
+
+
+def is_nonblocking_question_content(event_type: str, content: Mapping[str, Any]) -> bool:
+    """Whether an interaction payload is a question the agent asked without waiting for its answer."""
+    return event_type == EventType.QUESTION_REQUIRED.value and content.get("wait_for_answer") is False
+
 
 USER_INTERACTION_WAIT_TERMINAL_EVENTS: frozenset[EventType] = frozenset(
     {
@@ -501,6 +508,13 @@ class Event:
         if not isinstance(request_id, str) or not request_id or request_id != request_id.strip():
             raise ValueError(f"{self.type.value} event requires content['id'] as a non-empty unpadded string")
         return content
+
+    @property
+    def starts_user_interaction_wait(self) -> bool:
+        """Whether this event suspends its tool until the user responds."""
+        return self.type in USER_INTERACTION_WAIT_START_EVENTS and not is_nonblocking_question_content(
+            self.type.value, self.interaction_content
+        )
 
     @classmethod
     def start(
@@ -903,6 +917,7 @@ class Executable(ABC):
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
         terminal_outcome: str | None = None
+        terminal_details: dict[str, Any] = {}
         terminal_execution_status: str | None = None
         error_counted = False
         finalization_started_at: datetime | None = None
@@ -1052,6 +1067,11 @@ class Executable(ABC):
                         if event_outcome is not None:
                             terminal_outcome = event_outcome
                             terminal_execution_status = event_execution_status
+                            terminal_details = {
+                                key: event_additional_data[key]
+                                for key in TERMINAL_DETAIL_KEYS
+                                if key in event_additional_data
+                            }
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
                     is_trace_phase_event = event_additional_data.get("trace_phase") is True
@@ -1700,6 +1720,8 @@ class Executable(ABC):
                     terminal_outcome,
                     execution_status=terminal_end_status,
                 )
+            if terminal_details:
+                end_metadata.additional_data.update(terminal_details)
             end_event = Event.end(
                 call_id=call_id,
                 result=final_result,

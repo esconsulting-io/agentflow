@@ -31,7 +31,7 @@ from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.specs import normalize_artifact_state
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
-from framework.database._conversation_parts_mixin import _ConversationPartsMixin
+from framework.database._conversation_parts_mixin import _ConversationPartsMixin, _fence_root_turn
 from framework.database._conversation_search_mixin import _ConversationSearchMixin
 from framework.database._conversation_timeline_mixin import _ConversationTimelineMixin
 from framework.database._grants_mixin import _GrantsMixin
@@ -143,6 +143,25 @@ if TYPE_CHECKING:
     from framework.prompts.catalog import PromptBlockSnapshot
 
 logger = get_logger()
+
+
+async def _fence_root_run(session: AsyncSession, run_id: str) -> None:
+    # Deferred because connection.py imports this database implementation.
+    from framework.services.conversation_root_turn_service import fence_current_root_run
+
+    await fence_current_root_run(session, run_id)
+
+
+def _bound_root_turn_generation(conversation_id: str) -> int | None:
+    """Runs created inside a bound turn belong to its generation."""
+    from framework.services.conversation_root_turn_service import current_root_turn
+
+    lease = current_root_turn()
+    if lease is None or lease.authority.conversation_id != conversation_id:
+        return None
+    return lease.authority.generation
+
+
 _SETTINGS_MISSING: object = object()
 
 
@@ -772,6 +791,7 @@ class PostgreSQLDatabase(
         """Update a conversation."""
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_turn(session, conversation_id)
                 db_conversation = await session.get(Conversation, conversation_id)
                 if not db_conversation:
                     return None
@@ -815,6 +835,7 @@ class PostgreSQLDatabase(
         """
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_turn(session, conversation_id)
                 stmt = text(
                     """
                     UPDATE conversations
@@ -1008,6 +1029,7 @@ class PostgreSQLDatabase(
         checkpoint_json = json.dumps(checkpoint)
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_turn(session, conversation_id)
                 stmt = text(
                     """
                     UPDATE conversations
@@ -1072,6 +1094,7 @@ class PostgreSQLDatabase(
         checkpoint_json = json.dumps(checkpoint)
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_turn(session, conversation_id)
                 stmt = text(
                     """
                     UPDATE conversations
@@ -1433,6 +1456,7 @@ class PostgreSQLDatabase(
 
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_turn(session, conversation_id)
                 result = await session.execute(
                     select(ConversationContextRef).where(ConversationContextRef.conversation_id == conversation_id)
                 )
@@ -1552,23 +1576,26 @@ class PostgreSQLDatabase(
             raise
 
     # Conversation run operations
-    async def create_conversation_run(self, run: ConversationRunData) -> ConversationRunData:
-        """Create a durable root execution lifecycle row."""
+    async def create_conversation_run(
+        self,
+        run: ConversationRunData,
+        *,
+        session: AsyncSession | None = None,
+    ) -> ConversationRunData:
+        """Create a durable root execution lifecycle row.
+
+        A caller-supplied session owns the commit, and with it the stream wake.
+        """
+        if session is not None:
+            await _fence_root_turn(session, run.conversation_id)
+            db_run = self._conversation_run_row(run)
+            session.add(db_run)
+            await session.flush()
+            return self._conversation_run_to_data(db_run)
         try:
             async with self.async_session_factory() as session:
-                db_run = ConversationRun(
-                    id=run.id,
-                    conversation_id=run.conversation_id,
-                    message_id=run.message_id,
-                    root_call_id=run.root_call_id,
-                    user_id=run.user_id,
-                    status=run.status,
-                    started_at=run.started_at,
-                    updated_at=run.updated_at,
-                    completed_at=run.completed_at,
-                    error_info=run.error_info,
-                    extra_metadata=run.metadata,
-                )
+                await _fence_root_turn(session, run.conversation_id)
+                db_run = self._conversation_run_row(run)
                 session.add(db_run)
                 await session.commit()
                 await notify_conversation_stream_changed(run.conversation_id)
@@ -1576,6 +1603,23 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation run {run.id}: {e}")
             raise
+
+    @staticmethod
+    def _conversation_run_row(run: ConversationRunData) -> ConversationRun:
+        return ConversationRun(
+            id=run.id,
+            conversation_id=run.conversation_id,
+            message_id=run.message_id,
+            root_call_id=run.root_call_id,
+            user_id=run.user_id,
+            status=run.status,
+            started_at=run.started_at,
+            updated_at=run.updated_at,
+            completed_at=run.completed_at,
+            error_info=run.error_info,
+            extra_metadata=run.metadata,
+            root_turn_generation=_bound_root_turn_generation(run.conversation_id),
+        )
 
     async def get_conversation_run(self, run_id: str) -> ConversationRunData | None:
         """Get a conversation run by ID."""
@@ -1624,6 +1668,7 @@ class PostgreSQLDatabase(
             raise ValueError(f"Conversation run final status must be terminal: {status!r}")
         now = utc_now_naive()
         async with self.async_session_factory() as session:
+            await _fence_root_run(session, run_id)
             result = await session.execute(
                 text(
                     """
@@ -1653,40 +1698,72 @@ class PostgreSQLDatabase(
         await notify_conversation_stream_changed(str(row.conversation_id))
         return self._conversation_run_to_data(db_run) if db_run else None
 
-    async def fail_conversation_run_if_stale(
+    async def fail_orphaned_conversation_run(
         self,
         run_id: str,
         *,
         expected_status: str,
         expected_updated_at: datetime,
+        stale_before: datetime,
         error_info: dict[str, Any],
-        metadata: dict[str, Any],
     ) -> ConversationRunData | None:
-        """Fail exactly the in-flight revision observed by stale detection."""
+        """Fail an in-flight run that no live root-turn owner can still settle.
+
+        A bound run is orphaned once its lease generation was superseded or its
+        owner expired; a cleanly released owner has already settled its runs. A
+        run without a live owner is also orphaned once the exact revision read
+        by the caller stopped heartbeating before ``stale_before``.
+        """
         now = utc_now_naive()
         async with self.async_session_factory() as session:
             result = await session.execute(
                 text(
                     """
-                    UPDATE conversation_runs
+                    UPDATE conversation_runs AS run
                     SET status = 'failed',
                         error_info = CAST(:error_info AS jsonb),
-                        extra_metadata = extra_metadata || CAST(:metadata AS jsonb),
+                        extra_metadata = COALESCE(run.extra_metadata, '{}'::jsonb)
+                            || '{"orphan_recovered": true}'::jsonb,
                         completed_at = :now,
                         updated_at = :now
-                    WHERE id = :run_id
-                      AND status = :expected_status
-                      AND updated_at = :expected_updated_at
-                      AND status IN ('queued', 'running')
-                    RETURNING conversation_id
+                    WHERE run.id = :run_id
+                      AND run.status IN ('queued', 'running')
+                      AND (
+                        EXISTS (
+                            SELECT 1 FROM conversation_root_turn_leases lease
+                            WHERE lease.conversation_id = run.conversation_id
+                              AND run.root_turn_generation IS NOT NULL
+                              AND (
+                                lease.generation > run.root_turn_generation
+                                OR (
+                                    lease.generation = run.root_turn_generation
+                                    AND lease.owner_id IS NOT NULL
+                                    AND lease.expires_at <= clock_timestamp()
+                                )
+                              )
+                        )
+                        OR (
+                            run.status = :expected_status
+                            AND run.updated_at = :expected_updated_at
+                            AND run.updated_at < :stale_before
+                            AND NOT EXISTS (
+                                SELECT 1 FROM conversation_root_turn_leases lease
+                                WHERE lease.conversation_id = run.conversation_id
+                                  AND lease.generation = run.root_turn_generation
+                                  AND lease.owner_id IS NOT NULL
+                                  AND lease.expires_at > clock_timestamp()
+                            )
+                        )
+                      )
+                    RETURNING run.conversation_id
                     """
                 ),
                 {
                     "run_id": run_id,
                     "expected_status": expected_status,
                     "expected_updated_at": expected_updated_at,
+                    "stale_before": stale_before,
                     "error_info": json.dumps(error_info),
-                    "metadata": json.dumps(metadata),
                     "now": now,
                 },
             )
@@ -1699,51 +1776,56 @@ class PostgreSQLDatabase(
         await notify_conversation_stream_changed(str(row.conversation_id))
         return self._conversation_run_to_data(db_run) if db_run else None
 
-    async def fail_stale_conversation_runs(
+    async def fail_orphaned_conversation_runs(
         self,
         *,
-        cutoff: datetime,
+        stale_before: datetime,
         error_info: dict[str, Any],
-        metadata: dict[str, Any],
         limit: int,
     ) -> list[str]:
-        """Fail every in-flight run whose last liveness stamp predates *cutoff*.
+        """Fail every orphaned in-flight run whose last liveness stamp predates *stale_before*.
 
-        One statement regardless of how many rows match, so sweep cost stays
-        flat as run volume grows. Returns the distinct conversation ids that
-        changed so the caller can wake their streams; that list is empty on a
-        healthy deployment, which is the normal case.
-
-        ``updated_at`` is the heartbeat column, so this selects runs whose
-        owning process stopped stamping — never runs that are merely long.
+        Same orphan predicate as ``fail_orphaned_conversation_run``'s heartbeat
+        branch: the run stopped stamping and no live root-turn owner holds its
+        generation. One statement regardless of how many rows match, so sweep
+        cost stays flat as run volume grows. Returns the distinct conversation
+        ids that changed so the caller can wake their streams; that list is
+        empty on a healthy deployment, which is the normal case.
         """
         async with self.async_session_factory() as session:
             result = await session.execute(
                 text(
                     """
-                    UPDATE conversation_runs
+                    UPDATE conversation_runs AS run
                     SET status = 'failed',
                         error_info = CAST(:error_info AS jsonb),
-                        extra_metadata = extra_metadata || CAST(:metadata AS jsonb),
+                        extra_metadata = COALESCE(run.extra_metadata, '{}'::jsonb)
+                            || '{"orphan_recovered": true}'::jsonb,
                         completed_at = :now,
                         updated_at = :now
-                    WHERE id IN (
-                        SELECT id
-                        FROM conversation_runs
-                        WHERE status IN ('queued', 'running')
-                          AND updated_at < :cutoff
-                        ORDER BY updated_at
+                    WHERE run.id IN (
+                        SELECT candidate.id
+                        FROM conversation_runs AS candidate
+                        WHERE candidate.status IN ('queued', 'running')
+                          AND candidate.updated_at < :stale_before
+                          AND NOT EXISTS (
+                              SELECT 1 FROM conversation_root_turn_leases lease
+                              WHERE lease.conversation_id = candidate.conversation_id
+                                AND lease.generation = candidate.root_turn_generation
+                                AND lease.owner_id IS NOT NULL
+                                AND lease.expires_at > clock_timestamp()
+                          )
+                        ORDER BY candidate.updated_at
                         LIMIT :limit
-                        FOR UPDATE SKIP LOCKED
+                        FOR UPDATE OF candidate SKIP LOCKED
                     )
-                    RETURNING conversation_id
+                    RETURNING run.conversation_id
                     """
                 ),
                 {
-                    "cutoff": cutoff,
+                    "stale_before": stale_before,
                     "now": utc_now_naive(),
                     "error_info": json.dumps(error_info),
-                    "metadata": json.dumps(metadata),
                     "limit": limit,
                 },
             )
@@ -1769,6 +1851,7 @@ class PostgreSQLDatabase(
         """
         try:
             async with self.async_session_factory() as session, session.begin():
+                await _fence_root_run(session, run_id)
                 result = await session.execute(
                     select(ConversationRun).where(ConversationRun.id == run_id).with_for_update()
                 )
@@ -1805,6 +1888,7 @@ class PostgreSQLDatabase(
         """Atomically record one keyed guardrail outcome."""
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_run(session, run_id)
                 result = await session.execute(
                     text(
                         """

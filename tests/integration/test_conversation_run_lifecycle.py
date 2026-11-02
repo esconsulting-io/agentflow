@@ -61,7 +61,7 @@ async def test_heartbeat_before_stale_cas_preserves_live_run(run_row) -> None:
     stale_snapshot = await ConversationService.get_run(run_id)
     assert stale_snapshot is not None
     assert await ConversationService.refresh_run_activity(run_id) is not None
-    assert await ConversationService.fail_stale_run(stale_snapshot) is None
+    assert await ConversationService.reap_orphaned_run(stale_snapshot) is None
     current = await ConversationService.get_run(run_id)
     assert current is not None
     assert current.status == "running"
@@ -90,14 +90,14 @@ async def test_stale_recovery_winner_rejects_delayed_completion(run_row) -> None
     run_id, _ = run_row
     stale_snapshot = await ConversationService.get_run(run_id)
     assert stale_snapshot is not None
-    failed = await ConversationService.fail_stale_run(stale_snapshot)
+    failed = await ConversationService.reap_orphaned_run(stale_snapshot)
     assert failed is not None
     assert await ConversationService.finalize_run(run_id, status="completed") is None
     current = await ConversationService.get_run(run_id)
     assert current is not None
     assert current.status == "failed"
-    assert current.error_info and current.error_info["error_type"] == "StaleConversationRun"
-    assert current.metadata["stale_recovered"] is True
+    assert current.error_info and current.error_info["error_type"] == "OrphanedConversationRun"
+    assert current.metadata["orphan_recovered"] is True
 
 
 @pytest.mark.asyncio

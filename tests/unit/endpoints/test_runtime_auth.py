@@ -1557,7 +1557,11 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
 
     from app.endpoints.execution import _bind_tool_approval_policies
     from app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
-    from framework.context.tool_context import apply_tool_approval_policy, set_tool_approval_policies
+    from framework.context.tool_context import (
+        apply_tool_approval_policy,
+        get_tool_approval_policy,
+        set_tool_approval_policies,
+    )
     from framework.models.approval_models import ApprovalConfig
 
     original = configured_runtime.authenticate
@@ -1615,6 +1619,7 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
                 apply_tool_approval_policy(
                     "enabled_tool",
                     ApprovalConfig(enabled=True),
+                    policy=get_tool_approval_policy("enabled_tool"),
                     declared_approval_config=ApprovalConfig(enabled=True),
                 )
                 is None

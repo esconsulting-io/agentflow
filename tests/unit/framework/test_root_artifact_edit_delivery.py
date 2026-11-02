@@ -8,8 +8,8 @@ landed past the root user-message sequence and appends them as user-role continu
 exactly as sub-agent parent injections are appended.
 
 These tests stub the LLM turn loop (mirroring ``test_sub_agent_parent_messages``)
-and the ``ConversationService`` query; the SQL filter itself is pinned in
-``test_root_artifact_action_parts_after_seq_filters_to_user_action_events``.
+and the ``ConversationService`` query; the SQL filter itself is proved against
+PostgreSQL in ``tests/integration/test_nonblocking_questions.py``.
 """
 
 from datetime import datetime, timezone
@@ -31,7 +31,7 @@ from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
-from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 pytestmark = pytest.mark.unit
 
@@ -164,13 +164,13 @@ async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatc
     edit_part = _edit_part()
     query_calls: list[int] = []
 
-    async def _get_root_artifact_action_parts_after_seq(*, conversation_id, after_seq, exclude_part_ids=None):
+    async def _get_root_deliverable_parts(*, conversation_id, after_seq, trigger_types, exclude_part_ids=None):
         query_calls.append(after_seq)
         return [edit_part]
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
-        _get_root_artifact_action_parts_after_seq,
+        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        _get_root_deliverable_parts,
     )
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
@@ -202,13 +202,13 @@ async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatc
     run_state = _run_state()
     edit_part = _edit_part()
 
-    async def _get_root_artifact_action_parts_after_seq(*, conversation_id, after_seq, exclude_part_ids=None):
+    async def _get_root_deliverable_parts(*, conversation_id, after_seq, trigger_types, exclude_part_ids=None):
         excluded = exclude_part_ids or set()
         return [] if edit_part.id in excluded else [edit_part]
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
-        _get_root_artifact_action_parts_after_seq,
+        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        _get_root_deliverable_parts,
     )
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
@@ -229,12 +229,12 @@ async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
     context = _root_context()
     run_state = _run_state(root_user_message_seq=None)
 
-    async def _get_root_artifact_action_parts_after_seq(**_kwargs):
+    async def _get_root_deliverable_parts(**_kwargs):
         raise AssertionError("no root user-message seq: the artifact-action query must be skipped")
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
-        _get_root_artifact_action_parts_after_seq,
+        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        _get_root_deliverable_parts,
     )
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
@@ -252,13 +252,13 @@ async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
     run_state = _run_state()
     query_calls: list[int] = []
 
-    async def _get_root_artifact_action_parts_after_seq(*, after_seq, **_kwargs):
+    async def _get_root_deliverable_parts(*, after_seq, **_kwargs):
         query_calls.append(after_seq)
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
-        _get_root_artifact_action_parts_after_seq,
+        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        _get_root_deliverable_parts,
     )
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
@@ -280,15 +280,15 @@ async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
     context = _sub_agent_context()
     run_state = _run_state()
 
-    async def _get_root_artifact_action_parts_after_seq(**_kwargs):
+    async def _get_root_deliverable_parts(**_kwargs):
         raise AssertionError("sub-agent scope must not poll root artifact-action events")
 
     async def _get_pending_injections(**_kwargs):
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
-        _get_root_artifact_action_parts_after_seq,
+        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        _get_root_deliverable_parts,
     )
     monkeypatch.setattr(
         "framework.agents.agent.ConversationService.get_pending_injections",
@@ -308,12 +308,12 @@ async def test_artifact_action_query_failure_does_not_crash_turn(monkeypatch):
     context = _root_context()
     run_state = _run_state()
 
-    async def _get_root_artifact_action_parts_after_seq(**_kwargs):
+    async def _get_root_deliverable_parts(**_kwargs):
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
-        _get_root_artifact_action_parts_after_seq,
+        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        _get_root_deliverable_parts,
     )
     monkeypatch.setattr(Agent, "_process_chat_turn", _completing_chat_turn())
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
@@ -363,7 +363,7 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
         ),
     ]
 
-    async def _get_root_artifact_action_parts_after_seq(*, conversation_id, after_seq, exclude_part_ids=None):
+    async def _get_root_deliverable_parts(*, conversation_id, after_seq, trigger_types, exclude_part_ids=None):
         # Lands DURING the first (final) turn: invisible at its top-of-turn poll,
         # visible from the completion recheck onward.
         if not landed:
@@ -382,8 +382,8 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
         yield None
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_artifact_action_parts_after_seq",
-        _get_root_artifact_action_parts_after_seq,
+        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        _get_root_deliverable_parts,
     )
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
@@ -400,56 +400,8 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
     assert completion_end.content["result"]["pending"] is True
 
 
-class _CapturingSelectSession:
-    """Session stub that records the SELECT statement and returns no rows."""
-
-    def __init__(self) -> None:
-        self.statements: list[object] = []
-
-    async def __aenter__(self) -> "_CapturingSelectSession":
-        return self
-
-    async def __aexit__(self, *_args: object) -> bool:
-        return False
-
-    async def execute(self, statement: object, params: object = None) -> object:
-        self.statements.append(statement)
-
-        class _Result:
-            def scalars(_self) -> object:
-                class _Scalars:
-                    def all(__self) -> list[object]:
-                        return []
-
-                return _Scalars()
-
-        return _Result()
-
-
 @pytest.mark.asyncio
-async def test_root_artifact_action_parts_after_seq_filters_to_user_action_events():
-    """Pins the SQL filter: only top-level ``artifact_action`` system events past
-    the root user-message sequence. ``artifact_summary``/``ctx_summary`` upserts (a different
-    ``trigger_type`` at their original seq) are excluded by construction."""
-    db = make_postgresql_db()
-    session = _CapturingSelectSession()
-    db._async_session_factory = lambda: session
-
-    result = await db.get_root_artifact_action_parts_after_seq("conv_1", after_seq=42)
-
-    assert result == []
-    assert len(session.statements) == 1
-    sql = compile_postgresql_sql(session.statements[0])
-    assert "conversation_parts.part_type = 'system_event'" in sql
-    assert "conversation_parts.parent_call_id IS NULL" in sql
-    assert "conversation_parts.seq > 42" in sql
-    assert "extra_metadata->>'trigger_type' = 'artifact_action'" in sql
-    # The filter never widens to summary upserts.
-    assert "artifact_summary" not in sql
-
-
-@pytest.mark.asyncio
-async def test_root_artifact_action_parts_after_seq_excludes_already_appended_ids(monkeypatch):
+async def test_root_deliverable_parts_after_seq_excludes_already_appended_ids(monkeypatch):
     """The Python-side ``exclude_part_ids`` guard drops already-appended rows."""
     db = make_postgresql_db()
     delivered = _edit_part(part_id="ctx_action_art_1_user_edited_e1", seq=10)
@@ -476,6 +428,11 @@ async def test_root_artifact_action_parts_after_seq_excludes_already_appended_id
     db._async_session_factory = lambda: _RowSession()
     monkeypatch.setattr(db, "_conversation_part_to_data", lambda part: part)
 
-    result = await db.get_root_artifact_action_parts_after_seq("conv_1", after_seq=5, exclude_part_ids={delivered.id})
+    result = await db.get_root_deliverable_system_event_parts_after_seq(
+        "conv_1",
+        after_seq=5,
+        trigger_types=frozenset({"artifact_action"}),
+        exclude_part_ids={delivered.id},
+    )
 
     assert [p.id for p in result] == [fresh.id]

@@ -8,7 +8,7 @@ from typing import Any
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
-from framework.services.execution_contract import TERMINAL_OUTCOMES
+from framework.services.execution_contract import TERMINAL_DETAIL_KEYS, TERMINAL_OUTCOMES
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.validation import require_non_empty_str
 
@@ -47,7 +47,11 @@ def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
             data={"terminal_outcome": redact_value(raw_terminal_outcome)},
         )
         return metadata or None
-    return {**metadata, "terminal_outcome": raw_terminal_outcome}
+    return {
+        **metadata,
+        "terminal_outcome": raw_terminal_outcome,
+        **{key: result[key] for key in TERMINAL_DETAIL_KEYS if key in result},
+    }
 
 
 def build_background_completion_follow_up_payload(

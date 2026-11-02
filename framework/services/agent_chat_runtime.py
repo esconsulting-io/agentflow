@@ -16,14 +16,22 @@ from datetime import timedelta
 from typing import Any, Protocol
 import uuid
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
+from framework.models.executable import (
+    USER_INTERACTION_EVENT_TYPES,
+    Event,
+    EventType,
+    is_nonblocking_question_content,
+)
 from framework.models.question_models import QuestionPermissionError
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
-from framework.security.redaction import redact_text
+from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
@@ -454,8 +462,12 @@ async def start_conversation_run(
     stream: bool,
     origin_type: str,
     client_call_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> str:
-    """Persist the root conversation run and fail if lifecycle tracking cannot start."""
+    """Persist the root conversation run and fail if lifecycle tracking cannot start.
+
+    ``session`` creates the run inside the caller's transaction.
+    """
     _require_conversation_run_user_id(user_id)
     run = await ConversationService.create_run(
         conversation_id=conversation_id,
@@ -469,6 +481,7 @@ async def start_conversation_run(
             "origin_type": origin_type,
             **({"client_call_id": client_call_id} if client_call_id else {}),
         },
+        session=session,
     )
     return run.id
 
@@ -504,19 +517,46 @@ async def start_conversation_run_best_effort(
         return None
 
 
-async def finish_conversation_run_best_effort(
+async def settle_conversation_run(
     *,
     run_id: str | None,
     status: str,
     error_info: dict[str, Any] | None = None,
-) -> None:
-    """Finalize the root run without blocking chat on lifecycle bookkeeping failures."""
+) -> dict[str, Any] | None:
+    """Finalize the root run; when that fails, still leave the run failed.
+
+    Returns ``None`` when the requested outcome was recorded. Otherwise returns
+    the failure the run settled with; the caller must report the turn as that
+    failure. When even the failed write cannot land, orphan recovery
+    (``ConversationService.reap_orphaned_run``) settles the run later.
+    """
     if run_id is None:
-        return
+        return None
     try:
         await ConversationService.finalize_run(run_id, status=status, error_info=error_info)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
+        return None
+    except Exception as exc:  # noqa: BLE001 - a run must not stay open because its requested outcome failed to land
+        failure = {
+            **error_payload_from_exception(exc),
+            "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
+            "requested_status": status,
+        }
+        logger.error(
+            f"Failed to finalize conversation run {run_id} as {status}; settling it as failed",
+            event="conversation_run.finalize_failed",
+            data={"run_id": run_id, "requested_status": status, "error_type": type(exc).__name__},
+        )
+    try:
+        # The run belongs to this caller even when its root-turn authority was lost.
+        with detached_root_turn():
+            await ConversationService.finalize_run(run_id, status="failed", error_info=failure)
+    except Exception as exc:  # noqa: BLE001 - orphan recovery settles a run whose failure could not be written
+        logger.error(
+            f"Failed to settle conversation run {run_id} as failed; orphan recovery will settle it",
+            event="conversation_run.settle_failed",
+            data={"run_id": run_id, "error_type": type(exc).__name__},
+        )
+    return failure
 
 
 async def refresh_conversation_run_activity_best_effort(run_id: str | None) -> None:
@@ -608,6 +648,10 @@ async def record_conversation_run_event_markers(
         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
     request_id = extract_event_request_id(event)
+    if is_nonblocking_question_content(raw_event_type, interaction_event_content(event)):
+        # The run keeps going and the durable question row owns pending state;
+        # a needs-reply marker would park the run as waiting_for_user.
+        return
 
     if raw_event_type in _ACTIVE_INTERACTION_EVENT_TYPE_VALUES:
         kind = _interaction_marker_kind(raw_event_type)
@@ -761,7 +805,8 @@ async def consume_agent_chat_stream(
     final_status = "completed"
     error_info: dict[str, Any] | None = None
     sink_failed = False
-    finish_run = finish_run_func or finish_conversation_run_best_effort
+    root_error_published = False
+    finish_run = finish_run_func or settle_conversation_run
     schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
     review_goal_after_run = review_goal_after_run_func or review_goal_after_run_best_effort
@@ -874,6 +919,8 @@ async def consume_agent_chat_stream(
                             }
                         )
                     await sink.publish(event)
+                    if is_root_error_event(event, root_call_id):
+                        root_error_published = True
                 except Exception as sink_exc:  # noqa: BLE001
                     sink_failed = True
                     logger.warning(
@@ -900,6 +947,7 @@ async def consume_agent_chat_stream(
         if error_event_factory is not None and not sink_failed:
             try:
                 await sink.publish(error_event_factory(root_call_id, error_info))
+                root_error_published = True
             except Exception as sink_exc:  # noqa: BLE001
                 sink_failed = True
                 logger.warning(
@@ -919,11 +967,25 @@ async def consume_agent_chat_stream(
                     stop_event=run_freshness_stop,
                     run_id=conversation_run_id,
                 )
-                await finish_run(
+                settlement_failure = await finish_run(
                     run_id=conversation_run_id,
                     status=final_status,
                     error_info=error_info,
                 )
+                if settlement_failure is not None:
+                    # The run settled as failed: report the turn exactly as the row records it.
+                    final_status, error_info = "failed", settlement_failure
+                    if error_event_factory is not None and not root_error_published and not sink_failed:
+                        try:
+                            await sink.publish(error_event_factory(root_call_id, error_info))
+                            root_error_published = True
+                        except Exception as sink_exc:  # noqa: BLE001
+                            sink_failed = True
+                            logger.warning(
+                                f"Agent chat event sink failed while publishing finalization error "
+                                f"for conversation_id={conversation_id} root_call_id={root_call_id}: {sink_exc}",
+                                exc_info=True,
+                            )
                 review_goal_id = (
                     getattr(active_goal_target, "goal_id", None) if active_goal_target is not None else active_goal_id
                 )

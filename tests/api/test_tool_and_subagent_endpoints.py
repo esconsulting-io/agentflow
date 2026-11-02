@@ -34,6 +34,7 @@ from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
 # Mark all tests in this module as API tests
@@ -243,9 +244,10 @@ def test_registry(monkeypatch):
     )
     monkeypatch.setattr(
         execution_endpoints.agent_chat_runtime,
-        "finish_conversation_run_best_effort",
+        "settle_conversation_run",
         AsyncMock(return_value=None),
     )
+    patch_root_turn_ownership(monkeypatch, execution_endpoints)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     monkeypatch.setattr(direct_run_endpoints, "get_database", AsyncMock(return_value=object()))
@@ -1359,7 +1361,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
-    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
         execution_endpoints,
@@ -1427,7 +1429,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
         AsyncMock(side_effect=lambda conversation_id, **_kwargs: _conversation_stub(conversation_id, agent_id="Mini")),
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
-    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
         chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
@@ -3077,7 +3079,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
 
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
-    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
     monkeypatch.setattr(detached_stream_endpoints, "create_sse_response", _raise_create_sse_response)
 
@@ -3128,7 +3130,7 @@ async def test_tool_run_http_exception_finalizes_with_controlled_error_copy(test
     async def _raise_http_exception(_conversation_id: str, block_size: int = 1):  # noqa: ARG001
         raise HTTPException(status_code=409, detail="seq unavailable")
 
-    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "reserve_conversation_part_seq_block",

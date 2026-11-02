@@ -156,6 +156,7 @@ ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
 ERROR_CODE_ALREADY_PROCESSED = "already_processed"
 ERROR_CODE_CONVERSATION_AGENT_MISMATCH = "conversation_agent_mismatch"
 ERROR_CODE_TURN_IN_FLIGHT = "turn_in_flight"
+ERROR_CODE_ROOT_TURN_BUSY = "root_turn_busy"
 
 
 def conflict_error(
@@ -2728,7 +2729,7 @@ async def _recover_stale_replay_run(
     if not is_stale_conversation_run(run):
         return run
 
-    recovered = await ConversationService.fail_stale_run(run)
+    recovered = await ConversationService.reap_orphaned_run(run)
     if recovered is not None:
         logger.warning(
             f"Recovered stale conversation run {run.id} during dedup replay",

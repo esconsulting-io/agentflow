@@ -2,10 +2,11 @@
 
 The child-to-parent wake and the completion follow-up both reach the root agent
 through the outbox. These tests pin what makes them durable and independent: a
-failed wake is requeued as a wake job and its retry delivers it, a completion
-follow-up is not throttled by the interim-wake cap, a follow-up that cannot be
-enqueued leaves the job unfinished rather than finished with no follow-up, and a
-stray ``terminal_outcome`` in a result body does not strand finalization.
+failed wake is requeued as a wake job and its retry delivers it, one chat's queued
+wakes hold one interim permit, a completion follow-up is not throttled by the
+interim-wake cap, a follow-up that cannot be enqueued leaves the job unfinished
+rather than finished with no follow-up, and a stray ``terminal_outcome`` in a
+result body does not strand finalization.
 """
 
 from __future__ import annotations
@@ -179,6 +180,74 @@ async def test_a_completion_follow_up_runs_while_the_interim_wake_cap_is_full(
         assert wake_throttle.interim_wake_slot().locked()
     finally:
         wake_gate.set()
+    harness.assert_clean()
+
+
+async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a chat's second queued parent wake takes a global interim permit while its first wake still
+    owns the conversation, starving another conversation's wake."""
+    monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "2")
+    wake_gate = asyncio.Event()
+
+    async def script(call: ProviderCall) -> list[Any]:
+        if call.agent == "MainAgent":
+            prompt = call.last_user_text()
+            if call.last_tool_results():
+                return ["noted"]
+            if "START-X" in prompt:
+                return [ToolUse("ResearchAgent", {"message": "Child X reports twice.", "blocking": False})]
+            if "START-Y" in prompt:
+                return [ToolUse("ResearchAgent", {"message": "Child Y reports.", "blocking": False})]
+            if _is_wake(call) and "X first." in prompt:
+                await wake_gate.wait()
+            return ["noted"]
+        text = call.all_text()
+        if "Child X reports twice." in text:
+            if "X second." in text:
+                return ["finished"]
+            if call.last_tool_results():
+                return [ToolUse("message_parent", {"message": "X second."})]
+            return [ToolUse("message_parent", {"message": "X first."})]
+        if "Child Y reports." in text and not call.last_tool_results():
+            return [ToolUse("message_parent", {"message": "Y only."})]
+        return ["finished"]
+
+    harness: BackgroundChildren = await children(script)
+    try:
+        await harness.root_turn("START-X")
+        await _until(
+            lambda: any(_is_wake(call) and "X first." in call.last_user_text() for call in harness.provider.calls),
+            "X's held first wake",
+            harness,
+        )
+
+        async def second_wake_queued() -> bool:
+            result = await harness.execute(
+                "SELECT count(*) FROM batch_jobs WHERE metadata->>'operation' = :operation",
+                {"operation": CHILD_MESSAGE_WAKE_OPERATION},
+            )
+            return result.scalar_one() == 2
+
+        await _until(second_wake_queued, "X's second wake job", harness)
+        await asyncio.sleep(0.5)
+        # X's second wake waits on its conversation, not on a global permit.
+        assert wake_throttle.interim_wake_slot()._value == 1
+
+        other = dataclasses.replace(harness, conversation_id=await harness.new_conversation())
+        await other.root_turn("START-Y")
+        await _until(
+            lambda: any(_is_wake(call) and "Y only." in call.last_user_text() for call in harness.provider.calls),
+            "Y's wake while X's first wake is held",
+            harness,
+        )
+        assert not any(_is_wake(call) and "X second." in call.last_user_text() for call in harness.provider.calls)
+    finally:
+        wake_gate.set()
+    await _until(
+        lambda: any(_is_wake(call) and "X second." in call.last_user_text() for call in harness.provider.calls),
+        "X's second wake after the first",
+        harness,
+    )
     harness.assert_clean()
 
 

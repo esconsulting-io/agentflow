@@ -5,6 +5,7 @@ Question manager for structured ask_question workflows.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass
 from functools import partial
@@ -15,7 +16,7 @@ from time import monotonic
 from weakref import WeakKeyDictionary
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.question_models import QuestionPermissionError, QuestionRequest, QuestionResponse
+from framework.models.question_models import QuestionItem, QuestionPermissionError, QuestionRequest, QuestionResponse
 from framework.security.redaction import redact_text
 from framework.utils.redis_pool import get_shared_redis
 
@@ -134,19 +135,21 @@ class QuestionManager:
         if request.user_id and responder != request.user_id:
             raise QuestionPermissionError(responder, request_id)
 
-        if skipped:
-            if answers:
-                raise ValueError("skipped responses must not include answers")
-            normalized_answers: dict[str, str | list[str]] = {}
-        else:
-            normalized_answers = self._validate_answers(request, answers)
-
+        # Resolve the request before judging the payload: a late answer is
+        # "already processed" whether or not it would have been valid.
         if state.response_future.done():
             logger.info(
                 f"Ignoring late answer for resolved question {request_id} from {responder}",
             )
             await self._cleanup_request(state)
             return False
+
+        if skipped:
+            if answers:
+                raise ValueError("skipped responses must not include answers")
+            normalized_answers: dict[str, str | list[str]] = {}
+        else:
+            normalized_answers = validate_question_answers(request.questions, answers)
 
         response = QuestionResponse(
             request_id=request_id,
@@ -460,7 +463,7 @@ class QuestionManager:
                 raise ValueError("skipped responses must not include answers")
             normalized_answers: dict[str, str | list[str]] = {}
         else:
-            normalized_answers = self._validate_answers(request, answers)
+            normalized_answers = validate_question_answers(request.questions, answers)
         response = QuestionResponse(
             request_id=request_id,
             responder=responder,
@@ -490,63 +493,63 @@ class QuestionManager:
         except Exception as e:  # noqa: BLE001 - cleanup is best effort
             logger.debug(f"Failed to delete Redis question state {request_id}: {redact_text(str(e))}")
 
-    @staticmethod
-    def _validate_answers(
-        request: QuestionRequest,
-        answers: dict[str, str | list[str]],
-    ) -> dict[str, str | list[str]]:
-        if not isinstance(answers, dict):
-            raise ValueError("answers must be an object")
 
-        if not answers:
-            raise ValueError("answers must include at least one question response")
+def validate_question_answers(
+    questions: Sequence[QuestionItem],
+    answers: dict[str, str | list[str]],
+) -> dict[str, str | list[str]]:
+    """Normalize submitted answers against the asked questions or raise ``ValueError``."""
+    if not isinstance(answers, dict):
+        raise ValueError("answers must be an object")
 
-        by_question_id = {question.id: question for question in request.questions}
-        normalized: dict[str, str | list[str]] = {}
+    if not answers:
+        raise ValueError("answers must include at least one question response")
 
-        unknown_ids = [qid for qid in answers if qid not in by_question_id]
-        if unknown_ids:
-            raise ValueError(f"Unknown question ids in response: {unknown_ids}")
+    by_question_id = {question.id: question for question in questions}
+    normalized: dict[str, str | list[str]] = {}
 
-        for question_id, raw_value in answers.items():
-            question = by_question_id[question_id]
-            option_ids = {option.id for option in question.options}
+    unknown_ids = [qid for qid in answers if qid not in by_question_id]
+    if unknown_ids:
+        raise ValueError(f"Unknown question ids in response: {unknown_ids}")
 
-            if question.allow_multiple:
-                if not isinstance(raw_value, list) or not raw_value:
-                    raise ValueError(f"Question '{question_id}' requires a non-empty list of selections")
-                selected: list[str] = []
-                for raw_item in raw_value:
-                    if not isinstance(raw_item, str):
-                        raise ValueError(f"Question '{question_id}' contains an invalid selection value")
-                    if raw_item in option_ids:
-                        selected.append(raw_item)
-                        continue
-                    item = raw_item.strip()
-                    if question.allow_freeform and item:
-                        selected.append(item)
-                        continue
-                    raise ValueError(
-                        f"Question '{question_id}' has invalid selection '{item}'. "
-                        f"Allowed options: {sorted(option_ids)}"
-                    )
-                normalized[question_id] = selected
-                continue
+    for question_id, raw_value in answers.items():
+        question = by_question_id[question_id]
+        option_ids = {option.id for option in question.options}
 
-            if not isinstance(raw_value, str):
-                raise ValueError(f"Question '{question_id}' requires a non-empty string answer")
-            if raw_value in option_ids:
-                normalized[question_id] = raw_value
-                continue
-            value = raw_value.strip()
-            if question.allow_freeform and value:
-                normalized[question_id] = value
-                continue
-            raise ValueError(
-                f"Question '{question_id}' has invalid selection '{value}'. Allowed options: {sorted(option_ids)}"
-            )
+        if question.allow_multiple:
+            if not isinstance(raw_value, list) or not raw_value:
+                raise ValueError(f"Question '{question_id}' requires a non-empty list of selections")
+            selected: list[str] = []
+            for raw_item in raw_value:
+                if not isinstance(raw_item, str):
+                    raise ValueError(f"Question '{question_id}' contains an invalid selection value")
+                if raw_item in option_ids:
+                    selected.append(raw_item)
+                    continue
+                item = raw_item.strip()
+                if question.allow_freeform and item:
+                    selected.append(item)
+                    continue
+                raise ValueError(
+                    f"Question '{question_id}' has invalid selection '{item}'. Allowed options: {sorted(option_ids)}"
+                )
+            normalized[question_id] = selected
+            continue
 
-        return normalized
+        if not isinstance(raw_value, str):
+            raise ValueError(f"Question '{question_id}' requires a non-empty string answer")
+        if raw_value in option_ids:
+            normalized[question_id] = raw_value
+            continue
+        value = raw_value.strip()
+        if question.allow_freeform and value:
+            normalized[question_id] = value
+            continue
+        raise ValueError(
+            f"Question '{question_id}' has invalid selection '{value}'. Allowed options: {sorted(option_ids)}"
+        )
+
+    return normalized
 
 
 # Fallback singleton for call sites that resolve the manager outside an event loop.

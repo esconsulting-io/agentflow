@@ -13,9 +13,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.services.conversation_service import (
+    ORPHANED_RUN_ERROR_INFO,
     STALE_CONVERSATION_RUN_AFTER,
-    STALE_RUN_ERROR_INFO,
-    STALE_RUN_RECOVERY_METADATA,
     ConversationService,
 )
 from framework.utils.datetime_utils import utc_now_naive
@@ -27,7 +26,7 @@ pytestmark = pytest.mark.unit
 async def test_reaper_wakes_every_recovered_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
     reap = AsyncMock(return_value=["conv-1", "conv-2"])
     notify = AsyncMock()
-    monkeypatch.setattr(ConversationService, "reap_stale_runs", reap)
+    monkeypatch.setattr(ConversationService, "sweep_orphaned_runs", reap)
     monkeypatch.setattr(conversation_run_reaper, "notify_conversation_stream_changed", notify)
     monkeypatch.setattr(conversation_run_reaper, "set_current_tenant", lambda _tenant: None)
 
@@ -40,7 +39,7 @@ async def test_reaper_wakes_every_recovered_conversation(monkeypatch: pytest.Mon
 async def test_reaper_is_silent_when_nothing_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     """The healthy case must cost one query and wake nobody."""
     notify = AsyncMock()
-    monkeypatch.setattr(ConversationService, "reap_stale_runs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ConversationService, "sweep_orphaned_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(conversation_run_reaper, "notify_conversation_stream_changed", notify)
     monkeypatch.setattr(conversation_run_reaper, "set_current_tenant", lambda _tenant: None)
 
@@ -53,7 +52,7 @@ async def test_reaper_is_silent_when_nothing_is_stale(monkeypatch: pytest.Monkey
 async def test_reaper_continues_after_a_failed_notification(monkeypatch: pytest.MonkeyPatch) -> None:
     """Rows are already committed when notification runs; one failure must not skip the rest."""
     notify = AsyncMock(side_effect=[RuntimeError("redis down"), None])
-    monkeypatch.setattr(ConversationService, "reap_stale_runs", AsyncMock(return_value=["conv-1", "conv-2"]))
+    monkeypatch.setattr(ConversationService, "sweep_orphaned_runs", AsyncMock(return_value=["conv-1", "conv-2"]))
     monkeypatch.setattr(conversation_run_reaper, "notify_conversation_stream_changed", notify)
     monkeypatch.setattr(conversation_run_reaper, "set_current_tenant", lambda _tenant: None)
 
@@ -63,28 +62,27 @@ async def test_reaper_continues_after_a_failed_notification(monkeypatch: pytest.
     assert notify.await_count == 2
 
 
-async def test_reap_stale_runs_cuts_off_at_the_heartbeat_window(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sweep_orphaned_runs_cuts_off_at_the_heartbeat_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """The sweep must select on missed heartbeats and write the shared recovery shape."""
     fail_stale = AsyncMock(return_value=[])
     monkeypatch.setattr(
         "framework.services.conversation_service.get_database",
-        AsyncMock(return_value=type("_Db", (), {"fail_stale_conversation_runs": fail_stale})()),
+        AsyncMock(return_value=type("_Db", (), {"fail_orphaned_conversation_runs": fail_stale})()),
     )
 
     before = utc_now_naive()
-    await ConversationService.reap_stale_runs(limit=25)
+    await ConversationService.sweep_orphaned_runs(limit=25)
     after = utc_now_naive()
 
     kwargs = fail_stale.await_args.kwargs
     assert kwargs["limit"] == 25
-    assert kwargs["error_info"] == STALE_RUN_ERROR_INFO
-    assert kwargs["metadata"] == STALE_RUN_RECOVERY_METADATA
-    assert before - STALE_CONVERSATION_RUN_AFTER <= kwargs["cutoff"] <= after - STALE_CONVERSATION_RUN_AFTER
+    assert kwargs["error_info"] == ORPHANED_RUN_ERROR_INFO
+    assert before - STALE_CONVERSATION_RUN_AFTER <= kwargs["stale_before"] <= after - STALE_CONVERSATION_RUN_AFTER
 
 
-async def test_reap_stale_runs_rejects_a_non_positive_limit() -> None:
+async def test_sweep_orphaned_runs_rejects_a_non_positive_limit() -> None:
     with pytest.raises(ValueError, match="limit must be > 0"):
-        await ConversationService.reap_stale_runs(limit=0)
+        await ConversationService.sweep_orphaned_runs(limit=0)
 
 
 async def test_reaper_and_targeted_recovery_write_the_same_row_shape(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,7 +97,7 @@ async def test_reaper_and_targeted_recovery_write_the_same_row_shape(monkeypatch
             return_value=type(
                 "_Db",
                 (),
-                {"fail_conversation_run_if_stale": single, "fail_stale_conversation_runs": bulk},
+                {"fail_orphaned_conversation_run": single, "fail_orphaned_conversation_runs": bulk},
             )()
         ),
     )
@@ -115,8 +113,7 @@ async def test_reaper_and_targeted_recovery_write_the_same_row_shape(monkeypatch
         updated_at=stamped,
     )
 
-    await ConversationService.fail_stale_run(run)
-    await ConversationService.reap_stale_runs()
+    await ConversationService.reap_orphaned_run(run)
+    await ConversationService.sweep_orphaned_runs()
 
     assert single.await_args.kwargs["error_info"] == bulk.await_args.kwargs["error_info"]
-    assert single.await_args.kwargs["metadata"] == bulk.await_args.kwargs["metadata"]

@@ -44,6 +44,7 @@ from framework.context.tool_context import (
     get_auth_principal,
     get_runtime_artifact_types,
     get_tenant_id,
+    get_tool_approval_policy,
     get_tools,
     get_user_id,
     set_agent_id,
@@ -67,7 +68,6 @@ from framework.memory.recall import (
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
-    USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
     Event,
     EventMetadata,
@@ -93,6 +93,7 @@ from framework.services.agent_relationship_authority_service import (
     require_active_sub_agent_relationships,
 )
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
+from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
@@ -987,7 +988,7 @@ async def _consume_runner_events(
                 tool_result_artifact_ids(event_with_seq.content.get("result"))
 
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
-            if event_with_seq.type in USER_INTERACTION_WAIT_START_EVENTS:
+            if event_with_seq.starts_user_interaction_wait:
                 pending_runner_interactions.add(_interaction_wait_key(event_with_seq))
             elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
                 pending_runner_interactions.discard(_interaction_wait_key(event_with_seq))
@@ -2145,7 +2146,7 @@ class ToolExecutor:
                     break
                 if event is None:
                     break
-                if event.type in USER_INTERACTION_WAIT_START_EVENTS:
+                if event.starts_user_interaction_wait:
                     pending_user_interactions.add(_interaction_wait_key(event))
                 elif event.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
                     pending_user_interactions.discard(_interaction_wait_key(event))
@@ -2888,6 +2889,7 @@ class ToolExecutor:
             effective_approval = apply_tool_approval_policy(
                 tool_name,
                 _get_effective_approval_config(self.tool_manager, tool_obj, tool_name),
+                policy=get_tool_approval_policy(tool_name),
                 declared_approval_config=getattr(tool_obj, "approval_config", None),
             )
             if not is_sub_agent:
@@ -3176,6 +3178,7 @@ class ToolExecutor:
         batch: _ToolCallBatch,
     ) -> None:
         """Execute a single tool call, emitting events to ``batch.event_queue``."""
+        check_current_root_turn()
         context = batch.context
         raw_tool_name = (tool_call.get("function") or {}).get("name")
         raw_tool_call_id = tool_call.get("id")

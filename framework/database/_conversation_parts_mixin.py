@@ -57,6 +57,13 @@ from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 logger = get_logger()
 
 
+async def _fence_root_turn(session: AsyncSession, conversation_id: str) -> None:
+    # Deferred because connection.py imports this database implementation.
+    from framework.services.conversation_root_turn_service import fence_current_root_turn
+
+    await fence_current_root_turn(session, conversation_id)
+
+
 class _ConversationPartsMixin:
     if TYPE_CHECKING:
         _FIELD_TO_COLUMN: dict[str, str]
@@ -456,6 +463,7 @@ class _ConversationPartsMixin:
     ) -> int:
         """Reserve seqs after clamping the counter to persisted parts."""
         self._validate_conversation_part_seq_block_size(block_size)
+        await _fence_root_turn(session, conversation_id)
 
         result = await session.execute(
             text(
@@ -538,6 +546,7 @@ class _ConversationPartsMixin:
         *,
         commit: bool,
     ) -> ConversationPartData:
+        await _fence_root_turn(session, part.conversation_id)
         db_part = self._conversation_part_model_from_data(part)
         session.add(db_part)
         await self._bump_conversation_activity_for_part(session, part)
@@ -596,6 +605,7 @@ class _ConversationPartsMixin:
         """Create a conversation part and link uploaded attachments atomically."""
         try:
             async with self.async_session_factory() as session:
+                await _fence_root_turn(session, part.conversation_id)
                 result = await session.execute(
                     select(Attachment).where(Attachment.id.in_(attachment_ids)).with_for_update()
                 )
@@ -675,6 +685,7 @@ class _ConversationPartsMixin:
             if not db_part:
                 logger.debug(f"Conversation part {part_id} not found")
                 return None
+            await _fence_root_turn(active_session, db_part.conversation_id)
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": db_part.conversation_id},
@@ -798,6 +809,7 @@ class _ConversationPartsMixin:
             request_conversation_id = conversation_id_result.scalar_one_or_none()
             if request_conversation_id is None:
                 return None
+            await _fence_root_turn(active_session, request_conversation_id)
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": request_conversation_id},
@@ -1737,24 +1749,28 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
             raise
 
-    async def get_root_artifact_action_parts_after_seq(
+    async def get_root_deliverable_system_event_parts_after_seq(
         self,
         conversation_id: str,
         after_seq: int,
+        trigger_types: frozenset[str],
         exclude_part_ids: set[str] | None = None,
     ) -> list[ConversationPartData]:
-        """Root-scope user-authored artifact-action parts after ``after_seq``.
+        """Root-scope user-authored system events of ``trigger_types`` after ``after_seq``.
 
         Returns active ``system_event`` parts scoped to the root conversation
-        (``parent_call_id IS NULL``) whose ``extra_metadata.trigger_type`` is
-        ``artifact_action`` and whose ``seq`` is strictly greater than
+        (``parent_call_id IS NULL``) whose ``extra_metadata.trigger_type`` is one
+        of ``trigger_types`` and whose ``seq`` is strictly greater than
         ``after_seq``, ordered by seq and excluding ``exclude_part_ids``.
 
-        These are per-action user events (records-table row actions, plan actions)
-        that must reach a running root agent mid-turn. ``artifact_summary``
-        upserts are excluded: they mutate in place at their original seq and are
-        not new-information events.
+        The caller passes the registry's mid-turn deliverable kinds (artifact
+        actions, non-blocking question answers): user input that must reach a
+        running root agent before its next model call. ``artifact_summary``
+        upserts are never deliverable: they mutate in place at their original
+        seq and are not new-information events.
         """
+        if not trigger_types:
+            raise ValueError("trigger_types must name at least one deliverable system-event trigger type")
         try:
             async with self.async_session_factory() as session:
                 stmt = (
@@ -1765,7 +1781,7 @@ class _ConversationPartsMixin:
                         ConversationPart.parent_call_id.is_(None),
                         ConversationPart.part_type == "system_event",
                         ConversationPart.seq > after_seq,
-                        text("extra_metadata->>'trigger_type' = 'artifact_action'"),
+                        ConversationPart.extra_metadata["trigger_type"].astext.in_(sorted(trigger_types)),
                     )
                     .order_by(ConversationPart.seq)
                 )
@@ -1775,7 +1791,7 @@ class _ConversationPartsMixin:
                     parts = [p for p in parts if p.id not in exclude_part_ids]
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get new artifact-action events after seq {after_seq} in {conversation_id}: {e}")
+            logger.error(f"Failed to get deliverable system events after seq {after_seq} in {conversation_id}: {e}")
             raise
 
     async def get_latest_conversation_part_by_id_prefix(
@@ -1850,6 +1866,7 @@ class _ConversationPartsMixin:
         conversation_id: str,
         from_seq: int,
         *,
+        preserve_part_id: str | None = None,
         clear_metadata_keys: Sequence[str] = (),
     ) -> list[tuple[str, str | None]]:
         """Mark active parts at or above ``from_seq`` as replaced.
@@ -1884,6 +1901,7 @@ class _ConversationPartsMixin:
         try:
             replaced_parts: list[tuple[str, str | None]] = []
             async with self.async_session_factory() as session, session.begin():
+                await _fence_root_turn(session, conversation_id)
                 # Lock the conversations row first so concurrent regenerates
                 # AND in-flight part inserts on this conversation serialize
                 # against the cascade.
@@ -1899,6 +1917,7 @@ class _ConversationPartsMixin:
                          WHERE conversation_id = :conversation_id
                            AND seq >= :from_seq
                            AND replaced_at IS NULL
+                           AND id IS DISTINCT FROM CAST(:preserve_part_id AS varchar)
                         RETURNING id, call_id
                         """
                     ),
@@ -1906,6 +1925,7 @@ class _ConversationPartsMixin:
                         "now": now,
                         "conversation_id": conversation_id,
                         "from_seq": int(from_seq),
+                        "preserve_part_id": preserve_part_id,
                     },
                 )
                 replaced_parts = [
@@ -1953,6 +1973,7 @@ class _ConversationPartsMixin:
         """Soft-remove one internal part from the active conversation view."""
         try:
             async with self.async_session_factory() as session, session.begin():
+                await _fence_root_turn(session, conversation_id)
                 result = await session.execute(
                     text(
                         """

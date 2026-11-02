@@ -115,7 +115,7 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up, "review_goal_turn_best_effort", review)
     monkeypatch.setattr(goal_start_follow_up, "enforce_goal_turn_contract", enforce_contract)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
     result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
@@ -153,7 +153,8 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     )
     enforce_contract.assert_awaited_once_with("goal_1", "root_1")
     assert result is progress_snapshot
-    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
+    # trigger_agent_follow_up settles the run before it releases the root turn.
+    finish_run.assert_not_awaited()
 
 
 async def test_run_goal_start_follow_up_blocks_when_turn_contract_setup_fails(
@@ -188,7 +189,7 @@ async def test_run_goal_start_follow_up_blocks_when_turn_contract_setup_fails(
     record_checkpoint = AsyncMock(return_value=blocked)
     monkeypatch.setattr(goal_start_follow_up.GoalService, "get_goal", AsyncMock(return_value=current))
     monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
     result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
@@ -221,7 +222,7 @@ async def test_run_goal_start_follow_up_returns_terminal_checkpoint_without_prog
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up, "review_goal_turn_best_effort", review)
     monkeypatch.setattr(goal_start_follow_up, "enforce_goal_turn_contract", enforce_contract)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
     result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
@@ -236,7 +237,7 @@ async def test_run_goal_start_follow_up_finishes_run_when_context_disappears(
     from framework.services import goal_start_follow_up
 
     finish_run = AsyncMock()
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
     monkeypatch.setattr(goal_start_follow_up, "load_goal_follow_up_context", AsyncMock(return_value=None))
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", AsyncMock())
 
@@ -323,13 +324,13 @@ async def test_run_goal_start_follow_up_blocks_goal_when_seed_is_skipped(monkeyp
     finish_run = AsyncMock()
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
     result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
 
     assert result is snapshot
-    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
+    finish_run.assert_not_awaited()
     record_checkpoint.assert_awaited_once()
     checkpoint_payload = record_checkpoint.await_args.args[1]
     assert checkpoint_payload.outcome == "block"
@@ -351,16 +352,13 @@ async def test_run_goal_start_follow_up_blocks_goal_without_root_call_id(monkeyp
     finish_run = AsyncMock()
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
     result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
 
     assert result is snapshot
-    finish_run.assert_awaited_once()
-    assert finish_run.await_args.kwargs["run_id"] == "run_1"
-    assert finish_run.await_args.kwargs["status"] == "failed"
-    assert finish_run.await_args.kwargs["error_info"]["error_type"] == "MissingRootCallId"
+    finish_run.assert_not_awaited()
     record_checkpoint.assert_awaited_once()
     checkpoint_payload = record_checkpoint.await_args.args[1]
     assert checkpoint_payload.outcome == "block"
@@ -382,7 +380,7 @@ async def test_run_goal_start_follow_up_blocks_goal_when_agent_run_fails(monkeyp
     record_checkpoint = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
     result = await run_goal_start_follow_up(snapshot)
@@ -404,7 +402,7 @@ async def test_run_goal_start_follow_up_blocks_goal_when_seed_run_raises(monkeyp
     record_checkpoint = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
+    monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
 
     result = await run_goal_start_follow_up(snapshot)

@@ -5,7 +5,8 @@ Three streaming-path handlers cover hot-path execution writes:
 ``agent_text``), and ``record_reasoning_segment`` (writes
 ``agent_reasoning``). ``record_llm_usage`` writes one row per LiteLLM call
 into ``llm_usage_events``. Artifact goal handlers enqueue deterministic
-batch jobs after a durable artifact action has already been recorded.
+batch jobs after a durable artifact action has already been recorded; the
+question-answer handler does the same after a non-blocking answer commits.
 
 Registering every handler here — at import time — keeps the outbox worker
 honest: any row it picks up maps to a known handler, and any call site
@@ -146,6 +147,7 @@ HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS = "release_llm_budget_reservations"
 HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
 HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
+HANDLER_QUESTION_ANSWER_FOLLOW_UP = "question_answer_follow_up"
 HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 
@@ -586,6 +588,16 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
     )
 
 
+async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
+    from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
+
+    await enqueue_question_answer_follow_up_job(
+        conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
+        user_id=require_non_empty_str(payload.get("user_id"), "user_id"),
+        request_id=require_non_empty_str(payload.get("request_id"), "request_id"),
+    )
+
+
 async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
     from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
 
@@ -694,6 +706,7 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, _record_llm_request_snapshot)
     register_outbox_handler(HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up)
     register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
+    register_outbox_handler(HANDLER_QUESTION_ANSWER_FOLLOW_UP, _question_answer_follow_up)
     register_outbox_handler(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, _trigger_background_follow_up)
     register_outbox_handler(HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, _trigger_child_message_wake)
     # Registered here, not merely at its own module's import, because the whole
@@ -716,6 +729,7 @@ __all__ = [
     "HANDLER_COMPLETE_EXECUTION_PART",
     "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
     "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
+    "HANDLER_QUESTION_ANSWER_FOLLOW_UP",
     "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",
     "HANDLER_TRIGGER_CHILD_MESSAGE_WAKE",
     "HANDLER_RECORD_LLM_USAGE",

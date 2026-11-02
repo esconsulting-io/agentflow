@@ -202,10 +202,8 @@ async def test_run_goal_wake_follow_up_records_invalid_persisted_wait_provenance
 
     record = _callback_record(metadata=metadata)
     trigger_follow_up = AsyncMock()
-    finish_run = AsyncMock()
     record_failure = AsyncMock()
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner, "_record_follow_up_failure", record_failure)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
@@ -217,7 +215,6 @@ async def test_run_goal_wake_follow_up_records_invalid_persisted_wait_provenance
     assert isinstance(exc_info.value.__cause__, ToolError)
     trigger_follow_up.assert_not_awaited()
     error = record_failure.await_args.args[1]
-    finish_run.assert_awaited_once_with(run_id="run_1", status="failed", error_info=error)
     assert expected_error in error["error_message"]
 
 
@@ -247,7 +244,6 @@ def _stub_follow_up_context(
 def _stub_run_lifecycle(monkeypatch: pytest.MonkeyPatch, module: object) -> AsyncMock:
     create_run = AsyncMock(return_value="run_1")
     monkeypatch.setattr(module, "_create_continuation_run", create_run)
-    monkeypatch.setattr(module, "finish_conversation_run_best_effort", AsyncMock())
     return create_run
 
 
@@ -630,8 +626,6 @@ async def test_run_goal_wake_follow_up_blocks_goal_for_failed_follow_up(
     complete_continuation = AsyncMock()
     record_checkpoint = AsyncMock(return_value=_snapshot(status="blocked"))
     monkeypatch.setattr(goal_continuation_runner, "review_goal_turn_best_effort", review)
-    finish_run = AsyncMock()
-    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "get_goal", AsyncMock(return_value=record.snapshot))
     monkeypatch.setattr(goal_continuation_runner.GoalService, "record_checkpoint", record_checkpoint)
@@ -643,7 +637,6 @@ async def test_run_goal_wake_follow_up_blocks_goal_for_failed_follow_up(
 
     review.assert_not_awaited()
     complete_continuation.assert_awaited_once()
-    finish_run.assert_awaited_once_with(run_id="run_1", status="failed", error_info={"message": "boom"})
     record_checkpoint.assert_awaited_once()
     goal_id, blocked_checkpoint = record_checkpoint.await_args.args
     assert goal_id == "goal_1"
@@ -659,11 +652,9 @@ async def test_run_goal_wake_follow_up_returns_blocked_goal_when_trigger_raises(
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(side_effect=RuntimeError("runner exploded"))
-    finish_run = AsyncMock()
     record_checkpoint = AsyncMock(return_value=_snapshot(status="blocked"))
     complete_continuation = AsyncMock()
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "get_goal", AsyncMock(return_value=record.snapshot))
     monkeypatch.setattr(goal_continuation_runner.GoalService, "record_checkpoint", record_checkpoint)
@@ -673,14 +664,6 @@ async def test_run_goal_wake_follow_up_returns_blocked_goal_when_trigger_raises(
     with pytest.raises(GoalWakeFollowUpError, match="follow-up run failed"):
         await run_goal_wake_follow_up(record)
 
-    finish_run.assert_awaited_once_with(
-        run_id="run_1",
-        status="failed",
-        error_info={
-            "error_type": "RuntimeError",
-            "error_message": "runner exploded",
-        },
-    )
     complete_continuation.assert_awaited_once()
     record_checkpoint.assert_awaited_once()
     blocked_checkpoint = record_checkpoint.await_args.args[1]
@@ -701,12 +684,10 @@ async def test_run_goal_wake_follow_up_blocks_goal_without_root_call_id(
         )
     )
     review = AsyncMock()
-    finish_run = AsyncMock()
     record_checkpoint = AsyncMock(return_value=_snapshot(status="blocked"))
     complete_continuation = AsyncMock()
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "review_goal_turn_best_effort", review)
-    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "get_goal", AsyncMock(return_value=record.snapshot))
     monkeypatch.setattr(goal_continuation_runner.GoalService, "record_checkpoint", record_checkpoint)
@@ -718,9 +699,6 @@ async def test_run_goal_wake_follow_up_blocks_goal_without_root_call_id(
 
     review.assert_not_awaited()
     complete_continuation.assert_awaited_once()
-    assert finish_run.await_args.kwargs["run_id"] == "run_1"
-    assert finish_run.await_args.kwargs["status"] == "failed"
-    assert finish_run.await_args.kwargs["error_info"]["error_type"] == "MissingRootCallId"
     record_checkpoint.assert_awaited_once()
     blocked_checkpoint = record_checkpoint.await_args.args[1]
     assert blocked_checkpoint.metadata["error"]["error_type"] == "MissingRootCallId"
@@ -813,12 +791,10 @@ async def test_run_goal_wake_follow_up_raises_when_failure_state_cannot_be_recor
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(side_effect=RuntimeError("runner exploded"))
-    finish_run = AsyncMock()
     get_goal = AsyncMock(return_value=record.snapshot)
     record_checkpoint = AsyncMock(side_effect=RuntimeError("checkpoint failed"))
     complete_continuation = AsyncMock()
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "get_goal", get_goal)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "record_checkpoint", record_checkpoint)
@@ -828,7 +804,6 @@ async def test_run_goal_wake_follow_up_raises_when_failure_state_cannot_be_recor
     with pytest.raises(GoalWakeFollowUpError, match="follow-up run failed"):
         await run_goal_wake_follow_up(record)
 
-    finish_run.assert_awaited_once()
     complete_continuation.assert_awaited_once()
     get_goal.assert_awaited_once_with("goal_1")
     record_checkpoint.assert_awaited_once()

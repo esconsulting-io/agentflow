@@ -8,7 +8,11 @@ full parent root turn in a detached task. Two limits keep that fan-out bounded:
 * **Concurrency.** Without a ceiling, N concurrent children each spawn an
   unbounded parent-wake turn. :func:`interim_wake_slot` is a single process-wide
   semaphore (:data:`DEFAULT_INTERIM_WAKE_CONCURRENCY`, env-overridable) acquired
-  *inside* the detached wake task — the child returns without blocking on it, so
+  *inside* the detached wake task, after a weakly retained process-local
+  tenant/conversation admission lock (:func:`interim_wake_conversation_slot`).
+  One chat's queued wakes therefore occupy at most one global permit while they
+  wait for the conversation's root-turn lease, which stays the cross-process
+  authority. The child returns without blocking on either, so
   the channel's deadlock-freedom is preserved while concurrent parent-wake turns
   stay capped. It does NOT gate sub-agent completion follow-ups, which run inline
   bounded only by the batch worker pool.
@@ -17,8 +21,7 @@ full parent root turn in a detached task. Two limits keep that fan-out bounded:
   but a woken parent can dispatch more children that each wake again, so total
   interim fan-out per conversation is unbounded without a conversation-wide cap.
   :func:`increment_conversation_wake_count` bumps a shared counter (Redis when
-  available, LRU-bounded process-local fallback otherwise), mirroring the
-  Redis-or-local pattern in ``framework/utils/conversation_serializer``.
+  available, LRU-bounded process-local fallback otherwise).
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import os
+from weakref import WeakValueDictionary
 
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
@@ -69,6 +73,19 @@ def conversation_wake_budget() -> int:
 
 
 _interim_wake_semaphore: asyncio.Semaphore | None = None
+_interim_conversation_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+
+def interim_wake_conversation_slot(*, tenant_id: str | None, conversation_id: str) -> asyncio.Lock:
+    """Serialize same-chat interim admission locally; the root-turn lease still owns the conversation."""
+    if not tenant_id or not conversation_id:
+        raise ValueError("Interim wake admission requires a tenant and conversation")
+    key = (tenant_id, conversation_id)
+    lock = _interim_conversation_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _interim_conversation_locks[key] = lock
+    return lock
 
 
 def interim_wake_slot() -> asyncio.Semaphore:
@@ -89,8 +106,7 @@ def _conversation_wake_key(tenant_id: str | None, conversation_id: str) -> str:
 
 
 # Process-local fallback counters keyed by the same composite key as the Redis
-# counter — correct for a single worker, best-effort across workers (the same
-# trade-off ``conversation_serializer`` makes). LRU-bounded so a long-lived
+# counter — correct for a single worker, best-effort across workers. LRU-bounded so a long-lived
 # process can't accumulate one counter per conversation forever.
 _local_wake_counts: OrderedDict[str, int] = OrderedDict()
 
@@ -138,5 +154,6 @@ __all__ = [
     "conversation_wake_budget",
     "increment_conversation_wake_count",
     "interim_wake_concurrency",
+    "interim_wake_conversation_slot",
     "interim_wake_slot",
 ]

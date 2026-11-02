@@ -30,6 +30,8 @@ class _NeverRunTool:
         self.called = True
         yield None
 
+    execute_as_tool = run
+
 
 class _LongRunningExecutable:
     def __init__(self) -> None:
@@ -40,6 +42,8 @@ class _LongRunningExecutable:
         await asyncio.sleep(3600)
         if False:
             yield None
+
+    execute_as_tool = run
 
 
 class _SchedulerCancelledExecutable:

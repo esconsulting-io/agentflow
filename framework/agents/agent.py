@@ -159,15 +159,18 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
+from framework.services.conversation_root_turn_service import check_current_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
+from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
 from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
+from framework.services.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES, SystemEventTriggerType
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import (
@@ -3931,17 +3934,19 @@ class Agent(PromptMixin, Executable):
                 user_prompt=user_prompt,
                 is_delegated=context.parent_call_id is not None,
             )
-            for background_content, guardrails in background_groups:
-                fire_and_forget(
-                    self._evaluate_background_guardrails(
-                        content=background_content,
-                        guardrails=guardrails,
-                        stage="prompt",
-                        context=context,
-                        run_id=run_id,
-                    ),
-                    description=f"prompt-guardrails:{context.call_id}",
-                )
+            # Background evaluations outlive the turn, so they must not inherit its root-turn authority.
+            with detached_root_turn():
+                for background_content, guardrails in background_groups:
+                    fire_and_forget(
+                        self._evaluate_background_guardrails(
+                            content=background_content,
+                            guardrails=guardrails,
+                            stage="prompt",
+                            context=context,
+                            run_id=run_id,
+                        ),
+                        description=f"prompt-guardrails:{context.call_id}",
+                    )
         return plan
 
     async def _prepare_run(
@@ -4464,6 +4469,8 @@ class Agent(PromptMixin, Executable):
         conversation_part_ids_appended_as_continuations: set[str] = set()
 
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
+            # A turn that lost its root-turn authority must not start another model call.
+            check_current_root_turn()
             outcome = TurnOutcome.CONTINUE
             async with contextlib.aclosing(
                 self._run_turn(
@@ -4531,11 +4538,14 @@ class Agent(PromptMixin, Executable):
         if not ts.completed and run_state.turn_budget.is_exhausted(ts.turn):
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
+            check_current_root_turn()
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
             if ts.completed:
                 content = {
                     "status": "max_turns_exhausted",
+                    "terminal_outcome": "incomplete",
+                    "execution_status": "failed",
                     "stop_reason": "max_turns",
                     "truncated": True,
                     "max_turns": run_state.turn_budget.effective_max_turns,
@@ -4567,8 +4577,9 @@ class Agent(PromptMixin, Executable):
         Mirrors the turn-top gates in ``_run_turn``. Used on the completion seam
         so input that arrived during the final turn is not stranded:
 
-        - Root scope: a user artifact action (``artifact_action`` event) appended
-          after the root user-message sequence.
+        - Root scope: a mid-turn deliverable user event (an ``artifact_action``
+          or a non-blocking ``question_answered``) appended after the root
+          user-message sequence.
         - Sub-agent scope: a non-blocking sub-agent with a scoped conversation
           can be a ``message_sub_agent`` target.
 
@@ -4581,19 +4592,22 @@ class Agent(PromptMixin, Executable):
             if run_state.root_user_message_seq is None:
                 return False, None
             try:
-                pending_artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
-                    conversation_id=context.conversation_id,
-                    after_seq=run_state.root_user_message_seq,
-                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                pending_root_user_event_parts = (
+                    await ConversationService.get_root_deliverable_system_event_parts_after_seq(
+                        conversation_id=context.conversation_id,
+                        after_seq=run_state.root_user_message_seq,
+                        trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
+                        exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
                 logger.warning(
-                    "Completion-seam artifact-action recheck failed",
+                    "Completion-seam root user-event recheck failed",
                     event="agent.completion_artifact_action_recheck.failed",
                     data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
                 )
                 return False, exc
-            return bool(pending_artifact_action_parts), None
+            return bool(pending_root_user_event_parts), None
         if run_state.is_blocking_sub_agent:
             return False, None
         assert context.conversation_id is not None
@@ -4765,44 +4779,57 @@ class Agent(PromptMixin, Executable):
                 # this context owns.
                 await adopt_owned_seq_block(context)
 
-        # Root scope: deliver user-authored artifact actions that landed mid-turn.
-        # The root history is rebuilt once at setup, so without this rail a
-        # sidebar plan/table action made while the agent is working is invisible
-        # until the next user message — and the agent can semantically revert it
-        # ("the plan state drifted again … so I'm closing it"). We read the
-        # ``artifact_action`` system events appended past the root user-message seq
-        # and append them as user-role continuations, exactly as sub-agent
-        # injections are appended above, so hydration/compaction handle them.
+        # Root scope: deliver user-authored events that landed mid-turn. The
+        # root history is rebuilt once at setup, so without this rail a sidebar
+        # plan/table action, or the answer to a non-blocking question, made while
+        # the agent is working is invisible until the next user message — and
+        # the agent can semantically revert an action ("the plan state drifted
+        # again … so I'm closing it"). We read the registry's mid-turn deliverable
+        # system events appended past the root user-message seq and append them
+        # as user-role continuations, exactly as sub-agent injections are
+        # appended above, so hydration/compaction handle them.
         turn_continuation_error: BaseException | None = None
         if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
             try:
-                artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
+                root_user_event_parts = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
                     conversation_id=context.conversation_id,
                     after_seq=run_state.root_user_message_seq,
+                    trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
                     exclude_part_ids=conversation_part_ids_appended_as_continuations,
                 )
-                for part in artifact_action_parts:
+                delivered_question_answer_part_ids: list[str] = []
+                for part in root_user_event_parts:
                     # ``INJECTED_CONTINUATION_KEY`` keeps the hydration sweep from
                     # treating this as a fresh user turn; ``_seq`` rides on the
                     # dict so compaction/checkpoint coverage tracks it. The
                     # content is already a ``<system_events>`` envelope — deliver
                     # verbatim.
-                    artifact_action_continuation_message: dict[str, Any] = {
+                    root_user_event_continuation_message: dict[str, Any] = {
                         "role": "user",
                         "content": part.content,
                         INJECTED_CONTINUATION_KEY: True,
                     }
-                    stamp_user_message(artifact_action_continuation_message, part.started_at)
+                    stamp_user_message(root_user_event_continuation_message, part.started_at)
                     if isinstance(part.seq, int):
-                        artifact_action_continuation_message[SEQ_KEY] = part.seq
-                    context.conversation_history.append(artifact_action_continuation_message)
+                        root_user_event_continuation_message[SEQ_KEY] = part.seq
+                    context.conversation_history.append(root_user_event_continuation_message)
                     conversation_part_ids_appended_as_continuations.add(part.id)
+                    if part.extra_metadata.get("trigger_type") == SystemEventTriggerType.QUESTION_ANSWERED.value:
+                        delivered_question_answer_part_ids.append(part.id)
+                if delivered_question_answer_part_ids:
+                    # The run now owns reconciling these answers; the after-turn
+                    # follow-up reads this stamp and stands down.
+                    assert context.root_call_id is not None
+                    await mark_nonblocking_question_answers_delivered(
+                        answer_part_ids=delivered_question_answer_part_ids,
+                        root_call_id=context.root_call_id,
+                    )
             except asyncio.CancelledError as exc:
                 turn_continuation_error = exc
             except Exception as exc:  # noqa: BLE001 — must not crash the loop
                 turn_continuation_error = exc
                 logger.warning(
-                    "Mid-turn artifact-action delivery failed",
+                    "Mid-turn root user-event delivery failed",
                     event="agent.artifact_action_delivery.failed",
                     data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
                 )
@@ -6182,16 +6209,18 @@ class Agent(PromptMixin, Executable):
         guardrails = run_state.guardrail_execution_plan.response_background
         if not guardrails:
             return
-        fire_and_forget(
-            self._evaluate_background_guardrails(
-                content=content,
-                guardrails=guardrails,
-                stage="response",
-                context=context,
-                run_id=run_state.guardrail_run_id,
-            ),
-            description=f"response-guardrails:{context.call_id}",
-        )
+        # The evaluation outlives the turn, so it must not inherit the turn's root-turn authority.
+        with detached_root_turn():
+            fire_and_forget(
+                self._evaluate_background_guardrails(
+                    content=content,
+                    guardrails=guardrails,
+                    stage="response",
+                    context=context,
+                    run_id=run_state.guardrail_run_id,
+                ),
+                description=f"response-guardrails:{context.call_id}",
+            )
 
     async def _finish_with_generation_failure_explanation(
         self,
@@ -6275,12 +6304,14 @@ class Agent(PromptMixin, Executable):
                 if extra_metadata is None:
                     extra_metadata = {}
                 extra_metadata["final_response"] = True
+                if phase_text == "final_no_tools":
+                    extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_turns")
                 if run_state.request_context.origin_type == WORKFLOW_CHAT_ORIGIN_TYPE:
                     extra_metadata[WORKFLOW_OUTPUT_METADATA_KEY] = build_workflow_output_metadata(
                         run_state.params.response_format
                     )
                 if turn_result.finish_reason == "length":
-                    extra_metadata["truncated"] = True
+                    extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_tokens")
             persistence_tasks.append(
                 self._complete_or_record_turn_text(
                     context=context,
@@ -6614,7 +6645,18 @@ class Agent(PromptMixin, Executable):
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
             seq=context.next_seq(),
-            metadata=context.metadata,
+            metadata=dataclasses.replace(
+                context.metadata or EventMetadata(),
+                additional_data={
+                    **(context.metadata.additional_data if context.metadata else {}),
+                    "terminal_outcome": "incomplete",
+                    "execution_status": "failed",
+                    "stop_reason": "max_turns",
+                    "truncated": True,
+                    "max_turns": run_state.turn_budget.effective_max_turns,
+                    "turns": run_state.turn_state.turn,
+                },
+            ),
         )
 
     @staticmethod
@@ -6668,6 +6710,9 @@ class Agent(PromptMixin, Executable):
         # Mirrors the existing retrying_empty_response REFINEMENT status shape.
         content: dict[str, Any] = {
             "status": "response_length_limit_reached",
+            "terminal_outcome": "incomplete",
+            "execution_status": "failed",
+            "stop_reason": "max_tokens",
             "finish_reason": "length",
             "truncated": True,
             "call_id": context.call_id,
