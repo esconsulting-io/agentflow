@@ -16,6 +16,13 @@ from framework.batch.provider_batch_recovery import (
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.fixture(autouse=True)
+def _admitted_credential(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    captured = AsyncMock(return_value={"api_key": "admitted-key"})
+    monkeypatch.setattr(provider_batch_recovery, "captured_provider_batch_credentials", captured)
+    return captured
+
+
 def test_provider_item_count_prefers_provider_total_over_status_breakdown() -> None:
     assert provider_batch_recovery._provider_item_count({"num_requests": 3, "num_pending": 1, "num_completed": 2}) == 3
 
@@ -182,3 +189,49 @@ async def test_recovery_rejects_anthropic_until_results_prove_job_identity(
             },
             provider_batch_id="msgbatch_1",
         )
+
+
+@pytest.mark.asyncio
+async def test_recovery_polls_with_the_admitted_credential_and_refuses_a_rotated_one(
+    _admitted_credential: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.batch.provider_batches import ProviderBatchCredentialUnavailableError
+
+    poll = AsyncMock(
+        return_value=SimpleNamespace(
+            status="pending",
+            provider_metadata={
+                "provider_status": "in_progress",
+                "provider_correlation_id": "job-1",
+                "request_counts": {"total": 1},
+            },
+        )
+    )
+    monkeypatch.setattr(provider_batch_recovery, "poll_provider_batch", poll)
+    submission = {"provider": "openai", "model": "openai/model-1", "item_count": 1}
+
+    await verify_provider_batch_attachment(
+        tenant_id="tenant-a",
+        job_id="job-1",
+        request=_request("openai/model-1"),
+        submission=submission,
+        provider_batch_id="batch-1",
+    )
+    assert poll.await_args.kwargs["credential_params"] == {"api_key": "admitted-key"}
+    assert _admitted_credential.await_args.kwargs == {
+        "tenant_id": "tenant-a",
+        "provider_metadata": {"model": "openai/model-1", "submission": submission},
+    }
+
+    poll.reset_mock()
+    _admitted_credential.side_effect = ProviderBatchCredentialUnavailableError("credential rotated")
+    with pytest.raises(ProviderBatchRecoveryConflictError, match="credential rotated"):
+        await verify_provider_batch_attachment(
+            tenant_id="tenant-a",
+            job_id="job-1",
+            request=_request("openai/model-1"),
+            submission=submission,
+            provider_batch_id="batch-1",
+        )
+    poll.assert_not_awaited()

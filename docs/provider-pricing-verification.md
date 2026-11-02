@@ -314,8 +314,15 @@ tier) under the funding context verified when the job was created and its owner.
 rate card as its price snapshot and holds the sum of every item's chat estimate (counted input tokens at the item's
 own input tier plus the batch's single output limit); funder admission re-derives that sum from the recorded
 `item_input_tokens` and `output_tokens`. The request is sent with the exact credential the attempt captured, never a
-re-resolved key. An authoritative provider rejection, a lost claim, or a failure before the send closes the attempt
-as no-spend and releases its hold; an ambiguous send keeps the hold until the batch is recovered and settled.
+re-resolved key. Validation resolves the same tenant credential (no environment-key fallback), and every later poll,
+cancel and recovery verification uses only the credential version recorded in the submission checkpoint; a rotated or
+revoked credential raises `ProviderBatchCredentialUnavailableError` instead of reaching the provider with another key
+(polling keeps the job and releases its lease; recovery attach returns 409). An authoritative provider rejection, a
+lost claim, or a failure before the send closes the attempt as no-spend and releases its hold; an ambiguous send keeps
+the hold until the batch is recovered and settled. Because the provider can still bill a batch until its completion
+window closes, an unknown provider-batch hold expires only after `PROVIDER_BATCH_COMPLETION_WINDOW_HOURS` (24, the
+window AgentFlow requests) plus `AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS` (default 48), not after the generic
+`AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS`.
 
 The submission also has a separate crash boundary. A durable checkpoint containing provider, resolved model,
 item count, request digest, AgentFlow correlation ID, the immutable execution charge plan and the admitted attempt

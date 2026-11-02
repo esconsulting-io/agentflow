@@ -1,6 +1,6 @@
 """A native provider batch is admitted, held and settled at the price frozen before submission."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock
 import uuid
@@ -222,3 +222,59 @@ async def test_provider_rejected_batch_releases_its_admitted_hold(monkeypatch):
         assert (await _attempt_row(sessions, attempt))["phase"] == "rejected"
         state = await authority.read(fence)
         assert (state.reserved_usd, state.settled_usd) == (0, 0)
+
+
+async def test_unknown_provider_batch_keeps_its_hold_until_the_completion_window_plus_margin(monkeypatch):
+    """A batch still in flight after the generic 24 h unknown window can still be billed by the provider."""
+    from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
+    from framework.billing.provider_dispatch_attempt import record_provider_dispatch_unknown
+    from framework.budget import funder_runtime
+    from framework.workers import funder_recovery_worker as worker
+    from tests.integration.test_budget_hold_release import admitted
+
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setattr(config, "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS", 24)
+    monkeypatch.setattr(config, "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS", 48)
+    batch_hold = timedelta(hours=PROVIDER_BATCH_COMPLETION_WINDOW_HOURS + 48)
+    async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
+        monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+        monkeypatch.setattr(funder_runtime, "_authority", authority)
+        worker._authority.set(authority)
+        _charge_plan, batch = await _admit(monkeypatch, context)
+        chat = await admitted(sessions, authority, fence, context, age=timedelta(hours=25))
+        for attempt in (batch, chat):
+            await record_provider_dispatch_unknown(attempt, reason="interrupted_dispatch_requires_outcome")
+
+        async def age(attempt, by: timedelta) -> None:
+            # Fault-injection clock seam for this disposable schema: evidence is
+            # immutable by trigger, so only this backdating write bypasses it.
+            async with sessions() as session:
+                await session.execute(sa.text("SET LOCAL session_replication_role = replica"))
+                await session.execute(
+                    sa.text("UPDATE provider_attempt_evidence SET created_at = :at WHERE attempt_id = :id"),
+                    {"at": datetime.now(timezone.utc) - by, "id": uuid.UUID(attempt.attempt_id)},
+                )
+                await session.commit()
+
+        async def expired_attempts() -> set[str]:
+            async with sessions() as session:
+                return {
+                    str(attempt_id)
+                    for attempt_id in (
+                        await session.scalars(
+                            sa.text("SELECT attempt_id FROM funder_delivery_events WHERE kind = 'expire'")
+                        )
+                    ).all()
+                }
+
+        # Past the generic unknown window but inside the batch window + margin: only the chat hold ends.
+        await age(batch, timedelta(hours=25))
+        assert (await worker._recover(_TENANT, {}))["unknown_holds_expired"] == 1
+        assert await expired_attempts() == {chat.attempt_id}
+
+        await age(batch, batch_hold - timedelta(minutes=5))
+        assert (await worker._recover(_TENANT, {}))["unknown_holds_expired"] == 0
+
+        await age(batch, batch_hold + timedelta(minutes=5))
+        assert (await worker._recover(_TENANT, {}))["unknown_holds_expired"] == 1
+        assert await expired_attempts() == {chat.attempt_id, batch.attempt_id}

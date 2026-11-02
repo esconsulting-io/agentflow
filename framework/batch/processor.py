@@ -8,7 +8,7 @@ Handles background processing of batch jobs submitted via the API.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -63,6 +63,7 @@ from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
     ProviderBatchCancelled,
     ProviderBatchCompleted,
+    ProviderBatchCredentialUnavailableError,
     ProviderBatchError,
     ProviderBatchFailed,
     ProviderBatchNotAcceptedError,
@@ -71,6 +72,7 @@ from framework.batch.provider_batches import (
     build_provider_batch_work_items,
     cancel_provider_batch,
     canonical_provider_batch_model_id,
+    captured_provider_batch_credentials,
     poll_provider_batch,
     request_model,
     resolved_provider_batch_request,
@@ -1411,6 +1413,7 @@ async def process_provider_batch_submission(
     request: CompletionRequest | None = None
     charge_plan: ProviderChargePlan | None = None
     attempt: ProviderDispatchAttempt | None = None
+    credential_params: Mapping[str, Any] | None = None
     submission_started = False
     submission: ProviderBatchSubmission | None = None
     try:
@@ -1427,6 +1430,7 @@ async def process_provider_batch_submission(
         model = request_model(request)
         provider = validate_provider_batch_model(model)
         credentials = await resolve_tenant_litellm_credentials(tenant_id, model)
+        credential_params = credentials.params
         charge_plan = await capture_provider_charge_plan(
             model=model,
             operation="chat_completion",
@@ -1471,7 +1475,7 @@ async def process_provider_batch_submission(
         submission = await submit_provider_batch(
             job_id=job_id,
             request=request,
-            credential_params=credentials.params,
+            credential_params=credential_params,
         )
         submitted = await mark_provider_batch_submitted(ownership, submission.provider_metadata)
         if not submitted:
@@ -1480,7 +1484,7 @@ async def process_provider_batch_submission(
             with contextlib.suppress(Exception):
                 await cancel_provider_batch(
                     provider_metadata=submission.provider_metadata,
-                    tenant_id=tenant_id,
+                    credential_params=credential_params,
                 )
             logger.warning(
                 "Provider batch was accepted but job did not move to submitted",
@@ -1523,11 +1527,11 @@ async def process_provider_batch_submission(
             )
     except Exception as exc:
         if submission_started:
-            if submission is not None:
+            if submission is not None and credential_params is not None:
                 with contextlib.suppress(Exception):
                     await cancel_provider_batch(
                         provider_metadata=submission.provider_metadata,
-                        tenant_id=tenant_id,
+                        credential_params=credential_params,
                     )
             logger.error(
                 "Provider submission outcome is unknown; leaving the claim for lease recovery",
@@ -1623,7 +1627,9 @@ async def _poll_owned_provider_batch_job(
         poll_result = await poll_provider_batch(
             request=request,
             provider_metadata=provider_metadata,
-            tenant_id=tenant_id,
+            credential_params=await captured_provider_batch_credentials(
+                tenant_id=tenant_id, provider_metadata=provider_metadata
+            ),
         )
         if isinstance(poll_result, ProviderBatchPending):
             return await release_provider_poll_lease(ownership, poll_result.provider_metadata)
@@ -1706,6 +1712,13 @@ async def _poll_owned_provider_batch_job(
         raise
     except asyncio.CancelledError:
         raise
+    except ProviderBatchCredentialUnavailableError as exc:
+        logger.error(
+            f"Provider batch {job_id} cannot be polled: its captured credential is unavailable; releasing for retry",
+            event="provider_batch.captured_credential_unavailable",
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+        )
+        return await release_provider_poll_lease(ownership)
     except ProviderBatchError as exc:
         logger.error(
             f"Provider batch polling evidence is incomplete for job {job_id}; releasing for retry: {exc}",

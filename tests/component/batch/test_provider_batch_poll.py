@@ -28,6 +28,7 @@ async def test_poll_provider_batch_maps_litellm_completed_outputs(monkeypatch: p
     async def _aretrieve_batch(**kwargs: Any) -> SimpleNamespace:
         assert kwargs["batch_id"] == "batch-provider-1"
         assert kwargs["custom_llm_provider"] == "openai"
+        assert kwargs["api_key"] == "captured-key"
         return SimpleNamespace(
             status="completed",
             output_file_id="file-output",
@@ -38,6 +39,7 @@ async def test_poll_provider_batch_maps_litellm_completed_outputs(monkeypatch: p
 
     async def _afile_content(**kwargs: Any) -> str:
         assert kwargs["file_id"] == "file-output"
+        assert kwargs["api_key"] == "captured-key"
         return (
             json.dumps(
                 {
@@ -61,7 +63,7 @@ async def test_poll_provider_batch_maps_litellm_completed_outputs(monkeypatch: p
             "model": "openai/gpt-4.1-mini",
             "provider_batch_id": "batch-provider-1",
         },
-        tenant_id=None,
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, ProviderBatchCompleted)

@@ -42,7 +42,7 @@ async def test_submit_provider_batch_sends_with_the_captured_credential_only(mon
 
     monkeypatch.setattr(provider_batches.litellm, "acreate_file", _acreate_file)
     monkeypatch.setattr(provider_batches.litellm, "acreate_batch", _acreate_batch)
-    monkeypatch.setattr(provider_batches, "_litellm_auth_kwargs", _no_resolution)
+    monkeypatch.setattr(provider_batches, "resolve_tenant_litellm_credentials", _no_resolution)
     monkeypatch.setattr(provider_batches, "resolve_tenant_model", _no_resolution)
 
     submission = await provider_batches.submit_provider_batch(

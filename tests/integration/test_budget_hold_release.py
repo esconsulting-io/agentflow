@@ -291,7 +291,12 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
         runs = await asyncio.gather(*(worker._recover("es268-disposable", {}) for _ in range(3)))
         assert sum(run["unknown_holds_expired"] for run in runs) == 1
         assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
-        assert await expire_unknown_holds(sessions, tenant_id="es268-disposable", hold_seconds=DAY) == 0
+        assert (
+            await expire_unknown_holds(
+                sessions, tenant_id="es268-disposable", hold_seconds=DAY, provider_batch_hold_seconds=3 * DAY
+            )
+            == 0
+        )
         assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
         assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
         assert await phases(sessions) == ["unknown", "unknown"]
@@ -358,7 +363,12 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
             missing.observe_provider_generation("gen-never-recorded")
             for attempt in (found, missing):
                 await record_provider_dispatch_unknown(attempt, reason="ProviderCostReceiptMissingError")
-            assert await expire_unknown_holds(sessions, tenant_id="es268-disposable", hold_seconds=DAY) == 1
+            assert (
+                await expire_unknown_holds(
+                    sessions, tenant_id="es268-disposable", hold_seconds=DAY, provider_batch_hold_seconds=3 * DAY
+                )
+                == 1
+            )
             assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
             assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
 

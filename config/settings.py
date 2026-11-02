@@ -437,6 +437,14 @@ AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS = _positive_int_env(
     "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
     "24",
 )
+# A native provider batch can still be billed until its provider completion
+# window closes, so its hold outlives the generic unknown window: it expires
+# only after that window (``PROVIDER_BATCH_COMPLETION_WINDOW_HOURS``) plus this
+# margin for providers that finish late and for poll/settlement retries.
+AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS = _positive_int_env(
+    "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS",
+    "48",
+)
 
 # ============ LEGACY CATALOG MAINTENANCE ============
 # Retained for offline verification and historical snapshot maintenance.
@@ -979,6 +987,7 @@ __all__ = [
     "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
     "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
     "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
+    "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",

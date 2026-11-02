@@ -172,6 +172,9 @@ def _provider_billing_identity(monkeypatch: pytest.MonkeyPatch) -> None:
         return _test_dispatch_attempt(job_id, tenant_id)
 
     monkeypatch.setattr(processor, "_provider_batch_dispatch_attempt", admitted_attempt)
+    monkeypatch.setattr(
+        processor, "captured_provider_batch_credentials", AsyncMock(return_value={"api_key": "captured-key"})
+    )
 
 
 def _request(**overrides: Any) -> CompletionRequest:
@@ -304,10 +307,8 @@ async def test_invalid_structured_provider_item_is_item_failure() -> None:
 
 
 async def test_litellm_poll_reads_success_and_error_output_files(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _litellm_auth_kwargs(**_kwargs: Any) -> dict[str, Any]:
-        return {}
-
-    async def _aretrieve_batch(**_kwargs: Any):
+    async def _aretrieve_batch(**kwargs: Any):
+        assert kwargs["api_key"] == "captured-key"
         return SimpleNamespace(
             status="completed",
             output_file_id="file-success",
@@ -316,7 +317,8 @@ async def test_litellm_poll_reads_success_and_error_output_files(monkeypatch: py
             usage={"total_tokens": 12},
         )
 
-    async def _afile_content(*, file_id: str, **_kwargs: Any) -> str:
+    async def _afile_content(*, file_id: str, **kwargs: Any) -> str:
+        assert kwargs["api_key"] == "captured-key"
         if file_id == "file-success":
             return (
                 json.dumps(
@@ -334,7 +336,6 @@ async def test_litellm_poll_reads_success_and_error_output_files(monkeypatch: py
             return json.dumps({"custom_id": "item_1", "error": {"message": "rate limited"}}) + "\n"
         raise AssertionError(f"unexpected file id {file_id}")
 
-    monkeypatch.setattr(provider_batches, "_litellm_auth_kwargs", _litellm_auth_kwargs)
     monkeypatch.setattr(provider_batches.litellm, "aretrieve_batch", _aretrieve_batch)
     monkeypatch.setattr(provider_batches.litellm, "afile_content", _afile_content)
 
@@ -352,7 +353,7 @@ async def test_litellm_poll_reads_success_and_error_output_files(monkeypatch: py
             "model": "openai/gpt-4.1-mini",
             "provider_batch_id": "batch-1",
         },
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, ProviderBatchCompleted)
@@ -388,7 +389,6 @@ async def test_litellm_terminal_failure_fetches_partial_billable_results(
     provider_status: str,
     expected_type: type[ProviderBatchFailed] | type[ProviderBatchCancelled],
 ) -> None:
-    monkeypatch.setattr(provider_batches, "_litellm_auth_kwargs", AsyncMock(return_value={}))
     monkeypatch.setattr(
         provider_batches.litellm,
         "aretrieve_batch",
@@ -426,7 +426,7 @@ async def test_litellm_terminal_failure_fetches_partial_billable_results(
             "model": "openai/gpt-4.1-mini",
             "provider_batch_id": "batch-1",
         },
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, expected_type)
@@ -560,7 +560,6 @@ async def test_litellm_poll_maps_native_statuses_to_closed_results(
     expected_status: str,
     expected_error: str | None,
 ) -> None:
-    monkeypatch.setattr(provider_batches, "_litellm_auth_kwargs", AsyncMock(return_value={}))
     monkeypatch.setattr(
         provider_batches.litellm,
         "aretrieve_batch",
@@ -574,59 +573,13 @@ async def test_litellm_poll_maps_native_statuses_to_closed_results(
             "model": "openai/gpt-4.1-mini",
             "provider_batch_id": "batch-1",
         },
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, expected_type)
     assert result.status == expected_status
     assert result.provider_metadata["provider_status"] == provider_status
     assert getattr(result, "error", None) == expected_error
-
-
-async def test_litellm_auth_kwargs_uses_tenant_key_for_tenant_managed_providers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def _resolve_tenant_api_key(tenant_id: str, model: str) -> str:
-        assert tenant_id == "tenant-a"
-        assert model == "openai/gpt-4.1-mini"
-        return "tenant-openai-key"
-
-    monkeypatch.setattr(provider_batches, "resolve_tenant_api_key", _resolve_tenant_api_key)
-
-    kwargs = await provider_batches._litellm_auth_kwargs(
-        provider="openai",
-        model="openai/gpt-4.1-mini",
-        tenant_id="tenant-a",
-    )
-
-    assert kwargs == {"api_key": "tenant-openai-key"}
-
-
-async def test_litellm_auth_kwargs_leaves_external_litellm_providers_to_litellm(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def _resolve_tenant_api_key(_tenant_id: str, _model: str) -> str:
-        raise AssertionError("Azure and Vertex are not tenant BYO-key providers")
-
-    monkeypatch.delenv("AZURE_API_KEY", raising=False)
-    monkeypatch.setattr(provider_batches, "resolve_tenant_api_key", _resolve_tenant_api_key)
-
-    assert (
-        await provider_batches._litellm_auth_kwargs(
-            provider="azure",
-            model="azure/gpt-4.1-mini",
-            tenant_id="tenant-a",
-        )
-        == {}
-    )
-    assert (
-        await provider_batches._litellm_auth_kwargs(
-            provider="vertex_ai",
-            model="vertex_ai/gemini-2.5-flash",
-            tenant_id="tenant-a",
-        )
-        == {}
-    )
 
 
 async def test_xai_submission_uses_documented_file_batch_shape(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -715,23 +668,16 @@ async def test_xai_polling_keeps_missing_pending_count_non_terminal(monkeypatch:
         async def get(self, _url: str, **_kwargs: Any) -> _Response:
             return _Response()
 
-    async def _require_api_key(*, provider: str, model: str, tenant_id: str | None) -> str:
-        assert provider == "xai"
-        assert model == "xai/grok-4-1-fast-reasoning"
-        assert tenant_id == "tenant-a"
-        return "xai-key"
-
     async def _fetch_xai_results(*_args: Any, **_kwargs: Any) -> str:
         raise AssertionError("missing num_pending must not trigger result fetching")
 
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", _Client)
-    monkeypatch.setattr(provider_batches, "_require_api_key", _require_api_key)
     monkeypatch.setattr(provider_batches, "_fetch_xai_results", _fetch_xai_results)
 
     result = await provider_batches._poll_xai_batch(
         request=_request(model="xai/grok-4-1-fast-reasoning", operation="sentiment"),
         provider_metadata={"model": "xai/grok-4-1-fast-reasoning", "provider_batch_id": "batch-1"},
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, ProviderBatchPending)
@@ -781,7 +727,6 @@ async def test_anthropic_poll_maps_native_statuses_to_closed_results(
         responses.append(_BatchPollResponse({}, text=json.dumps(results_row)))
     client = _BatchPollClient(responses)
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
-    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="anthropic-key"))
 
     result = await provider_batches._poll_anthropic_batch(
         request=_request(model="anthropic/claude-sonnet-4-20250514"),
@@ -789,7 +734,7 @@ async def test_anthropic_poll_maps_native_statuses_to_closed_results(
             "model": "anthropic/claude-sonnet-4-20250514",
             "provider_batch_id": "batch-1",
         },
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, expected_type)
@@ -829,7 +774,6 @@ async def test_anthropic_recovery_proves_exact_job_bound_result_identity(
         ),
     ]
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _BatchPollClient(responses))
-    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="anthropic-key"))
 
     result = await provider_batches._poll_anthropic_batch(
         request=_request(model="anthropic/claude-sonnet-4-20250514"),
@@ -840,7 +784,7 @@ async def test_anthropic_recovery_proves_exact_job_bound_result_identity(
             "custom_id_schema": "agentflow_job_v1",
             "item_count": 1,
         },
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, ProviderBatchCompleted)
@@ -872,7 +816,6 @@ async def test_anthropic_recovery_rejects_results_bound_to_another_job(
         ),
     ]
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _BatchPollClient(responses))
-    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="anthropic-key"))
 
     with pytest.raises(ProviderBatchError, match="does not match AgentFlow job"):
         await provider_batches._poll_anthropic_batch(
@@ -884,7 +827,7 @@ async def test_anthropic_recovery_rejects_results_bound_to_another_job(
                 "custom_id_schema": "agentflow_job_v1",
                 "item_count": 1,
             },
-            tenant_id="tenant-a",
+            credential_params={"api_key": "captured-key"},
         )
 
 
@@ -943,7 +886,6 @@ async def test_xai_poll_maps_native_statuses_to_closed_results(
 ) -> None:
     client = _BatchPollClient([_BatchPollResponse(payload)])
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
-    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="xai-key"))
     fetch_results = AsyncMock(
         return_value=json.dumps(
             {
@@ -959,7 +901,7 @@ async def test_xai_poll_maps_native_statuses_to_closed_results(
     result = await provider_batches._poll_xai_batch(
         request=_request(model="xai/grok-4-1-fast-reasoning"),
         provider_metadata={"model": "xai/grok-4-1-fast-reasoning", "provider_batch_id": "batch-1"},
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, expected_type)
@@ -1052,12 +994,11 @@ async def test_gemini_poll_maps_native_statuses_to_closed_results(
         payload["response"] = response_payload
     client = _BatchPollClient([_BatchPollResponse(payload)])
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
-    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="gemini-key"))
 
     result = await provider_batches._poll_gemini_batch(
         request=_request(model="google/gemini-2.5-flash"),
         provider_metadata={"model": "google/gemini-2.5-flash", "provider_batch_id": "operations/batch-1"},
-        tenant_id="tenant-a",
+        credential_params={"api_key": "captured-key"},
     )
 
     assert isinstance(result, expected_type)
@@ -1440,7 +1381,7 @@ async def test_provider_submission_handoff_failure_cancels_known_provider_job(
 
     submission_flow.cancel.assert_awaited_once_with(
         provider_metadata=submission_flow.submit.return_value.provider_metadata,
-        tenant_id="tenant-a",
+        credential_params=_TEST_CREDENTIALS.params,
     )
     submission_flow.record_failure.assert_not_awaited()
     submission_flow.mark_failed.assert_not_awaited()
@@ -2896,3 +2837,67 @@ async def test_job_store_json_column_decoder_preserves_jsonb_scalar_strings() ->
     assert job_store._decode_json_column("plain summary") == "plain summary"
     assert job_store._decode_json_column('{"score": 0.8}') == {"score": 0.8}
     assert job_store._decode_json_column('["renewal", "risk"]') == ["renewal", "risk"]
+
+
+_POLL_PAYLOAD = {"execution_mode": "provider_batch", "operation": "sentiment", "model": "openai/gpt-4.1-mini"}
+_POLL_METADATA = {
+    "provider_batch": {
+        "provider": "openai",
+        "model": "openai/gpt-4.1-mini",
+        "provider_batch_id": "batch-1",
+        "submission": {"agentflow_execution_charge_plan": {"credential_version_id": "credential-version-test"}},
+    }
+}
+
+
+async def test_provider_poll_uses_the_credential_the_batch_was_admitted_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = AsyncMock(return_value={"api_key": "admitted-key"})
+    poll = AsyncMock(return_value=ProviderBatchPending(provider_metadata={"provider_status": "in_progress"}))
+    monkeypatch.setattr(processor, "captured_provider_batch_credentials", captured)
+    monkeypatch.setattr(processor, "poll_provider_batch", poll)
+    monkeypatch.setattr(processor, "release_provider_poll_lease", AsyncMock(return_value=True))
+
+    await processor._poll_owned_provider_batch_job(
+        ownership=make_provider_poll_ownership("job-1"),
+        request_payload=_POLL_PAYLOAD,
+        metadata=_POLL_METADATA,
+        tenant_id="tenant-a",
+        owner_user_id=_BATCH_OWNER_ID,
+        job_created_at=None,
+    )
+
+    assert captured.await_args.kwargs == {
+        "tenant_id": "tenant-a",
+        "provider_metadata": _POLL_METADATA["provider_batch"],
+    }
+    assert poll.await_args.kwargs["credential_params"] == {"api_key": "admitted-key"}
+
+
+async def test_provider_poll_with_a_rotated_credential_never_polls_and_keeps_the_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_provider_poll_ownership("job-1")
+    poll = AsyncMock()
+    release = AsyncMock(return_value=True)
+    fail = AsyncMock()
+    monkeypatch.setattr(
+        processor,
+        "captured_provider_batch_credentials",
+        AsyncMock(side_effect=provider_batches.ProviderBatchCredentialUnavailableError("credential rotated")),
+    )
+    monkeypatch.setattr(processor, "poll_provider_batch", poll)
+    monkeypatch.setattr(processor, "release_provider_poll_lease", release)
+    monkeypatch.setattr(processor, "fail_provider_batch_poll", fail)
+
+    assert await processor._poll_owned_provider_batch_job(
+        ownership=ownership,
+        request_payload=_POLL_PAYLOAD,
+        metadata=_POLL_METADATA,
+        tenant_id="tenant-a",
+        owner_user_id=_BATCH_OWNER_ID,
+        job_created_at=None,
+    )
+
+    poll.assert_not_awaited()
+    fail.assert_not_awaited()
+    release.assert_awaited_once_with(ownership)

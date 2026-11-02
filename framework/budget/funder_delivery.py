@@ -489,7 +489,12 @@ async def recover_funder_reservations(sessions: SessionFactory, *, tenant_id: st
 
 
 async def expire_unknown_holds(
-    sessions: SessionFactory, *, tenant_id: str, hold_seconds: int, limit: int = MAX_BATCH
+    sessions: SessionFactory,
+    *,
+    tenant_id: str,
+    hold_seconds: int,
+    provider_batch_hold_seconds: int,
+    limit: int = MAX_BATCH,
 ) -> int:
     """Release, exactly once, the hold of an enrolled call whose charge is still unknown.
 
@@ -497,24 +502,37 @@ async def expire_unknown_holds(
     ``expire`` event is the audit record that cap protection for this call ended
     without a known charge; a later provider outcome corrects it. A transition
     writer holds the same attempt row lock, so expiry never races a settlement.
+    A native provider batch can still be billed until its completion window
+    closes, so it keeps its hold for ``provider_batch_hold_seconds`` instead.
     """
     require_tenant(tenant_id)
     require_batch(limit)
-    if type(hold_seconds) is not int or hold_seconds < 1:
-        raise ValueError("Unknown hold lifetime must be a positive integer of seconds")
+    for name, value in (("hold_seconds", hold_seconds), ("provider_batch_hold_seconds", provider_batch_hold_seconds)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"Unknown hold lifetime {name} must be a positive integer of seconds")
     async with bounded_session(sessions) as session:
         rows = (
             (
                 await session.execute(
                     sa.text("""
-            SELECT p.attempt_id, b.ceiling_usd FROM provider_attempt_evidence p
+            SELECT p.attempt_id, b.ceiling_usd, held.seconds AS hold_seconds
+            FROM provider_attempt_evidence p
             JOIN funder_attempt_bindings b USING(attempt_id)
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN p.evidence->'dispatch_evidence'->>'operation' = 'provider_batch'
+                    THEN CAST(:batch_hold AS integer) ELSE CAST(:hold AS integer) END AS seconds
+            ) held
             WHERE p.tenant_name=:tenant AND p.phase='unknown'
-              AND p.created_at < now()-make_interval(secs => :hold)
+              AND p.created_at < now()-make_interval(secs => held.seconds)
               AND NOT EXISTS (SELECT 1 FROM funder_delivery_events e WHERE e.attempt_id=p.attempt_id)
             ORDER BY p.created_at, p.attempt_id LIMIT :limit FOR UPDATE OF p SKIP LOCKED
         """),
-                    {"tenant": tenant_id, "hold": hold_seconds, "limit": limit},
+                    {
+                        "tenant": tenant_id,
+                        "hold": hold_seconds,
+                        "batch_hold": provider_batch_hold_seconds,
+                        "limit": limit,
+                    },
                 )
             )
             .mappings()
@@ -534,7 +552,7 @@ async def expire_unknown_holds(
                             "kind": "expire",
                             "attempt_id": str(row["attempt_id"]),
                             "reason": "hold_expired_charge_unresolved",
-                            "hold_seconds": hold_seconds,
+                            "hold_seconds": row["hold_seconds"],
                         }
                     ),
                 },
@@ -548,7 +566,7 @@ async def expire_unknown_holds(
                 "tenant_id": tenant_id,
                 "attempt_id": str(row["attempt_id"]),
                 "released_hold_usd": str(row["ceiling_usd"]),
-                "hold_seconds": hold_seconds,
+                "hold_seconds": row["hold_seconds"],
             },
         )
     return len(rows)
