@@ -1798,7 +1798,12 @@ class Tool(Executable):
         effective_config: ApprovalConfig | None = (
             self.approval_config if isinstance(approval_config_override, _Sentinel) else approval_config_override
         )
-        return apply_tool_approval_policy(self.name, effective_config, declared_approval_config=self.approval_config)
+        return apply_tool_approval_policy(
+            self.name,
+            effective_config,
+            policy=get_tool_approval_policy(self.name),
+            declared_approval_config=self.approval_config,
+        )
 
     async def _handle_approval_workflow(
         self,

@@ -41,6 +41,7 @@ TERMINAL_OUTCOME_USER_STOPPED = "user_stopped"
 TERMINAL_OUTCOME_BLOCKED = "blocked"
 TERMINAL_OUTCOME_EXECUTION_TIMEOUT = "execution_timeout"
 TERMINAL_OUTCOME_INCOMPLETE = "incomplete"
+TERMINAL_DETAIL_KEYS = ("stop_reason", "truncated", "max_turns", "turns", "finish_reason")
 
 TERMINAL_OUTCOMES = frozenset(
     {

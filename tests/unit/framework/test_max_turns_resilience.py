@@ -19,6 +19,7 @@ durable-row idempotency, not a re-implementation.
 """
 
 import asyncio
+import dataclasses
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -56,7 +57,7 @@ from framework.guardrails.execution import (
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
-from framework.models.executable import Event, EventType, Executable, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
 
 
 def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
@@ -2458,6 +2459,8 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
     MaxTurnsExhaustedError is still emitted (no silent empty completion)."""
     agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = _context()
+    original_metadata = EventMetadata(display_name="Relay counter", icon="keyword-tag", additional_data={"marker": 7})
+    context = dataclasses.replace(context, metadata=original_metadata)
     run_state = _run_state(max_turns=1)
 
     async def _always_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
@@ -2496,6 +2499,10 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
     error_events = [e for e in events if e.type == EventType.ERROR]
     assert len(error_events) == 1
     assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
+    assert error_events[0].metadata.display_name == "Relay counter"
+    assert error_events[0].metadata.icon == "keyword-tag"
+    assert error_events[0].metadata.additional_data["marker"] == 7
+    assert original_metadata.additional_data == {"marker": 7}
     assert captured_persist == []
     assert run_state.turn_state.completed is False
 
@@ -3053,3 +3060,45 @@ async def test_forced_final_steering_text_matches_invocation_mode(
     assert steering.startswith("Your tool-calling budget is exhausted.")
     assert expected_phrase in steering
     assert forbidden_phrase not in steering
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["Reached 5 of 6; one round remains.", ""])
+async def test_exhausted_child_remains_incomplete_through_background_consumer(monkeypatch, captured_persist, answer):
+    """The relay's partial forced answer must never become a successful background result."""
+    from framework.batch.background_follow_up import background_result_extra_metadata
+    from framework.batch.processor import _consume_background_runner_events
+
+    child = SubAgent(name="RelayChild", llm_service=SimpleNamespace(), enable_reflection=False, max_turns=1)
+
+    async def _partial_turn(self, context, **kwargs):
+        assert kwargs["params"].tool_choice == "none"
+        if answer:
+            yield Event.delta(call_id=context.call_id, content=answer), None
+        yield None, _chat_turn_result(context, answer)
+
+    async def _exhausted_run(self, input, context, **kwargs):
+        state = _run_state(max_turns=1)
+        state.turn_state.turn = 1
+        async for event in self._run_turn_loop(context=context, run_state=state):
+            yield event
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _partial_turn)
+    monkeypatch.setattr(SubAgent, "_do", _exhausted_run)
+    result, status = await _consume_background_runner_events(
+        runner=child.run(input="Continue counting", call_id="child", parent_call_id="parent", root_call_id="parent"),
+        conversation_id=None,
+        root_call_id="parent",
+        job_id="sub_agent_child",
+        role="sub-agent",
+        tool_call_id="child",
+    )
+    assert status == "failed"
+    assert result.get("result") == (answer or None), result
+    assert background_result_extra_metadata(result) == {
+        "terminal_outcome": "incomplete",
+        "stop_reason": "max_turns",
+        "truncated": True,
+        "max_turns": 1,
+        "turns": 1,
+    }

@@ -35,6 +35,7 @@ from framework.services.agent_chat_error_classifier import (
     error_part_extra_metadata,
 )
 from framework.services.execution_contract import (
+    TERMINAL_DETAIL_KEYS,
     execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
     validate_terminal_outcome,
@@ -916,6 +917,7 @@ class Executable(ABC):
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
         terminal_outcome: str | None = None
+        terminal_details: dict[str, Any] = {}
         terminal_execution_status: str | None = None
         error_counted = False
         finalization_started_at: datetime | None = None
@@ -1065,6 +1067,11 @@ class Executable(ABC):
                         if event_outcome is not None:
                             terminal_outcome = event_outcome
                             terminal_execution_status = event_execution_status
+                            terminal_details = {
+                                key: event_additional_data[key]
+                                for key in TERMINAL_DETAIL_KEYS
+                                if key in event_additional_data
+                            }
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
                     is_trace_phase_event = event_additional_data.get("trace_phase") is True
@@ -1713,6 +1720,8 @@ class Executable(ABC):
                     terminal_outcome,
                     execution_status=terminal_end_status,
                 )
+            if terminal_details:
+                end_metadata.additional_data.update(terminal_details)
             end_event = Event.end(
                 call_id=call_id,
                 result=final_result,

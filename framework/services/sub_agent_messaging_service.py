@@ -8,7 +8,8 @@ the runtime has no user, agent or conversation, and raise one error vocabulary:
 - ``TASK_NOT_FOUND``: no such task in the caller's scope. Other users', agents'
   and conversations' tasks read the same, so the error is no existence oracle;
   it lists the caller's own runnable tasks instead.
-- ``TASK_NOT_RUNNING``: a write to a task that already finished.
+- ``TASK_NOT_RUNNING``: a write to a task that already finished and cannot be
+  continued (stopped, failed, or already continued by a successor task).
 - ``NOT_BACKGROUND_SUB_AGENT``: ``message_parent`` outside a background run.
 - ``CANCELLATION_UNAVAILABLE``: a stop that could not be delivered.
 - ``MISSING_CONTEXT``: no authenticated user, agent or conversation.
@@ -137,6 +138,7 @@ class SubAgentJob:
     tool_call_id: str
     tool_name: str
     root_call_id: str | None
+    config: dict[str, Any]
 
     @property
     def status(self) -> str:
@@ -172,6 +174,7 @@ def _sub_agent_job(task_id: str, job: dict[str, Any], config: dict[str, Any]) ->
         tool_call_id=config["tool_call_id"],
         tool_name=config["tool_name"],
         root_call_id=root_call_id if isinstance(root_call_id, str) and root_call_id else None,
+        config=config,
     )
 
 
@@ -339,16 +342,17 @@ async def wait_for_scoped_reply(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     while True:
+        # Read status first so a completion committed between the two reads cannot hide its final reply.
+        job = await get_status(task_id)
+        if job is None:
+            raise RuntimeError(f"Background task {task_id!r} disappeared during a message wait")
+        raw_status = str(job["status"])
         parts = await ConversationService.get_conversation_parts(
             conversation_id,
             parent_call_id=scope_call_id,
             min_seq=after_seq,
             part_types=part_types,
         )
-        job = await get_status(task_id)
-        if job is None:
-            raise RuntimeError(f"Background task {task_id!r} disappeared during a message wait")
-        raw_status = str(job["status"])
         reply = next((part for part in parts if matches(part)), None)
         if reply is not None:
             return WaitOutcome(reply=reply, no_reply_reason=None, raw_status=raw_status)
@@ -410,18 +414,36 @@ async def deliver_to_sub_agent(
             "note": "Message saved; the sub-agent reads it at its next turn boundary.",
         }
 
-    outcome = await wait_for_scoped_reply(
+    return await await_sub_agent_reply(
         task_id=job.task_id,
         conversation_id=job.conversation_id,
         scope_call_id=job.tool_call_id,
         after_seq=injected_part.seq,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+async def await_sub_agent_reply(
+    *,
+    task_id: str,
+    conversation_id: str,
+    scope_call_id: str,
+    after_seq: int,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    """The ``send_and_wait`` result: the sub-agent's next reply in its call scope, or why none arrived."""
+    outcome = await wait_for_scoped_reply(
+        task_id=task_id,
+        conversation_id=conversation_id,
+        scope_call_id=scope_call_id,
+        after_seq=after_seq,
         timeout_seconds=timeout_seconds,
         part_types=frozenset({AGENT_TEXT_PART_TYPE}),
         matches=matches_reply_part,
     )
     response: dict[str, Any] = {
         "sent": True,
-        "task_id": job.task_id,
+        "task_id": task_id,
         "status": public_async_job_status(outcome.raw_status),
         "reply_ready": outcome.reply is not None,
     }
@@ -439,7 +461,7 @@ async def deliver_to_sub_agent(
     logger.info(
         f"message_sub_agent: no reply ({outcome.no_reply_reason})",
         event="message_sub_agent.no_reply",
-        data={"task_id": job.task_id, "no_reply_reason": outcome.no_reply_reason},
+        data={"task_id": task_id, "no_reply_reason": outcome.no_reply_reason},
     )
     if outcome.no_reply_reason == "timeout":
         response["note"] = (
@@ -447,7 +469,7 @@ async def deliver_to_sub_agent(
             "boundary; do not resend. Its result arrives in a follow-up turn."
         )
     elif outcome.raw_status == "failed":
-        response["error"] = await _job_error(job.task_id)
+        response["error"] = await _job_error(task_id)
         response["note"] = "The sub-agent failed before replying; its failure is reported in a follow-up turn."
     elif outcome.raw_status == "cancelled":
         response["note"] = "The sub-agent was stopped before replying; no result will arrive."

@@ -44,6 +44,7 @@ from framework.context.tool_context import (
     get_auth_principal,
     get_runtime_artifact_types,
     get_tenant_id,
+    get_tool_approval_policy,
     get_tools,
     get_user_id,
     set_agent_id,
@@ -2888,6 +2889,7 @@ class ToolExecutor:
             effective_approval = apply_tool_approval_policy(
                 tool_name,
                 _get_effective_approval_config(self.tool_manager, tool_obj, tool_name),
+                policy=get_tool_approval_policy(tool_name),
                 declared_approval_config=getattr(tool_obj, "approval_config", None),
             )
             if not is_sub_agent:

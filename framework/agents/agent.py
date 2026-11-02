@@ -4544,6 +4544,8 @@ class Agent(PromptMixin, Executable):
             if ts.completed:
                 content = {
                     "status": "max_turns_exhausted",
+                    "terminal_outcome": "incomplete",
+                    "execution_status": "failed",
                     "stop_reason": "max_turns",
                     "truncated": True,
                     "max_turns": run_state.turn_budget.effective_max_turns,
@@ -6302,12 +6304,14 @@ class Agent(PromptMixin, Executable):
                 if extra_metadata is None:
                     extra_metadata = {}
                 extra_metadata["final_response"] = True
+                if phase_text == "final_no_tools":
+                    extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_turns")
                 if run_state.request_context.origin_type == WORKFLOW_CHAT_ORIGIN_TYPE:
                     extra_metadata[WORKFLOW_OUTPUT_METADATA_KEY] = build_workflow_output_metadata(
                         run_state.params.response_format
                     )
                 if turn_result.finish_reason == "length":
-                    extra_metadata["truncated"] = True
+                    extra_metadata.update(terminal_outcome="incomplete", truncated=True, stop_reason="max_tokens")
             persistence_tasks.append(
                 self._complete_or_record_turn_text(
                     context=context,
@@ -6641,7 +6645,18 @@ class Agent(PromptMixin, Executable):
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
             seq=context.next_seq(),
-            metadata=context.metadata,
+            metadata=dataclasses.replace(
+                context.metadata or EventMetadata(),
+                additional_data={
+                    **(context.metadata.additional_data if context.metadata else {}),
+                    "terminal_outcome": "incomplete",
+                    "execution_status": "failed",
+                    "stop_reason": "max_turns",
+                    "truncated": True,
+                    "max_turns": run_state.turn_budget.effective_max_turns,
+                    "turns": run_state.turn_state.turn,
+                },
+            ),
         )
 
     @staticmethod
@@ -6695,6 +6710,9 @@ class Agent(PromptMixin, Executable):
         # Mirrors the existing retrying_empty_response REFINEMENT status shape.
         content: dict[str, Any] = {
             "status": "response_length_limit_reached",
+            "terminal_outcome": "incomplete",
+            "execution_status": "failed",
+            "stop_reason": "max_tokens",
             "finish_reason": "length",
             "truncated": True,
             "call_id": context.call_id,

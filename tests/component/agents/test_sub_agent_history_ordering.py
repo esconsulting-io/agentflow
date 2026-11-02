@@ -14,6 +14,7 @@ dispatches never overlap on the (conversation_id, seq) unique index.
 """
 
 import asyncio
+from datetime import datetime
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -33,7 +34,6 @@ from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
-from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -71,7 +71,7 @@ def _make_part(
         content=content,
         parent_call_id=parent_call_id,
         call_id=call_id,
-        started_at=utc_now_naive(),
+        started_at=datetime(2026, 9, 14, 12, 0, 0),
         **kwargs,
     )
 

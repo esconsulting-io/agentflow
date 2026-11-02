@@ -579,14 +579,18 @@ def apply_tool_approval_policy(
     tool_name: str,
     approval_config: ApprovalConfig | None,
     *,
+    policy: str | None,
     declared_approval_config: ApprovalConfig | None,
 ) -> ApprovalConfig | None:
-    """Apply request-scoped approval policy to a tool's default/agent config.
+    """Apply a run approval policy to a tool's default/agent config.
 
+    ``policy`` is the run's policy for ``tool_name`` (``get_tool_approval_policy`` for the
+    current request, or the policy a continued background job persisted).
     ``declared_approval_config`` is the executable's own declared contract. When it sets
     ``policy_overridable=False``, a run policy of ``never`` leaves ``approval_config`` in force.
     """
-    policy = get_tool_approval_policy(tool_name)
+    if policy not in {None, "always", "never"}:
+        raise ValueError("Tool approval policy must be 'always', 'never', or None")
     if policy == "never":
         if declared_approval_config is not None and not declared_approval_config.policy_overridable:
             logger.warning(

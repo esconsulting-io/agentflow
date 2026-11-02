@@ -17,7 +17,12 @@ from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
+from framework.services.execution_contract import (
+    PENDING_EXECUTION_STATUSES,
+    TERMINAL_DETAIL_KEYS,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    build_execution_response_part_id,
+)
 
 SUB_AGENT_OUTPUT_TRUST = "sub_agent_output"
 PROGRESS_RECENT_PARTS = 20
@@ -123,6 +128,15 @@ async def build_progress_snapshot(
         if raw_status == "failed":
             error = job.get("error")
             snapshot["error"] = redact_text(error.strip()) if isinstance(error, str) and error.strip() else None
+            response = await ConversationService.get_conversation_part(build_execution_response_part_id(scope_call_id))
+            metadata = response.extra_metadata if response is not None else {}
+            if metadata.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE:
+                snapshot["terminal_outcome"] = TERMINAL_OUTCOME_INCOMPLETE
+                snapshot.update({key: metadata[key] for key in TERMINAL_DETAIL_KEYS if key in metadata})
+                snapshot["note"] = (
+                    "It exhausted its execution budget before finishing. Use message_sub_agent with this task_id to "
+                    "continue from its saved history with a fresh turn budget."
+                )
         return snapshot
 
     parts_newest_first, counts = await asyncio.gather(

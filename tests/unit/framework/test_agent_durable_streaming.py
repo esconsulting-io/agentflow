@@ -578,6 +578,9 @@ async def test_length_finish_reason_marks_accepted_final_response(monkeypatch, f
     assert len(status_events) == 1
     assert status_events[0].content == {
         "status": "response_length_limit_reached",
+        "terminal_outcome": "incomplete",
+        "execution_status": "failed",
+        "stop_reason": "max_tokens",
         "finish_reason": "length",
         "truncated": True,
         "call_id": "call_finish_reason",
