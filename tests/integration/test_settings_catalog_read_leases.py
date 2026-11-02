@@ -371,7 +371,7 @@ async def test_artifact_summaries_omit_renderer_payloads_and_preserve_editor_det
             summaries = await artifact_types.get_artifact_type_summaries(
                 include_unavailable=True, current_user=principal
             )
-            assert len(statements) == 2
+            assert len(statements) == 3
             assert len(checkouts) == 1
             assert engine.pool.checkedout() == 0
             selected = [item.model_dump() for item in summaries if item.id in ids]
@@ -426,3 +426,9 @@ async def test_artifact_summary_renderer_flag_matches_the_full_list_for_every_de
         full_flags = {item["id"]: item["has_custom_renderer"] for item in full if item["id"] in ids}
         assert full_flags == {none_id: False, empty_mdx_id: False, mdx_id: True, render_spec_id: True}
         assert summary_flags == full_flags
+        ownership = ("origin", "editable", "owner_scope", "agents")
+        summary_ownership = {
+            item.id: tuple(item.model_dump()[key] for key in ownership) for item in summaries if item.id in ids
+        }
+        full_ownership = {item["id"]: tuple(item[key] for key in ownership) for item in full if item["id"] in ids}
+        assert summary_ownership == full_ownership

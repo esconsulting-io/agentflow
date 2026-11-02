@@ -373,6 +373,7 @@ class ArtifactTypeSummary(BaseModel):
     review_resolves_on: list[str]
     origin: Literal["system", "user"]
     editable: bool
+    owner_scope: dict[str, Any] | None
     managed: bool
     created_by_user_id: str | None
     created_at: datetime | None
@@ -381,7 +382,7 @@ class ArtifactTypeSummary(BaseModel):
     default_for_new_agent: bool
 
 
-@router.get("/artifact-types/catalog", response_model=list[ArtifactTypeSummary])
+@router.get("/artifact-type-catalog", response_model=list[ArtifactTypeSummary])
 async def get_artifact_type_summaries(
     include_unavailable: Annotated[bool, Query(description="Include unavailable artifact types")] = False,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -392,15 +393,19 @@ async def get_artifact_type_summaries(
     async with db.async_session_factory() as session:
         rows = await list_artifact_summaries(db=db, include_unavailable=include_unavailable, session=session)
         rows = [row for row in rows if is_artifact_exposed_in_catalog(row["name"])]
-        agents = await db.get_agent_names_by_artifact([row["id"] for row in rows], session=session)
+        agents = visible_agent_associations(
+            await db.get_agent_names_by_artifact([row["id"] for row in rows], session=session), principal=current_user
+        )
     summaries = []
     for row in rows:
         custom = bool(row["created_by_user_id"])
+        owner = row.pop("owner_scope")
         summaries.append(
             ArtifactTypeSummary(
                 **row,
                 origin="user" if custom else "system",
-                editable=custom,
+                editable=custom and can_manage_catalog_owner(owner),
+                owner_scope=owner.model_dump() if owner is not None else None,
                 managed=False,
                 agents=agents.get(row["id"], []),
                 default_for_new_agent=row["id"] in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,

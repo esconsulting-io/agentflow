@@ -180,7 +180,12 @@ async def list_artifacts(
 async def list_artifact_summaries(
     *, db, include_unavailable: bool = False, session: AsyncSession | None = None
 ) -> list[dict[str, Any]]:
-    """Settings rows without teaching prompts, renderer source, or example payloads."""
+    """Settings rows without teaching prompts, renderer source, or example payloads.
+
+    Applies the same catalog-ownership read policy as ``list_artifacts``: rows
+    whose owner is unresolved or outside the caller's selected scope are
+    omitted, and each row carries its resolved ``owner_scope``.
+    """
     async with session_scope(db, session) as scoped:
         result = await scoped.execute(
             sa_text("""
@@ -195,7 +200,13 @@ async def list_artifact_summaries(
             """),
             {"include_unavailable": include_unavailable},
         )
-        return [dict(row) for row in result.mappings()]
+        rows = [dict(row) for row in result.mappings()]
+        owners = await catalog_owners(scoped, "artifact_type", [row["id"] for row in rows])
+    return [
+        {**row, "owner_scope": owners[row["id"]]}
+        for row in rows
+        if row["id"] in owners and can_read_catalog_owner(owners[row["id"]])
+    ]
 
 
 # Per-``(tenant_id, agent_id)`` cache of one agent's artifact catalog.
