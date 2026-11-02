@@ -13,7 +13,7 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.goals.conversation_markers import goal_attention_marker_id
-from framework.goals.models import GoalCheckpoint, GoalCreate, GoalSnapshot
+from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalCreate, GoalSnapshot
 from framework.services import (
     conversation_service as conversation_service_module,
     goal_continuation_reconciliation as reconciliation,
@@ -21,6 +21,7 @@ from framework.services import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalAttentionEpisodeConflictError, GoalService
+from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.integration,
@@ -274,3 +275,40 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
         assert after_race.goal.version == reentered.goal.version
         assert "attention_reminders" not in after_race.goal.extra_metadata
         assert raced_marker.state == "resolved"
+
+
+async def test_stale_continuation_sweep_lists_only_overdue_active_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with _goal_database(monkeypatch) as (_database, conversation_id):
+        creator_id = f"auth0|{uuid4().hex}"
+        created = await GoalService.create_goal(
+            GoalCreate(
+                conversation_id=conversation_id,
+                objective="Wait for the vendor reply",
+                created_by_user_id=creator_id,
+                actor_type="user",
+                actor_id=creator_id,
+            )
+        )
+        now = utc_now_naive()
+        overdue, upcoming = [
+            await GoalService.create_continuation(
+                GoalContinuationCreate(
+                    goal_id=created.goal.id,
+                    summary=summary,
+                    actor_type="agent",
+                    actor_id="MainAgent",
+                    health_check_at=health_check_at,
+                    idempotency_key=f"{summary}-{uuid4().hex}",
+                )
+            )
+            for summary, health_check_at in (
+                ("overdue", now - timedelta(hours=1)),
+                ("upcoming", now + timedelta(hours=1)),
+            )
+        ]
+
+        stale = await reconciliation._list_stale_active_continuations(stale_after_seconds=3600, limit=1000)
+
+        stale_ids = {continuation.id for continuation in stale}
+        assert overdue.id in stale_ids
+        assert upcoming.id not in stale_ids

@@ -222,7 +222,7 @@ async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: i
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                """
+                f"""
                 SELECT c.*
                 FROM goal_continuations c
                 JOIN goal_runs g ON g.id = c.goal_id
