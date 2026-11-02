@@ -31,7 +31,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture
-async def completion(processing_tenant, monkeypatch, request):
+async def completion(processing_tenant, processing_tool_catalog, monkeypatch, request):
+    # The snapshot carries skills, so the follow-up run requires the catalog's ``load_skill``.
     suffix = uuid4().hex
     agent_id, conversation_id, child_id = f"agent_{suffix}", f"conv_{suffix}", f"child_{suffix}"
     user_id = canonical_test_user_id(f"auth0|{suffix}")

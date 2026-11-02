@@ -247,7 +247,17 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
     assert len(state.provider_calls) == 1
 
 
-async def test_goal_review_and_enforcement_run_under_the_root_turn(completion_intent, monkeypatch):
+@pytest.fixture
+async def goal_runtime_catalog(processing_tool_catalog):
+    """An active-goal run requires the catalog's goal tools and the ``goal-management`` skill."""
+    from framework.bootstrap.tenant_bootstrap import _sync_resource_catalog
+
+    await _sync_resource_catalog(await get_database())
+
+
+async def test_goal_review_and_enforcement_run_under_the_root_turn(
+    completion_intent, goal_runtime_catalog, monkeypatch
+):
     """Fails if the active goal's review or contract enforcement runs after the root turn is released."""
     from framework.budget.context import BudgetContext, BudgetSubject
     from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
