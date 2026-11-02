@@ -592,6 +592,7 @@ class BatchJobWorker(PollingWorker):
                     job_id=job_id,
                     request_payload=request_payload,
                     tenant_id=self.tenant,
+                    user_id=job.get("created_by_user_id"),
                 )
                 _metrics.increment("worker.batch.provider_jobs_submitted", tags=[f"tenant:{self.tenant}"])
             else:

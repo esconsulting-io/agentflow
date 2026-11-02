@@ -4,7 +4,7 @@ Chat admission is an estimate, not a promise that actual spend cannot exceed
 the hold or cap. Settlement always records the entire actual charge.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from decimal import ROUND_CEILING, Decimal
 import re
@@ -118,6 +118,32 @@ def estimate_cohere_rerank_reservation(
         raise AuthorityUnavailable("Rerank admission requires a positive captured price ceiling")
     usd_units(ceiling)
     return replace(snapshot, conservative=True, ceiling_usd=ceiling)
+
+
+def estimate_provider_batch_reservation(
+    snapshot: AttemptPriceSnapshot, *, item_input_tokens: Sequence[int], output_tokens: int
+) -> AttemptPriceSnapshot:
+    """Reserve a native provider batch as the sum of its items' chat estimates.
+
+    A provider batch is one paid exit that runs every item as its own chat
+    request under the single output limit the batch sends, so each item is
+    sized exactly as an interactive chat request would be.
+    """
+    if isinstance(item_input_tokens, (str, bytes)) or not isinstance(item_input_tokens, Sequence):
+        raise AuthorityUnavailable("Provider batch admission requires counted items")
+    if not item_input_tokens:
+        raise AuthorityUnavailable("Provider batch admission requires at least one counted item")
+    ceiling = sum(
+        (
+            estimate_chat_reservation(
+                snapshot, input_tokens=input_tokens, request_params={"max_tokens": output_tokens}
+            ).ceiling_usd
+            for input_tokens in item_input_tokens
+        ),
+        start=Decimal(0),
+    )
+    usd_units(ceiling)
+    return replace(snapshot, conservative=False, ceiling_usd=ceiling)
 
 
 def request_output_limit(request_params: Mapping[str, Any]) -> int:

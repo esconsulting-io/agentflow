@@ -1750,6 +1750,11 @@ class _BudgetReservationBundle:
         return self.tenant is not None or self.user is not None
 
 
+# The dispatch operation of one native provider batch submission; it is priced
+# as ``chat_completion`` and admitted as the sum of its items.
+PROVIDER_BATCH_DISPATCH_OPERATION = "provider_batch"
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderChargePlan:
     """Immutable billing identity and optional captured provider rate card."""
@@ -4474,8 +4479,10 @@ async def arm_provider_dispatch_accounting(
     )
     admission_fence = None
     admission_authority = None
+    # A native provider batch is chat traffic submitted in bulk, so it follows
+    # the same cap rollout switch as the local batch path's chat completions.
     enforce_budget = (
-        operation not in {"chat_completion", "responses_api"}
+        operation not in {"chat_completion", "responses_api", PROVIDER_BATCH_DISPATCH_OPERATION}
         or config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED
     )
     budget_log_data = {
@@ -4597,13 +4604,46 @@ async def arm_provider_dispatch_accounting(
     reservation_estimate = None
     if price_snapshot is None:
         raise LLMUsageAccountingError("Provider dispatch requires captured reservation prices")
-    from framework.billing.request_price_ceiling import price_request_reservation, request_output_limit
+    from framework.billing.request_price_ceiling import (
+        estimate_provider_batch_reservation,
+        price_request_reservation,
+        request_output_limit,
+    )
     from framework.budget.funder_authority import AuthorityUnavailable
 
     try:
         params = request_params if request_params is not None else {}
         input_tokens = None
-        if price_snapshot.operation == "chat_completion":
+        if operation == PROVIDER_BATCH_DISPATCH_OPERATION:
+            items = params.get("items")
+            if (
+                not isinstance(items, list)
+                or not items
+                or any(
+                    not isinstance(messages, list)
+                    or not messages
+                    or any(not isinstance(message, Mapping) for message in messages)
+                    for messages in items
+                )
+            ):
+                raise AuthorityUnavailable("Provider batch admission requires every item's assembled messages")
+            output_tokens = request_output_limit(params)
+            try:
+                item_input_tokens = await asyncio.to_thread(
+                    lambda: [
+                        _litellm_any.token_counter(
+                            model=canonical_model, messages=messages, use_default_image_token_count=True
+                        )
+                        for messages in items
+                    ]
+                )
+            except Exception as exc:
+                raise AuthorityUnavailable("Provider batch admission could not estimate item input tokens") from exc
+            reservation_estimate = {"item_input_tokens": item_input_tokens, "output_tokens": output_tokens}
+            price_snapshot = estimate_provider_batch_reservation(
+                price_snapshot, item_input_tokens=item_input_tokens, output_tokens=output_tokens
+            )
+        elif price_snapshot.operation == "chat_completion":
             messages = params.get("messages")
             if not isinstance(messages, list) or not messages or any(not isinstance(m, Mapping) for m in messages):
                 raise AuthorityUnavailable("Chat admission requires the assembled request messages")
@@ -4624,14 +4664,15 @@ async def arm_provider_dispatch_accounting(
                 "input_tokens": input_tokens,
                 "output_tokens": request_output_limit(params),
             }
-        # Always reprice the actual request; an earlier snapshot/hold is not
-        # permission to reuse a different request's estimate.
-        price_snapshot = price_request_reservation(
-            price_snapshot,
-            context_window=get_model_context_window(canonical_model),
-            request_params=params,
-            input_tokens=input_tokens,
-        )
+        if operation != PROVIDER_BATCH_DISPATCH_OPERATION:
+            # Always reprice the actual request; an earlier snapshot/hold is not
+            # permission to reuse a different request's estimate.
+            price_snapshot = price_request_reservation(
+                price_snapshot,
+                context_window=get_model_context_window(canonical_model),
+                request_params=params,
+                input_tokens=input_tokens,
+            )
         reservation_ceiling = canonical_decimal(price_snapshot.ceiling_usd)
     except AuthorityUnavailable as exc:
         if admission_fence is not None:

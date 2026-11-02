@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Awaitable, Collection
+from collections.abc import Awaitable, Collection, Mapping
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -64,13 +64,6 @@ class ProviderBatchError(RuntimeError):
 
 class ProviderBatchNotAcceptedError(ProviderBatchError):
     """Raised only when the provider authoritatively rejected the submission."""
-
-
-def _require_provider_batch_admission_support() -> None:
-    raise ProviderBatchError(
-        "Native provider batches do not yet support funder admission; no provider submission was made. "
-        "Use explicitly selected local execution for admission-controlled completions."
-    )
 
 
 @dataclass(frozen=True)
@@ -215,7 +208,6 @@ def validate_provider_batch_model(model: str) -> str:
 
 async def validate_provider_batch_request(request: CompletionRequest, tenant_id: str | None) -> None:
     """Fail closed before a provider-batch job is persisted."""
-    _require_provider_batch_admission_support()
     model = await _resolved_batch_model(request, tenant_id)
     provider = validate_provider_batch_model(model)
     if request.reasoning is not None and request.reasoning.mode != "omitted":
@@ -256,12 +248,14 @@ async def submit_provider_batch(
     *,
     job_id: str,
     request: CompletionRequest,
-    tenant_id: str | None,
+    credential_params: Mapping[str, Any],
 ) -> ProviderBatchSubmission:
-    # Recheck old queued jobs as well as newly submitted requests. Polling an
-    # already accepted batch remains available to retain its actual charges.
-    _require_provider_batch_admission_support()
-    request = await resolved_provider_batch_request(request, tenant_id)
+    """Send an already resolved request with the credential its admitted attempt captured.
+
+    The caller resolved the model and admitted the job's dispatch attempt under
+    this exact credential version; re-resolving either here could send a
+    different request or bill a different credential than the attempt records.
+    """
     model = request_model(request)
     provider = validate_provider_batch_model(model)
     work_items, response_format = build_provider_batch_work_items(request)
@@ -273,14 +267,14 @@ async def submit_provider_batch(
             request=request,
             work_items=work_items,
             response_format=response_format,
-            tenant_id=tenant_id,
+            credential_params=credential_params,
         )
     elif provider == "anthropic":
         metadata = await _submit_anthropic_batch(
             job_id=job_id,
             request=request,
             work_items=work_items,
-            tenant_id=tenant_id,
+            api_key=_captured_api_key(credential_params),
         )
     elif provider == "xai":
         metadata = await _submit_xai_batch(
@@ -288,7 +282,7 @@ async def submit_provider_batch(
             request=request,
             work_items=work_items,
             response_format=response_format,
-            tenant_id=tenant_id,
+            api_key=_captured_api_key(credential_params),
         )
     elif provider == "google":
         metadata = await _submit_gemini_batch(
@@ -296,7 +290,7 @@ async def submit_provider_batch(
             request=request,
             work_items=work_items,
             response_format=response_format,
-            tenant_id=tenant_id,
+            api_key=_captured_api_key(credential_params),
         )
     else:
         raise ProviderBatchError(f"Unsupported provider batch provider: {provider}")
@@ -375,11 +369,11 @@ async def _submit_litellm_batch(
     request: CompletionRequest,
     work_items: list[ProviderBatchWorkItem],
     response_format: dict[str, Any] | None,
-    tenant_id: str | None,
+    credential_params: Mapping[str, Any],
 ) -> dict[str, Any]:
     model = request_model(request)
     jsonl = _openai_compatible_jsonl(request, work_items, response_format).encode("utf-8")
-    kwargs = await _litellm_auth_kwargs(provider=provider, model=model, tenant_id=tenant_id)
+    kwargs = dict(credential_params)
     file_obj = await _litellm_submission_request(
         litellm.acreate_file(
             file=("batch_requests.jsonl", jsonl, "application/jsonl"),
@@ -489,10 +483,9 @@ async def _submit_anthropic_batch(
     job_id: str,
     request: CompletionRequest,
     work_items: list[ProviderBatchWorkItem],
-    tenant_id: str | None,
+    api_key: str,
 ) -> dict[str, Any]:
     model = request_model(request)
-    api_key = await _require_api_key(provider="anthropic", model=model, tenant_id=tenant_id)
     body = {
         "requests": [
             {
@@ -571,10 +564,9 @@ async def _submit_xai_batch(
     request: CompletionRequest,
     work_items: list[ProviderBatchWorkItem],
     response_format: dict[str, Any] | None,
-    tenant_id: str | None,
+    api_key: str,
 ) -> dict[str, Any]:
     model = request_model(request)
-    api_key = await _require_api_key(provider="xai", model=model, tenant_id=tenant_id)
     jsonl = _openai_compatible_jsonl(request, work_items, response_format).encode("utf-8")
     async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
         upload = await client.post(
@@ -672,10 +664,9 @@ async def _submit_gemini_batch(
     request: CompletionRequest,
     work_items: list[ProviderBatchWorkItem],
     response_format: dict[str, Any] | None,
-    tenant_id: str | None,
+    api_key: str,
 ) -> dict[str, Any]:
     model = request_model(request)
-    api_key = await _require_api_key(provider="google", model=model, tenant_id=tenant_id)
     jsonl = _gemini_jsonl(request, work_items, response_format).encode("utf-8")
     provider_model = provider_model_name(model)
     async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
@@ -1309,6 +1300,13 @@ async def _require_api_key(provider: str, model: str, tenant_id: str | None) -> 
     api_key = await _api_key_for_provider(provider=provider, model=model, tenant_id=tenant_id)
     if not api_key:
         raise ProviderBatchError(f"Provider batch execution for {provider!r} requires an API key")
+    return api_key
+
+
+def _captured_api_key(credential_params: Mapping[str, Any]) -> str:
+    api_key = credential_params.get("api_key")
+    if type(api_key) is not str or not api_key:
+        raise ProviderBatchError("Captured provider batch credentials have no api_key")
     return api_key
 
 

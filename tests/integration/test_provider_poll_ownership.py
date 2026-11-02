@@ -6,7 +6,6 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
-from typing import Any
 
 import pytest
 import sqlalchemy as sa
@@ -15,6 +14,7 @@ from framework.batch.job_store import (
     BatchJobClaimLost,
     JobMetadata,
     ProviderPollOwnership,
+    checkpoint_provider_batch_submission_intent,
     claim_submitted_provider_jobs,
     complete_provider_batch_poll,
     create_job,
@@ -27,11 +27,13 @@ from framework.batch.job_store import (
 )
 from framework.batch.models import CompletionRequest
 from framework.batch.processor import _record_provider_batch_usage_event, _serialize_provider_charge_plan
+from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.database.connection import get_database
 from framework.identity.principal import PrincipalRef
 from framework.llm.litellm_service import ProviderChargePlan
-from framework.services import outbox_service
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
@@ -113,6 +115,48 @@ async def provider_job_ids():
         await session.commit()
 
 
+async def _admitted_batch_attempt(job_id: str) -> dict[str, str]:
+    """Durable evidence for the job's admitted attempt, priced from its captured card."""
+    tenant_id = os.environ["TENANT"]
+    charge_plan = _provider_batch_charge_plan()
+    funding = AttemptFundingEvidence(
+        tenant_id=tenant_id,
+        captured_at=datetime.now(timezone.utc),
+        context=None,
+        user_id=_OWNER_USER_ID,
+        principal_type="human",
+    )
+    snapshot = snapshot_provider_rate_card(
+        rate_card=charge_plan.rate_card,
+        model_name="openai/gpt-5.4-mini",
+        operation="chat_completion",
+        request_dimensions=charge_plan.request_dimensions,
+        ceiling_usd=Decimal("1"),
+        conservative=False,
+    )
+    attempt = await arm_provider_dispatch_attempt(
+        tenant_id=tenant_id,
+        usage_event_key=f"provider_batch_usage_{job_id}",
+        budget_reservation_release=None,
+        dispatchable=True,
+        dispatch_evidence={
+            "funding": funding.model_dump(mode="json", by_alias=True),
+            "provider": "openai",
+            "model_name": "openai/gpt-5.4-mini",
+            "operation": "provider_batch",
+            "pricing_operation": "chat_completion",
+            "installation_id": charge_plan.installation_id,
+            "billing_scope_id": charge_plan.billing_scope_id,
+            "credential_version_id": charge_plan.credential_version_id,
+            "principal_type": "human",
+            "request_digest": "a" * 64,
+            "price_snapshot": snapshot.to_payload(),
+        },
+    )
+    assert attempt is not None
+    return {"attempt_id": attempt.attempt_id, "usage_event_key": attempt.usage_event_key}
+
+
 async def _create_submitted_provider_job(job_id: str) -> None:
     tenant_id = os.environ["TENANT"]
     await create_job(
@@ -131,6 +175,15 @@ async def _create_submitted_provider_job(job_id: str) -> None:
     )
     processing = await mark_processing(job_id)
     assert processing is not None
+    assert await checkpoint_provider_batch_submission_intent(
+        processing,
+        provider="openai",
+        model="openai/gpt-5.4-mini",
+        item_count=1,
+        request_digest="b" * 64,
+        execution_charge_plan=_serialize_provider_charge_plan(_provider_batch_charge_plan()),
+        dispatch_attempt=await _admitted_batch_attempt(job_id),
+    )
     assert await mark_provider_batch_submitted(
         processing,
         {
@@ -138,7 +191,6 @@ async def _create_submitted_provider_job(job_id: str) -> None:
             "model": "openai/gpt-5.4-mini",
             "provider_batch_id": f"external-{job_id}",
             "item_count": 1,
-            "agentflow_execution_charge_plan": _serialize_provider_charge_plan(_provider_batch_charge_plan()),
         },
     )
 
@@ -262,12 +314,10 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
         }
     )
 
-    async def _enqueue_without_inline_apply(handler_name: str, payload: dict[str, Any]) -> str:
-        return await outbox_service.enqueue_outbox(handler_name, payload, apply_inline=False)
-
     from framework.llm import litellm_service
 
-    monkeypatch.setattr(litellm_service, "enqueue_outbox", _enqueue_without_inline_apply)
+    # Keep the durable usage intent in the outbox instead of applying it inline.
+    monkeypatch.setattr(litellm_service, "schedule_outbox_apply", lambda *_args: None)
     await _record_provider_batch_usage_event(
         job_id=job_id,
         request=request,

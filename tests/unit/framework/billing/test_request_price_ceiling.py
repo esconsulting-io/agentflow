@@ -257,3 +257,37 @@ def test_embedding_bound_covers_each_input_at_model_context_capacity(inputs, cou
     result = price_request_reservation(snapshot, context_window=8192, request_params={"input": inputs})
     assert result.ceiling_usd == Decimal("0.002048") * count
     assert result.conservative is True
+
+
+def test_provider_batch_estimate_sums_each_item_at_its_own_input_tier():
+    from framework.billing.request_price_ceiling import estimate_chat_reservation, estimate_provider_batch_reservation
+
+    long_input = AttemptPriceRate(
+        meter="input_tokens",
+        unit="token",
+        unit_size=Decimal(1000000),
+        unit_price=Decimal(3),
+        rate_entry_id="long-input",
+        dimensions={"long_context_tier": "above_200000_tokens"},
+    )
+    snapshot = replace(_price_snapshot(), rates=(*_price_snapshot().rates, long_input), conservative=False)
+
+    batch = estimate_provider_batch_reservation(snapshot, item_input_tokens=[1000, 200001], output_tokens=1000)
+
+    per_item = [
+        estimate_chat_reservation(snapshot, input_tokens=tokens, request_params={"max_tokens": 1000}).ceiling_usd
+        for tokens in (1000, 200001)
+    ]
+    assert per_item == [Decimal("0.00225"), Decimal("0.602003")]
+    assert batch.ceiling_usd == sum(per_item)
+    assert batch.conservative is False
+    assert batch.rates == snapshot.rates
+
+
+@pytest.mark.parametrize("item_input_tokens", [[], "1000", [1000, 0], [1000, None]])
+def test_provider_batch_estimate_refuses_uncounted_items(item_input_tokens):
+    from framework.billing.request_price_ceiling import estimate_provider_batch_reservation
+    from framework.budget.funder_authority import AuthorityUnavailable
+
+    with pytest.raises(AuthorityUnavailable):
+        estimate_provider_batch_reservation(_price_snapshot(), item_input_tokens=item_input_tokens, output_tokens=10)
