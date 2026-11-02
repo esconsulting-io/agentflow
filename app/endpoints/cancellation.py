@@ -729,7 +729,7 @@ async def cancel_background_task(
     ),
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
-    """Cancel a queued or running background async task (tool_async / sub_agent_async)."""
+    """Cancel a queued or running background async task."""
     job = await get_status(task_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Background task '{task_id}' not found")
@@ -742,6 +742,12 @@ async def cancel_background_task(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     status = str(job.get("status") or "")
+    if metadata.get("operation") == "evaluation_run":
+        # Cancelling the job alone would strand its run and leave its in-flight chats running.
+        raise HTTPException(
+            status_code=409,
+            detail="Evaluation runs are cancelled with POST /api/v1/evals/runs/{run_id}/cancel",
+        )
     if status == "cancelled":
         return {
             "success": True,
@@ -755,7 +761,8 @@ async def cancel_background_task(
             detail=f"Background task '{task_id}' is already {status} and cannot be cancelled",
         )
 
-    config = metadata.get("config", {}) if isinstance(metadata, dict) else {}
+    config = metadata.get("config", {})
+
     tool_call_id = config.get("tool_call_id")
     conversation_id = config.get("conversation_id")
 

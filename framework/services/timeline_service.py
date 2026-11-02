@@ -39,6 +39,7 @@ from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import is_nonblocking_question_content
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_value
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
@@ -435,6 +436,8 @@ def build_assistant_metadata(
     context_usage = public_context_usage_from_metrics(cm)
     if context_usage is not None:
         result["context_usage"] = context_usage
+    if cm.get(DEBUG_CAPTURE_METRIC_KEY) is True:
+        result[DEBUG_CAPTURE_METRIC_KEY] = True
     reasoning = cm.get("primary_reasoning_effort")
     if reasoning is not None:
         result["reasoning_effort"] = reasoning
@@ -814,6 +817,7 @@ class TimelineBuilder:
                     "show_in_panel": dm.get("show_in_panel", False),
                     "source_type": dm.get("source_type"),
                     **_trace_phase_metadata(ep.extra_metadata),
+                    **({"mocked": True} if ep.extra_metadata.get("mocked") is True else {}),
                 },
                 "timestamp": ep.started_at.isoformat() if ep.started_at else None,
                 "call_type": call_type,

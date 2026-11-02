@@ -151,6 +151,7 @@ from framework.budget.attempts import (
 )
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.identity import TenantShardIdentity
+from framework.budget.run_budget import RunReservationDenied
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     get_agent_id,
@@ -492,7 +493,7 @@ class DiagnosticPhaseChannel:
     ``finish`` as they happen and the agent drains them into trace-phase events within
     their own await window.
 
-    Only registered for debug / agent-lab streams (``persist_trace_phases``); the
+    Only registered for debug streams (``persist_trace_phases``); the
     default path never creates a channel and the span helpers pay no cost.
     """
 
@@ -2626,6 +2627,20 @@ class BudgetLimitReached(RuntimeError):
         super().__init__("An applicable monthly LLM budget has been reached")
 
 
+class RunBudgetReached(RuntimeError):
+    """The run's own spend cap denied the call before dispatch; no monthly cap was the reason."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Not enough unreserved budget for this provider call. "
+            "The run cap includes settled charges and pending reservations. No provider request was sent."
+        )
+
+
+class UserBudgetLimitReached(BudgetLimitReached):
+    """The caller's own monthly cap, not the funder's, refused the request before dispatch."""
+
+
 # Provider HTTP statuses that reject a request before any generation runs:
 # invalid request, auth, OpenRouter's insufficient credits, permission/moderation,
 # unknown model, request too large, validation, and rate limiting. 408 and 5xx
@@ -4180,7 +4195,8 @@ async def record_llm_usage_event(
     billable = execution_charge is not None
     if (
         not success
-        and error_type in {"BudgetLimitReached", "BudgetEnforcementUnavailable"}
+        and error_type
+        in {"BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached", "BudgetEnforcementUnavailable"}
         and provider_dispatch_attempt is None
         and provider_budget_attempt is None
         and not billable
@@ -4263,9 +4279,7 @@ async def record_llm_usage_event(
             raise LLMUsageAccountingError("Request-total execution charges cannot carry rate_card_id")
     if not tenant_id:
         return False
-    conversation_id = getattr(context, "conversation_id", None)
-    if conversation_id is None:
-        conversation_id = get_conversation_id()
+    conversation_id = _resolve_usage_conversation_id(context)
     if pricing_version is None:
         # No precomputed cost breakdown (failure paths, zero-token calls):
         # stamp the rate snapshot in effect when the row is written.
@@ -4440,6 +4454,10 @@ async def arm_provider_dispatch_accounting(
     resolved_model_name: str | None = None,
     context: Any | None = None,
 ) -> ProviderDispatchAttempt | None:
+    from framework.evals.attempt import verify_eval_attempt
+    from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
+
+    await verify_eval_attempt(EvalEnvironmentAttemptPhase.PROVIDER)
     if tenant_id is None:
         raise BudgetEnforcementUnavailable("Redis admission requires a tenant before provider dispatch")
     require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
@@ -4452,6 +4470,7 @@ async def arm_provider_dispatch_accounting(
         context=_budget_context_for_provider_attempt(context),
         user_id=get_usage_principal_id(),
         principal_type=get_usage_principal_type(),
+        run_budget=principal.runtime_run_budget if principal is not None else None,
     )
     admission_fence = None
     admission_authority = None
@@ -4657,6 +4676,7 @@ async def arm_provider_dispatch_accounting(
             "price_snapshot": price_snapshot.to_payload() if price_snapshot is not None else None,
             "reservation_estimate": reservation_estimate,
             "provider_request_id": provider_request_id,
+            "conversation_id": _resolve_usage_conversation_id(context),
             "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
         },
     )
@@ -4664,6 +4684,7 @@ async def arm_provider_dispatch_accounting(
     if admission_fence is not None:
         from framework.budget.funder_admission import admit_prepared_attempt
         from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+        from framework.budget.user_redis import UserReservationDenied
 
         if attempt is None or admission_authority is None:
             raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
@@ -4683,6 +4704,10 @@ async def arm_provider_dispatch_accounting(
                 event="chat_budget_admission_blocked",
                 data={**budget_log_data, "attempt_id": attempt.attempt_id, "reason": str(exc)},
             )
+            if isinstance(exc, RunReservationDenied):
+                raise RunBudgetReached() from exc
+            if isinstance(exc, UserReservationDenied):
+                raise UserBudgetLimitReached() from exc
             raise BudgetLimitReached() from exc
         except AuthorityUnavailable as exc:
             logger.warning(
@@ -5518,6 +5543,14 @@ def resolve_usage_user_id(context: Any | None = None) -> str | None:
 
 
 _resolve_usage_user_id = resolve_usage_user_id
+
+
+def _resolve_usage_conversation_id(context: Any | None) -> str | None:
+    """Link an attempt and its usage row to the same conversation, the key evaluation reports read spend by."""
+    conversation_id = getattr(context, "conversation_id", None)
+    if conversation_id is None:
+        return get_conversation_id()
+    return conversation_id
 
 
 def _resolve_usage_agent_id(context: Any | None = None) -> str | None:

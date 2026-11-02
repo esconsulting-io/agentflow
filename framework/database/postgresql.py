@@ -29,6 +29,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.specs import normalize_artifact_state
+from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin, _fence_root_turn
@@ -479,13 +480,22 @@ class PostgreSQLDatabase(
         unread: bool | None = None,
         viewer_user_id: str | None = None,
         scope_partition_key: str | None = None,
+        conversation_id: str | None = None,
     ) -> list[Any]:
-        """Shared filters for list/count conversation queries."""
+        """Shared filters for list/count conversation queries.
+
+        Evaluation conversations stay out of every list unless the query names them: by the evaluation owner (the
+        evals route) or by exact conversation id (the running turn searching its own conversation).
+        """
         filters: list[Any] = [Conversation.is_active]
         if created_from is not None:
             filters.append(Conversation.created_at >= created_from)
         if created_before is not None:
             filters.append(Conversation.created_at < created_before)
+        if conversation_id is not None:
+            filters.append(Conversation.id == conversation_id)
+        elif owner_user_id != EVALUATION_SERVICE_IDENTITY.user_id:
+            filters.append(Conversation.owner_user_id.is_distinct_from(EVALUATION_SERVICE_IDENTITY.user_id))
         if scope_partition_key is not None:
             filters.append(Conversation.scope_partition_key == scope_partition_key)
         included_origin_types = validate_conversation_origin_type_filter(origin_type)
@@ -938,14 +948,14 @@ class PostgreSQLDatabase(
         session_metadata: dict[str, Any],
         expected_agent_lab_metadata: dict[str, Any],
         message_id: str,
-        message_lanes: list[dict[str, Any]],
+        message_responses: list[dict[str, Any]],
     ) -> tuple[ConversationData, ConversationData] | None:
-        """Commit one recommendation approval and its lane as one transaction.
+        """Commit one recommendation approval and its response as one transaction.
 
-        The parent CAS, child lane, and seeded message update must either all
-        become visible or none of them may persist. The stable child origin
-        also lets a retry reuse a child created by an interrupted older
-        attempt instead of creating a second lane.
+        The parent CAS, child candidate, and seeded message update must either
+        all become visible or none of them may persist. The stable child origin
+        also lets a retry reuse a child created by an interrupted older attempt
+        instead of creating a second candidate conversation.
         """
         now = utc_now_naive()
         async with self.async_session_factory() as session, session.begin():
@@ -1016,7 +1026,7 @@ class PostgreSQLDatabase(
                 or typing_cast(str, child.agent_id) != agent_id
                 or typing_cast(str, child.owner_user_id) != owner_user_id
             ):
-                raise ValueError("Agent Lab approval origin belongs to a different lane")
+                raise ValueError("Agent Lab approval origin belongs to a different candidate conversation")
 
             next_agent_lab_metadata = session_metadata.get(AGENT_LAB_ORIGIN_TYPE)
             if not isinstance(next_agent_lab_metadata, dict):
@@ -1025,7 +1035,7 @@ class PostgreSQLDatabase(
             parent.extra_metadata = parent_metadata
             parent.updated_at = now
             message_metadata = dict(message_part.extra_metadata or {})
-            message_metadata["lanes"] = message_lanes
+            message_metadata["responses"] = message_responses
             message_part.extra_metadata = message_metadata
             message_part.completed_at = now
 

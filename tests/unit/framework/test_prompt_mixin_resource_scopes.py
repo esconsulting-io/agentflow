@@ -4,7 +4,7 @@ import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import clear_context, get_artifacts, get_knowledge_bases, get_skills
-from framework.evals.context import active_prompt_fixture_set
+from framework.evals.context import active_prompt_eval_environment
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
@@ -28,7 +28,7 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
         seen["knowledge_bases"] = get_knowledge_bases()
         seen["skills"] = get_skills()
         seen["artifacts"] = get_artifacts()
-        seen["fixture_set"] = active_prompt_fixture_set()
+        seen["eval_environment"] = active_prompt_eval_environment()
         return {}
 
     clear_context()
@@ -36,7 +36,7 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
 
     try:
         await _PromptHost()._prepare_request_context(
-            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[], eval_fixture_set="core"),
+            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[], eval_environment="core"),
             ExecutionContext(call_id="call_1"),
         )
     finally:
@@ -46,5 +46,5 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
         "knowledge_bases": [],
         "skills": ["brand"],
         "artifacts": [],
-        "fixture_set": "core",
+        "eval_environment": "core",
     }

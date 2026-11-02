@@ -140,6 +140,7 @@ async def resolve_agent_knowledge_base_scope(
                 current_user,
                 require_available=True,
                 request=http_request,
+                metadata_only=True,
             )
 
     results = await asyncio.gather(*(authorize(kb_id) for kb_id in requested), return_exceptions=skip_not_found)

@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, Field
 
+from framework.evals.datasets import EvalDataset as EvalDataset, EvalTurn as EvalTurn
+
 # Canonical failure taxonomy emitted by the LLM judge as `primary_failure`.
 # "none" is the verdict for a turn that passed. Every other key names the single
 # most important reason a turn failed. This is the one source of truth for both
@@ -24,30 +26,6 @@ PRIMARY_FAILURE_TAXONOMY = {
 }
 PRIMARY_FAILURE_VALUES = list(PRIMARY_FAILURE_TAXONOMY)
 EVAL_VERDICT_VALUES = ("pass", "fail", "excluded")
-
-
-class EvalTurn(BaseModel):
-    """A single user-agent turn extracted from a real conversation."""
-
-    user_message: str
-    agent: str | None = None
-    reference_response: str = ""
-    reference_tool_calls: list[str] = Field(default_factory=list)
-    required_tool_calls: list[str] = Field(default_factory=list)
-    reference_cost: float | None = None
-    reference_latency_ms: float | None = None
-    reference_model: str | None = None
-
-
-class EvalDataset(BaseModel):
-    """A replayable evaluation dataset extracted from conversation_parts."""
-
-    id: str
-    source_conversation_id: str
-    agent: str | None = "MainAgent"
-    tags: list[str] = Field(default_factory=list)
-    guardrails_enabled: bool = False
-    turns: list[EvalTurn] = Field(default_factory=list)
 
 
 class DimensionScores(BaseModel):

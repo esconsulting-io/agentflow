@@ -271,9 +271,9 @@ def resolve_user_turn_started_at(
     1. The persisted ``conversation_parts.started_at`` of the user row this run
        was started for. Immutable, so every future rebuild of that part renders
        the identical anchor and the prompt-cache prefix survives. An eval
-       fixture set's frozen moment is already *in* this value: the fixture
-       clock is applied where the row is written, not read back here, so a
-       fixture run's live anchor and its rebuilt anchor are the same bytes by
+       environment's frozen moment is already *in* this value: the environment
+       clock is applied where the row is written, not read back here, so an
+       environment run's live anchor and its rebuilt anchor are the same bytes by
        construction rather than by two code paths agreeing.
     2. This run's start instant, read once and fixed for the whole run. Only
        reachable for runs whose trigger message is never persisted and

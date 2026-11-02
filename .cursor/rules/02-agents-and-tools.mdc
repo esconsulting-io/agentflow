@@ -246,6 +246,7 @@ async def render(ctx: PromptContext) -> str: ...
 - `tags`: metadata used by runtime routing, including user reminders
 - `no_cache`: bypass the per-block TTL cache for request-scoped content
 - `scope_key`: callable that appends a per-call scope string to the cache key; mutually exclusive with `no_cache`
+- `supports_evaluation`: dynamic builders default to excluded from candidate and judge prompts, including preloads and cached content. Opt in only for assigned capability metadata or controlled evaluation context. Never read human profiles, personal memory, or live business data. Evaluation caches are separated from ordinary requests and from other fixture environments.
 - `configurable`: surfaces the block in the prompt configuration UI
 - If the builder takes `ctx`/`context`, the registry passes `PromptContext`; if it takes `agent_name: str`, the registry passes the current agent name.
 

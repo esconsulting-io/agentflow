@@ -97,3 +97,51 @@ async def test_scoped_off_kb_is_denied_before_direct_file_or_document_access(
         await helpers.get_authorized_kb_from_database("kb-id", principal, request=None)
 
     assert exc_info.value.status_code == 404
+
+
+_PREFLIGHT_KB_ID = "6b0c5f0e-6a43-4f37-9f8d-2b7f2c1d9e41"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["available", "unavailable", "foreign", "missing"])
+async def test_chat_kb_preflight_checks_access_without_initializing_source(monkeypatch, state):
+    """A source outage must reach retrieval, while metadata access denials remain 404."""
+    from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
+
+    user_id = canonical_test_user_id("auth0|kb-owner")
+    principal = authenticated_principal_fixture(user_id=user_id, tenant_name="tenant-a")
+    kb = SimpleNamespace(
+        id=_PREFLIGHT_KB_ID,
+        name="Knowledge",
+        available=state != "unavailable",
+        created_by_user_id=user_id if state != "foreign" else "another-owner",
+        is_public=False,
+    )
+    monkeypatch.setattr(helpers, "_is_tenant_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        helpers,
+        "load_knowledge_base_without_initialization",
+        AsyncMock(return_value=None if state == "missing" else kb),
+    )
+    source_load = AsyncMock(side_effect=RuntimeError("source unavailable"))
+    monkeypatch.setattr(helpers, "get_kb_from_database", source_load)
+    # Assignment visibility is projected in SQL first; this test covers the per-KB metadata check after it.
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_base_scope.visible_knowledge_base_ids",
+        AsyncMock(side_effect=lambda _request, _user, kb_ids, **_kwargs: kb_ids),
+    )
+    db = SimpleNamespace(get_knowledge_bases=AsyncMock(return_value=[_PREFLIGHT_KB_ID]))
+    arguments = {
+        "db": db,
+        "agent_db_id": "agent-id",
+        "agent_name": "Knowledge",
+        "requested_kb_ids": [_PREFLIGHT_KB_ID],
+        "current_user": principal,
+    }
+    if state == "available":
+        assert await resolve_agent_knowledge_base_scope(**arguments) == [_PREFLIGHT_KB_ID]
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await resolve_agent_knowledge_base_scope(**arguments)
+        assert exc.value.status_code == 404
+    source_load.assert_not_awaited()

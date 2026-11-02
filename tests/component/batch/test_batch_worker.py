@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.endpoints import evals
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.job_store import SubmittedProviderJobClaim
@@ -734,3 +735,75 @@ async def test_single_batch_worker_loads_status_without_hydrating_items():
 
     get_status_mock.assert_awaited_once_with("job_123")
     process_job_mock.assert_awaited_once_with(job)
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_passes_eval_budget_without_hydrating_work_items(monkeypatch):
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "evaluation_job_123",
+        "created_by_user_id": "auth0|user_123",
+        "metadata": {
+            "operation": "evaluation_run",
+            "config": {"run_id": "eval_123", "principal": {"user_id": "auth0|user_123"}},
+            "budget_context": {"provider": "syncly"},
+        },
+    }
+    dispatched: dict[str, object] = {}
+    process_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(evals, "process_evaluation_run_job", process_mock)
+
+    def capture_dispatch(**kwargs):
+        dispatched.update(kwargs)
+        return True
+
+    monkeypatch.setattr(worker, "_dispatch_background_job", capture_dispatch)
+
+    await worker._process_job(job)
+    await dispatched["awaitable_factory"]()
+
+    assert dispatched["operation"] == "evaluation_run"
+    process_mock.assert_awaited_once_with(
+        job_id="evaluation_job_123",
+        request_payload={"run_id": "eval_123", "principal": {"user_id": "auth0|user_123"}},
+        budget_context={"provider": "syncly"},
+        tenant_id="tenant_a",
+        user_id="auth0|user_123",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generation_is_current", [True, False])
+async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypatch, generation_is_current):
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "evaluation_job_456",
+        "claim_generation": 7,
+        "created_by_user_id": "auth0|user_123",
+        "metadata": {
+            "operation": "evaluation_run",
+            "config": {"run_id": "eval_456", "principal": {"user_id": "auth0|user_123"}},
+            "budget_context": {"provider": "syncly"},
+        },
+    }
+    process_mock = AsyncMock(side_effect=ValueError("invalid persisted payload"))
+    fail_run_mock = AsyncMock(return_value=generation_is_current)
+    monkeypatch.setattr(evals, "process_evaluation_run_job", process_mock)
+    monkeypatch.setattr(evals.EvaluationRunService, "fail_run", fail_run_mock)
+
+    with patch(
+        "framework.workers.batch_worker.fail_queued_job_if_generation",
+        new=AsyncMock(),
+    ) as fail_queued_mock:
+        await worker._process_job(job)
+        await asyncio.sleep(0)
+        await worker._async_job_tasks[job["id"]]
+
+    fail_queued_mock.assert_not_awaited()
+    fail_run_mock.assert_awaited_once()
+    assert fail_run_mock.await_args.kwargs == {
+        "run_id": "eval_456",
+        "job_id": "evaluation_job_456",
+        "error": "invalid persisted payload",
+        "failed_claim_generation": 7,
+    }

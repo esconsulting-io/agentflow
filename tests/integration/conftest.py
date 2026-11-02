@@ -13,6 +13,7 @@ from psycopg import sql as psycopg_sql
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
 
 from framework.database.connection import (
     _tenant_database_registry,
@@ -28,6 +29,7 @@ from tests.fixtures.session_database import record_provisioned_database
 _PROCESSING_TENANT_PREFIX = "processing-test-"
 _OWNED_TENANT_PREFIX = "owned-test-"
 _TENANT_TEMPLATE_PREFIX = "tenant-template-"
+_MODEL_POLICY_COLUMNS = "llm_disabled_providers, llm_enabled_models, llm_disabled_models"
 
 
 @pytest_asyncio.fixture
@@ -60,7 +62,8 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
     from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
     from framework.budget.funder_rebuild import initialize_funder
     from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-    from framework.budget.user_reconciliation import reconcile_users
+    from framework.budget.run_budget import RunCounter
+    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter
 
     context = BudgetContext(
@@ -90,6 +93,7 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
             shard=fence.shard,
             period_start=fence.period_start,
         )
+        assert await reconcile_runs(db.async_session_factory, authority, tenant_id=processing_tenant, shard=fence.shard)
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         try:
             yield context, fence, authority
@@ -99,6 +103,8 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
                 await authority.redis.delete(*keys)
             user_prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
             user_keys = [key async for key in authority.redis.scan_iter(match=user_prefix + ":*")]
+            run_prefix = RunCounter(fence.shard, "baseline").prefix
+            user_keys += [key async for key in authority.redis.scan_iter(match=run_prefix + ":*")]
             if user_keys:
                 await authority.redis.delete(*user_keys)
             # Immutable attempts and audits survive until the fixture drops the
@@ -255,7 +261,25 @@ async def processing_tenant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[str]:
     async with _bound_tenant(disposable_processing_tenant, monkeypatch) as tenant:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            model_policy = (await session.execute(sa.text(f"SELECT {_MODEL_POLICY_COLUMNS} FROM tenant_config"))).one()
         yield tenant
+        # The processing database outlives the test; a model policy one test narrows (evaluation run
+        # creation refuses disabled models) must not leak into the next test.
+        db = await get_database()
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.text(
+                    "UPDATE tenant_config SET llm_disabled_providers = :disabled_providers, "
+                    "llm_enabled_models = :enabled_models, llm_disabled_models = :disabled_models"
+                ).bindparams(
+                    sa.bindparam("disabled_providers", type_=JSONB),
+                    sa.bindparam("enabled_models", type_=JSONB),
+                    sa.bindparam("disabled_models", type_=JSONB),
+                ),
+                dict(zip(("disabled_providers", "enabled_models", "disabled_models"), model_policy, strict=True)),
+            )
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")

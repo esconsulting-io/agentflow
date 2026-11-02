@@ -99,6 +99,16 @@ provider_attempt_evidence = sa.Table(
         sa.text("(evidence #>> '{dispatch_evidence,funding,user_id}')"),
         postgresql_where=sa.text("evidence #>> '{dispatch_evidence,funding,principal_type}'='human'"),
     ),
+    Index(
+        "provider_attempt_run_budget_idx",
+        "tenant_name",
+        postgresql_where=sa.text("(evidence #>> '{dispatch_evidence,funding,run_budget,run_id}') IS NOT NULL"),
+    ),
+    Index(
+        "provider_attempt_conversation_idx",
+        sa.text("(evidence #>> '{dispatch_evidence,conversation_id}')"),
+        postgresql_where=sa.text("evidence #>> '{dispatch_evidence,conversation_id}' IS NOT NULL"),
+    ),
 )
 provider_attempt_transitions = sa.Table(
     "provider_attempt_transitions",
@@ -293,6 +303,241 @@ class Agent(Base):
     )
 
 
+class EvaluationQuestionSet(Base):
+    """Reusable ordered questions and expected answers owned by one user."""
+
+    __tablename__ = "evaluation_question_sets"
+
+    id = Column(String(255), primary_key=True)
+    owner_user_id = Column(String(255), nullable=False)
+    name = Column(String(255), nullable=False)
+    eval_environment = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    questions = orm_relationship(
+        "EvaluationQuestionSetItem",
+        back_populates="question_set",
+        cascade="all, delete-orphan",
+        order_by="EvaluationQuestionSetItem.position",
+    )
+    __table_args__ = (Index("idx_evaluation_question_sets_owner_updated", "owner_user_id", "updated_at"),)
+
+
+class EvaluationQuestionSetItem(Base):
+    """One ordered question in a reusable question set: its user turns, each with the answer it is judged against."""
+
+    __tablename__ = "evaluation_question_set_items"
+
+    id = Column(String(255), primary_key=True)
+    question_set_id = Column(
+        String(255),
+        ForeignKey("evaluation_question_sets.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    position = Column(Integer, nullable=False)
+    # Ordered ``[{"question": ..., "expected_answer": ...}]``; a candidate answers every turn in one conversation.
+    turns = Column(JSONB, nullable=False)
+    scenario_id = Column(String(255), nullable=True)
+    eval_environment = Column(String(255), nullable=True)
+    tool_mocks = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+
+    question_set = orm_relationship("EvaluationQuestionSet", back_populates="questions")
+
+    __table_args__ = (
+        UniqueConstraint("question_set_id", "position", name="uq_evaluation_question_set_items_position"),
+    )
+
+
+class EvaluationRun(Base):
+    """Durable parent record for one evaluation matrix execution."""
+
+    __tablename__ = "evaluation_runs"
+
+    id = Column(String(255), primary_key=True)
+    owner_user_id = Column(String(255), nullable=False)
+    status = Column(String(32), nullable=False, server_default="queued")
+    active_job_id = Column(String(255), nullable=True)
+    question_set_ids = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    source_evaluation = Column(JSONB, nullable=True)
+    agent_configuration = Column(JSONB, nullable=True)
+    max_cost_usd = Column(sa.Numeric(18, 8), nullable=True)
+    # The judge the run's judge attempts dispatch with, reruns included; a re-judge may name another.
+    judge_model_id = Column(String(255), nullable=False)
+    judge_reasoning = Column(JSONB, nullable=False)
+    judge_request_overrides = Column(JSONB, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    questions = orm_relationship(
+        "EvaluationQuestion",
+        back_populates="run",
+        cascade="all, delete-orphan",
+        order_by="EvaluationQuestion.position",
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="check_evaluation_run_status",
+        ),
+        CheckConstraint("max_cost_usd > 0", name="check_evaluation_run_max_cost_positive"),
+        Index(
+            "idx_evaluation_runs_lab_session",
+            sa.text("(source_evaluation ->> 'session_id')"),
+            postgresql_where=sa.text("source_evaluation IS NOT NULL"),
+        ),
+        Index("idx_evaluation_runs_owner_created", "owner_user_id", "created_at"),
+    )
+
+
+class EvaluationQuestion(Base):
+    """One question in an evaluation run."""
+
+    __tablename__ = "evaluation_questions"
+
+    id = Column(String(255), primary_key=True)
+    run_id = Column(String(255), ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False)
+    position = Column(Integer, nullable=False)
+    turns = Column(JSONB, nullable=False)
+    scenario_id = Column(String(255), nullable=True)
+    eval_environment = Column(String(255), nullable=True)
+    tool_mocks = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+
+    run = orm_relationship("EvaluationRun", back_populates="questions")
+    candidate_attempts = orm_relationship(
+        "EvaluationCandidateAttempt",
+        back_populates="question",
+        cascade="all, delete-orphan",
+        order_by="EvaluationCandidateAttempt.candidate_position, EvaluationCandidateAttempt.attempt_number, "
+        "EvaluationCandidateAttempt.id",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("run_id", "position", name="uq_evaluation_questions_run_position"),
+        Index("idx_evaluation_questions_run", "run_id", "position"),
+    )
+
+
+class EvaluationCandidateAttempt(Base):
+    """One model candidate execution by one agent for one evaluation question."""
+
+    __tablename__ = "evaluation_candidate_attempts"
+
+    id = Column(String(255), primary_key=True)
+    question_id = Column(String(255), ForeignKey("evaluation_questions.id", ondelete="CASCADE"), nullable=False)
+    agent_id = Column(String(255), nullable=False)
+    model_id = Column(String(255), nullable=True)
+    reasoning = Column(JSONB, nullable=False, server_default=sa.text('\'{"mode": "omitted"}\'::jsonb'))
+    request_overrides = Column(JSONB, nullable=True)
+    label = Column(String(255), nullable=True)
+    candidate_position = Column(Integer, nullable=False)
+    attempt_number = Column(Integer, nullable=False, server_default="1")
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    candidate_answer = Column(Text, nullable=True)
+    status = Column(String(32), nullable=False, server_default="pending")
+    error = Column(Text, nullable=True)
+    error_category = Column(String(64), nullable=True)
+    # The 1-based turn whose chat the worker recorded the failure at; null for a completed or never-started attempt.
+    failed_turn = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    question = orm_relationship("EvaluationQuestion", back_populates="candidate_attempts")
+    judge_attempts = orm_relationship(
+        "EvaluationJudgeAttempt",
+        back_populates="candidate_attempt",
+        cascade="all, delete-orphan",
+        order_by="EvaluationJudgeAttempt.attempt_number, EvaluationJudgeAttempt.id",
+    )
+
+    __table_args__ = (
+        CheckConstraint("attempt_number >= 1", name="check_evaluation_attempt_number"),
+        CheckConstraint("failed_turn >= 1", name="check_evaluation_attempt_failed_turn"),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'completed', 'failed', 'unknown', 'not_run')",
+            name="check_evaluation_attempt_status",
+        ),
+        UniqueConstraint(
+            "question_id",
+            "candidate_position",
+            "attempt_number",
+            name="uq_evaluation_candidate_attempt_position_number",
+        ),
+        Index("idx_evaluation_candidate_attempts_question", "question_id", "candidate_position", "attempt_number"),
+    )
+
+
+class EvaluationJudgeAttempt(Base):
+    """One structured judge execution for one candidate attempt."""
+
+    __tablename__ = "evaluation_judge_attempts"
+
+    id = Column(String(255), primary_key=True)
+    candidate_attempt_id = Column(
+        String(255),
+        ForeignKey("evaluation_candidate_attempts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    judge_agent_id = Column(String(255), nullable=False)
+    # The exact judge this attempt dispatches with: the run's judge, or a re-judge's override.
+    model_id = Column(String(255), nullable=False)
+    reasoning = Column(JSONB, nullable=False)
+    attempt_number = Column(Integer, nullable=False, server_default="1")
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(32), nullable=False, server_default="pending")
+    verdict = Column(JSONB, nullable=True)
+    # One ``{"turn", "verdict", "reason"}`` per question turn, in turn order; set with the verdict.
+    turn_verdicts = Column(JSONB, nullable=True)
+    error = Column(Text, nullable=True)
+    error_category = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    candidate_attempt = orm_relationship("EvaluationCandidateAttempt", back_populates="judge_attempts")
+
+    __table_args__ = (
+        CheckConstraint("attempt_number >= 1", name="check_evaluation_judge_attempt_number"),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'completed', 'failed', 'unknown', 'not_run')",
+            name="check_evaluation_judge_attempt_status",
+        ),
+        UniqueConstraint(
+            "candidate_attempt_id",
+            "judge_agent_id",
+            "model_id",
+            "attempt_number",
+            name="uq_evaluation_judge_attempt_candidate_agent_model_number",
+        ),
+        Index("idx_evaluation_judge_attempts_candidate", "candidate_attempt_id", "attempt_number"),
+    )
+
+
+class EvaluationEnvironmentSession(Base):
+    """Sparse mutable state for one tenant-local evaluation conversation."""
+
+    __tablename__ = "evaluation_environment_sessions"
+
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    eval_environment = Column(String(255), nullable=False)
+    environment_fingerprint = Column(String(64), nullable=False)
+    next_interaction = Column(Integer, nullable=False, server_default="0")
+    state_updates = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("next_interaction >= 0", name="check_evaluation_environment_next_interaction"),
+        CheckConstraint(
+            "jsonb_typeof(state_updates) = 'object'",
+            name="check_evaluation_environment_state_updates_object",
+        ),
+    )
+
+
 class Conversation(Base):
     """Conversation table storing chat sessions."""
 
@@ -375,7 +620,8 @@ class Conversation(Base):
             "'direct_tool_chat', "
             "'direct_sub_agent_chat', "
             "'slack_thread', "
-            "'agent_lab'"
+            "'agent_lab', "
+            "'experiment'"
             ")",
             name="check_conversation_origin_type",
         ),
@@ -2846,7 +3092,7 @@ class ArtifactInstance(Base):
 
 # Tool arguments, tool results, model text, and artifact payloads land in these
 # rows verbatim, and Postgres rejects NUL in both text and jsonb.
-for _model_output_model in (ConversationPart, ArtifactInstance):
+for _model_output_model in (ConversationPart, ArtifactInstance, EvaluationCandidateAttempt, EvaluationJudgeAttempt):
     event.listen(_model_output_model, "before_insert", replace_nul_characters_in_row)
     event.listen(_model_output_model, "before_update", replace_nul_characters_in_row)
 

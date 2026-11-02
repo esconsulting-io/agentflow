@@ -414,6 +414,10 @@ class PromptBlockRegistration:
     promoted sub-agent-as-root still counts as DIRECT); the runtime suppresses
     it at DELEGATED position. The gate keys on invocation position, never on
     class kind."""
+    supports_evaluation: bool = False
+    """Opt dynamic builders into isolated evaluation prompts. They must not read
+    human-specific or live business context. Evaluations exclude other builders
+    before cache lookup, including metadata body overrides and warmups."""
     no_cache: bool = False
     """When True, ``build_blocks`` skips the per-block TTL cache for both reads
     and writes. Prefer ``scope_key`` over ``no_cache`` for blocks whose content
@@ -437,6 +441,8 @@ class PromptBlockRegistration:
     """
 
     def __post_init__(self) -> None:
+        if type(self.supports_evaluation) is not bool:
+            raise ValueError("supports_evaluation must be a boolean")
         self.name = _validate_prompt_block_tag_name(self.name)
         self.agents = validate_prompt_block_agents(self.agents, allow_empty=True)
         self.roles = validate_prompt_block_roles(self.roles, allow_empty=True)
@@ -510,6 +516,7 @@ class PromptBlockCacheKey:
     agent_name: str
     block_name: str
     scope_key: str | None = None
+    evaluation_scope: tuple[bool, str | None] = (False, None)
 
 
 class PromptBlockRegistry:
@@ -660,6 +667,11 @@ class PromptBlockRegistry:
         reg = self._blocks.get(name)
         return reg.category if reg is not None else "capabilities"
 
+    def is_evaluation_enabled(self, name: str) -> bool:
+        """Allow configured text, but require dynamic builders to declare evaluation support."""
+        reg = self._blocks.get(name)
+        return reg is None or reg.builder is None or reg.supports_evaluation
+
     @staticmethod
     def _validate_cache_context_value(value: str | None, field_name: str) -> str | None:
         if value is None:
@@ -696,7 +708,7 @@ class PromptBlockRegistry:
             f"{_DISTRIBUTED_USER_INVALIDATION_PREFIX}{resolved_tenant_id}:{resolved_user_id}"
         )
 
-    def invalidate_tenant_cache(self, tenant_id: str) -> None:
+    def invalidate_tenant_cache(self, tenant_id: str) -> asyncio.Task[None] | None:
         """Evict every cached block for ``tenant_id`` across all users.
 
         Use after catalog mutations (skill / artifact-type / KB assignments)
@@ -713,7 +725,7 @@ class PromptBlockRegistry:
         self._cancel_refresh_tasks(lambda k: k.tenant_id == tenant_id)
         for k in stale:
             self._cache.pop(k, None)
-        self._schedule_distributed_invalidation(f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}")
+        return self._schedule_distributed_invalidation(f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}")
 
     def invalidate_agent_cache(self, *, tenant_id: str, agent_name: str) -> int:
         """Evict this worker's cached blocks for one agent in one tenant.
@@ -767,7 +779,7 @@ class PromptBlockRegistry:
                 task.cancel()
 
     @staticmethod
-    def _schedule_distributed_invalidation(key: str) -> None:
+    def _schedule_distributed_invalidation(key: str) -> asyncio.Task[None] | None:
         async def _bump() -> None:
             try:
                 from framework.utils.redis_pool import get_shared_redis
@@ -786,7 +798,7 @@ class PromptBlockRegistry:
 
             coro = _bump()
             try:
-                fire_and_forget(coro, description="prompt block distributed cache invalidation")
+                return fire_and_forget(coro, description="prompt block distributed cache invalidation")
             except RuntimeError:
                 coro.close()
                 raise
@@ -899,6 +911,7 @@ class PromptBlockRegistry:
     @staticmethod
     def _cache_key(reg: PromptBlockRegistration, agent_name: str) -> PromptBlockCacheKey | None:
         from framework.context.tool_context import get_tenant_id, get_user_id
+        from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 
         user_id = PromptBlockRegistry._validate_cache_context_value(get_user_id(), "user_id")
         if not user_id and reg.cache_scope == "user":
@@ -906,24 +919,20 @@ class PromptBlockRegistry:
         cache_user_id = "_" if reg.cache_scope == "tenant" else user_id
         cache_agent_name = "_" if reg.agent_cache_scope == "shared" else agent_name
         tenant_id = PromptBlockRegistry._validate_cache_context_value(get_tenant_id(), "tenant_id") or "_"
-        if reg.scope_key is None:
-            return PromptBlockCacheKey(
-                tenant_id=tenant_id,
-                user_id=cache_user_id,
-                agent_name=cache_agent_name,
-                block_name=reg.name,
-            )
-        try:
-            extra = reg.scope_key()
-        except Exception as e:  # noqa: BLE001 — scope_key must not break cache reads
-            logger.warning(f"Prompt block '{reg.name}' scope_key raised {e!r}; treating as no-cache for this call")
-            return None
+        extra = None
+        if reg.scope_key is not None:
+            try:
+                extra = reg.scope_key()
+            except Exception as e:  # noqa: BLE001 — scope_key must not break cache reads
+                logger.warning(f"Prompt block '{reg.name}' scope_key raised {e!r}; treating as no-cache for this call")
+                return None
         return PromptBlockCacheKey(
             tenant_id=tenant_id,
             user_id=cache_user_id,
             agent_name=cache_agent_name,
             block_name=reg.name,
             scope_key=extra or None,
+            evaluation_scope=(evaluation_prompt_active(), active_prompt_eval_environment()),
         )
 
     @staticmethod
@@ -1010,6 +1019,8 @@ class PromptBlockRegistry:
         need per-block error reporting can set ``raise_on_error=True``.
         """
         overrides = validate_prompt_block_overrides(metadata_overrides, field_name="metadata_overrides")
+        from framework.evals.context import evaluation_prompt_active
+
         candidates = self.list(
             None if overrides else agent_name,
             block_type="dynamic",
@@ -1023,6 +1034,8 @@ class PromptBlockRegistry:
             if overrides
             else [(reg, None) for reg in candidates]
         )
+        if evaluation_prompt_active():
+            candidate_overrides = [(reg, override) for reg, override in candidate_overrides if reg.supports_evaluation]
         requested_order: dict[str, int] | None = None
         if names is not None:
             requested_order = {name: index for index, name in enumerate(names)}
@@ -1297,6 +1310,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         and existing.enabled == incoming.enabled
         and existing.default_enabled == incoming.default_enabled
         and existing.direct_only == incoming.direct_only
+        and existing.supports_evaluation == incoming.supports_evaluation
         and existing.no_cache == incoming.no_cache
         and existing.cache_scope == incoming.cache_scope
         and existing.agent_cache_scope == incoming.agent_cache_scope
@@ -1321,14 +1335,14 @@ def invalidate_user_prompt_block_cache(*, tenant_id: str | None = None, user_id:
     prompt_block_registry.invalidate_user_cache(tenant_id=tenant_id, user_id=user_id)
 
 
-def invalidate_tenant_prompt_block_cache(tenant_id: str) -> None:
+def invalidate_tenant_prompt_block_cache(tenant_id: str) -> asyncio.Task[None] | None:
     """Evict every cached prompt block for ``tenant_id`` across all users.
 
     Use after catalog mutations (skill / artifact-type / KB assignments).
     See ``PromptBlockRegistry.invalidate_tenant_cache`` for rationale on why
     ``tenant_id`` is required (vs. reading from a contextvar).
     """
-    prompt_block_registry.invalidate_tenant_cache(tenant_id)
+    return prompt_block_registry.invalidate_tenant_cache(tenant_id)
 
 
 def invalidate_prompt_block_cache(name: str, *, tenant_id: str | None = None) -> int:
@@ -1407,6 +1421,7 @@ def prompt_block(
     configurable: bool = False,
     cache_scope: PromptBlockCacheScope = "user",
     agent_cache_scope: PromptBlockAgentCacheScope = "agent",
+    supports_evaluation: bool = False,
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
@@ -1428,6 +1443,10 @@ def prompt_block(
 
     ``configurable=True`` surfaces the block in the prompt configuration UI
     so admins can toggle it per-agent.
+
+    ``supports_evaluation=True`` opts a builder into candidate and judge prompts.
+    It must use only assigned capability metadata or controlled evaluation
+    context, without human profile, personal memory, or live business reads.
 
     ``agent_cache_scope="shared"`` lets explicitly safe user/request-scoped
     builders reuse one cache entry across agents in the same tenant/user/scope.
@@ -1472,6 +1491,7 @@ def prompt_block(
             configurable=configurable,
             cache_scope=cache_scope,
             agent_cache_scope=agent_cache_scope,
+            supports_evaluation=supports_evaluation,
         )
         prompt_block_registry._register(registration)
         return fn

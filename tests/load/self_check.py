@@ -55,6 +55,8 @@ from tests.load.stub_provider import DEFAULT_TOKENS, expected_reply  # noqa: E40
 
 AGENT_ID = "agent-1"
 FIXTURE_RESPONSES: dict[str, Any] = {
+    "/api/v1/evals/runs": {"runs": []},
+    "/api/v1/evals/mock-tools": [],
     "/api/v1/knowledge-bases": [],
     "/api/v1/attachments": {"attachments": []},
     "/api/v1/agents": [{"id": AGENT_ID, "name": "MainAgent"}],

@@ -616,3 +616,12 @@ def test_repair_exhaustion_and_validation_outage_have_distinct_controlled_messag
     assert outage["error_category"] == "tool_unavailable"
     assert outage["error_message"] == "The tool validation service is unavailable. Please try again later."
     assert outage["retryable"] is True
+
+
+def test_classifies_evaluation_run_and_user_cap_refusals() -> None:
+    assert classify_agent_chat_error(error_type="RunBudgetReached")["error_category"] == "run_budget"
+    user_cap = classify_agent_chat_error(error_type="UserBudgetLimitReached")
+    assert user_cap["error_category"] == "user_budget"
+    assert user_cap["user_message"] == (
+        "Your monthly AI budget has been reached. Contact an admin to request an increased budget."
+    )

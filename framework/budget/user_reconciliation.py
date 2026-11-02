@@ -1,4 +1,4 @@
-"""Worker-owned historical user exposure reads; never called by admission."""
+"""Worker-owned historical user and run exposure reads; never called by admission."""
 
 from collections import defaultdict
 from datetime import date
@@ -11,6 +11,7 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, re
 from framework.budget.funder_rebuild import require_recovery_role
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import exact_usd
+from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.logging.enhanced_logger import get_logger
 
@@ -115,7 +116,7 @@ async def reconcile_users(
             raise AuthorityUnavailable("Historical human funding lacks a user identity")
         if row["reserved"] is None:
             raise AuthorityUnavailable("User exposure lacks a captured reservation")
-        user = UserCounter(shard, period_start, row["user_id"]).user_key
+        user = UserCounter(shard, period_start, row["user_id"]).member_key
         settled, reserved = balances[user]
         balances[user] = (settled + row["charge"], reserved + row["reserved"])
         if row["attempt_id"] is not None:
@@ -140,5 +141,70 @@ async def reconcile_users(
             "users": len(balances),
             "attempts": len(attempts),
         },
+    )
+    return published
+
+
+async def reconcile_runs(
+    sessions: SessionFactory,
+    authority: FunderRedisAuthority,
+    *,
+    tenant_id: str,
+    shard: TenantShardIdentity,
+) -> bool:
+    """Stage the complete tenant run baseline from the same bindings and outcomes as users.
+
+    Only enrolled attempts can hold a run reservation: admission enrolls before
+    any Redis reserve. Each contributes its latest absolute charge or, with no
+    outcome yet, its hold. Absent runs are zero once this baseline is published.
+    """
+    require_tenant(tenant_id)
+    if shard != TenantShardIdentity.from_tenant_database(environment=shard.environment, tenant_database=tenant_id):
+        raise AuthorityUnavailable("Run snapshot shard differs from active tenant")
+    scope = RunCounter(shard, "baseline")
+    projection = RunRedisCounter(authority.redis)
+    revision = await projection.revision(scope)
+    async with bounded_session(sessions) as session:
+        await require_recovery_role(session)
+        rows = (
+            (
+                await session.execute(
+                    sa.text("""
+            SELECT p.evidence #>> '{dispatch_evidence,funding,run_budget,run_id}' AS run_id,
+                b.attempt_id, b.evidence_digest, b.ceiling_usd,
+                coalesce(e.sequence,0) AS sequence, coalesce(e.budget_charge_usd,0) AS charge,
+                CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved
+            FROM funder_attempt_bindings b JOIN provider_attempt_evidence p USING(attempt_id)
+            LEFT JOIN LATERAL (
+                SELECT sequence,budget_charge_usd FROM funder_delivery_events
+                WHERE attempt_id=b.attempt_id ORDER BY sequence DESC LIMIT 1
+            ) e ON true
+            WHERE p.tenant_name=:tenant
+                AND (p.evidence #>> '{dispatch_evidence,funding,run_budget,run_id}') IS NOT NULL
+        """),
+                    {"tenant": tenant_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    balances: dict[str, tuple[Decimal, Decimal]] = defaultdict(lambda: (Decimal(0), Decimal(0)))
+    attempts = {}
+    for row in rows:
+        run = RunCounter(shard, row["run_id"]).member_key
+        settled, reserved = balances[run]
+        balances[run] = (settled + row["charge"], reserved + row["reserved"])
+        attempts[str(row["attempt_id"])] = (
+            run,
+            row["evidence_digest"],
+            str(usd_units(row["ceiling_usd"])),
+            str(row["sequence"]),
+            str(usd_units(row["charge"])),
+        )
+    published = await projection.publish(scope, expected_revision=revision, balances=balances, attempts=attempts)
+    logger.info(
+        "Run exposure baseline publication completed",
+        event="run_budget_redis_reconciliation",
+        data={"tenant_id": tenant_id, "published": published, "runs": len(balances), "attempts": len(attempts)},
     )
     return published

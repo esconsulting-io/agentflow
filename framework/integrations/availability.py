@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.context.tool_context import ensure_request_cache, get_effective_user_subject
 from framework.database.connection import get_current_tenant
-from framework.evals.context import bypass_integration_gating_for_fixture_eval
+from framework.evals.context import active_eval_attempt, active_eval_tool_catalog
 from framework.exceptions import ToolError
 from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, get_tool_integration_dependencies
@@ -95,6 +95,14 @@ async def _resolve_request_cached(
     key: tuple[str, ...],
     resolver: Callable[[], Awaitable[_AvailabilityT]],
 ) -> _AvailabilityT:
+    binding = active_eval_attempt()
+    if binding is not None:
+        key = (
+            binding.request.eval_environment,
+            binding.resources.lease_id,
+            str(binding.resources.generation),
+            *key,
+        )
     request_cache = ensure_request_cache()
     tasks = cast(
         dict[tuple[str, ...], _RequestCachedResolution],
@@ -285,15 +293,20 @@ async def filter_required_integration_tools(
     tenant_id: str | None = None,
 ) -> list[_NamedToolT]:
     """Drop tools whose required integration credentials do not resolve."""
-    if bypass_integration_gating_for_fixture_eval():
-        return tools
-    required_by_tool = {id(tool): _required_integration_dependencies_for_tool(tool) for tool in tools}
+    eval_environment = active_eval_tool_catalog()
+    if eval_environment is not None:
+        from framework.evals.dispatcher import eval_environment_includes_tool
+
+    mocked_tool_ids: set[int] = set()
+    required_by_tool: dict[int, tuple[ToolIntegrationDependency, ...]] = {}
+    for tool in tools:
+        if eval_environment is not None and eval_environment_includes_tool(eval_environment, tool.name):
+            mocked_tool_ids.add(id(tool))
+            continue
+        required_by_tool[id(tool)] = _required_integration_dependencies_for_tool(tool)
     required_dependencies = tuple(
         dict.fromkeys(dependency for dependencies in required_by_tool.values() for dependency in dependencies)
     )
-    if not required_dependencies:
-        return tools
-
     availability_by_dependency = {
         dependency: await get_integration_dependency_availability(dependency, tenant_id=tenant_id)
         for dependency in required_dependencies
@@ -301,7 +314,8 @@ async def filter_required_integration_tools(
     return [
         tool
         for tool in tools
-        if all(availability_by_dependency[dependency].available for dependency in required_by_tool[id(tool)])
+        if id(tool) in mocked_tool_ids
+        or all(availability_by_dependency[dependency].available for dependency in required_by_tool[id(tool)])
     ]
 
 

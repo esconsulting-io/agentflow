@@ -117,9 +117,9 @@ def test_recommend_sends_agent_lab_answer_quality_context_to_judge():
     kwargs = llm_service.create_chat_completion.await_args.kwargs
     assert kwargs["messages"][0]["content"] == "Custom neutral judge."
     user_message = kwargs["messages"][1]["content"]
-    assert "independent Agent Lab lanes" in user_message
+    assert "independent Agent Lab candidates" in user_message
     assert "Use the full candidate text" in user_message
-    assert "Speed, brevity, trace size, lane order, and verbosity only as tie-breakers" in user_message
+    assert "Speed, brevity, trace size, candidate order, and verbosity only as tie-breakers" in user_message
     assert "Candidate 0:" in user_message
     assert "I can't verify today's World Cup schedule" in user_message
     assert "Candidate 1:" in user_message

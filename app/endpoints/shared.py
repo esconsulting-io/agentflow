@@ -59,6 +59,7 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPE_MAX_CHARS,
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
+    EXPERIMENT_ORIGIN_TYPE,
     ConversationPartData,
     ConversationRunData,
     validate_conversation_grant_values,
@@ -88,6 +89,11 @@ from framework.models.agent_models import (
     ReflectionAttemptCount,
     ReflectionCriteria,
 )
+from framework.models.inline_prompt_block import (
+    PROMPT_BLOCK_BODY_MAX_CHARS,
+    PROMPT_BLOCK_NAME_MAX_CHARS,
+    InlinePromptBlock,
+)
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
@@ -97,12 +103,9 @@ from framework.models.prompt_chips import (
 )
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
-    default_prompt_block_message,
-    default_prompt_block_mode,
     invalidate_tenant_prompt_block_cache,
     validate_prompt_block_name,
     validate_prompt_block_placement,
-    validate_prompt_mode,
     validate_prompt_tags,
 )
 from framework.prompts.catalog import PromptBlockCatalogItem, PromptTemplateInput
@@ -156,6 +159,7 @@ ERROR_CODE_SEQ_RESERVATION_EXHAUSTED = "conversation_seq_reservation_exhausted"
 ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
 ERROR_CODE_ALREADY_PROCESSED = "already_processed"
 ERROR_CODE_CONVERSATION_AGENT_MISMATCH = "conversation_agent_mismatch"
+ERROR_CODE_READ_ONLY_CONVERSATION = "read_only_conversation"
 ERROR_CODE_TURN_IN_FLIGHT = "turn_in_flight"
 ERROR_CODE_ROOT_TURN_BUSY = "root_turn_busy"
 
@@ -200,9 +204,7 @@ SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
 SESSION_CONTEXT_MAX_KEY_CHARS = 128
 MESSAGE_MAX_CHARS = 32_000
 PROMPT_BLOCK_MAX_ITEMS = 25
-PROMPT_BLOCK_BODY_MAX_CHARS = 64_000
 PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
-PROMPT_BLOCK_NAME_MAX_CHARS = 128
 ORIGIN_METADATA_MAX_BYTES = 20_000
 TOOL_ARGUMENTS_MAX_BYTES = 50_000
 # Floor on the per-run HMAC key. Not a strength estimate — callers are expected
@@ -969,51 +971,6 @@ def _add_memory_recall_to_turn(
     return user_turn_metadata
 
 
-class InlinePromptBlock(BaseModel):
-    """Request-time prompt block body supplied by an SDK/client."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
-    description: str | None = Field(default=None, max_length=512)
-    message: Literal["system", "user"] | None = None
-    type: Literal["static"] = "static"
-    mode: Literal["cached", "real_time"] | None = None
-    scope: Literal["conversation", "turn"] | None = None
-    tags: list[str] = Field(default_factory=list)
-    order: int | None = None
-    ttl: int | None = Field(default=None, ge=1, le=3600)
-    body: str = Field(..., max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
-    enabled: bool = True
-
-    @field_validator("name")
-    @classmethod
-    def validate_name(cls, value: str) -> str:
-        return validate_prompt_block_name(value)
-
-    @field_validator("tags")
-    @classmethod
-    def validate_tags(cls, value: list[str]) -> list[str]:
-        return validate_prompt_tags(value)
-
-    @field_validator("body")
-    @classmethod
-    def validate_body(cls, value: str) -> str:
-        if not isinstance(value, str):
-            raise ValueError("'body' must be a string")
-        return value
-
-    @model_validator(mode="after")
-    def apply_prompt_block_defaults(self) -> "InlinePromptBlock":
-        if self.scope is None:
-            self.scope = "turn"
-        if self.message is None:
-            self.message = default_prompt_block_message(self.scope)
-        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.name)
-        self.mode = validate_prompt_mode(self.mode, default=default_prompt_block_mode(self.scope))
-        return self
-
-
 async def _principal_can_submit_system_prompt_blocks(current_principal: AuthenticatedPrincipal) -> bool:
     if principal_has_scope(current_principal, MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE):
         return True
@@ -1266,7 +1223,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Opt into detailed debug capture for this turn: phase-trace rows and durable
     # LLM request snapshots (as-sent system prompt + tool schema + params). Off by
     # default so normal traffic persists no debug telemetry; the trace-view
-    # endpoints only have data for debug (or Agent Lab) turns.
+    # endpoints only have data for debug turns.
     debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 
@@ -1371,6 +1328,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'experiment' origin is reserved for internal experiments.")
         return v
 
     @field_validator("origin_metadata")
@@ -1556,6 +1515,8 @@ class ToolCallRequest(BaseModel):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'experiment' origin is reserved for internal experiments.")
         return v
 
     @field_validator("origin_metadata")

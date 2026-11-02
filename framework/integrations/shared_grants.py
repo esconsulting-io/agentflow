@@ -6,10 +6,18 @@ by participating platforms.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from typing import Any
 
 from framework.context.tool_context import get_bearer_token, get_effective_user_subject, get_tenant_id
+from framework.evals.attempt import verify_eval_attempt
+from framework.evals.context import active_eval_attempt
+from framework.extensions.eval_environments import (
+    EvalEnvironmentAttemptPhase,
+    EvalEnvironmentError,
+    eval_environment_registry,
+)
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationConsumer,
@@ -49,11 +57,26 @@ async def resolve_shared_integration_grants(
     if user_subject is None or (transport == "rest" and get_bearer_token() is None):
         return ()
 
+    await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
     effective_tenant_id = tenant_id if tenant_id is not None else get_tenant_id()
+    subject = SharedIntegrationSubject(tenant_id=effective_tenant_id, user_id=user_subject)
+    binding = active_eval_attempt()
+    if binding is not None:
+        resolver = eval_environment_registry.require(binding.request.eval_environment).resolve_metadata_subject
+        if resolver is not None:
+            if transport != "graphql":
+                raise EvalEnvironmentError("eval metadata subject projection requires the owned GraphQL transport")
+            async with asyncio.timeout(30):
+                subject = await resolver(binding.request, binding.resources)
+            if not isinstance(subject, SharedIntegrationSubject) or any(
+                not isinstance(value, str) or not value or value != value.strip()
+                for value in (subject.tenant_id, subject.user_id)
+            ):
+                raise EvalEnvironmentError("eval metadata resolver must return an exact tenant and user subject")
     request = SharedIntegrationGrantRequest(
         requirements=validated_requirements,
         consumer=SharedIntegrationConsumer(platform=consumer_platform, surface=consumer_surface),
-        subject=SharedIntegrationSubject(tenant_id=effective_tenant_id, user_id=user_subject),
+        subject=subject,
     )
 
     transport = validate_shared_integration_transport(transport)

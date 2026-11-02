@@ -36,6 +36,7 @@ async def test_enrollment_outcome_is_separate_from_completed_handler(monkeypatch
     monkeypatch.setattr(worker, "reconcile_requested_funders", AsyncMock(return_value={}))
     monkeypatch.setattr(worker, "safe_increment", metric)
     monkeypatch.setattr(worker, "_users", AsyncMock(return_value=True))
+    monkeypatch.setattr(worker, "_runs", AsyncMock(return_value=True))
     monkeypatch.setattr(
         worker, "resolve_tenant_budget_context", AsyncMock(return_value=tenant_budget_context("qa-tenant"))
     )
@@ -76,6 +77,7 @@ async def test_enrollment_outcome_is_separate_from_completed_handler(monkeypatch
 @pytest.mark.asyncio
 async def test_worker_cancellation_propagates_without_starting_more_recovery(monkeypatch):
     monkeypatch.setattr(worker, "_users", AsyncMock(return_value=True))
+    monkeypatch.setattr(worker, "_runs", AsyncMock(return_value=True))
     monkeypatch.setattr(worker, "reconcile_missing_tenant_budget", AsyncMock(side_effect=asyncio.CancelledError))
     rollover = AsyncMock()
     monkeypatch.setattr(worker, "roll_over_due_funders", rollover)

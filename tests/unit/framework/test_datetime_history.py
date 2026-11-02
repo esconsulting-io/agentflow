@@ -372,8 +372,8 @@ def test_run_without_a_persisted_part_falls_back_to_the_run_start_instant():
 
 
 @pytest.mark.asyncio
-async def test_eval_fixture_run_stamps_the_same_bytes_live_and_on_rebuild(monkeypatch):
-    """A fixture run's whole point is that the agent's clock does not move.
+async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(monkeypatch):
+    """A environment run's whole point is that the agent's clock does not move.
 
     The frozen moment is applied where the user row is WRITTEN, so the live
     turn's anchor and every later rebuild of that same turn read one stored
@@ -383,10 +383,10 @@ async def test_eval_fixture_run_stamps_the_same_bytes_live_and_on_rebuild(monkey
     the rebuilt turn the wall clock the row actually carried.
     """
     from app.endpoints import chat_preparation as prep_mod
-    from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
-    from framework.evals.reference import CORE_FIXTURE_REFERENCE_DATETIME
+    from framework.evals.builtin_environments import register_builtin_eval_environments
+    from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 
-    register_builtin_eval_fixture_sets()
+    register_builtin_eval_environments()
 
     persisted: dict[str, Any] = {}
 
@@ -406,15 +406,15 @@ async def test_eval_fixture_run_stamps_the_same_bytes_live_and_on_rebuild(monkey
         message_id="msg_1",
         content="what is the status?",
         log_label="test",
-        eval_fixture_set="core",
+        eval_environment="core",
     )
 
-    # The row carries the fixture moment, so the live stamp and the rebuild
+    # The row carries the environment moment, so the live stamp and the rebuild
     # stamp are the same call on the same value.
-    assert persisted["started_at"] == CORE_FIXTURE_REFERENCE_DATETIME.astimezone(timezone.utc).replace(tzinfo=None)
+    assert persisted["started_at"] == CORE_EVAL_REFERENCE_DATETIME.astimezone(timezone.utc).replace(tzinfo=None)
     live = {"role": "user", "content": "what is the status?"}
     stamp_user_message(live, resolve_user_turn_started_at(started_at, datetime(2030, 1, 1, tzinfo=timezone.utc)))
     rebuilt = {"role": "user", "content": "what is the status?"}
     stamp_user_message(rebuilt, persisted["started_at"])
     assert live["content"] == rebuilt["content"]
-    assert str(CORE_FIXTURE_REFERENCE_DATETIME.year) in str(live["content"])
+    assert str(CORE_EVAL_REFERENCE_DATETIME.year) in str(live["content"])

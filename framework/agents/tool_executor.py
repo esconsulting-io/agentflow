@@ -53,6 +53,8 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.database.connection import get_database
+from framework.evals.dispatcher import require_eval_environment_tool_available
+from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolExecutionError, ToolNotFoundError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
@@ -2985,8 +2987,14 @@ class ToolExecutor:
         # turn's ``<sent_at/>`` anchor, and the background job's copy of it, so
         # the child's first request and its scoped rebuild cannot disagree.
         # ``execution_started_at`` is absent on dispatches that start no
-        # execution part; those still need a send time.
-        delegated_query_started_at = execution_started_at if execution_started_at is not None else utc_now_aware()
+        # execution part; those still need a send time. A child of an
+        # eval-environment run -- at any depth, since the child context carries
+        # the environment -- reads the root turn's frozen conversation clock.
+        delegated_query_started_at = (
+            execution_started_at
+            if execution_started_at is not None and child_context.eval_environment is None
+            else eval_environment_now(child_context.eval_environment)
+        )
         sub_agent_setup_task = self._start_sub_agent_setup_task(
             context=context,
             tool_call_id=tool_call_id,
@@ -3418,8 +3426,23 @@ class ToolExecutor:
             # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
             # start event surfaces ``require_approval`` for approval-gated
             # executables; tools and sub-agents gate execution in the worker.
-            dispatch_extra_additional_data: dict[str, Any] | None = None
-            if not tool_blocking and tool_obj is not None and effective_approval and effective_approval.enabled:
+            from framework.evals.tool_behavior import find_tool_mock
+
+            saved_mock = (
+                find_tool_mock(
+                    batch.request_context.eval_tool_mocks if batch.request_context is not None else [], tool_obj
+                )
+                if tool_obj is not None and not is_sub_agent
+                else None
+            )
+            dispatch_extra_additional_data: dict[str, Any] | None = {"mocked": True} if saved_mock is not None else None
+            if (
+                not tool_blocking
+                and tool_obj is not None
+                and effective_approval
+                and effective_approval.enabled
+                and saved_mock is None
+            ):
                 dispatch_extra_additional_data = {"require_approval": True}
             dispatch = _DispatchDescriptor(
                 role="sub_agent" if is_sub_agent else "tool",
@@ -3455,9 +3478,16 @@ class ToolExecutor:
                     # The turn's encrypted reasoning payload rides on the first
                     # tool_request row so history rebuilds can re-attach it to
                     # the reconstructed assistant tool turn.
-                    request_extra_metadata: dict[str, Any] | None = None
+                    request_extra_metadata: dict[str, Any] | None = (
+                        {"mocked": True, "tool_id": saved_mock.tool_id, "contract_hash": saved_mock.contract_hash}
+                        if saved_mock is not None
+                        else None
+                    )
                     if batch.turn_reasoning_items is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
-                        request_extra_metadata = {"reasoning_items": batch.turn_reasoning_items}
+                        request_extra_metadata = {
+                            **(request_extra_metadata or {}),
+                            "reasoning_items": batch.turn_reasoning_items,
+                        }
                     if batch.turn_thinking_blocks and tool_call_id == batch.turn_reasoning_anchor_call_id:
                         if request_extra_metadata is None:
                             request_extra_metadata = {}
@@ -3506,6 +3536,14 @@ class ToolExecutor:
                 terminal_event_seen = True
                 terminal_error_seen = True
                 return
+
+            eval_environment = batch.request_context.eval_environment if batch.request_context is not None else None
+            if eval_environment is not None:
+                require_eval_environment_tool_available(
+                    eval_environment=eval_environment,
+                    tool_name=tool_name,
+                    arguments=tool_args,
+                )
 
             if is_sub_agent and self._require_sub_agent_id(tool_obj, tool_name) in batch.unavailable_sub_agent_ids:
                 raise self._unavailable_sub_agent_error(tool_name, batch.unavailable_sub_agent_ids)
@@ -3794,6 +3832,7 @@ class ToolExecutor:
                     and tool_name is not None
                     and tool_call_id is not None
                     and cache_mode != "never"
+                    and saved_mock is None
                 ):
                     cached_summary, result_cache_duration_ms = await _cache_tool_result(
                         dispatch_outcome.llm_result,

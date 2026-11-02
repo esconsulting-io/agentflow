@@ -5,7 +5,7 @@ from collections.abc import Awaitable
 from typing import TypeVar
 
 from framework.cancellation import OperationCancelled
-from framework.database.base import ConversationRecallMatch
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
@@ -117,7 +117,7 @@ async def auto_recall_conversations(
             user_id=user_id,
             agent_id=agent_id,
             limit=memory_policy.conversation_limit + CONVERSATION_RECALL_OVERFETCH_BUFFER,
-            exclude_origin_type=NON_INTERACTIVE_ORIGIN_TYPE_FILTER,
+            exclude_origin_type=f"{NON_INTERACTIVE_ORIGIN_TYPE_FILTER},{EXPERIMENT_ORIGIN_TYPE}",
             exclude_conversation_id=exclude_conversation_id,
         ),
         timeout_sec=timeout_sec,

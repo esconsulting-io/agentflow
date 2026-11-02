@@ -783,14 +783,14 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
     numbered = "\n\n".join(f"Candidate {index}:\n{candidate}" for index, candidate in enumerate(request.candidates))
     user_content = (
         "Context:\n"
-        "You are comparing outputs from independent Agent Lab lanes for the same user request. "
+        "You are comparing outputs from independent Agent Lab candidates for the same user request. "
         "Use the full candidate text to judge the final user-facing answer quality.\n\n"
         "Evaluation priority:\n"
         "1. Substantively answers the user's actual request.\n"
         "2. Correctness and grounding in the candidate's own evidence.\n"
         "3. Completeness for the requested task.\n"
         "4. Clarity and usefulness.\n"
-        "5. Speed, brevity, trace size, lane order, and verbosity only as tie-breakers among candidates with "
+        "5. Speed, brevity, trace size, candidate order, and verbosity only as tie-breakers among candidates with "
         "comparable answer quality.\n\n"
         "If one candidate answers the request and another does not, choose the answer regardless of speed.\n\n"
         "User input:\n"

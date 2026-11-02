@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -72,7 +73,6 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
         "/internal/evals/agent-123/chat",
         json={
             "message": "Run this eval turn",
-            "conversation_id": "conv-123",
             "message_id": "msg-123",
             "stream": False,
             "verbose": True,
@@ -85,10 +85,11 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     kwargs = chat_mock.await_args.kwargs
     assert kwargs["id"] == "agent-123"
     assert kwargs["current_user"].principal_type == "machine"
-    assert kwargs["eval_fixture_set"] is None
+    assert kwargs["eval_environment"] is None
+    assert UUID(kwargs["experiment_id"]).version == 4
 
 
-def test_internal_eval_chat_accepts_core_fixture_header(monkeypatch):
+def test_internal_eval_chat_accepts_core_environment_header(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
@@ -97,15 +98,15 @@ def test_internal_eval_chat_accepts_core_fixture_header(monkeypatch):
 
     response = client.post(
         "/internal/evals/agent-123/chat",
-        headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
-        json={"message": "fixture turn", "message_id": "msg-fixture-core", "stream": False},
+        headers={"X-AgentFlow-Eval-Environment": "core"},
+        json={"message": "environment turn", "message_id": "msg-environment-core", "stream": False},
     )
 
     assert response.status_code == 200
-    assert chat_mock.await_args.kwargs["eval_fixture_set"] == "core"
+    assert chat_mock.await_args.kwargs["eval_environment"] == "core"
 
 
-def test_internal_eval_chat_accepts_validated_fixture_header(monkeypatch):
+def test_internal_eval_chat_accepts_validated_environment_header(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
@@ -114,15 +115,15 @@ def test_internal_eval_chat_accepts_validated_fixture_header(monkeypatch):
 
     response = client.post(
         "/internal/evals/agent-123/chat",
-        headers={"X-AgentFlow-Eval-Fixture-Set": "demo"},
-        json={"message": "fixture turn", "message_id": "msg-fixture", "stream": False},
+        headers={"X-AgentFlow-Eval-Environment": "demo"},
+        json={"message": "environment turn", "message_id": "msg-environment", "stream": False},
     )
 
     assert response.status_code == 200
-    assert chat_mock.await_args.kwargs["eval_fixture_set"] == "demo"
+    assert chat_mock.await_args.kwargs["eval_environment"] == "demo"
 
 
-def test_internal_eval_chat_rejects_unknown_fixture_header(monkeypatch):
+def test_internal_eval_chat_rejects_unknown_environment_header(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
@@ -131,15 +132,15 @@ def test_internal_eval_chat_rejects_unknown_fixture_header(monkeypatch):
 
     response = client.post(
         "/internal/evals/agent-123/chat",
-        headers={"X-AgentFlow-Eval-Fixture-Set": "unknown"},
-        json={"message": "fixture turn", "message_id": "msg-fixture-bad", "stream": False},
+        headers={"X-AgentFlow-Eval-Environment": "unknown"},
+        json={"message": "environment turn", "message_id": "msg-environment-bad", "stream": False},
     )
 
     assert response.status_code == 422
     chat_mock.assert_not_awaited()
 
 
-def test_fixture_header_is_ignored_outside_internal_eval_route(monkeypatch):
+def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch):
     app = FastAPI()
     app.include_router(execution.router)
     app.dependency_overrides[execution.get_current_principal] = _user_principal
@@ -149,12 +150,12 @@ def test_fixture_header_is_ignored_outside_internal_eval_route(monkeypatch):
 
     response = client.post(
         "/agent/agent-123/chat",
-        headers={"X-AgentFlow-Eval-Fixture-Set": "demo"},
+        headers={"X-AgentFlow-Eval-Environment": "demo"},
         json={"message": "normal turn", "message_id": "msg-normal", "stream": False},
     )
 
     assert response.status_code == 200
-    assert "eval_fixture_set" not in chat_mock.await_args.kwargs
+    assert "eval_environment" not in chat_mock.await_args.kwargs
 
 
 def test_internal_eval_chat_rejects_user_principal(monkeypatch):
@@ -169,7 +170,6 @@ def test_internal_eval_chat_rejects_user_principal(monkeypatch):
         "/internal/evals/agent-123/chat",
         json={
             "message": "Run this eval turn",
-            "conversation_id": "conv-123",
             "message_id": "msg-123",
             "stream": False,
             "verbose": True,
@@ -184,11 +184,11 @@ def test_internal_eval_chat_rejects_user_principal(monkeypatch):
 @pytest.mark.parametrize(
     ("principal_factory", "headers", "expected_status"),
     [
-        (_user_principal, {"X-AgentFlow-Eval-Fixture-Set": "core"}, 403),
+        (_user_principal, {"X-AgentFlow-Eval-Environment": "core"}, 403),
         (_machine_principal, {}, 400),
     ],
 )
-def test_internal_eval_goal_turn_requires_machine_fixture_context(
+def test_internal_eval_goal_turn_requires_machine_eval_context(
     monkeypatch,
     principal_factory,
     headers,
@@ -218,12 +218,10 @@ def test_internal_eval_goal_turn_requires_machine_fixture_context(
     [
         {
             "trigger": "start",
-            "conversation_id": "conv-123",
             "goal": {"objective": "Prepare the next useful step for the Acme renewal."},
         },
         {
             "trigger": "continuation",
-            "conversation_id": "conv-123",
             "continuation": {
                 "actor_id": "caller-selected-workflow-instance",
                 "idempotency_key": "wake-123",
@@ -240,7 +238,7 @@ def test_internal_eval_goal_turn_rejects_invalid_payload(monkeypatch, payload: d
 
     response = client.post(
         "/internal/evals/agent-123/goal-turn",
-        headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+        headers={"X-AgentFlow-Eval-Environment": "core"},
         json=payload,
     )
 
@@ -335,7 +333,7 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
         ),
         id="agent-123",
         current_principal=principal,
-        fixture_set="core",
+        eval_environment="core",
     )
 
     assert response.root_call_id == root_call_id

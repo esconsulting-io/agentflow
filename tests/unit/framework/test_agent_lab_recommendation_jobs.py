@@ -1,7 +1,7 @@
 """Regression coverage for recommendation queue terminal states."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -89,42 +89,6 @@ async def test_recommendation_failure_publishes_safe_provider_error(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_legacy_recommendation_job_completes_without_writing_session_state(monkeypatch):
-    ownership = SimpleNamespace(job_id="job-1")
-    mark_completed = AsyncMock()
-    remove_evidence = AsyncMock()
-    update_auto = AsyncMock()
-    monkeypatch.setattr(jobs, "mark_processing", AsyncMock(return_value=ownership))
-    monkeypatch.setattr(jobs, "mark_completed", mark_completed)
-    monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", remove_evidence)
-    monkeypatch.setattr(jobs, "agent_lab_auto_state", Mock(side_effect=AssertionError("legacy state was read")))
-    monkeypatch.setattr(jobs, "update_agent_lab_auto_state", update_auto)
-    monkeypatch.setattr(
-        jobs.ConversationService,
-        "get_conversation",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                metadata={"agent_lab": {"record_type": "session", "targets": [], "lanes": []}},
-            )
-        ),
-    )
-
-    await jobs.process_agent_lab_recommendation_job(
-        job_id="job-1",
-        request_payload={
-            "session_id": "lab-session",
-            "attempt_id": "attempt-1",
-            "evidence_part_id": "evidence-1",
-        },
-        tenant_id="tenant-1",
-    )
-
-    mark_completed.assert_awaited_once_with(ownership)
-    remove_evidence.assert_awaited_once_with("lab-session", "evidence-1", "job-1")
-    update_auto.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_recommendation_job_failure_marks_batch_job_failed_when_attempt_publish_fails(monkeypatch):
     ownership = SimpleNamespace(job_id="job-1")
     monkeypatch.setattr(jobs, "_fail_attempt", AsyncMock(side_effect=RuntimeError("state store unavailable")))
@@ -140,3 +104,83 @@ async def test_recommendation_job_failure_marks_batch_job_failed_when_attempt_pu
     )
 
     mark_failed.assert_awaited_once_with(ownership, "Recommendation generation timed out")
+
+
+@pytest.mark.parametrize("with_funding", [True, False])
+async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfunded_dispatch(monkeypatch, with_funding):
+    from unittest.mock import Mock
+
+    from framework.budget.context import get_current_budget_context
+    from framework.budget.providers import tenant_budget_context
+    from framework.context.tool_context import get_tenant_id
+    from framework.models.agent_lab_recommendations import (
+        AgentLabAutoState,
+        AgentLabRecommendationAttempt,
+        AgentLabRecommendationResult,
+    )
+    from framework.services import agent_lab_recommendations
+
+    funding = tenant_budget_context("tenant-1")
+    auto = AgentLabAutoState(
+        mode="auto", attempt=AgentLabRecommendationAttempt(id="attempt-1", job_id="job-1", status="queued")
+    )
+    conversation = SimpleNamespace(id="lab-session")
+    monkeypatch.setattr(jobs, "mark_processing", AsyncMock(return_value=SimpleNamespace(job_id="job-1")))
+    monkeypatch.setattr(jobs.ConversationService, "get_conversation", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(
+        jobs.ConversationService, "get_conversation_part", AsyncMock(return_value=SimpleNamespace(content="snapshot"))
+    )
+    monkeypatch.setattr(jobs, "is_agent_lab_session_conversation", lambda _: True)
+    monkeypatch.setattr(jobs, "agent_lab_auto_state", lambda _: auto)
+    monkeypatch.setattr(jobs.AgentLabEvidenceSnapshot, "model_validate_json", Mock(return_value=object()))
+    updated = AsyncMock()
+    monkeypatch.setattr(jobs, "update_agent_lab_auto_state", updated)
+    failed = AsyncMock()
+    monkeypatch.setattr(jobs, "_finalize_failed_recommendation", failed)
+    monkeypatch.setattr(jobs, "mark_completed", AsyncMock())
+    monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", AsyncMock())
+
+    async def lease(coro, ownership):
+        return await coro
+
+    monkeypatch.setattr(jobs, "run_with_processing_lease", lease)
+
+    async def recommend(snapshot, *, tenant_id):
+        assert get_current_budget_context() == funding
+        assert get_tenant_id() == tenant_id == "tenant-1"
+        return AgentLabRecommendationResult(proposals=[])
+
+    provider = AsyncMock(side_effect=recommend)
+    monkeypatch.setattr(agent_lab_recommendations, "recommend_agent_lab_configurations", provider)
+    before = get_current_budget_context()
+    await jobs.process_agent_lab_recommendation_job(
+        job_id="job-1",
+        request_payload={"session_id": "lab-session", "attempt_id": "attempt-1", "evidence_part_id": "evidence-1"},
+        tenant_id="tenant-1",
+        budget_context=funding.model_dump(mode="json", by_alias=True) if with_funding else None,
+    )
+    assert get_current_budget_context() == before
+    if with_funding:
+        provider.assert_awaited_once()
+        assert updated.await_args.args[1].attempt.status == "completed"
+        failed.assert_not_awaited()
+    else:
+        provider.assert_not_awaited()
+        failed.assert_awaited_once()
+
+
+async def test_recommendation_queue_persists_the_verified_budget_snapshot(monkeypatch):
+    from framework.budget.providers import tenant_budget_context
+
+    create = AsyncMock()
+    monkeypatch.setattr(jobs, "create_job", create)
+    funding = tenant_budget_context("tenant-1")
+    await jobs.enqueue_agent_lab_recommendation(
+        session_id="lab-session",
+        attempt_id="attempt-1",
+        evidence_part_id="evidence-1",
+        user_id="owner",
+        tenant_id="tenant-1",
+        budget_context=funding,
+    )
+    assert create.await_args.args[3].budget_context == funding.model_dump(mode="json", by_alias=True)

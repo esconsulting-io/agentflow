@@ -7,6 +7,7 @@ from framework.billing import provider_dispatch_attempt as dispatch
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.database.connection import get_async_session
 from framework.llm import litellm_service
 from framework.observability.usage_context import LLMUsageContext
 
@@ -137,7 +138,7 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
     monkeypatch.setattr(litellm_service, "_adjust_budget_counter_with_retry_or_raise", release)
     fence, authority = object(), object()
-    admit = AsyncMock()
+    admit = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
     monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=fence))
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
@@ -171,6 +172,7 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
     )
 
     assert result is attempt
+    admit.assert_awaited_once_with(get_async_session, authority, attempt, fence, enforce=False)
     release.assert_not_awaited()
     assert arm.await_args.kwargs["dispatchable"] is False
     admit.assert_awaited_once()

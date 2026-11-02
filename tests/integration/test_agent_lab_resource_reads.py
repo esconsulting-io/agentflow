@@ -45,7 +45,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                     id=agent_id,
                     name=agent_id,
                     is_system_agent=False,
-                    llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
+                    llm_config={"model": "openai/gpt-5.4", "temperature": 1},
                 ),
                 Agent(id=other_agent, name=other_agent, is_system_agent=False),
             ]

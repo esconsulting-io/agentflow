@@ -553,14 +553,21 @@ tool/sub-agent, knowledge-base lifecycle, and artifact-goal work. Provider submi
 unchanged. PostgreSQL claims remain the durable ownership fence; the in-process lease only decides whether local
 execution may start now.
 
+This is deliberately a per-process backpressure setting, not a fleet-wide semaphore. With dedicated workers, the
+configured upper bound for long-lived work is approximately `worker replicas × BATCH_WORKER_MAX_BACKGROUND_TASKS`.
+Keep `WORKER_MODE=web` on API replicas and run background polling only in explicitly sized `WORKER_MODE=worker`
+replicas. Paid provider calls remain governed by the durable claim and budget-admission paths; do not treat this
+setting as the billing or duplicate-execution authority.
+
 Capacity admission is non-blocking. A job that cannot start remains queued in PostgreSQL and is reconsidered by the
 normal poll loop. Under contention, tenant names receive FIFO turns, so a tenant can start one job before rejoining
 behind other waiting tenants. Rollback requires no data migration: restore the earlier worker image and review the
 setting because that image interprets the same variable as a per-tenant limit.
 
 DogStatsD reports `worker.batch.background.capacity`, `active`, `waiting_tenants`, `deferred`, `admitted`, `wait_ms`,
-`lease_hold_ms`, and `active_by_tenant`. Tenant and operation tags are bounded domain dimensions; job IDs are never
-used as metric tags.
+`lease_hold_ms`, and `active_by_tenant`, plus `worker.batch.oldest_queue_age_ms`,
+`worker.batch.stale_jobs_recovered`, and `batch.job.claim_not_acquired`. Tenant and operation tags are bounded domain
+dimensions; job IDs are never used as metric tags.
 
 ### Managed tenant database capacity rollout
 

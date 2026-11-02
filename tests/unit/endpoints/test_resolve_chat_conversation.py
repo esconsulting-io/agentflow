@@ -9,6 +9,7 @@ tests existed, so the branch was refactored with no protection at all.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -21,6 +22,7 @@ def _kwargs(**overrides):
     base = {
         "requested_conversation_id": None,
         "current_user": SimpleNamespace(user_id="user_1", tenant_name="acme"),
+        "owner_user_id": "user_1",
         "agent": SimpleNamespace(name="MainAgent"),
         "agent_db_id": "agent_1",
         "request": SimpleNamespace(title="New Conversation"),
@@ -122,3 +124,65 @@ async def test_fresh_non_origin_request_resolves_without_a_pending_sync(monkeypa
 
     assert result is resolved
     assert origin_sync_pending is False
+
+
+@pytest.mark.asyncio
+async def test_internal_eval_continues_its_own_conversation(monkeypatch):
+    """A later eval turn must reuse its conversation without opening public chat writes."""
+    conversation = SimpleNamespace(
+        id="conv_eval",
+        agent_id="agent_1",
+        origin_type="experiment",
+        origin_id="eval_current",
+        access_level="editor",
+    )
+    monkeypatch.setattr(execution.ConversationService, "get_conversation", AsyncMock(return_value=conversation))
+
+    result, pending = await execution._resolve_chat_conversation(
+        **_kwargs(
+            requested_conversation_id="conv_eval",
+            origin_type="experiment",
+            origin_id="eval_current",
+            experiment_id="eval_current",
+            request=SimpleNamespace(title=None, conversation_access=None),
+        )
+    )
+
+    assert result.conversation is conversation
+    assert result.was_created is False
+    assert pending is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("conversation", "expected"),
+    [
+        (None, "new"),
+        (SimpleNamespace(origin_type="experiment", origin_id="eval_first_turn"), "eval_first_turn"),
+        (SimpleNamespace(origin_type="user_chat", origin_id=None), 404),
+    ],
+    ids=["first-turn", "follow-up", "user-conversation"],
+)
+async def test_internal_eval_follow_up_turn_keeps_its_conversation_experiment(monkeypatch, conversation, expected):
+    """A runner's later turn names its conversation; it continues that experiment and nothing else."""
+    from fastapi import HTTPException
+
+    from app.endpoints import internal_evals
+    from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+    principal = authenticated_principal_fixture(user_id=canonical_test_user_id("eval-runner"), tenant_name="tenant-a")
+    lookup = AsyncMock(return_value=conversation)
+    monkeypatch.setattr(internal_evals.ConversationService, "get_conversation", lookup)
+    conversation_id = None if expected == "new" else "conv_eval"
+    if expected == 404:
+        with pytest.raises(HTTPException) as exc_info:
+            await internal_evals._internal_experiment_id(conversation_id, principal)
+        assert exc_info.value.status_code == 404
+        return
+    experiment_id = await internal_evals._internal_experiment_id(conversation_id, principal)
+    if expected == "new":
+        assert experiment_id
+        lookup.assert_not_awaited()
+    else:
+        assert experiment_id == expected
+        lookup.assert_awaited_once_with("conv_eval", user_id=principal.user_id)

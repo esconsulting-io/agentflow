@@ -14,6 +14,7 @@ from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Agent as AgentModel,
+    AgentGuardrails,
     AgentSubagents,
     ArtifactModel,
     SkillModel,
@@ -85,6 +86,7 @@ async def _apply_prompt_composition_in_session(
     actor_user_id: str,
     block_ids: list[str],
     block_mutations: list[dict[str, Any]],
+    source_agent: AgentConfig | None = None,
 ) -> set[str]:
     """Persist and snapshot a customized composition inside agent creation."""
     mutation_ids = {mutation["block_id"] for mutation in block_mutations}
@@ -96,8 +98,8 @@ async def _apply_prompt_composition_in_session(
     prompt_config_service = await get_prompt_config_service()
     try:
         projected_config, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
-            agent_id=agent_id,
-            agent_name=agent_name,
+            agent_id=source_agent.id if source_agent is not None else agent_id,
+            agent_name=source_agent.name if source_agent is not None else agent_name,
             role=ExecutionType.SUB_AGENT,
             block_ids=block_ids,
             custom_instructions=None,
@@ -106,8 +108,8 @@ async def _apply_prompt_composition_in_session(
     except (ValueError, PromptBlockContractError) as exc:
         raise InvalidPromptCompositionError(str(exc)) from exc
     catalog = await build_agent_prompt_catalog(
-        agent_name,
-        owner_agent_id=agent_id,
+        source_agent.name if source_agent is not None else agent_name,
+        owner_agent_id=source_agent.id if source_agent is not None else agent_id,
         role=ExecutionType.SUB_AGENT.value,
         rows=projected_rows,
     )
@@ -391,6 +393,75 @@ def validate_tool_approval_overrides(
     return dict(overrides)
 
 
+def _require_supported_clone_implementation(source_agent: AgentConfig) -> None:
+    if not source_agent.is_system_agent:
+        return
+    from agents.evaluation_judge_agent import EvaluationJudgeAgent
+    from agents.main_agent import MainAgent
+    from agents.model_council_agent import ModelCouncilAgent
+    from agents.research_agent import ResearchAgent
+    from agents.slack_agent import SlackAgent
+
+    implementation = AgentFactory.list_implementations().get(source_agent.name)
+    if implementation not in {MainAgent, ResearchAgent, SlackAgent, EvaluationJudgeAgent, ModelCouncilAgent}:
+        raise ValueError(
+            "This agent uses a custom code implementation that cannot be preserved in a new agent. "
+            "Use a configuration-based agent for this improvement workflow."
+        )
+
+
+async def _copy_source_configuration_in_session(session: AsyncSession, *, source_agent_id: str, agent_id: str) -> int:
+    """Copy assignment settings without adding resources excluded by the candidate."""
+    await session.execute(
+        text("""
+        UPDATE agent_tools AS target SET config = source.config || target.config
+        FROM agent_tools AS source
+        WHERE target.agent_id = :agent_id AND source.agent_id = :source_agent_id
+          AND target.tool_id = source.tool_id AND target.is_active = true AND source.is_active = true
+    """),
+        {"agent_id": agent_id, "source_agent_id": source_agent_id},
+    )
+    # Preserve new instance identity/audit fields while retaining the evaluated agent policy.
+    fields = [
+        column.name
+        for column in AgentGuardrails.__table__.columns
+        if column.name
+        not in {
+            "agent_id",
+            "guardrail_id",
+            "instance_id",
+            "created_by_user_id",
+            "updated_by_user_id",
+            "created_at",
+            "updated_at",
+            "assignment_source",
+            "is_active",
+        }
+    ]
+    # Identifiers come exclusively from the schema, never user input.
+    await session.execute(
+        text(f"""
+        UPDATE agent_guardrails AS target SET {", ".join(f"{field} = source.{field}" for field in fields)}
+        FROM agent_guardrails AS source
+        WHERE target.agent_id = :agent_id AND source.agent_id = :source_agent_id
+          AND target.guardrail_id = source.guardrail_id
+    """),
+        {"agent_id": agent_id, "source_agent_id": source_agent_id},
+    )
+    result = await session.execute(
+        text("""
+        INSERT INTO agent_subagents (parent_id, child_id, config, is_active)
+        SELECT CAST(:agent_id AS varchar(255)), child_id, config, true FROM agent_subagents
+        WHERE parent_id = :source_agent_id AND is_active = true AND child_id <> :agent_id
+        RETURNING child_id
+    """),
+        {"agent_id": agent_id, "source_agent_id": source_agent_id},
+    )
+    child_count = len(result.scalars().all())
+    await session.execute(sa.update(AgentModel).where(AgentModel.id == agent_id).values(sub_agent_count=child_count))
+    return child_count
+
+
 class SubAgentService:
     """Service for managing sub-agents."""
 
@@ -420,9 +491,10 @@ class SubAgentService:
         reflection_model: str | None = None,
         reflection_criteria: str | None = None,
         require_approval: bool = False,
-        voice: str = "default",
-        style: str = "default",
-        verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY,
+        voice: str | None = None,
+        style: str | None = None,
+        verbosity: str | None = None,
+        max_turns: int | None = None,
         prompt_chips: list[PromptChip] | None = None,
         parent_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
@@ -430,6 +502,10 @@ class SubAgentService:
         block_mutations: list[dict[str, Any]] | None = None,
         authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
         enabled: bool = True,
+        creation_metadata: dict[str, Any] | None = None,
+        clone_source_agent_id: str | None = None,
+        clone_source_config_fingerprint: str | None = None,
+        clone_fingerprint_snapshot: bool = False,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
@@ -438,6 +514,9 @@ class SubAgentService:
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
+        source_agent = await db.get_agent(clone_source_agent_id) if clone_source_agent_id is not None else None
+        if clone_source_agent_id is not None and (source_agent is None or not source_agent.is_active):
+            raise LookupError(f"Clone source agent '{clone_source_agent_id}' not found or inactive")
         if not parent_agent:
             raise LookupError(f"Parent agent '{parent_agent_id}' not found")
 
@@ -447,6 +526,8 @@ class SubAgentService:
             raise ValueError("Sub-agent name cannot include leading or trailing whitespace")
         # Catalog targeting is name-based, so user agents cannot shadow code agents.
         AgentFactory.ensure_implementations_registered()
+        if source_agent is not None:
+            _require_supported_clone_implementation(source_agent)
         if AgentFactory.is_registered(name):
             raise ValueError(f"Sub-agent name {name!r} collides with a built-in agent; choose a different name")
         if block_mutations is not None and block_ids is None:
@@ -482,7 +563,15 @@ class SubAgentService:
             raise ValueError("parent_ids must include the parent agent from the request path")
 
         metadata = {
-            "require_approval": require_approval,
+            **(
+                {key: value for key, value in source_agent.metadata.items() if key not in {"label", "agent_lab_origin"}}
+                if source_agent is not None and source_agent.metadata is not None
+                else {}
+            ),
+            **(creation_metadata if creation_metadata is not None else {}),
+            "require_approval": source_agent.metadata.get("require_approval", False)
+            if source_agent is not None and source_agent.metadata is not None
+            else require_approval,
             "ui_created": True,
             "created_via": "api",
         }
@@ -507,10 +596,18 @@ class SubAgentService:
             memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
             retrieval_mode=retrieval_mode,
             additional_context=None,
-            max_turns=DEFAULT_MAX_TURNS,
-            voice=voice,
-            style=style,
-            verbosity=verbosity,
+            max_turns=max_turns
+            if max_turns is not None
+            else source_agent.max_turns
+            if source_agent is not None
+            else DEFAULT_MAX_TURNS,
+            voice=voice if voice is not None else source_agent.voice if source_agent is not None else "default",
+            style=style if style is not None else source_agent.style if source_agent is not None else "default",
+            verbosity=verbosity
+            if verbosity is not None
+            else source_agent.verbosity
+            if source_agent is not None
+            else DEFAULT_SUB_AGENT_VERBOSITY,
             prompt_chips=prompt_chips,
             kb_retrieval_options=kb_retrieval_options if kb_retrieval_options is not None else KBRetrievalOptions(),
             enable_reflection=enable_reflection,
@@ -524,7 +621,23 @@ class SubAgentService:
             updated_at=_created_at,
             is_active=True,
         )
+        if source_agent is not None:
+            agent_config = agent_config.model_copy(
+                update={
+                    field: getattr(source_agent, field)
+                    for field in (
+                        "keep_messages",
+                        "additional_context",
+                        "prompt_chips",
+                        "icon",
+                        "icon_type",
+                        "icon_color",
+                    )
+                }
+            )
         prompt_snapshot = None
+        if source_agent is not None and block_ids is None:
+            raise InvalidPromptCompositionError("Cloning requires the tested prompt composition")
         if block_ids is None:
             prompt_catalog = await build_agent_prompt_catalog(
                 name,
@@ -536,6 +649,16 @@ class SubAgentService:
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
         async with db.async_session_factory() as session:
             await db.lock_agent_model_policy_in_session(session)
+            if source_agent is not None:
+                from framework.services.evaluation_config_integrity import require_configuration_fingerprint
+
+                await require_configuration_fingerprint(
+                    source_agent.id,
+                    user_id,
+                    clone_source_config_fingerprint,
+                    session=session,
+                    snapshot=clone_fingerprint_snapshot,
+                )
             validated_kb_ids = await validate_knowledge_base_ids(
                 db,
                 validated_kb_ids,
@@ -587,6 +710,18 @@ class SubAgentService:
                     actor_user_id=user_id,
                     block_ids=block_ids,
                     block_mutations=block_mutations or [],
+                    source_agent=source_agent,
+                )
+            if source_agent is not None:
+                agent_config.sub_agent_count = await _copy_source_configuration_in_session(
+                    session, source_agent_id=source_agent.id, agent_id=agent_id
+                )
+                await require_configuration_fingerprint(
+                    source_agent.id,
+                    user_id,
+                    clone_source_config_fingerprint,
+                    session=session,
+                    snapshot=clone_fingerprint_snapshot,
                 )
             await session.commit()
             created = agent_config

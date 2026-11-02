@@ -88,7 +88,7 @@ from framework.context.tool_context import (
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_database
-from framework.evals.live_tools import is_fixture_tool_usable
+from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -1497,7 +1497,7 @@ class Agent(PromptMixin, Executable):
         from framework.extensions.contributions import extension_contribution_registry
         from framework.mcp.connection_prompt import McpConnectionPromptTool
 
-        fixture_set = request_context.eval_fixture_set if request_context is not None else None
+        eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
         automated_run = request_context is not None and request_context.automated
         delegated = (
@@ -1535,13 +1535,8 @@ class Agent(PromptMixin, Executable):
                 extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
                 continue
-            if fixture_set is not None:
-                if tool is None:
-                    continue
-                if tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) and not is_fixture_tool_usable(
-                    tool_name, fixture_set=fixture_set
-                ):
-                    continue
+            if eval_environment is not None and tool is None:
+                continue
             if not executable_is_enabled_by_runtime_decisions(
                 resource_decisions,
                 executable=tool,
@@ -1587,7 +1582,9 @@ class Agent(PromptMixin, Executable):
         tools: list[dict[str, Any]],
         *,
         user_id: str | None,
+        request_context: RuntimeContext | None = None,
     ) -> set[str]:
+        from framework.evals.tool_behavior import find_tool_mock
         from framework.mcp.runtime_tool import McpTool
         from framework.mcp.service import McpService
 
@@ -1596,8 +1593,10 @@ class Agent(PromptMixin, Executable):
             runtime_tool = self.tool_manager.get_tool(runtime_name)
             if isinstance(runtime_tool, McpTool):
                 mcp_tools.append(runtime_tool)
+        mocks = request_context.eval_tool_mocks if request_context is not None else []
+        live_mcp_tools = [tool for tool in mcp_tools if find_tool_mock(mocks, tool) is None]
         tenant_id = get_tenant_id()
-        if user_id is not None and tenant_id is not None and mcp_tools:
+        if user_id is not None and tenant_id is not None and live_mcp_tools:
             from config.settings import (
                 MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
                 MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY,
@@ -1605,7 +1604,7 @@ class Agent(PromptMixin, Executable):
             )
             from framework.mcp.projection_refresh import refresh_projection_candidates
 
-            server_ids = sorted({tool.mcp_config.server_id for tool in mcp_tools})
+            server_ids = sorted({tool.mcp_config.server_id for tool in live_mcp_tools})
             stale = await McpService.list_oauth_projection_refresh_candidates(
                 stale_after_seconds=MCP_TOOL_PROJECTION_TTL_SECONDS,
                 limit=MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
@@ -2216,7 +2215,7 @@ class Agent(PromptMixin, Executable):
             _persist_aborted_phase(prepare_stream_phase, exc)
             raise
         open_stream_result = {"attempts": 0}
-        # Debug / agent-lab streams deliver open-window diagnostics live so the
+        # Debug streams deliver open-window diagnostics live so the
         # provider-connect window is not silent. The default path keeps the inline
         # await (those events are filtered at the SSE boundary anyway) and never
         # registers a channel, so it pays no extra cost.
@@ -4059,10 +4058,10 @@ class Agent(PromptMixin, Executable):
             request_context_result["artifact_type_count"] = len(allowed_artifact_types)
             # Resolve the catalog once. ``_prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
-            # the fields the runtime tool filter reads -- ``eval_fixture_set``,
-            # ``goal_mode_active``, ``agent_invocation_mode`` and ``interactive_client`` -- round-trip
-            # through ``RuntimeContext.copy()`` unchanged, so re-resolving
-            # afterwards reproduced this exact list over the full catalog every turn.
+            # the two fields the runtime tool filter reads --
+            # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
+            # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
+            # reproduced this exact list over the full catalog every turn.
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
             validate_retrieval_tool_access(
                 request_context.retrieval_mode,
@@ -4072,6 +4071,7 @@ class Agent(PromptMixin, Executable):
             visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
                 cached_tools,
                 user_id=get_user_id(),
+                request_context=request_context,
             )
             from framework.mcp.connection_prompt import add_mcp_connection_prompts
 
@@ -4275,12 +4275,12 @@ class Agent(PromptMixin, Executable):
         user_message: dict[str, Any] = {"role": MessageRole.USER, "content": history_user_content}
         # Time reaches the model only through ``<sent_at/>`` anchors, so this
         # message is always stamped -- there is no trailing datetime block left
-        # to cover a run whose trigger was never persisted. The wall clock is
-        # read here, once for the whole run, and is used only when no persisted
-        # part timestamp applies.
+        # to cover a run whose trigger was never persisted. The conversation
+        # clock is read here, once for the whole run, and is used only when no
+        # persisted part timestamp applies.
         user_message[USER_TURN_STARTED_AT_KEY] = resolve_user_turn_started_at(
             user_turn_started_at,
-            utc_now_aware(),
+            eval_environment_now(request_context.eval_environment),
         )
         context.conversation_history.append(user_message)
 

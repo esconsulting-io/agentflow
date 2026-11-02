@@ -11,7 +11,7 @@ from framework.goals.models import SUMMARY_MAX_CHARS, GoalContinuationData, Goal
 
 
 class EvalGoalStartTurnRequest(BaseModel):
-    """Collect one fixture-backed unattended goal start turn after public seeding."""
+    """Collect one eval-environment-backed unattended goal start turn after public seeding."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -27,7 +27,7 @@ class EvalGoalStartTurnRequest(BaseModel):
 
 
 class EvalGoalWakeRequest(BaseModel):
-    """Fixture-authored wake data; the endpoint owns workflow identity."""
+    """Eval-authored wake data; the endpoint owns workflow identity."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -53,7 +53,7 @@ class EvalGoalWakeRequest(BaseModel):
 
 
 class EvalGoalContinuationTurnRequest(BaseModel):
-    """One fixture-backed unattended goal continuation turn."""
+    """One eval-environment-backed unattended goal continuation turn."""
 
     model_config = ConfigDict(extra="forbid")
 

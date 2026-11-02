@@ -28,6 +28,7 @@ from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_error_classifier import (
     STRUCTURED_ERROR_INFO_KEYS,
@@ -824,6 +825,8 @@ class Executable(ABC):
             seq_block_end=seq_block_end,
             depth=kwargs.get("depth", 0),
         )
+        if persist_trace_phases:
+            context.add_custom_metric(DEBUG_CAPTURE_METRIC_KEY, True)
 
         # Default agent/sub-agent textual output to markdown for UI rendering unless explicitly overridden.
         # Tools already provide an explicit content_type via Tool.run().

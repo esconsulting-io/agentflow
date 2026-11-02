@@ -55,7 +55,7 @@ async def test_context_usage_snapshot_counts_tokens_after_stream_open_off_loop(_
     main_thread_id = threading.get_ident()
     token_counter_threads: list[int] = []
     snapshot_tasks: list[asyncio.Task] = []
-    context = ExecutionContext(call_id="call_1")
+    context = ExecutionContext(call_id="call_1", persist_trace_phases=True)
     messages = [{"role": "user", "content": "count this message"}]
     tools = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object"}}}]
 

@@ -767,21 +767,25 @@ async def test_mcp_tool_preserves_underscore_fields_through_native_events_withou
 
 
 @pytest.mark.asyncio
-async def test_mcp_tool_uses_eval_fixture_before_credentials_or_remote_call(
+async def test_mcp_tool_uses_eval_environment_before_credentials_or_remote_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fixture_result = {
-        "content": [{"type": "text", "text": "Fixture return policy"}],
+    monkeypatch.setattr(
+        "framework.evals.dispatcher.eval_environment_includes_tool",
+        lambda _environment, tool_name: tool_name == "mcp_retail_demo_return_policy",
+    )
+    environment_result = {
+        "content": [{"type": "text", "text": "Eval return policy"}],
         "structuredContent": None,
         "isError": False,
     }
-    fixture_calls: list[dict[str, Any]] = []
+    environment_calls: list[dict[str, Any]] = []
 
-    async def _dispatch_fixture(**kwargs: Any) -> dict[str, Any]:
-        fixture_calls.append(kwargs)
-        return fixture_result
+    async def _dispatch_environment(**kwargs: Any) -> dict[str, Any]:
+        environment_calls.append(kwargs)
+        return environment_result
 
-    monkeypatch.setattr("framework.evals.dispatcher.dispatch_fixture_tool", _dispatch_fixture)
+    monkeypatch.setattr("framework.evals.dispatcher.dispatch_eval_environment_tool", _dispatch_environment)
     fake_client = _FakeMcpClient({"content": [], "structuredContent": None, "isError": False})
     tool = McpTool(
         name="mcp_retail_demo_return_policy",
@@ -798,7 +802,7 @@ async def test_mcp_tool_uses_eval_fixture_before_credentials_or_remote_call(
     )
 
     async def _unexpected_server_resolution() -> McpServerRecord:
-        raise AssertionError("fixture-backed MCP tools must not resolve live servers")
+        raise AssertionError("eval-environment-backed MCP tools must not resolve live servers")
 
     monkeypatch.setattr(tool, "_resolve_server", _unexpected_server_resolution)
     events = [
@@ -806,9 +810,9 @@ async def test_mcp_tool_uses_eval_fixture_before_credentials_or_remote_call(
         async for event in tool.run(
             input={},
             runtime=build_tool_runtime_context(
-                call_id="mcp_fixture_call",
-                conversation_id="fixture-conversation",
-                request_context=RuntimeContext(eval_fixture_set="demo"),
+                call_id="mcp_environment_call",
+                conversation_id="environment-conversation",
+                request_context=RuntimeContext(eval_environment="demo"),
             ),
             stream=True,
             verbose=True,
@@ -816,11 +820,11 @@ async def test_mcp_tool_uses_eval_fixture_before_credentials_or_remote_call(
     ]
 
     assert events[-1].type is EventType.END
-    assert events[-1].content["result"] == fixture_result
-    assert fixture_calls == [
+    assert events[-1].content["result"] == environment_result
+    assert environment_calls == [
         {
-            "fixture_set": "demo",
-            "conversation_id": "fixture-conversation",
+            "eval_environment": "demo",
+            "conversation_id": "environment-conversation",
             "tool_name": "mcp_retail_demo_return_policy",
             "arguments": {"limit": 25},
         }

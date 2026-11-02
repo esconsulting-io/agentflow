@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from framework.evals.context import active_fixture_set
-from framework.evals.reference import eval_fixture_operation_reminder
+from framework.evals.context import active_eval_environment
+from framework.evals.reference import eval_environment_guidance
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.budget_context import goal_budget_context_from_metadata
 from framework.goals.knowledge_base_context import goal_knowledge_base_scope_from_metadata
@@ -48,23 +48,23 @@ async def load_goal_follow_up_context(
         return None
 
     await GoalService.reconcile_goal_state_event(snapshot)
-    fixture_set = active_fixture_set()
+    eval_environment = active_eval_environment()
     budget_context = goal_budget_context_from_metadata(snapshot.goal.extra_metadata)
     if budget_context is None:
         raise RuntimeError("Unattended goal follow-up is missing its immutable budget context.")
     knowledge_base_scope = goal_knowledge_base_scope_from_metadata(snapshot.goal.extra_metadata)
     request_context = request_context.copy() if request_context is not None else RuntimeContext()
     request_context.agent_invocation_mode = AgentInvocationMode.DIRECT
-    if fixture_set is not None:
-        request_context.eval_fixture_set = fixture_set
+    if eval_environment is not None:
+        request_context.eval_environment = eval_environment
     request_context.budget_context = budget_context
     request_context.knowledge_base_scope = (
         knowledge_base_scope or fallback_knowledge_base_scope or request_context.knowledge_base_scope
     )
     # The current goal owns unattended approval policy, even if the original dispatch was autonomous.
     request_context.tool_approval_policies = None
-    if fixture_set is not None:
-        reminder = eval_fixture_operation_reminder(fixture_set)
+    if eval_environment is not None:
+        reminder = eval_environment_guidance(eval_environment)
         if reminder is not None:
             request_context.add_user_prompt_blocks(reminders=[reminder])
     add_goal_prompt_blocks(request_context, snapshot=snapshot)

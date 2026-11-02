@@ -38,10 +38,12 @@ from framework.execution.runtime_session_tokens import (
 )
 from framework.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
 from framework.identity.principal import (
+    DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
     DelegatedActor,
     PrincipalRef,
     extract_standard_profile_name,
+    local_dev_principal_ref,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopeRef, ValidatedScopePathResolver
@@ -1721,7 +1723,7 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
     principal's display name and email.
     """
     tenant_name = os.environ.get("DEV_TENANT_NAME")
-    user_id = "dev|local-dev-user"
+    user_id = DEFAULT_LOCAL_DEV_SUBJECT
     if request is not None and local_development_features_enabled():
         requested_tenant = request.headers.get(SNC_TENANT_HEADER)
         if requested_tenant is not None:
@@ -1736,12 +1738,7 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
         )
     return await _bind_principal_with_budget_identity(
         AuthenticatedPrincipal(
-            identity=PrincipalRef(
-                provider="agentflow-dev",
-                issuer="agentflow://local-development",
-                subject=user_id,
-                kind="human",
-            ),
+            identity=local_dev_principal_ref(subject=user_id),
             email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
             tenant_name=tenant_name,
             name=os.environ.get("DEV_USER_NAME", "Dev User"),
@@ -1756,10 +1753,10 @@ async def _dev_bypass_principal_for_request(request: Request | None) -> Authenti
     Eval remapping may change identity, name, and email. It must not change the
     tenant already resolved for this request.
     """
-    from framework.evals.actor import principal_for_eval_fixture_request
+    from framework.evals.actor import principal_for_eval_environment_request
 
     base_user = await _get_dev_user(request)
-    dev_user = principal_for_eval_fixture_request(base_user, request)
+    dev_user = principal_for_eval_environment_request(base_user, request)
     if dev_user.tenant_name != base_user.tenant_name:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -17,6 +17,7 @@ from framework.knowledge.knowledge_base import (
 )
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.session_database import SESSION_TENANT
@@ -155,6 +156,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         context_refs=None,
         managed_access_grant_sources=None,
         allow_root_agent_switch=False,
+        experiment_id=None,
     ):
         from types import SimpleNamespace
 
@@ -170,6 +172,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
             access_grants,
             context_refs,
             managed_access_grant_sources,
+            experiment_id,
             allow_root_agent_switch,
         )
         return exec_mod.ConversationResolveResult(
@@ -290,6 +293,7 @@ class FakeAgent:
 
     async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:
         return frozenset()
+        self.last_runtime_kwargs = None
 
     def list_tools(self):
         return []
@@ -312,6 +316,7 @@ class FakeAgent:
         self.last_input = input
         self.last_conversation_history = conversation_history
         self.last_request_context = _kwargs.get("request_context")
+        self.last_runtime_kwargs = _kwargs
         if stream:
             # Yield nothing; endpoint will convert to SSE in streaming mode (not used in tests)
             if False:
@@ -430,6 +435,209 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
         fake_agent.last_request_context.prompt_block_overrides["communication"]["content"]
         == "Requested agent communication rules."
     )
+
+
+@pytest.mark.parametrize("eval_environment", ["core", None], ids=["fixture-candidate", "judge"])
+@pytest.mark.parametrize("scoped_admission", [False, True], ids=["dedup-first", "scoped-first"])
+async def test_evaluation_retains_native_owner_without_personal_context(
+    monkeypatch, eval_environment, scoped_admission
+):
+    """Candidate and judge preparation retain the approval owner and avoid private profile and memory reads."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.endpoints import execution as exec_mod
+    from framework.evals.actor import DEFAULT_EVAL_ACTOR_EMAIL, DEFAULT_EVAL_ACTOR_NAME
+    from framework.evals.context import active_eval_environment, active_eval_tool_catalog
+    from framework.execution.request_preparation import _build_request_context
+    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+
+    agent = FakeAgent()
+    agent.config.memory_policy = MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True)
+    _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
+    monkeypatch.setattr(exec_mod, "has_runtime_scope_context", lambda _principal: scoped_admission)
+    monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
+    init_auth = exec_mod._init_authenticated_request
+
+    async def init_with_private_settings(**kwargs):
+        # Hydration includes extension metadata egress; catalog-only scope loses its protected eval routing headers.
+        assert active_eval_environment() == eval_environment
+        assert active_eval_tool_catalog() == eval_environment
+        settings, loaded_agent = await init_auth(**kwargs)
+        settings["personalization"] = {"aboutUser": "PRIVATE_PERSONAL_CANARY"}
+        settings["capabilities"]["memoryEnabled"] = True
+        return settings, loaded_agent
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", init_with_private_settings)
+    monkeypatch.setattr(prep_mod, "_build_request_context", _build_request_context)
+    profile = AsyncMock()
+    archival = AsyncMock()
+    past_conversations = AsyncMock()
+    prompt_configs = AsyncMock(return_value={})
+    private_enrichment = AsyncMock(return_value="PRIVATE_ENRICHMENT_CANARY")
+    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
+    monkeypatch.setattr(prompt_block_registry, "_cache", {})
+    prompt_block_registry._register(
+        PromptBlockRegistration(name="private_enrichment", agents=[agent.name], builder=private_enrichment)
+    )
+    private_override = {
+        "id": str(uuid4()),
+        "name": "private_enrichment",
+        "type": "dynamic",
+        "body": "PRIVATE_OVERRIDDEN_CANARY",
+        "agents": [agent.name],
+        "owner_agent_id": agent._db_agent_id,
+        "message": "system",
+        "mode": "cached",
+        "scope": "conversation",
+        "enabled": True,
+    }
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[private_override]))
+    memory_creation = AsyncMock()
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", memory_creation)
+    monkeypatch.setattr(prep_mod, "_fetch_user_profile", profile)
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", archival)
+    monkeypatch.setattr(prep_mod, "_build_conversation_recall_body", past_conversations)
+    monkeypatch.setattr(prep_mod, "_load_prompt_configs", prompt_configs)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="eval-test-run"))
+    origin_resolution = AsyncMock(
+        return_value=exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id="conv_test", title="Evaluation", origin_type="experiment", metadata={}),
+        )
+    )
+    monkeypatch.setattr(exec_mod, "_resolve_origin_conversation_before_sync", origin_resolution)
+
+    request = exec_mod.BaseAgentRequest(
+        message="Inspect this synthetic case",
+        message_id=f"eval-persona-{uuid4()}",
+        stream=False,
+        automated=False,
+        client_timezone="Asia/Tokyo",
+        session_context={"browser": {"location": "PRIVATE_BROWSER_CANARY"}},
+    )
+    await exec_mod._chat_with_agent_impl(
+        request=request,
+        id=agent._db_agent_id,
+        current_user=TEST_USER,
+        credentials=None,
+        eval_environment=eval_environment,
+        experiment_id=str(uuid4()),
+    )
+
+    context = agent.last_runtime_kwargs["request_context"]
+    assert agent.last_runtime_kwargs["user_id"] == TEST_USER.user_id
+    assert origin_resolution.call_args.kwargs["current_user"] is TEST_USER
+    assert origin_resolution.call_args.kwargs["owner_user_id"] == exec_mod.EVALUATION_SERVICE_IDENTITY.user_id
+    assert request.conversation_access.shares[-1].user_id == TEST_USER.user_id
+    assert context.user_name == DEFAULT_EVAL_ACTOR_NAME
+    assert context.user_email == DEFAULT_EVAL_ACTOR_EMAIL
+    assert context.user_company is None
+    assert context.user_title is None
+    assert context.user_department is None
+    assert context.user_is_manager is False
+    assert context.user_timezone == ("America/New_York" if eval_environment else None)
+    assert context.personalization is None
+    assert context.browser_location is None
+    assert context.memory_enabled is False
+    assert "private_enrichment" not in context.runtime_prompt_blocks
+    assert "private_enrichment" not in context.prompt_block_overrides
+    assert all(
+        "private_enrichment" not in blocks for blocks in context.context_snapshots.values() if blocks is not None
+    )
+    assert not request.memory_policy.include_user_core
+    assert not request.memory_policy.include_agent_core
+    profile.assert_not_called()
+    archival.assert_not_called()
+    past_conversations.assert_not_called()
+    private_enrichment.assert_not_awaited()
+    memory_creation.assert_not_called()
+    prompt_configs.assert_awaited_once_with(None)
+
+
+@pytest.mark.asyncio
+async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclosures_once(monkeypatch):
+    """Same-named owned blocks must not leak across agents or repeat after chat preparation."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.endpoints import execution as exec_mod
+    from framework.agents.sub_agent import SubAgent
+    from framework.models.executable import ExecutionContext
+    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+
+    agent = SubAgent(name="TestAgent", llm_service=object())
+    agent._db_agent_id = str(uuid4())
+    build_request_context = prep_mod._build_request_context
+    _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
+    monkeypatch.setattr(prep_mod, "_build_request_context", build_request_context)
+    set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=TEST_USER.user_id)
+
+    async def disclosure():
+        return "<qa_disclosure>Current assigned resources</qa_disclosure>"
+
+    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
+    prompt_block_registry._register(
+        PromptBlockRegistration(name="qa_disclosure", builder=disclosure, configurable=True, no_cache=True)
+    )
+    rows = [
+        {
+            "id": str(uuid4()),
+            "name": "instructions",
+            "body": body,
+            "owner_agent_id": owner,
+            "agents": [],
+            "type": "static",
+            "message": "system",
+            "mode": "cached",
+            "scope": "conversation",
+            "tags": [],
+            "order": None,
+            "ttl": None,
+            "enabled": True,
+            "description": "Agent instructions",
+            "revision": 1,
+            "created_by": None,
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+        }
+        for owner, body in [(agent._db_agent_id, "Own instructions"), (str(uuid4()), "Other agent instructions")]
+    ]
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=rows))
+    monkeypatch.setattr(
+        prep_mod,
+        "_load_prompt_configs",
+        AsyncMock(return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure"]}}),
+    )
+    monkeypatch.setattr(
+        prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], None, "agent_chat", False, None))
+    )
+    prepared = await prep_mod._prepare_agent_chat_run(
+        request=exec_mod.BaseAgentRequest(
+            message="Check current settings", message_id="message_prompt_ownership", stream=False
+        ),
+        current_user=TEST_USER,
+        agent=agent,
+        request_agent_id=agent._db_agent_id,
+        agent_db_id=agent._db_agent_id,
+        user_settings=user_settings_fixture(),
+        allowed_kb_ids=None,
+        conversation=SimpleNamespace(metadata={}),
+        conversation_id="conv_prompt_ownership",
+        prepared_active_goal=SimpleNamespace(duration_ms=None, snapshot=None),
+        message_id="message_prompt_ownership",
+        is_new_conversation=True,
+        origin_type="agent_chat",
+    )
+    runtime_context = await agent._prepare_request_context(
+        prepared.request_context,
+        ExecutionContext(call_id="root_prompt_ownership", conversation_id="conv_prompt_ownership"),
+    )
+    system = agent._build_system_messages(request_context=runtime_context)[0]["content"]
+
+    assert "Own instructions" in system
+    assert "Other agent instructions" not in system
+    assert system.count("<qa_disclosure>") == 1
 
 
 @pytest.mark.asyncio

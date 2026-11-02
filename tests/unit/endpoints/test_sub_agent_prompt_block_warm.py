@@ -61,7 +61,7 @@ async def test_bounds_concurrent_sub_agent_warmup(monkeypatch):
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=[f"sub-{index}" for index in range(6)]),
         [],
-        eval_fixture_set=None,
+        eval_environment=None,
     )
 
     assert peak <= 5
@@ -96,17 +96,20 @@ async def test_bounds_concurrent_sub_agent_loading():
 
 
 @pytest.mark.asyncio
-async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatch):
+@pytest.mark.parametrize("is_evaluation", [False, True])
+async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatch, is_evaluation):
     """Warming must target the sub-agents, and must not build non-preloadable blocks.
 
     ``preload_only`` is what restricts the build to blocks that are safe to
     cache ahead of the request. Dropping it would run real-time and per-user
     builders in the background for a sub-agent that may never be invoked.
     """
-    built: list[tuple[str, bool, Any]] = []
+    built: list[tuple[str, bool, Any, bool]] = []
 
-    async def _fake_build(agent, *, prompt_configs, preload_only, label, db_prompt_blocks, eval_fixture_set):
-        built.append((agent.name, preload_only, db_prompt_blocks))
+    async def _fake_build(
+        agent, *, prompt_configs, preload_only, label, db_prompt_blocks, eval_environment, is_evaluation
+    ):
+        built.append((agent.name, preload_only, db_prompt_blocks, is_evaluation))
         return {}, []
 
     monkeypatch.setattr(prep_mod, "_build_prompt_block_sources_for_agent", _fake_build)
@@ -114,14 +117,16 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b"]),
         [{"name": "row"}],
-        eval_fixture_set=None,
+        eval_environment=None,
+        is_evaluation=is_evaluation,
     )
 
-    assert sorted(name for name, _, _ in built) == ["Sub0", "Sub1"]
-    assert all(preload_only is True for _, preload_only, _ in built)
+    assert sorted(name for name, _, _, _ in built) == ["Sub0", "Sub1"]
+    assert all(preload_only is True for _, preload_only, _, _ in built)
     # The rows the request already loaded are reused, not re-queried per sub-agent.
-    assert all(rows == [{"name": "row"}] for _, _, rows in built)
-    assert "MainAgent" not in [name for name, _, _ in built]
+    assert all(rows == [{"name": "row"}] for _, _, rows, _ in built)
+    assert all(evaluation is is_evaluation for _, _, _, evaluation in built)
+    assert "MainAgent" not in [name for name, _, _, _ in built]
 
 
 @pytest.mark.asyncio
@@ -145,7 +150,7 @@ async def test_one_broken_sub_agent_does_not_stop_its_siblings(monkeypatch):
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b", "sub-c"]),
         [],
-        eval_fixture_set=None,
+        eval_environment=None,
     )
 
     assert sorted(warmed) == ["Sub1", "Sub2"]
@@ -166,7 +171,7 @@ async def test_reports_broken_sub_agent_without_stopping_its_siblings(monkeypatc
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b"]),
         [],
-        eval_fixture_set=None,
+        eval_environment=None,
     )
 
     assert warnings == ["Could not warm prompt blocks for sub-agent 'sub-a': prompt block contract violated"]

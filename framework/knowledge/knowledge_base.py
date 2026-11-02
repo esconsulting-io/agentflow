@@ -45,6 +45,7 @@ from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_names,
     runtime_managed_file_is_enabled,
 )
+from framework.extensions.eval_environments import EvalEnvironmentKnowledgeSource
 
 # Import knowledge base components
 from framework.knowledge.base import (
@@ -263,6 +264,8 @@ class KnowledgeBase:
 
         # Basic properties
         self._id = str(uuid.uuid4())
+        self._eval_source: EvalEnvironmentKnowledgeSource | None = None
+        self._eval_namespace: str | None = None
         self.name = cfg.name
         self.description = cfg.description
         self.available = True
@@ -514,6 +517,8 @@ class KnowledgeBase:
             fingerprints = await get_fingerprints_fn()
             expected = build_kb_cache_fingerprint(self)
             if fingerprints != {expected}:
+                if self._eval_source is not None:
+                    return False
                 # Legacy chunks predate fingerprint tracking. Stamp them in
                 # place rather than re-embedding what we'd produce
                 # identically — a real config change would have left a
@@ -635,7 +640,7 @@ class KnowledgeBase:
 
         return PGVectorDB(
             kb_id=self._id,
-            table_name="kb_documents",
+            table_name="kb_documents" if self._eval_source is None else self._eval_source.vector_table_name,
             embedding_dim=embedding_dim,
             additional_vector_fields=self.multi_vector_fields,
         )
@@ -777,6 +782,19 @@ class KnowledgeBase:
         """Get the unique ID of the knowledge base."""
         return self._id
 
+    async def _require_eval_read_scope(self) -> None:
+        from framework.evals.attempt import verify_eval_attempt
+        from framework.evals.knowledge import knowledge_cache_namespace
+        from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase, EvalEnvironmentError
+
+        namespace = knowledge_cache_namespace()
+        if self._eval_source is not None:
+            if namespace is None or namespace != self._eval_namespace:
+                raise EvalEnvironmentError("eval knowledge instance is outside its bound generation")
+            await verify_eval_attempt(EvalEnvironmentAttemptPhase.TOOL)
+        elif namespace is not None:
+            raise EvalEnvironmentError("public knowledge instance cannot serve a bound private eval")
+
     async def initialize(self, *, load_source: bool = True) -> set[str]:
         """
         Initialize the knowledge base (load embeddings, build vector DB).
@@ -793,6 +811,9 @@ class KnowledgeBase:
             existing index was reused or initialization only opened the
             database connection.
         """
+        await self._require_eval_read_scope()
+        if self._eval_source is not None:
+            load_source = False
         async with self._init_lock:
             # Re-entry: connection already opened, but the new caller wants
             # source loading too. Promote by running ``build_or_load`` once
@@ -823,11 +844,18 @@ class KnowledgeBase:
                 # Runtime-only loads still need the vector DB connection so the
                 # active embedding model can be compared with stored chunks.
                 self._vector_db = self._create_vector_db()
-                if await self.vector_db.document_count() > 0 and not await self._is_cache_valid():
+                count = await self.vector_db.document_count()
+                if self._eval_source is not None and (
+                    (count == 0 and self.source_paths) or (count > 0 and not await self._is_cache_valid())
+                ):
+                    raise ValueError("eval knowledge index is missing or has a stale fingerprint")
+                if self._eval_source is None and count > 0 and not await self._is_cache_valid():
                     effective_model = self._current_embedding_model()
                     # Runtime-only KBs have no source to rebuild from, so an
                     # invalid cache has to fail closed.
                     self._embedding_model_mismatch = effective_model
+                if self._eval_source is not None:
+                    self._source_loaded = True
 
             self._search_orchestrator = SearchOrchestrator(self)
 
@@ -868,6 +896,8 @@ class KnowledgeBase:
         Provisional website creation may explicitly accept usable pages from a
         partial crawl. Published rebuilds keep the strict default.
         """
+        if self._eval_source is not None:
+            raise ValueError("eval knowledge indexes must be prepared before reads; rebuild is forbidden")
         if allow_partial_website_crawl and (self.source_type != "website" or not force_rebuild):
             raise ValueError("Partial website crawls require an explicit website rebuild")
         if job_ownership is not None and (
@@ -1925,6 +1955,7 @@ class KnowledgeBase:
             # With default params
             results = await kb.search("my query")
         """
+        await self._require_eval_read_scope()
         if self._initialized:
             await self._prepare_embedding_model()
         if self._embedding_model_mismatch:
@@ -2355,6 +2386,8 @@ class KnowledgeBase:
         *,
         include_unavailable: bool = False,
         include_inactive: bool = False,
+        eval_source: EvalEnvironmentKnowledgeSource | None = None,
+        metadata_only: bool = False,
         include_empty: bool = False,
     ) -> KnowledgeBase | None:
         """Load KB from PostgreSQL by UUID.
@@ -2364,6 +2397,13 @@ class KnowledgeBase:
         provisional row without making it discoverable to either caller.
         """
         db = await get_database()
+        if eval_source is None:
+            from framework.evals.knowledge import knowledge_base_is_selected, resolve_knowledge_source
+
+            if not knowledge_base_is_selected(kb_id):
+                return None
+            if not metadata_only:
+                eval_source = await resolve_knowledge_source(kb_id)
 
         async with db.async_session_factory() as session:
             query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
@@ -2431,6 +2471,12 @@ class KnowledgeBase:
             ):
                 raise ValueError(f"KB {kb_id} has invalid chunkless source paths in database")
             kb._chunkless_source_paths = set(chunkless_source_paths)
+            kb._eval_source = eval_source
+            if eval_source is not None:
+                from framework.evals.knowledge import knowledge_cache_namespace
+
+                kb._eval_namespace = knowledge_cache_namespace()
+                kb.source_paths = list(eval_source.source_paths)
             kb._db_backed = True
             kb._s3_bucket = record.s3_bucket
             kb._s3_prefix = record.s3_prefix
@@ -2453,6 +2499,7 @@ class KnowledgeBase:
         *,
         include_unavailable: bool = False,
         owner_scope: ScopeRef | None = None,
+        metadata_only: bool = False,
         include_empty: bool = False,
     ) -> KnowledgeBase | None:
         """Load KB from PostgreSQL by name within one owner boundary."""
@@ -2490,6 +2537,7 @@ class KnowledgeBase:
             return await cls.load_from_database(
                 str(record.id),
                 include_unavailable=include_unavailable,
+                metadata_only=metadata_only,
                 include_empty=include_empty,
             )
 

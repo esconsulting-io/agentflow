@@ -62,7 +62,7 @@ DEFAULT_JOB_CONCURRENCY = 2
 UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 # Matches dashboard ids (foo__root_mainagent_t0) and bundled local paths
-# (local/core_100/foo__root_mainagent_t0).
+# (local/core/foo__root_mainagent_t0).
 _RESULTS_EVAL_ID_RE = re.compile(r"^.+__root_[a-zA-Z0-9-]+_t\d+$")
 
 STALE_JOB_MINUTES = 10
@@ -181,22 +181,22 @@ DEFAULT_EVAL_AGENT_NAME = "MainAgent"
 
 
 @lru_cache(maxsize=1)
-def _load_registered_eval_fixture_sets() -> None:
-    """Load configured extension callbacks once so their fixture packs are visible."""
+def _load_registered_eval_environments() -> None:
+    """Load configured extension callbacks once so their eval environments are visible."""
     from config import settings as config_settings
-    from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
+    from framework.evals.builtin_environments import register_builtin_eval_environments
     from framework.extensions.loader import load_extensions
 
-    register_builtin_eval_fixture_sets()
+    register_builtin_eval_environments()
     if config_settings.AGENTFLOW_EXTENSION_MODULES:
         load_extensions(config_settings.AGENTFLOW_EXTENSION_MODULES, raise_on_failure=True)
 
 
 def _registered_dataset(dataset_id: str) -> tuple[str, Path | None] | None:
-    from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
+    from framework.extensions.eval_environments import eval_environment_registry
 
-    _load_registered_eval_fixture_sets()
-    return eval_fixture_set_registry.resolve_dataset(dataset_id)
+    _load_registered_eval_environments()
+    return eval_environment_registry.resolve_dataset(dataset_id)
 
 
 def _agent_selection_multiplier(config: dict[str, Any]) -> int:
@@ -461,15 +461,15 @@ def _resolve_base_url(config: dict[str, Any]) -> str:
     return "http://localhost:8001"
 
 
-def _resolve_fixture_set(job: EvalJob, config: dict[str, Any]) -> str | None:
-    raw = config.get("fixture_set")
+def _resolve_eval_environment(job: EvalJob, config: dict[str, Any]) -> str | None:
+    raw = config.get("eval_environment")
     if isinstance(raw, str) and raw.strip():
-        fixture_set = raw.strip()
-        from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
+        eval_environment = raw.strip()
+        from framework.extensions.eval_environments import eval_environment_registry
 
-        _load_registered_eval_fixture_sets()
-        eval_fixture_set_registry.require(fixture_set)
-        return fixture_set
+        _load_registered_eval_environments()
+        eval_environment_registry.require(eval_environment)
+        return eval_environment
     registered = _registered_dataset(job.dataset_id)
     return registered[0] if registered is not None else None
 
@@ -604,9 +604,9 @@ def _build_run_cmd(job: EvalJob, results_path: Path, config: dict[str, Any]) -> 
     cmd.extend(["--base-url", base_url])
 
     auth_mode = _resolve_auth_mode(config)
-    fixture_set = _resolve_fixture_set(job, config)
-    # auto may resolve to user auth from .env tokens, but fixture-set needs M2M or none+dev bypass
-    if fixture_set and auth_mode == "auto" and not _m2m_configured():
+    eval_environment = _resolve_eval_environment(job, config)
+    # auto may resolve to user auth from .env tokens, but eval-environment needs M2M or none+dev bypass
+    if eval_environment and auth_mode == "auto" and not _m2m_configured():
         auth_mode = "none"
     cmd.extend(["--auth-mode", auth_mode])
 
@@ -615,10 +615,10 @@ def _build_run_cmd(job: EvalJob, results_path: Path, config: dict[str, Any]) -> 
     # Eval runner jobs always use MainAgent; ignore legacy queued config values.
     cmd.extend(["--agent-selection", "single", "--agent-name", DEFAULT_EVAL_AGENT_NAME])
 
-    if fixture_set:
-        cmd.extend(["--fixture-set", fixture_set])
+    if eval_environment:
+        cmd.extend(["--eval-environment", eval_environment])
         if auth_mode in {"none", "auto"}:
-            cmd.append("--allow-unauthenticated-fixtures")
+            cmd.append("--allow-unauthenticated-eval-environment")
 
     skip_preflight = config.get("skip_preflight", True)
     if skip_preflight is not False:

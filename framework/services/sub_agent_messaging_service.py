@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import Field
@@ -390,6 +391,7 @@ async def deliver_to_sub_agent(
     timeout_seconds: float,
     continue_after_reply: bool,
     source_agent_id: str,
+    started_at: datetime,
 ) -> dict[str, Any]:
     """Save a parent message in a running child's scope and, for ``send_and_wait``, wait for its reply."""
     db = await get_database()
@@ -404,6 +406,7 @@ async def deliver_to_sub_agent(
         source_agent_name=source_agent_name,
         message_mode=mode,
         continue_after_reply=continue_after_reply,
+        started_at=started_at,
     )
 
     if mode == "send":

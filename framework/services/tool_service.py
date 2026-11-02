@@ -1107,13 +1107,16 @@ class ToolService:
         return [tools_by_name[name] for name in tool_names if name in tools_by_name]
 
     @staticmethod
-    async def list_tools_by_ids(tool_ids: list[str]) -> list[ToolData]:
-        """Return active tools for an exact, ordered ID selection."""
+    async def list_tools_by_ids(tool_ids: list[str], *, include_inactive: bool = False) -> list[ToolData]:
+        """Return an exact, ordered selection; editors can retain disabled tools."""
         if not tool_ids:
             return []
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
-                sa.text("SELECT * FROM tools WHERE id = ANY(CAST(:tool_ids AS uuid[])) AND is_active = true"),
+                sa.text(
+                    "SELECT * FROM tools WHERE id = ANY(CAST(:tool_ids AS uuid[]))"
+                    + ("" if include_inactive else " AND is_active = true")
+                ),
                 {"tool_ids": tool_ids},
             )
             tools_by_id = {tool.id: tool for tool in map(ToolService._row_to_tool_data, result.fetchall())}

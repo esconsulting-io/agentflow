@@ -293,8 +293,9 @@ class TestAgentSelectedToolResolution:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["live", "mocked", "mocked-hidden"])
     async def test_conversation_start_refreshes_only_selected_stale_mcp_servers(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, mode: str
     ) -> None:
         mcp_tool = McpTool(
             name="mcp_private_records",
@@ -324,7 +325,7 @@ class TestAgentSelectedToolResolution:
 
         async def _visible(tools, *, user_id, session=None):  # noqa: ANN001, ANN202, ARG001
             calls.append(("visible", user_id))
-            return {tool.name for tool in tools}
+            return {tool.name for tool in tools} if mode != "mocked-hidden" else set()
 
         monkeypatch.setattr(agent_module, "get_tenant_id", lambda: "tenant-a")
         monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", _candidates)
@@ -332,12 +333,25 @@ class TestAgentSelectedToolResolution:
         monkeypatch.setattr("framework.mcp.projection_refresh.refresh_projection_candidates", _refresh)
 
         definitions = self.agent._resolve_selected_tool_definitions(None)
+        from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
+        from framework.execution.runtime_context import RuntimeContext
+
+        mock = EvaluationToolMock(
+            tool_id=str(mcp_tool.id),
+            tool_name=mcp_tool.name,
+            contract_hash=tool_contract_hash(mcp_tool),
+            response={"content": [], "isError": False},
+        )
         visible = await self.agent._resolve_user_visible_mcp_tool_names(
             definitions,
             user_id="canonical-user-a",
+            request_context=RuntimeContext(eval_tool_mocks=[mock.model_dump(mode="json")] if mode != "live" else []),
         )
 
-        assert visible == {"mcp_private_records"}
+        assert visible == ({"mcp_private_records"} if mode != "mocked-hidden" else set())
+        if mode != "live":
+            assert calls == [("visible", "canonical-user-a")]
+            return
         candidate_kwargs = calls[0][1]
         assert isinstance(candidate_kwargs, dict)
         assert candidate_kwargs["user_id"] == "canonical-user-a"
@@ -448,18 +462,19 @@ class TestAgentSelectedToolResolution:
 
         assert self.agent.resolve_selected_tool_names(["direct_service_tool"]) == set()
 
-    def test_fixture_mode_hides_tools_without_fixture_or_live_execution(self):
+    def test_fixture_mode_keeps_unmocked_tools_available_for_live_execution(self):
         self._register_tool("unavailable_tool", "unavailable-tool-id")
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_fixture_set="core"),
+            request_context=RuntimeContext(eval_environment="core"),
         )
 
         assert self.agent._tool_names_from_definitions(tools) == {
             "search_web",
             "send_slack_message",
             "search_tasks",
+            "unavailable_tool",
         }
 
     def test_fixture_mode_keeps_delegated_agents_in_the_catalog(self):
@@ -468,7 +483,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_fixture_set="core"),
+            request_context=RuntimeContext(eval_environment="core"),
         )
 
         assert "RecordsAgent" in self.agent._tool_names_from_definitions(tools)

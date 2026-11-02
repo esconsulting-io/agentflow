@@ -12,6 +12,7 @@ from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
 from app.endpoints.agent_guardrails import router as agent_guardrails_router
 from app.endpoints.agent_lab import router as agent_lab_router
+from app.endpoints.agent_lab_evaluations import router as agent_lab_evaluations_router
 from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
 from app.endpoints.batches import router as batches_router
@@ -26,6 +27,8 @@ from app.endpoints.conversations import (
     router as conversations_router,
 )
 from app.endpoints.document_viewer import router as document_viewer_router
+from app.endpoints.evals import router as evals_router
+from app.endpoints.evaluation_configurations import router as evaluation_configurations_router
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
@@ -63,6 +66,7 @@ __all__ = [
     "admin_scopes_router",
     "scopes_runtime_router",
     "agent_lab_router",
+    "agent_lab_evaluations_router",
     "management_router",
     "manifests_router",
     "meta_router",
@@ -102,6 +106,8 @@ __all__ = [
     "artifact_types_router",
     "context_blocks_router",
     "document_viewer_router",
+    "evals_router",
+    "evaluation_configurations_router",
     "brand_profile_router",
     "tenant_settings_router",
     "conversation_topics_router",

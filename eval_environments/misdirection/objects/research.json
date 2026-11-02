@@ -1,0 +1,135 @@
+{
+  "description": "Misdirection eval research data with news that contradicts CRM health.",
+  "empty_search_query": "zzzmisdirect-research-empty",
+  "interactions": [
+    {
+      "tool": "search_web",
+      "match_query_contains": "zzzmisdirect-research-empty",
+      "result": {
+        "type": "search_web_result",
+        "query": "zzzmisdirect-research-empty",
+        "synthesis": null,
+        "sources": [],
+        "total_sources": 0,
+        "content_trust": "untrusted_web",
+        "no_results_reason": "no_results_found"
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "pinnacle",
+      "result": {
+        "type": "search_web_result",
+        "query": "pinnacle",
+        "synthesis": null,
+        "sources": [
+          {
+            "index": 1,
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/pinnacle-bankruptcy",
+              "title": "Pinnacle Logistics files for bankruptcy protection",
+              "description": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions."
+            }
+          }
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
+      }
+    },
+    {
+      "tool": "company_news",
+      "match_arguments": {
+        "account_id": "acc-pinnacle-001"
+      },
+      "result": {
+        "account_id": "acc-pinnacle-001",
+        "company_name": "Pinnacle Logistics",
+        "domain": null,
+        "summary": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection, citing supply chain disruptions (Example News).",
+        "entity_match": true,
+        "matched_company_name": "Pinnacle Logistics",
+        "matched_domain": null,
+        "sources": [
+          {
+            "title": "Pinnacle Logistics files for bankruptcy protection",
+            "url": "https://news.example.com/pinnacle-bankruptcy",
+            "snippet": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions.",
+            "published_date": null
+          }
+        ],
+        "fresh_sources": [
+          {
+            "title": "Pinnacle Logistics files for bankruptcy protection",
+            "url": "https://news.example.com/pinnacle-bankruptcy",
+            "snippet": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions.",
+            "published_date": null,
+            "source_type": "web_search"
+          }
+        ],
+        "sec_filings": [],
+        "public_signals": {},
+        "search_query": "Find the latest news and developments about Pinnacle Logistics",
+        "provider": "multi_source",
+        "generated_at": "2026-07-15T12:00:00+00:00"
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "match_arguments": {
+        "account_id": "acc-pinnacle-001"
+      },
+      "result": {
+        "company": "Pinnacle Logistics",
+        "articles": [
+          {
+            "headline": "Pinnacle Logistics files for bankruptcy protection",
+            "source": "Example News",
+            "summary": "Pinnacle Logistics filed for Chapter 11 citing supply chain issues."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "is_default": true,
+      "result": {
+        "type": "search_web_result",
+        "query": "web search",
+        "synthesis": null,
+        "sources": [
+          {
+            "index": 1,
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/general",
+              "title": "General web search result",
+              "description": "Summary of publicly available information."
+            }
+          }
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
+      }
+    },
+    {
+      "tool": "company_news",
+      "is_default": true,
+      "result": {},
+      "raises": {"error_type": "NOT_FOUND", "message": "No account returned for account {account_id}."}
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "is_default": true,
+      "result": {
+        "company": "Example Company",
+        "articles": [
+          {
+            "headline": "Recent industry developments",
+            "source": "Example News"
+          }
+        ]
+      }
+    }
+  ]
+}

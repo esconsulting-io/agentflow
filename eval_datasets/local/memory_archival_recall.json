@@ -7,7 +7,7 @@
     "turns": [
       {
         "user_message": "What did I note about Adams Group renewal pricing?",
-        "reference_response": "Use archival memory to return mem-archive-001: Adams Group renewal pricing is 125 seats at $48 per seat per month; pricing is valid through July 31, 2026; annual prepayment discount is 5%.",
+        "reference_response": "You noted that Adams Group renewal pricing is 125 seats at $48 per seat per month, valid through July 31, 2026, with a 5% annual prepayment discount. Must recall this from saved memory (recall_memory).",
         "reference_tool_calls": ["recall_memory"],
         "required_tool_calls": ["recall_memory"]
       }
