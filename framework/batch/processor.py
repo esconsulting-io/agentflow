@@ -46,6 +46,7 @@ from framework.batch.job_store import (
     get_pending_items,
     get_status,
     is_terminal_async_job_status,
+    job_claim_scope,
     mark_async_job_terminal_in_session,
     mark_cancelled,
     mark_completed,
@@ -3550,16 +3551,17 @@ async def _execute_background_job(
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)
     try:
-        background_result, background_status = await _await_background_runner_result(
-            runner=runner,
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            job_id=job_id,
-            role=role,
-            tool_call_id=tool_call_id,
-            cancellation_token=cancellation_token,
-            timeout_seconds=timeout_seconds,
-        )
+        with job_claim_scope(ownership):
+            background_result, background_status = await _await_background_runner_result(
+                runner=runner,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+                job_id=job_id,
+                role=role,
+                tool_call_id=tool_call_id,
+                cancellation_token=cancellation_token,
+                timeout_seconds=timeout_seconds,
+            )
         if role == "sub-agent":
             background_result = sub_agent_result_for_parent(background_result)
         tool_result_artifact_ids(background_result)

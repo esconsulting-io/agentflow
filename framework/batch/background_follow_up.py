@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from typing import Any
 
 from sqlalchemy import Select, or_, select, text
@@ -243,3 +244,26 @@ async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, jo
         knowledge_base_scope=knowledge_base_scope_from_async_job_config(job_config),
     )
     await enqueue_outbox_in_session(session, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, payload)
+
+
+def manager_completion_notice(
+    *, role: str, tool_name: str, tool_call_id: str, job_id: str, result: Any, success: bool
+) -> str:
+    """The injected notice a waiting manager reads; unlike the root, its history lacks the child's output."""
+    from html import escape as html_escape
+
+    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
+
+    status = "cancelled" if is_cancelled_background_result(result) else ("completed" if success else "failed")
+    result_block = named_context_block(
+        "background_result",
+        data_provenance_disclosure(
+            html_escape(json.dumps(result, ensure_ascii=False, default=str), quote=False),
+            source="background task result",
+        ),
+        attrs={"tool_name": tool_name, "call_id": tool_call_id, "task_id": job_id, "status": status},
+    )
+    return (
+        f"A non-blocking {role} call you initiated has finished with status {status}.\n\n{result_block}\n\n"
+        "Continue your assignment with this result. Do not re-run work that already succeeded."
+    )

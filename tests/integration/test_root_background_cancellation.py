@@ -18,6 +18,7 @@ from framework.batch import job_store
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_async_session
+from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
@@ -61,6 +62,7 @@ async def background_child(
                 "parent_call_id": parent_call_id,
                 "root_call_id": root_call_id,
                 "depth": depth,
+                "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
             },
         ),
     )

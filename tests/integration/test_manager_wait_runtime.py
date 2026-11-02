@@ -1,0 +1,419 @@
+"""A background manager stays open for its own background children, through Stop and claim recovery.
+
+Real PostgreSQL, Redis, batch worker, outbox, wake jobs, capacity and cancellation registry; only the provider SDK
+is substituted. The worker has one capacity slot, so the leaves can only run while their waiting manager frees it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
+from types import SimpleNamespace
+import uuid
+
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+
+from framework.agents.tool_executor import _background_child_context
+from framework.batch import job_store
+from framework.database.connection import get_async_session, get_database, set_current_tenant
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_partition import bound_scope_partition
+from framework.models.agent_models import AgentConfig
+from framework.services.background_follow_up_jobs import background_follow_up_job_id
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.services.execution_service import ExecutionService
+from framework.utils.async_tasks import drain_background_tasks
+from framework.workers.batch_capacity import BatchJobBackgroundCapacity
+from framework.workers.batch_worker import BatchJobWorker
+from tests.integration.conftest import CompletionIntent, provider_user_text
+from tests.integration.test_parent_sub_agent_stop import stop, subtree_jobs
+from tests.integration.test_root_background_cancellation import ROOT, statuses
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+
+FINDINGS = {"LEAF_TASK_A": "finding A=11", "LEAF_TASK_B": "finding B=22"}
+
+
+@dataclass
+class ManagerTree:
+    state: CompletionIntent
+    leaf_name: str
+    manager_call: str
+    manager_job: str
+    capacity: BatchJobBackgroundCapacity
+    manager_inputs: list[dict] = field(default_factory=list)
+    leaf_tasks: list[str] = field(default_factory=list)
+    leaf_started: asyncio.Event = field(default_factory=asyncio.Event)
+    # One gate per leaf task; a leaf answers only once its gate opens.
+    leaf_gates: dict[str, asyncio.Event] = field(default_factory=lambda: {task: asyncio.Event() for task in FINDINGS})
+
+    def open_gates(self, *tasks: str) -> None:
+        for task in tasks or tuple(self.leaf_gates):
+            self.leaf_gates[task].set()
+
+
+def _function_call(index: int, name: str, arguments: dict) -> list[SimpleNamespace]:
+    item_id, call_id = f"fc_{uuid.uuid4().hex}", f"call_{uuid.uuid4().hex}"
+    item = {"type": "function_call", "call_id": call_id, "id": item_id, "name": name}
+    return [
+        SimpleNamespace(
+            type="response.output_item.added",
+            output_index=index,
+            item=SimpleNamespace(**item, arguments="", model_dump=lambda: {**item, "arguments": ""}),
+        ),
+        SimpleNamespace(
+            type="response.function_call_arguments.done",
+            output_index=index,
+            item_id=item_id,
+            arguments=json.dumps(arguments),
+        ),
+    ]
+
+
+def _tool_names(call: dict) -> set[str]:
+    return {tool.get("name") or tool.get("function", {}).get("name") for tool in call.get("tools") or []}
+
+
+async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
+    """The persisted shape a root's non-blocking dispatch of the manager leaves behind."""
+    call_id = f"manager_{uuid.uuid4().hex}"
+    job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
+    query = "MANAGE_TASK: collect both leaf findings and report their total."
+    started_at = datetime.now(timezone.utc)
+    with bound_scope_partition(state.partition):
+        request_seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+        await ExecutionService.start_execution_part(
+            call_id,
+            state.cid,
+            state.child_name,
+            "sub_agent_request",
+            {"message": query, "blocking": False},
+            parent_call_id=ROOT,
+            root_call_id=ROOT,
+            seq=request_seq,
+            status="queued",
+        )
+        block = await ConversationService.reserve_conversation_part_seq_block(state.cid)
+        await ExecutionService.record_delegated_query(
+            conversation_id=state.cid,
+            parent_call_id=call_id,
+            root_call_id=ROOT,
+            content=query,
+            seq=block,
+            started_at=started_at,
+        )
+    await job_store.create_job(
+        job_id,
+        state.owner,
+        [{"tool_call_id": call_id, "tool_name": state.child_name, "input": {"message": query, "blocking": False}}],
+        job_store.JobMetadata(
+            operation="sub_agent_async",
+            tenant_id=state.tenant,
+            config={
+                "operation": "sub_agent_async",
+                "mode": "non_blocking",
+                "agent_id": state.agent_id,
+                "conversation_id": state.cid,
+                "message_id": None,
+                "tool_call_id": call_id,
+                "tool_name": state.child_name,
+                "parent_call_id": ROOT,
+                "root_call_id": ROOT,
+                "raw_args": json.dumps({"message": query, "blocking": False}),
+                "persist_trace_phases": False,
+                "request_context": _background_child_context(
+                    RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT).for_child_agent(), task_id=job_id
+                ).to_payload(),
+                "scoped_history": [],
+                "initial_seq": block + 1,
+                "skip_initial_pending_injection_check": True,
+                "user_turn_started_at": started_at.isoformat(),
+                "depth": 1,
+                "background_auth_mode": "internal_proxy",
+            },
+        ),
+    )
+    return call_id, job_id
+
+
+@pytest_asyncio.fixture
+async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerTree]:
+    """Root → background manager → two background leaves, each a real agent with a real relationship."""
+    state = completion_intent
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "manager-wait-internal-token")
+    db = await get_database()
+    leaf_id = f"manager_leaf_agent_{uuid.uuid4().hex}"
+    leaf_name = f"Leaf_{uuid.uuid4().hex[:12]}"
+    await db.create_agent(
+        AgentConfig(
+            id=leaf_id,
+            name=leaf_name,
+            is_system_agent=False,
+            enable_reflection=False,
+            llm_config={"model": "openai/gpt-5.4"},
+        )
+    )
+    async with db.async_session_factory() as session:
+        manager_agent_id = await session.scalar(sa.text("SELECT id FROM agents WHERE name=:n"), {"n": state.child_name})
+        await session.execute(
+            sa.text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:parent, :child, true)"),
+            {"parent": manager_agent_id, "child": leaf_id},
+        )
+        await session.commit()
+    manager_call, manager_job = await _create_manager_job(state)
+    tree = ManagerTree(state, leaf_name, manager_call, manager_job, BatchJobBackgroundCapacity(1))
+
+    async def provider(**kwargs):
+        tools = _tool_names(kwargs)
+        text = provider_user_text(kwargs)
+        events: list[SimpleNamespace] = []
+        if leaf_name in tools:
+            tree.manager_inputs.append(kwargs)
+            if len(tree.manager_inputs) == 1:
+                for index, task in enumerate(FINDINGS):
+                    events += _function_call(index, leaf_name, {"message": f"{task}: report", "blocking": False})
+            else:
+                seen = " ".join(provider_user_text(call) for call in tree.manager_inputs)
+                reply = (
+                    "MANAGER_FINAL total=33"
+                    if all(finding in seen for finding in FINDINGS.values())
+                    else "Waiting for my leaves."
+                )
+                events.append(SimpleNamespace(type="response.output_text.delta", output_index=0, delta=reply))
+        elif state.child_name in tools:
+            events.append(SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Root noted it."))
+        else:
+            task = next(name for name in FINDINGS if name in text)
+            tree.leaf_tasks.append(task)
+            tree.leaf_started.set()
+            await tree.leaf_gates[task].wait()
+            events.append(SimpleNamespace(type="response.output_text.delta", output_index=0, delta=FINDINGS[task]))
+
+        async def chunks():
+            response = SimpleNamespace(
+                id=f"resp_manager_{uuid.uuid4().hex}",
+                status="completed",
+                output=[],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
+            )
+            yield SimpleNamespace(type="response.created", response=response)
+            for event in events:
+                yield event
+            yield SimpleNamespace(type="response.completed", response=response)
+
+        return chunks()
+
+    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", provider)
+    try:
+        yield tree
+    finally:
+        tree.open_gates()
+        await drain_background_tasks(timeout=10)
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("DELETE FROM agent_subagents WHERE child_id=:leaf"),
+                {"leaf": leaf_id},
+            )
+            await session.commit()
+        await db.delete_agent(leaf_id)
+
+
+async def drive(tree: ManagerTree, until: Callable[[], Awaitable[bool]], *, worker: BatchJobWorker | None = None):
+    """Poll one real batch worker (sharing the tree's single slot) until ``until`` holds."""
+    owned = worker is None
+    worker = worker or BatchJobWorker(tenant=tree.state.tenant, background_capacity=tree.capacity)
+    try:
+        async with asyncio.timeout(60):
+            while not await until():
+                await worker.poll()
+                set_current_tenant(tree.state.tenant)
+                await asyncio.sleep(0.1)
+    finally:
+        if owned:
+            await worker.shutdown_background_tasks()
+        set_current_tenant(tree.state.tenant)
+    return worker
+
+
+async def child_jobs(tree: ManagerTree) -> dict[str, str]:
+    async with get_async_session() as session:
+        rows = await session.execute(
+            sa.text(
+                "SELECT id, status FROM batch_jobs WHERE metadata->'config'->>'conversation_id'=:cid "
+                "AND metadata->'config'->>'parent_call_id'=:manager AND metadata->>'operation'='sub_agent_async'"
+            ),
+            {"cid": tree.state.cid, "manager": tree.manager_call},
+        )
+    return {row.id: row.status for row in rows}
+
+
+async def notices(tree: ManagerTree) -> dict[str, str | None]:
+    """Every child notice part for this tree: its id and the invocation it was delivered to."""
+    async with get_async_session() as session:
+        rows = await session.execute(
+            sa.text(
+                "SELECT id, parent_call_id FROM conversation_parts WHERE conversation_id=:cid "
+                "AND part_type='user' AND (id LIKE 'msg_bg_%' OR id LIKE 'msg_childmsg_%')"
+            ),
+            {"cid": tree.state.cid},
+        )
+    return {row.id: row.parent_call_id for row in rows}
+
+
+async def job_status(job_id: str) -> str:
+    return (await statuses(job_id))[job_id]
+
+
+async def manager_waiting(tree: ManagerTree) -> bool:
+    """Both leaves dispatched, the first one running, and the manager idle with its slot freed."""
+    return len(await child_jobs(tree)) == 2 and tree.leaf_started.is_set() and len(tree.manager_inputs) == 2
+
+
+def notice_count(tree: ManagerTree, finding: str) -> int:
+    """How many times the manager's model input carried one leaf's notice, across every request."""
+    return sum(provider_user_text(call).count(finding) for call in tree.manager_inputs)
+
+
+async def test_waiting_manager_frees_its_slot_and_reads_each_child_notice_once(manager_tree):
+    """Fails if a waiting manager keeps its slot, a nested notice wakes the root, or a notice repeats."""
+    tree = manager_tree
+    root_follow_up = background_follow_up_job_id(tree.manager_job)
+    tree.open_gates()
+
+    async def finished() -> bool:
+        return (await statuses(tree.manager_job, root_follow_up)) == {
+            tree.manager_job: "completed",
+            root_follow_up: "completed",
+        }
+
+    await drive(tree, finished)
+    await drain_background_tasks(timeout=15)
+
+    children = await child_jobs(tree)
+    assert sorted(children.values()) == ["completed", "completed"]
+    delivered = await notices(tree)
+    # Each leaf notice reached the manager's own scope; only the manager's completion reached the root.
+    assert delivered == {
+        **{f"msg_bg_{child}": tree.manager_call for child in children},
+        f"msg_bg_{tree.manager_job}": None,
+    }
+    assert sorted(tree.leaf_tasks) == sorted(FINDINGS)
+    for finding in FINDINGS.values():
+        assert notice_count(tree, finding) == 1
+    assert "MANAGER_FINAL total=33" in await manager_output(tree)
+    assert tree.capacity.active_count == 0
+
+
+async def manager_output(tree: ManagerTree) -> str:
+    """The manager's terminal output as its root sees it."""
+    async with get_async_session() as session:
+        output = await session.scalar(
+            sa.text("SELECT output_data FROM conversation_parts WHERE id=:id"),
+            {"id": build_execution_response_part_id(build_execution_part_id(tree.state.cid, tree.manager_call))},
+        )
+    return json.dumps(output)
+
+
+async def test_stopping_a_waiting_manager_stops_its_subtree_and_settles_the_wait(manager_tree):
+    """Fails if Stop leaves a waiting manager parked, a leaf running, or a notice waking anyone."""
+    tree = manager_tree
+    worker = await drive(
+        tree,
+        lambda: manager_waiting(tree),
+        worker=BatchJobWorker(tenant=tree.state.tenant, background_capacity=tree.capacity),
+    )
+    try:
+        result = await stop(tree.state, tree.manager_job)
+        assert (result["stopped"], result["status"]) == (True, "cancelled")
+
+        async def settled() -> bool:
+            children = await child_jobs(tree)
+            return (
+                await job_status(tree.manager_job) == "cancelled"
+                and set(children.values()) == {"cancelled"}
+                and await subtree_jobs(tree.state, tree.manager_call) == ["completed"]
+            )
+
+        await drive(tree, settled, worker=worker)
+    finally:
+        await worker.shutdown_background_tasks()
+    await drain_background_tasks(timeout=15)
+
+    assert len(tree.manager_inputs) == 2
+    assert await notices(tree) == {}
+    assert tree.capacity.active_count == 0
+
+
+async def manager_claim(tree: ManagerTree) -> tuple[str, int]:
+    async with get_async_session() as session:
+        row = (
+            await session.execute(
+                sa.text("SELECT status, claim_generation FROM batch_jobs WHERE id=:id"), {"id": tree.manager_job}
+            )
+        ).one()
+    return row.status, row.claim_generation
+
+
+async def test_waiting_manager_survives_a_lost_worker_and_resumes_without_redispatch(manager_tree):
+    """Fails if a reclaimed manager reruns its brief, calls its model with no new input, or reads a notice twice."""
+    tree = manager_tree
+    # Room for both gated leaves plus the reclaimed manager, so it can resume before any leaf answers.
+    tree.capacity = BatchJobBackgroundCapacity(3)
+    worker = BatchJobWorker(tenant=tree.state.tenant, background_capacity=tree.capacity)
+    try:
+        await drive(tree, lambda: manager_waiting(tree), worker=worker)
+        # The manager's worker dies mid-wait: its task ends without settling the job.
+        manager_task = worker._async_job_tasks[tree.manager_job]
+        manager_task.cancel()
+        await asyncio.gather(manager_task, return_exceptions=True)
+        assert await manager_claim(tree) == ("processing", 1)
+        async with get_async_session() as session:
+            await session.execute(
+                sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=:id"),
+                {"id": tree.manager_job},
+            )
+            await session.commit()
+
+        async def reclaimed_and_waiting() -> bool:
+            return await manager_claim(tree) == ("processing", 2) and tree.capacity.active_count == 2
+
+        await drive(tree, reclaimed_and_waiting, worker=worker)
+        assert len(tree.manager_inputs) == 2
+
+        tree.open_gates("LEAF_TASK_A")
+
+        async def read_first_notice() -> bool:
+            return len(tree.manager_inputs) == 3 and tree.capacity.active_count == 1
+
+        await drive(tree, read_first_notice, worker=worker)
+        tree.open_gates("LEAF_TASK_B")
+
+        async def finished() -> bool:
+            return await job_status(tree.manager_job) == "completed"
+
+        await drive(tree, finished, worker=worker)
+    finally:
+        await worker.shutdown_background_tasks()
+    await drain_background_tasks(timeout=15)
+
+    children = await child_jobs(tree)
+    assert sorted(children.values()) == ["completed", "completed"]
+    assert sorted(tree.leaf_tasks) == sorted(FINDINGS)
+    # One resumed model call per notice, each notice in exactly one request.
+    resumed = tree.manager_inputs[2:]
+    assert [[finding for finding in FINDINGS.values() if finding in provider_user_text(call)] for call in resumed] == [
+        ["finding A=11"],
+        ["finding B=22"],
+    ]
+    for finding in FINDINGS.values():
+        assert notice_count(tree, finding) == 1
+    assert "MANAGER_FINAL total=33" in await manager_output(tree)
+    assert {part: owner for part, owner in (await notices(tree)).items() if owner is not None} == {
+        f"msg_bg_{child}": tree.manager_call for child in children
+    }

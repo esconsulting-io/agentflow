@@ -3499,6 +3499,12 @@ class BatchJob(Base):
             postgresql_where=sa.text("status = 'processing'"),
         ),
         Index(
+            "idx_batch_jobs_delegated_children",
+            sa.text("(metadata->'config'->>'conversation_id')"),
+            sa.text("(metadata->'config'->>'parent_call_id')"),
+            postgresql_where=sa.text("metadata->>'operation' IN ('sub_agent_async', 'tool_async')"),
+        ),
+        Index(
             "idx_batch_jobs_pending_root_wake",
             sa.text("(metadata->'config'->>'conversation_id')"),
             postgresql_where=sa.text(

@@ -50,6 +50,7 @@ from framework.workers.base import PollingWorker, TenantWorker
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
     get_batch_job_background_capacity,
+    job_capacity_context,
 )
 
 logger = get_logger()
@@ -261,10 +262,7 @@ class BatchJobWorker(PollingWorker):
                 claim_generation,
                 on_preclaim_failure,
             )
-            task = asyncio.create_task(
-                runner,
-                name=task_name,
-            )
+            task = asyncio.create_task(runner, name=task_name, context=job_capacity_context(job_id, lease))
             task.add_done_callback(lambda _task, capacity_lease=lease: capacity_lease.release())
         except BaseException:
             if runner is not None:

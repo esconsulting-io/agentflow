@@ -6,7 +6,9 @@ Batch job store for LLM operations.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+import contextvars
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
@@ -138,6 +140,25 @@ class BatchJobOwnership:
     generation: int
     owner_id: str
     lease_expires_at: datetime
+
+
+_current_job_claim: contextvars.ContextVar[BatchJobOwnership | None] = contextvars.ContextVar(
+    "batch_job_claim", default=None
+)
+
+
+def current_job_claim() -> BatchJobOwnership | None:
+    """The processing claim of the background job whose runner the current task executes."""
+    return _current_job_claim.get()
+
+
+@contextmanager
+def job_claim_scope(ownership: BatchJobOwnership) -> Iterator[None]:
+    token = _current_job_claim.set(ownership)
+    try:
+        yield
+    finally:
+        _current_job_claim.reset(token)
 
 
 @dataclass(frozen=True)
@@ -3053,6 +3074,8 @@ async def recover_stale_async_jobs(
 
 
 __all__ = [
+    "current_job_claim",
+    "job_claim_scope",
     "ASYNC_JOB_OPERATIONS",
     "ASYNC_JOB_RUNNING_STATUSES",
     "ASYNC_JOB_TERMINAL_STATUSES",

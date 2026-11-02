@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+import contextvars
 from functools import cache
 import itertools
 import os
@@ -16,6 +19,11 @@ logger = get_logger()
 
 DEFAULT_MAX_BACKGROUND_TASKS = 20
 BACKGROUND_CAPACITY_ENV = "BATCH_WORKER_MAX_BACKGROUND_TASKS"
+RESUME_POLL_SECONDS = 0.25
+# The job id and lease of the worker task this context runs; set only by ``job_capacity_context``.
+_job_capacity: contextvars.ContextVar[tuple[str, BatchJobCapacityLease] | None] = contextvars.ContextVar(
+    "batch_job_capacity", default=None
+)
 
 
 def batch_worker_background_capacity_limit() -> int:
@@ -32,24 +40,39 @@ def batch_worker_background_capacity_limit() -> int:
 
 
 class BatchJobCapacityLease:
-    """Identity-bearing ownership of one process-wide batch task slot."""
+    """Identity-bearing ownership of one process-wide batch task slot.
 
-    __slots__ = ("_owner", "_released", "_token")
+    A suspended lease keeps its identity but holds no slot until it resumes.
+    """
 
-    def __init__(self, owner: BatchJobBackgroundCapacity, token: int) -> None:
+    __slots__ = ("_operation", "_owner", "_released", "_suspended", "_tenant", "_token")
+
+    def __init__(self, owner: BatchJobBackgroundCapacity, token: int, *, tenant: str, operation: str) -> None:
         self._owner = owner
         self._token = token
+        self._tenant = tenant
+        self._operation = operation
         self._released = False
+        self._suspended = False
 
     @property
     def released(self) -> bool:
         return self._released
 
+    @property
+    def suspended(self) -> bool:
+        return self._suspended
+
+    @property
+    def owner(self) -> BatchJobBackgroundCapacity:
+        return self._owner
+
     def release(self) -> None:
-        """Release this exact lease once."""
+        """Release this exact lease once; a suspended lease has no slot left to free."""
         if self._released:
             return
-        self._owner._release(self)
+        if not self._suspended:
+            self._owner._release(self)
         self._released = True
 
 
@@ -105,6 +128,35 @@ class BatchJobBackgroundCapacity:
     def try_acquire(self, *, tenant: str, operation: str) -> BatchJobCapacityLease | None:
         """Acquire immediately when capacity and the tenant's fair turn permit."""
         self._validate_identity(tenant=tenant, operation=operation)
+        if not self._admit(tenant=tenant, operation=operation):
+            return None
+        lease = BatchJobCapacityLease(self, next(self._next_token), tenant=tenant, operation=operation)
+        self._bind(lease)
+        return lease
+
+    def suspend(self, lease: BatchJobCapacityLease) -> None:
+        """Free a held lease's slot while its job is idle; the lease keeps its identity.
+
+        For a background manager waiting between agent turns, when it runs no
+        model call or tool. Its worker task still owns the lease and releases it
+        when the job ends, whether or not it resumed.
+        """
+        if lease._owner is not self or lease._released or lease._suspended:
+            raise RuntimeError("Only a held batch job capacity lease can be suspended")
+        self._release(lease)
+        lease._suspended = True
+
+    async def resume(self, lease: BatchJobCapacityLease) -> None:
+        """Wait for a slot under the same fair admission as new jobs, then hold it with ``lease`` again."""
+        if lease._owner is not self or lease._released or not lease._suspended:
+            raise RuntimeError("Only a suspended batch job capacity lease can resume")
+        while not self._admit(tenant=lease._tenant, operation=lease._operation):
+            await asyncio.sleep(RESUME_POLL_SECONDS)
+        lease._token = next(self._next_token)
+        lease._suspended = False
+        self._bind(lease)
+
+    def _admit(self, *, tenant: str, operation: str) -> bool:
         tenant_is_waiting = tenant in self._waiting_tenant_set
         tenant_has_turn = not self._waiting_tenants or self._waiting_tenants[0] == tenant
         if self.active_count >= self.limit or not tenant_has_turn:
@@ -127,30 +179,28 @@ class BatchJobBackgroundCapacity:
                     },
                 )
             self._emit_process_gauges()
-            return None
+            return False
 
         wait_started_at = self._remove_waiting_tenant(tenant) if tenant_is_waiting else None
-        acquired_at = self._clock()
-        token = next(self._next_token)
-        lease = BatchJobCapacityLease(self, token)
-        self._leases[token] = lease
-        self._lease_details[token] = (tenant, operation, acquired_at)
-        self._active_by_tenant[tenant] += 1
-
         if wait_started_at is not None:
             safe_histogram(
                 "worker.batch.background.wait_ms",
-                max(0.0, (acquired_at - wait_started_at) * 1000.0),
+                max(0.0, (self._clock() - wait_started_at) * 1000.0),
                 tags=[f"tenant:{tenant}"],
                 include_tenant=False,
             )
+        return True
+
+    def _bind(self, lease: BatchJobCapacityLease) -> None:
+        self._leases[lease._token] = lease
+        self._lease_details[lease._token] = (lease._tenant, lease._operation, self._clock())
+        self._active_by_tenant[lease._tenant] += 1
         safe_increment(
             "worker.batch.background.admitted",
-            tags=[f"tenant:{tenant}", f"operation:{operation}"],
+            tags=[f"tenant:{lease._tenant}", f"operation:{lease._operation}"],
             include_tenant=False,
         )
-        self._emit_state(tenant)
-        return lease
+        self._emit_state(lease._tenant)
 
     def finish_tenant_poll(self, *, tenant: str, keep_waiting: bool) -> None:
         """Discard a stale fair-turn entry when a poll found no deferred work."""
@@ -216,6 +266,32 @@ class BatchJobBackgroundCapacity:
             raise ValueError("Batch job capacity admission requires a tenant")
         if not operation:
             raise ValueError("Batch job capacity admission requires an operation")
+
+
+def job_capacity_context(job_id: str, lease: BatchJobCapacityLease) -> contextvars.Context:
+    """The context a worker runs one job's task in, so that job can idle its own slot."""
+    context = contextvars.copy_context()
+    context.run(_job_capacity.set, (job_id, lease))
+    return context
+
+
+@asynccontextmanager
+async def idle_job_capacity(job_id: str) -> AsyncIterator[None]:
+    """Free ``job_id``'s worker slot for the body, then wait fairly to hold it again.
+
+    Only that job's own task finds its lease; tasks it spawns for other work see
+    a different job id. A job run outside a worker holds no slot, so nothing is
+    freed. When the body raises, the job is ending: the slot stays free and the
+    worker releases the suspended lease.
+    """
+    bound = _job_capacity.get()
+    if bound is None or bound[0] != job_id:
+        yield
+        return
+    lease = bound[1]
+    lease.owner.suspend(lease)
+    yield
+    await lease.owner.resume(lease)
 
 
 @cache

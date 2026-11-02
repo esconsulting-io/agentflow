@@ -13,6 +13,8 @@ from framework.batch.background_follow_up import (
     background_completion_prompt,
     background_follow_up_call_id,
     background_follow_up_seed_part_id,
+    is_cancelled_background_result,
+    manager_completion_notice,
     owned_background_source,
 )
 from framework.batch.internal_wake_jobs import run_internal_wake_job
@@ -25,7 +27,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_root_turn_service import fence_current_root_turn
@@ -169,10 +171,34 @@ async def _validate_completion_source(ownership: BatchJobOwnership, request: Bac
 
 async def deliver_background_completion(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> str:
     """Continue the root conversation with one background result; returns the saved job status."""
+    from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
     from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
     from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 
     completion = request.completion
+    # A nested child's result goes to its live delegating manager; anything else continues the root.
+    delivery = await deliver_to_delegated_manager(
+        source_job_id=completion.job_id,
+        source_call_id=completion.tool_call_id,
+        conversation_id=request.conversation_id,
+        part_id=background_follow_up_seed_part_id(completion.job_id),
+        content=manager_completion_notice(
+            role=completion.role,
+            tool_name=completion.tool_name,
+            tool_call_id=completion.tool_call_id,
+            job_id=completion.job_id,
+            result=completion.result,
+            success=completion.success,
+        ),
+        message_kind="background_completion",
+        tenant_id=require_non_empty_str(get_current_tenant(), "tenant_id"),
+        user_id=request.user_id,
+    )
+    if delivery is ManagerDelivery.DELIVERED:
+        return "completed"
+    if delivery is ManagerDelivery.MANAGER_FINISHED and is_cancelled_background_result(completion.result):
+        # The manager's own Stop or terminal state already settled this child.
+        return "skipped"
     request_context = RuntimeContext.from_payload(request.request_context)
     goal_context: GoalFollowUpContext | None = None
 

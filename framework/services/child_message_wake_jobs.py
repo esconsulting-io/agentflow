@@ -222,10 +222,30 @@ async def _reply_instruction(*, job_id: str, agent_id: str, child_terminal: bool
     )
 
 
+def manager_child_message_notice(
+    *, job_id: str, child_call_id: str, sender: str, message: str, wants_reply: bool
+) -> str:
+    """The injected notice a waiting manager reads for one of its children's messages."""
+    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
+
+    child_message = named_context_block(
+        "sub_agent_message",
+        data_provenance_disclosure(html_escape(message, quote=False), source="sub-agent message"),
+        attrs={"sender": sender, "task_id": job_id, "call_id": child_call_id},
+    )
+    request = (
+        f"The sub-agent requested a reply: answer with message_sub_agent(task_id={job_id!r}, message=...)."
+        if wants_reply
+        else "The sub-agent sent a progress message; reply with message_sub_agent only if it needs guidance."
+    )
+    return f"{child_message}\n\n{request}"
+
+
 async def wake_parent_with_child_message(
     ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> str:
-    """Run the parent root turn for one saved child message; returns the saved job status."""
+    """Deliver one saved child message to its waiting manager, else run the root turn; returns the saved status."""
+    from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
     from framework.batch.job_store import is_terminal_async_job_status
     from framework.batch.wake_throttle import interim_wake_slot
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -242,6 +262,35 @@ async def wake_parent_with_child_message(
         raise ValueError("Child-message wake has no saved message")
     sender = require_non_empty_str((part.extra_metadata or {}).get("sub_agent_name") or "sub-agent", "sender")
     wants_reply = (part.extra_metadata or {}).get("message_mode") == "send_and_wait"
+    if part.replaced_at is not None:
+        return "skipped"
+    if (
+        part.part_type != "agent_text"
+        or part.call_id is None
+        or part.call_id != part.parent_call_id
+        or not isinstance(part.content, str)
+        or not part.content.strip()
+        or (part.extra_metadata or {}).get("message_kind") != "child_agent_message"
+    ):
+        raise PermissionError("Child-message wake does not identify its child's saved message")
+    delivery = await deliver_to_delegated_manager(
+        source_job_id=child_job_id,
+        source_call_id=part.call_id,
+        conversation_id=conversation_id,
+        part_id=child_message_wake_seed_part_id(child_job_id, part.seq),
+        content=manager_child_message_notice(
+            job_id=child_job_id,
+            child_call_id=part.call_id,
+            sender=sender,
+            message=part.content,
+            wants_reply=wants_reply,
+        ),
+        message_kind="child_agent_message",
+        tenant_id=tenant_id,
+        user_id=user_id,
+    )
+    if delivery is ManagerDelivery.DELIVERED:
+        return "completed"
     raw_scope = request.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
     knowledge_base_scope = KnowledgeBaseScopeProjection.from_payload(raw_scope) if raw_scope is not None else None
     state_reminder: str | None = None
