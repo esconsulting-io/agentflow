@@ -19,6 +19,7 @@ from sqlalchemy import text as sa_text
 
 from framework.context.tool_context import current_agent_id, current_tools, set_runtime_resources
 from framework.database.connection import get_database
+from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills import get_skill
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
@@ -184,13 +185,13 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
         "File 'nope.md' not found in skill 'motion-html-canvas'. Files: animation-patterns.md, frame-contract.md. "
         "Use one of these paths or action='list'; omit file_path to read the skill body."
     )
-    requirements = _error(
+    # The goal playbook joins a run's catalog only in goal mode; outside it the name is simply not in the catalog.
+    goal_outside_goal_mode = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "goal-management"})),
-        "SKILL_REQUIREMENTS_UNAVAILABLE",
+        "SKILL_NOT_FOUND",
     )
-    assert requirements["error_message"] == (
-        "Skill 'goal-management' needs tools checkpoint_goal, complete_goal, which are not enabled for this run; "
-        "continue without the skill."
+    assert goal_outside_goal_mode["error_message"].startswith(
+        "Skill 'goal-management' not found in this agent's catalog. Available: "
     )
     stray_query = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "query": "x"})),
@@ -219,10 +220,13 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
         "exact <name> from <available_skills>."
     )
 
+    # A direct tool call is not inside the root turn above, so it must not reuse that run's bound composition.
+    # A run whose selection excludes every skill also excludes the artifact types that include one.
+    set_runtime_resources(None)
     token = current_tools.set(frozenset({"load_skill"}))
     try:
         out_of_run_scope = await harness.run_tool(
-            "load_skill", {"skill_name": "html-canvas"}, harness.runtime(skills=[])
+            "load_skill", {"skill_name": "html-canvas"}, harness.runtime(skills=[], artifacts=[])
         )
     finally:
         current_tools.reset(token)
@@ -288,9 +292,16 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     )
     assert other_agent["error_message"].startswith(f"Artifact type '{unbound}' is not in this agent's catalog.")
     assert unbound not in other_agent["error_message"].split("catalog.")[1]
-    out_of_run_scope = await harness.run_tool(
-        "load_artifact_spec", {"artifact_type": "report"}, harness.runtime(artifacts=[])
-    )
+    # A direct tool call is not inside the root turn above, so it must not reuse that run's bound composition.
+    # A run whose selection excludes every artifact type also excludes the playbooks and tools that need one.
+    set_runtime_resources(None)
+    token = current_tools.set(frozenset({"load_artifact_spec"}))
+    try:
+        out_of_run_scope = await harness.run_tool(
+            "load_artifact_spec", {"artifact_type": "report"}, harness.runtime(skills=[], artifacts=[])
+        )
+    finally:
+        current_tools.reset(token)
     assert out_of_run_scope.failed("ARTIFACT_TYPE_NOT_FOUND")["error_message"] == (
         "Artifact type 'report' is not in this agent's catalog. This agent has no authored artifact types. Use an "
         "exact <name> from <available_artifacts>."
@@ -370,7 +381,15 @@ async def _as(
             is_tenant_admin=True,
             auth_principal=principal,
         )
-        current_tools.set(tools)
+        # The run under this principal omits producers whose resources the decisions removed, exactly as
+        # Agent.bind_runtime_artifact_types does before it publishes the callable tool set.
+        composed = await runtime_resource_catalog(
+            db=await get_database(),
+            agent_id=harness.agent_ids["MainAgent"],
+            tool_names=tools,
+            omit_unavailable_producers=True,
+        )
+        current_tools.set(tools - composed.unavailable_tool_names)
         # Unbound: the loaders compose the run's skills and artifacts from the graph under this principal.
         set_runtime_resources(None)
         return await run()
@@ -391,8 +410,10 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     (report_id,) = (await harness.execute("SELECT id FROM artifacts WHERE name = 'report'")).scalars().all()
     loaders = frozenset({"load_skill", "load_artifact_spec"}) | canvas.required_tools
 
-    def load_skill(name: str) -> Callable[[], Awaitable[ToolOutcome]]:
-        return lambda: harness.run_tool("load_skill", {"skill_name": name}, harness.runtime())
+    def load_skill(name: str, *, goal_mode_active: bool = False) -> Callable[[], Awaitable[ToolOutcome]]:
+        return lambda: harness.run_tool(
+            "load_skill", {"skill_name": name}, harness.runtime(goal_mode_active=goal_mode_active)
+        )
 
     added = _hq_principal(
         harness, [{"resource_type": "skill", "resource_id": "hq-skill", "binding_action": "add", "enabled": True}]
@@ -432,5 +453,9 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     assert report_body not in denied_artifact["error_message"]
 
     with_goal_tools = loaders | goals.required_tools
-    assert (await _as(harness, added, with_goal_tools, load_skill("goal-management"))).ok().startswith(goals.body)
+    assert (
+        (await _as(harness, added, with_goal_tools, load_skill("goal-management", goal_mode_active=True)))
+        .ok()
+        .startswith(goals.body)
+    )
     harness.assert_clean()

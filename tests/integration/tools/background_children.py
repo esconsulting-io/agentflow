@@ -384,6 +384,7 @@ class BackgroundChildren:
         background_task_id: str | None = None,
         skills: list[str] | None = None,
         artifacts: list[str] | None = None,
+        goal_mode_active: bool = False,
     ) -> ToolRuntimeContext:
         """A real tool runtime for ``agent`` in this conversation (or as overridden).
 
@@ -395,6 +396,7 @@ class BackgroundChildren:
             background_task_id=background_task_id,
             skills=skills,
             artifacts=artifacts,
+            goal_mode_active=goal_mode_active,
         )
         return build_tool_runtime_context(
             call_id=f"call_test_{uuid.uuid4().hex[:12]}",
