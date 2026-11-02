@@ -190,7 +190,13 @@ class _ReflectionDraftAgent(Agent):
         # No real DB: history management is a pass-through.
         self.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
-    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:  # noqa: ARG002
+    async def bind_runtime_artifact_types(
+        self,
+        request_context: RuntimeContext,  # noqa: ARG002
+        *,
+        tool_names: frozenset[str] | None = None,  # noqa: ARG002
+        omit_unavailable_producers: bool = True,  # noqa: ARG002
+    ) -> frozenset[str]:
         # No real DB: the scenario's agent is assigned exactly the report artifact.
         bind_runtime_artifact_types_fixture(frozenset({"report"}))
         return frozenset({"report"})
