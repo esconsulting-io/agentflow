@@ -277,9 +277,10 @@ def test_wait_until_schema_states_which_wait_type_each_field_applies_to() -> Non
                 "type": ["string", "null"],
                 "default": None,
                 "description": (
-                    "Exact catalog event_id copied from list_goal_wait_events, such as calendar.event_updated or "
-                    "slack.message_posted. Use this single field for event waits; do not split it into "
-                    "source/event_type. Required when wait_type is 'event'; otherwise omit it or pass null."
+                    "Exact catalog event_id copied from search_workflow_events(surface='goal_wait'), such as "
+                    "calendar.event_updated or slack.message_posted. Use this single field for event waits; do not "
+                    "split it into source/event_type. Required when wait_type is 'event'; otherwise omit it or pass "
+                    "null."
                 ),
             },
             "event_filter": {
@@ -288,7 +289,7 @@ def test_wait_until_schema_states_which_wait_type_each_field_applies_to() -> Non
                 "default": None,
                 "description": (
                     "Non-empty structured filter evaluated against ingested workflow event payloads. Use "
-                    "list_goal_wait_events for available fields and default filters. "
+                    "search_workflow_events(surface='goal_wait') for available fields and default filters. "
                     "Required when wait_type is 'event'; otherwise omit it or pass null."
                 ),
             },
