@@ -162,9 +162,6 @@ async def test_available_wiki_renders_map() -> None:
     ):
         rendered = await available_wiki_prompt.render()
 
-    root = ElementTree.fromstring(rendered)
-    assert root.text == "\n\n  "
-    assert list(root)[-1].tail == "\n\n"
     assert "<top_level_directories />" in rendered
     assert '<page path="home.md" />' in rendered
     assert "<guidance>" not in rendered

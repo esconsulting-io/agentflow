@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
@@ -347,10 +347,10 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         get_skills=AsyncMock(return_value=[]),
         get_artifacts=AsyncMock(return_value=[]),
     )
-    tool_catalog = AsyncMock(return_value=[])
     assignments = AsyncMock(return_value={})
-    monkeypatch.setattr(improvements.lab.ToolService, "list_tools", tool_catalog)
     monkeypatch.setattr(improvements.lab, "get_active_agent_tool_assignments", assignments)
+    resource_ids = AsyncMock(return_value=(set(), set()))
+    monkeypatch.setattr(improvements.lab, "get_agent_lab_available_resource_ids", resource_ids)
     monkeypatch.setattr(
         improvements.lab,
         "resolve_tenant_model",
@@ -398,15 +398,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     assert arguments["candidates"][0].request_overrides["selected_tools"] == []
     assert [c.label for c in arguments["candidates"]] == [f"Draft {i + 1}" for i in positions]
     assert len(arguments["candidates"]) == len(selected)
-    for shared_read in [
-        database.get_agent,
-        database.list_db_skills,
-        database.list_db_artifacts,
-        database.get_skills,
-        database.get_artifacts,
-        tool_catalog,
-        assignments,
-    ]:
+    for shared_read in [database.get_agent, resource_ids, assignments]:
         shared_read.assert_awaited_once()
     assert arguments["question_set_ids"] == (["fresh-set"] if fresh else ["deleted-set"])
     if fresh:
@@ -459,6 +451,8 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         knowledge_bases=[],
         enable_reflection=False,
         memory_policy="off",
+        kb_retrieval_options=None,
+        retrieval_mode="automatic",
         max_reflection_attempts=1,
         reflection_model=None,
         reflection_criteria=None,
@@ -497,8 +491,15 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     create.side_effect = creation_error
     monkeypatch.setattr(lab.SubAgentService, "create_sub_agent", create)
     principal = authenticated_principal_fixture(user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant")
+    monkeypatch.setattr(lab, "bind_knowledge_base_scope_authority", AsyncMock())
+    monkeypatch.setattr(
+        lab,
+        "runtime_knowledge_base_assignment_authorizer",
+        AsyncMock(return_value=AsyncMock(return_value=SimpleNamespace(manageable_ids=frozenset()))),
+    )
     operation = lab.promote_agent_lab_response(
         lab.AgentLabPromotionRequest(name="Winner"),
+        Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
         session_id="lab-session",
         message_id="source-message",
         candidate_id="proposal",

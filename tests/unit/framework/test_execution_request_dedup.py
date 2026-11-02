@@ -665,6 +665,8 @@ async def test_chat_request_debug_is_the_only_trace_capture_gate(monkeypatch, re
         fake_agent=fake_agent,
         ensure_conversation_result=agent_lab_lane,
     )
+    monkeypatch.setattr(exec_mod, "bind_knowledge_base_scope_authority", AsyncMock())
+    monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
 
     response = await exec_mod.chat_with_agent(
         _build_request(exec_mod, debug=request_debug),

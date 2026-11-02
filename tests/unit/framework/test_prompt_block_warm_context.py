@@ -801,7 +801,7 @@ async def test_evaluation_excludes_enrichment_before_cache_and_partitions_suppor
             rendered = await registry.build_blocks(
                 "Agent", metadata_overrides={"private_context": {"content": "OVERRIDE_PRIVATE_CANARY"}}
             )
-            assert rendered == {"catalog": f"<catalog>\n\nCatalog for {environment}\n\n</catalog>"}
+            assert rendered == {"catalog": f"<catalog>\nCatalog for {environment}\n</catalog>"}
             assert await registry.build_blocks("Agent") == rendered
     assert Counter(calls) == {"private": 1, "catalog:None": 2, "catalog:core": 1, "catalog:other-world": 1}
     assert await registry.build_blocks("Agent") == ordinary

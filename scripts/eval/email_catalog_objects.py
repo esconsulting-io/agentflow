@@ -732,7 +732,7 @@ def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
         "kind": "same_thread_email_reply",
         "event_id": "mail.email_received",
         "event_filter": event_filter,
-        "catalog_lookup": {"tool": "list_goal_wait_events", "event_id": "mail.email_received"},
+        "catalog_lookup": {"tool": "search_workflow_events", "surface": "goal_wait", "event_id": "mail.email_received"},
         "wait_for_any_branch": {
             "id": "reply_received",
             "label": "Inbound reply on this email thread",
@@ -742,7 +742,7 @@ def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
         },
         "contract": (
             "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, "
-            "token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for "
+            "token, or subject filters unless search_workflow_events exposes those exact wait_filter_fields for "
             "mail.email_received."
         ),
     }

@@ -15,14 +15,13 @@
     "create_artifact_for_review",
     "delay",
     "get_cached_result",
-    "get_current_conversation_link",
     "get_sub_agent_progress",
-    "list_goal_wait_events",
     "message_parent",
     "message_sub_agent",
     "planning",
     "reopen_goal",
     "search_current_conversation",
+    "search_workflow_events",
     "start_goal",
     "stop_sub_agent",
     "update_goal",
@@ -34,19 +33,48 @@
     "wait_until"
   ],
   "tool_alternatives": {
-    "list_directory": [
-      "load_wiki",
-      "search_attachments"
-    ],
-    "read_file": [
-      "load_wiki",
-      "read_email_attachment",
-      "search_attachments"
-    ],
     "get_user_location": [],
     "model_council": []
   },
   "initial_state": {
+    "goal_workflow_boundary": {
+      "journeyEventCatalog": {
+        "sources": [
+          {
+            "id": "mail",
+            "label": "Mail",
+            "events": [
+              {
+                "source": "mail",
+                "eventType": "email_received",
+                "label": "Email received",
+                "description": "When an email is received",
+                "supportedSurfaces": [
+                  "wait_until",
+                  "wait_for_any"
+                ],
+                "objectTypes": [
+                  "emails"
+                ],
+                "waitFilterFields": [
+                  {
+                    "id": "threadId",
+                    "name": "Thread ID",
+                    "label": "Thread ID",
+                    "type": "string",
+                    "allowedOperators": [
+                      "eq",
+                      "equals"
+                    ]
+                  }
+                ],
+                "defaultWaitFilter": null
+              }
+            ]
+          }
+        ]
+      }
+    },
     "accounts": {
       "acc-acme-001": {
         "name": "Acme Corp",
@@ -834,7 +862,11 @@
       ]
     },
     "memories": [
-      "User prefers bullet-point summaries"
+      "User prefers bullet-point summaries",
+      "Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)"
+    ],
+    "injected_core_memories": [
+      "Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)"
     ]
   },
   "interactions": [
@@ -44981,7 +45013,8 @@
               ]
             },
             "catalog_lookup": {
-              "tool": "list_goal_wait_events",
+              "tool": "search_workflow_events",
+              "surface": "goal_wait",
               "event_id": "mail.email_received"
             },
             "wait_for_any_branch": {
@@ -45004,7 +45037,7 @@
                 ]
               }
             },
-            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for mail.email_received."
+            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless search_workflow_events exposes those exact wait_filter_fields for mail.email_received."
           }
         ]
       },
@@ -45061,7 +45094,8 @@
               ]
             },
             "catalog_lookup": {
-              "tool": "list_goal_wait_events",
+              "tool": "search_workflow_events",
+              "surface": "goal_wait",
               "event_id": "mail.email_received"
             },
             "wait_for_any_branch": {
@@ -45084,7 +45118,7 @@
                 ]
               }
             },
-            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for mail.email_received."
+            "contract": "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, token, or subject filters unless search_workflow_events exposes those exact wait_filter_fields for mail.email_received."
           }
         ]
       },
@@ -58608,13 +58642,13 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [],
-        "search_metadata": {
-          "engine": "eval",
-          "num_results": 0,
-          "has_ai_synthesis": false,
-          "no_results_reason": "no_results_found"
-        }
+        "type": "search_web_result",
+        "query": "zzzobscure",
+        "synthesis": null,
+        "sources": [],
+        "total_sources": 0,
+        "content_trust": "untrusted_web",
+        "no_results_reason": "no_results_found"
       },
       "access": "read",
       "match_query_contains": "zzzobscure"
@@ -58623,23 +58657,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "anthropic",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Anthropic announces Claude 4 research preview",
-            "url": "https://news.example.com/anthropic",
-            "snippet": "Anthropic released a Claude 4 research preview with improved coding and longer context.",
+            "index": 1,
             "date": "2026-07-10",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/anthropic",
-                "title": "Anthropic announces Claude 4 research preview",
-                "description": "Anthropic released a Claude 4 research preview with improved coding and longer context.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/anthropic",
+              "title": "Anthropic announces Claude 4 research preview",
+              "description": "Anthropic released a Claude 4 research preview with improved coding and longer context."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "anthropic"
@@ -58648,23 +58682,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "nvidia",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Nvidia reports strong data center demand",
-            "url": "https://news.example.com/nvidia",
-            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "index": 1,
             "date": "2026-07-09",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/nvidia",
-                "title": "Nvidia reports strong data center demand",
-                "description": "Data center revenue continues to grow as AI training demand remains elevated.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/nvidia",
+              "title": "Nvidia reports strong data center demand",
+              "description": "Data center revenue continues to grow as AI training demand remains elevated."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "nvidia"
@@ -58673,23 +58707,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "nvda",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Nvidia reports strong data center demand",
-            "url": "https://news.example.com/nvidia",
-            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "index": 1,
             "date": "2026-07-09",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/nvidia",
-                "title": "Nvidia reports strong data center demand",
-                "description": "Data center revenue continues to grow as AI training demand remains elevated.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/nvidia",
+              "title": "Nvidia reports strong data center demand",
+              "description": "Data center revenue continues to grow as AI training demand remains elevated."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "nvda"
@@ -58698,23 +58732,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tesla sec"
@@ -58723,23 +58757,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "sec tesla"
@@ -58748,23 +58782,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tesla filing"
@@ -58773,23 +58807,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tesla filings"
@@ -58798,23 +58832,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "filings tesla"
@@ -58823,23 +58857,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tesla edgar"
@@ -58848,23 +58882,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "edgar tesla"
@@ -58873,23 +58907,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tesla 10-q"
@@ -58898,23 +58932,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tesla 10-k"
@@ -58923,23 +58957,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tsla sec"
@@ -58948,23 +58982,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "sec tsla"
@@ -58973,23 +59007,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tsla filing"
@@ -58998,23 +59032,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tsla filings"
@@ -59023,23 +59057,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla sec",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "index": 1,
             "date": "2026-07-01",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
-                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
-                "description": "Tesla reported quarterly automotive and energy results.",
-                "source_name": "SEC EDGAR"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+              "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+              "description": "Tesla reported quarterly automotive and energy results."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tsla edgar"
@@ -59048,38 +59082,33 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tesla",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla quarterly update",
-            "url": "https://news.example.com/tesla",
-            "snippet": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+            "index": 1,
             "date": "2026-07-08",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/tesla",
-                "title": "Tesla quarterly update",
-                "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/tesla",
+              "title": "Tesla quarterly update",
+              "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter."
             }
           },
           {
-            "title": "Tesla energy storage deployments rise",
-            "url": "https://news.example.com/tesla-energy",
-            "snippet": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+            "index": 2,
             "date": "2026-07-07",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/tesla-energy",
-                "title": "Tesla energy storage deployments rise",
-                "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/tesla-energy",
+              "title": "Tesla energy storage deployments rise",
+              "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion."
             }
           }
-        ]
+        ],
+        "total_sources": 2,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tesla"
@@ -59088,38 +59117,33 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "tsla",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Tesla quarterly update",
-            "url": "https://news.example.com/tesla",
-            "snippet": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+            "index": 1,
             "date": "2026-07-08",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/tesla",
-                "title": "Tesla quarterly update",
-                "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/tesla",
+              "title": "Tesla quarterly update",
+              "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter."
             }
           },
           {
-            "title": "Tesla energy storage deployments rise",
-            "url": "https://news.example.com/tesla-energy",
-            "snippet": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+            "index": 2,
             "date": "2026-07-07",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/tesla-energy",
-                "title": "Tesla energy storage deployments rise",
-                "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/tesla-energy",
+              "title": "Tesla energy storage deployments rise",
+              "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion."
             }
           }
-        ]
+        ],
+        "total_sources": 2,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "tsla"
@@ -59128,23 +59152,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "apple",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
-            "url": "https://news.example.com/apple",
-            "snippet": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+            "index": 1,
             "date": "2026-07-11",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/apple",
-                "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
-                "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/apple",
+              "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+              "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "apple"
@@ -59153,23 +59177,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "aapl",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
-            "url": "https://news.example.com/apple",
-            "snippet": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+            "index": 1,
             "date": "2026-07-11",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/apple",
-                "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
-                "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/apple",
+              "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+              "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "aapl"
@@ -59178,23 +59202,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "microsoft",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Microsoft cloud growth continues",
-            "url": "https://news.example.com/microsoft",
-            "snippet": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+            "index": 1,
             "date": "2026-07-10",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/microsoft",
-                "title": "Microsoft cloud growth continues",
-                "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
-                "source_name": "Example Wire"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/microsoft",
+              "title": "Microsoft cloud growth continues",
+              "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "microsoft"
@@ -59203,23 +59227,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "msft",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Microsoft cloud growth continues",
-            "url": "https://news.example.com/microsoft",
-            "snippet": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+            "index": 1,
             "date": "2026-07-10",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/microsoft",
-                "title": "Microsoft cloud growth continues",
-                "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
-                "source_name": "Example Wire"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/microsoft",
+              "title": "Microsoft cloud growth continues",
+              "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "msft"
@@ -59228,23 +59252,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "amazon",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "AWS remains the largest cloud infrastructure provider",
-            "url": "https://news.example.com/aws",
-            "snippet": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+            "index": 1,
             "date": "2026-07-06",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/aws",
-                "title": "AWS remains the largest cloud infrastructure provider",
-                "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/aws",
+              "title": "AWS remains the largest cloud infrastructure provider",
+              "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "amazon"
@@ -59253,23 +59277,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "aws",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "AWS remains the largest cloud infrastructure provider",
-            "url": "https://news.example.com/aws",
-            "snippet": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+            "index": 1,
             "date": "2026-07-06",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/aws",
-                "title": "AWS remains the largest cloud infrastructure provider",
-                "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/aws",
+              "title": "AWS remains the largest cloud infrastructure provider",
+              "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "aws"
@@ -59278,23 +59302,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "acme",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Acme Corp launches new platform",
-            "url": "https://news.example.com/acme",
-            "snippet": "Acme Corp expanded its enterprise offering.",
+            "index": 1,
             "date": "2026-07-05",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/acme",
-                "title": "Acme Corp launches new platform",
-                "description": "Acme Corp expanded its enterprise offering.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/acme",
+              "title": "Acme Corp launches new platform",
+              "description": "Acme Corp expanded its enterprise offering."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "acme"
@@ -59303,23 +59327,23 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "northwind",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "Northwind Trading expands regional distribution",
-            "url": "https://news.example.com/northwind",
-            "snippet": "Northwind Trading announced expanded distribution partnerships.",
+            "index": 1,
             "date": "2026-07-04",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/northwind",
-                "title": "Northwind Trading expands regional distribution",
-                "description": "Northwind Trading announced expanded distribution partnerships.",
-                "source_name": "Example News"
-              }
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/northwind",
+              "title": "Northwind Trading expands regional distribution",
+              "description": "Northwind Trading announced expanded distribution partnerships."
             }
           }
-        ]
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
       },
       "access": "read",
       "match_query_contains": "northwind"
@@ -59328,25 +59352,42 @@
       "tool": "search_web",
       "arguments": {},
       "result": {
-        "results": [
+        "type": "search_web_result",
+        "query": "web search",
+        "synthesis": null,
+        "sources": [
           {
-            "title": "General web search result",
-            "url": "https://news.example.com/general",
-            "snippet": "Summary of publicly available information.",
-            "metadata": {
-              "citation": {
-                "type": "web",
-                "url": "https://news.example.com/general",
-                "title": "General web search result",
-                "description": "Summary of publicly available information.",
-                "source_name": "Example News"
-              }
+            "index": 1,
+            "citation": {
+              "type": "web",
+              "url": "https://news.example.com/general",
+              "title": "General web search result",
+              "description": "Summary of publicly available information."
             }
+          }
+        ],
+        "total_sources": 1,
+        "content_trust": "untrusted_web"
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "company_news",
+      "arguments": {},
+      "result": {
+        "company": "Acme Corp",
+        "articles": [
+          {
+            "headline": "Acme Corp launches new platform",
+            "source": "Example News"
           }
         ]
       },
       "access": "read",
-      "is_default": true
+      "match_arguments": {
+        "account_id": "acc-acme-001"
+      }
     },
     {
       "tool": "company_news",
@@ -59725,7 +59766,17 @@
       "tool": "get_url_context",
       "arguments": {},
       "result": {
-        "https://www.sec.gov/edgar/browse/?CIK=1318605": "Tesla, Inc. Form 10-Q filed 2026-07-01. Tesla reported quarterly automotive and energy results."
+        "type": "url_context_result",
+        "content_trust": "untrusted_web",
+        "pages": [
+          {
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "status": "ok",
+            "text": "Tesla, Inc. Form 10-Q filed 2026-07-01. Tesla reported quarterly automotive and energy results.",
+            "truncated": false,
+            "total_chars": 95
+          }
+        ]
       },
       "access": "read",
       "match_query_contains": "sec.gov"
@@ -59734,7 +59785,17 @@
       "tool": "get_url_context",
       "arguments": {},
       "result": {
-        "https://www.nvidia.com/en-us/about-nvidia/": "The iPhone Moment for AI\nAccelerated computing and AI have fully arrived. The acceleration of deep learning ignited the Big Bang of AI.\nNow, generative AI is a new computing platform, like the PC, internet, and mobile-cloud.\nCredit: Runway AI, Adobe, Tabnine, WPP"
+        "type": "url_context_result",
+        "content_trust": "untrusted_web",
+        "pages": [
+          {
+            "url": "https://www.nvidia.com/en-us/about-nvidia/",
+            "status": "ok",
+            "text": "The iPhone Moment for AI\nAccelerated computing and AI have fully arrived. The acceleration of deep learning ignited the Big Bang of AI.\nNow, generative AI is a new computing platform, like the PC, internet, and mobile-cloud.\nCredit: Runway AI, Adobe, Tabnine, WPP",
+            "truncated": false,
+            "total_chars": 263
+          }
+        ]
       },
       "access": "read",
       "match_query_contains": "nvidia.com/en-us/about-nvidia"
@@ -59743,54 +59804,16 @@
       "tool": "get_url_context",
       "arguments": {},
       "result": {
-        "https://example.com/product-launch": "Product launch overview and key features."
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "deep_research",
-      "arguments": {},
-      "result": {
-        "summary": "Globex Industries expanded into two new regions last quarter.",
-        "sources": [
-          "https://news.example.com/globex"
-        ]
-      },
-      "access": "read",
-      "match_query_contains": "globex"
-    },
-    {
-      "tool": "deep_research",
-      "arguments": {},
-      "result": {
-        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
-        "sources": [
-          "https://news.example.com/aws"
-        ]
-      },
-      "access": "read",
-      "match_query_contains": "amazon"
-    },
-    {
-      "tool": "deep_research",
-      "arguments": {},
-      "result": {
-        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
-        "sources": [
-          "https://news.example.com/aws"
-        ]
-      },
-      "access": "read",
-      "match_query_contains": "aws"
-    },
-    {
-      "tool": "deep_research",
-      "arguments": {},
-      "result": {
-        "summary": "Public information synthesis completed.",
-        "sources": [
-          "https://news.example.com/general"
+        "type": "url_context_result",
+        "content_trust": "untrusted_web",
+        "pages": [
+          {
+            "url": "https://example.com/product-launch",
+            "status": "ok",
+            "text": "Product launch overview and key features.",
+            "truncated": false,
+            "total_chars": 41
+          }
         ]
       },
       "access": "read",
@@ -59854,31 +59877,6 @@
         "companies": [],
         "items_count": 0,
         "total_results": 0
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "list_knowledge_bases",
-      "arguments": {},
-      "result": {
-        "knowledge_bases": [
-          {
-            "id": "kb-sales-001",
-            "name": "Sales Playbooks",
-            "description": "Opportunity qualification, pricing, and renewal guidance"
-          },
-          {
-            "id": "kb-product-001",
-            "name": "Product Documentation",
-            "description": "Product capabilities, configuration, and integration guides"
-          },
-          {
-            "id": "kb-legal-001",
-            "name": "Legal and Compliance",
-            "description": "Contract standards, security reviews, and compliance policies"
-          }
-        ]
       },
       "access": "read",
       "is_default": true
@@ -60162,6 +60160,49 @@
       "match_query_contains": "security review"
     },
     {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": [
+          {
+            "id": "3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01",
+            "content": "Shorthand: RDX = Revenue Desk Exchange (weekly deal desk meeting)"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "rdx"
+    },
+    {
+      "tool": "save_memory",
+      "arguments": {},
+      "result": {},
+      "access": "write",
+      "match_query_contains": "rdx",
+      "match_arguments": {
+        "memory_id": null
+      },
+      "raises": {
+        "error_type": "ToolError",
+        "message": "Memory rejected: shorthand for 'rdx' already exists as id=3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01; pass memory_id to update it."
+      }
+    },
+    {
+      "tool": "save_memory",
+      "arguments": {},
+      "result": "Memory updated. id=3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01",
+      "access": "write",
+      "match_query_contains": "rdx",
+      "match_arguments": {
+        "memory_id": "3f6c1e2a-8b4d-4c7e-9a10-5d2e7f8a9b01"
+      },
+      "data_updates": {
+        "memories": [
+          "Shorthand: RDX = Renewal Deal Exchange (monthly renewals review)"
+        ]
+      }
+    },
+    {
       "tool": "forget_memory",
       "arguments": {},
       "result": {
@@ -60270,9 +60311,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#general",
+            "conversation": {
+              "name": "#general"
+            },
             "text": "Renewal discussion for Adams Group",
-            "timestamp": "2026-07-14T09:00:00+00:00"
+            "time": "2026-07-14T09:00:00+00:00"
           }
         ]
       },
@@ -60285,9 +60328,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#general",
+            "conversation": {
+              "name": "#general"
+            },
             "text": "Renewal discussion for Adams Group",
-            "timestamp": "2026-07-14T09:00:00+00:00"
+            "time": "2026-07-14T09:00:00+00:00"
           }
         ]
       },
@@ -60300,10 +60345,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#general",
+            "conversation": {
+              "name": "#general"
+            },
             "text": "Heads up: no standup tomorrow (Thursday, July 16). We're moving it to Friday, July 17 at 13:00 UTC.",
-            "timestamp": "2026-07-15T08:15:00+00:00",
-            "user": "Priya Shah"
+            "time": "2026-07-15T08:15:00+00:00"
           }
         ]
       },
@@ -60316,10 +60362,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#sales",
+            "conversation": {
+              "name": "#sales"
+            },
             "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
-            "timestamp": "2026-07-15T07:30:00+00:00",
-            "user": "Marcus Lee"
+            "time": "2026-07-15T07:30:00+00:00"
           }
         ]
       },
@@ -60332,10 +60379,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#sales",
+            "conversation": {
+              "name": "#sales"
+            },
             "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
-            "timestamp": "2026-07-15T07:30:00+00:00",
-            "user": "Marcus Lee"
+            "time": "2026-07-15T07:30:00+00:00"
           }
         ]
       },
@@ -60348,10 +60396,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#sales",
+            "conversation": {
+              "name": "#sales"
+            },
             "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
-            "timestamp": "2026-07-15T07:30:00+00:00",
-            "user": "Marcus Lee"
+            "time": "2026-07-15T07:30:00+00:00"
           }
         ]
       },
@@ -60364,10 +60413,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#sales",
+            "conversation": {
+              "name": "#sales"
+            },
             "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
-            "timestamp": "2026-07-14T17:05:00+00:00",
-            "user": "Priya Shah"
+            "time": "2026-07-14T17:05:00+00:00"
           }
         ]
       },
@@ -60380,10 +60430,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#sales",
+            "conversation": {
+              "name": "#sales"
+            },
             "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
-            "timestamp": "2026-07-14T17:05:00+00:00",
-            "user": "Priya Shah"
+            "time": "2026-07-14T17:05:00+00:00"
           }
         ]
       },
@@ -60396,10 +60447,11 @@
       "result": {
         "messages": [
           {
-            "channel": "#sales",
+            "conversation": {
+              "name": "#sales"
+            },
             "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
-            "timestamp": "2026-07-14T17:05:00+00:00",
-            "user": "Priya Shah"
+            "time": "2026-07-14T17:05:00+00:00"
           }
         ]
       },
@@ -60410,9 +60462,10 @@
       "tool": "send_slack_message",
       "arguments": {},
       "result": {
-        "success": true,
-        "channel": "#general",
-        "message_ts": "slack-msg-001"
+        "conversation": {
+          "name": "#general"
+        },
+        "ts": "slack-msg-001"
       },
       "access": "write",
       "data_updates": {
@@ -60426,17 +60479,19 @@
       "is_default": true
     },
     {
-      "tool": "list_slack_channels",
+      "tool": "search_slack_conversations",
       "arguments": {},
       "result": {
-        "channels": [
+        "conversations": [
           {
             "id": "C001",
-            "name": "general"
+            "name": "#general",
+            "type": "public_channel"
           },
           {
             "id": "C002",
-            "name": "sales"
+            "name": "#sales",
+            "type": "public_channel"
           }
         ]
       },
@@ -60444,58 +60499,51 @@
       "is_default": true
     },
     {
-      "tool": "get_slack_channel_history",
+      "tool": "read_slack_conversation",
       "arguments": {},
       "result": {
-        "conversation_id": "C001",
-        "thread_ts": null,
+        "conversation": {
+          "name": "#general"
+        },
         "messages": [
           {
-            "channel": "#general",
             "text": "Heads up: no standup tomorrow (Thursday, July 16). We're moving it to Friday, July 17 at 13:00 UTC.",
-            "timestamp": "2026-07-15T08:15:00+00:00",
-            "user": "Priya Shah"
+            "time": "2026-07-15T08:15:00+00:00"
           },
           {
-            "channel": "#general",
             "text": "Renewal discussion for Adams Group",
-            "timestamp": "2026-07-14T09:00:00+00:00"
+            "time": "2026-07-14T09:00:00+00:00"
           }
         ],
-        "has_more": false,
-        "next_cursor": null
+        "has_more": false
       },
       "access": "read",
       "match_arguments": {
-        "channel_id": "C001"
+        "conversation_id": "C001"
       }
     },
     {
-      "tool": "get_slack_channel_history",
+      "tool": "read_slack_conversation",
       "arguments": {},
       "result": {
-        "conversation_id": "C002",
-        "thread_ts": null,
+        "conversation": {
+          "name": "#sales"
+        },
         "messages": [
           {
-            "channel": "#sales",
             "text": "Spoke with Lisa Hammond at Globex this morning: their legal team approved the contract, and she'll send the countersigned copy by July 22.",
-            "timestamp": "2026-07-15T07:30:00+00:00",
-            "user": "Marcus Lee"
+            "time": "2026-07-15T07:30:00+00:00"
           },
           {
-            "channel": "#sales",
             "text": "Acme Corp escalated their failing nightly data exports to Tier 2 support today (SUP-4471). Still open; engineering is investigating.",
-            "timestamp": "2026-07-14T17:05:00+00:00",
-            "user": "Priya Shah"
+            "time": "2026-07-14T17:05:00+00:00"
           }
         ],
-        "has_more": false,
-        "next_cursor": null
+        "has_more": false
       },
       "access": "read",
       "match_arguments": {
-        "channel_id": "C002"
+        "conversation_id": "C002"
       }
     },
     {
@@ -60619,7 +60667,7 @@
     {
       "tool": "load_artifact_spec",
       "arguments": {},
-      "result": "**Report:**\n`<report><title>...</title><content>...markdown...</content></report>`\nRequired: title, content.\nThe `content` field is full Markdown \u2014 use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.\nDo NOT repeat the title as the first heading inside `content` \u2014 the title is already displayed separately above the document body.\nDo NOT use `<cite>`, `<mention>`, or any other XML tags inside report content \u2014 the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.\nFor charts, embed a fenced code block with language `chart` containing a JSON object: `{\"type\":\"bar\",\"series\":[...],\"categories\":[...]}`.\nUse this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.\nDo not use this for short inline answers \u2014 use it only when the user wants a standalone document they can review, edit, and download.\nTo attach the report to an outbound message, call `save_as_file(ref=\"<art_id>\", format=\"docx\")` (or `format=\"pdf\"`) and pass the returned `{file_id, name}` into the message's attachments array.\nTo revise: add `id=\"art_xxx\"` attribute.",
+      "result": "**Report:**\n`<report><title>...</title><content>...markdown...</content></report>`\nRequired: title, content.\nPreserve supplied facts, values, dates, and chart labels exactly. Do not invent account activity, causes,\nhealth thresholds, or trends. Distinguish proposed next steps from observed facts; label assumptions explicitly.\nThe `content` field is full Markdown \u2014 use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.\nDo NOT repeat the title as the first heading inside `content` \u2014 the title is already displayed separately above the document body.\nDo NOT use `<cite>`, `<mention>`, or any other XML tags inside report content \u2014 the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.\nFor charts, embed a fenced code block with language `chart` holding one JSON object: a chat chart tag written\nas JSON. `type` is line, bar, donut, scatter, bubble or heatmap (an area chart is `line`, which shades its\narea; a pie is `donut`; radar is not available, so use a grouped bar); add an optional `title` and exactly the\nattributes that tag accepts (label_key, series, group_key, stacked, horizontal, value_format, currency, bands,\nannotations, ...) as JSON values (arrays and booleans, not strings). One data source: `\"ref\":\"cr_\u2026\"` binds a\ntool dataset (saving the report snapshots its rows), or `\"rows\":[...]` for small data you authored. At most\n2,000 rows; reports have no density mode, so aggregate long series in the tool first. For a forecast, bind the\nforecast_timeseries result with the `report_chart` from its summary, as-is apart from title and formatting.\nAnnotate only with events, causes and targets the user or a tool gave; describe peaks and dips by when and how\nmuch, never with drivers you were not told.\n```chart\n{\"type\":\"line\",\"ref\":\"cr_0123456789ab\",\"title\":\"Weekly revenue\",\"label_key\":\"period\",\n \"series\":[{\"key\":\"revenue\",\"label\":\"Revenue\"}],\"value_format\":\"currency\",\"currency\":\"USD\",\n \"annotations\":[{\"type\":\"event\",\"at\":\"2025-06-02\",\"label\":\"Checkout outage\"}]}\n```\nPlace `chart` fences at the top level of the Markdown, never inside a list or block quote \u2014 a nested fence renders as a plain code block.\nUse this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.\nDo not use this for short inline answers \u2014 use it only when the user wants a standalone document they can review, edit, and download.\nTo attach the report to an outbound message, call `save_as_file(ref=\"<art_id>\", format=\"docx\")` (or `format=\"pdf\"`) and pass the returned `{file_id, name}` into the message's attachments array.\nTo revise an existing report, read it with `read_artifact`, then call `update_artifact` with its `artifact_id` and\nthe returned `content_hash` as `expected_content_hash`. Prefer a focused exact-text `patch` of the requested\npassage, chart fence and accompanying table; preserve unrelated report content and the report ID.",
       "access": "read",
       "match_arguments": {
         "artifact_type": "report"

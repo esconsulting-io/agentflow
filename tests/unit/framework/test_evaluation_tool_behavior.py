@@ -91,7 +91,7 @@ async def test_stale_or_invalid_mock_never_falls_back_to_real_implementation():
     tool = Tool(name="read_count", description="Read", func=live)
     mock = saved(tool, {"count": 2})
     stale = await call(tool, RuntimeContext(eval_tool_mocks=[{**mock, "contract_hash": "0" * 64}]), {"value": 1})
-    assert any(event.type.value == "error" and "no longer matches" in str(event.content) for event in stale)
+    assert any(event.type.value == "error" and event.content["error_type"] == "ValueError" for event in stale)
     events = await call(tool, RuntimeContext(eval_tool_mocks=[mock]), {"value": "not-an-integer"})
     assert any(event.type.value == "error" for event in events)
     assert calls == []

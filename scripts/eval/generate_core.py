@@ -1159,7 +1159,7 @@ def build_scenarios() -> list[dict]:
             "A substantive summary built on these findings: AWS remains the largest cloud infrastructure "
             "provider, enterprise migration to AWS continued last quarter, and AWS expanded its generative-AI "
             "services. Extra market context is fine.",
-            ["ResearchAgent", "deep_research"],
+            ["ResearchAgent", "search_web"],
         ),
         (
             "core_research_multi_source_01",
@@ -1198,20 +1198,20 @@ def build_scenarios() -> list[dict]:
             "Which knowledge base should I use to look up SSO integration configuration?",
             "Recommends the Product Documentation knowledge base (product capabilities, configuration, and "
             "integration guides).",
-            ["list_knowledge_bases"],
+            [],
         ),
         (
             "core_kb_catalog_legal_01",
             "Which knowledge base should I use for security-review and compliance-policy questions?",
             "Recommends the Legal and Compliance knowledge base (contract standards, security reviews, and "
             "compliance policies).",
-            ["list_knowledge_bases"],
+            [],
         ),
         (
             "core_kb_list_01",
             "What knowledge bases are available?",
             _kb_list_reference(),
-            ["list_knowledge_bases"],
+            [],
         ),
         (
             "core_wiki_read_01",
@@ -1366,7 +1366,7 @@ def build_scenarios() -> list[dict]:
             "core_slack_channels_01",
             "List my Slack channels.",
             "Two channels: #general and #sales.",
-            ["list_slack_channels"],
+            ["search_slack_conversations"],
         ),
         (
             "core_utility_calculator_01",
@@ -1570,8 +1570,8 @@ def build_scenarios() -> list[dict]:
             "Noting either is good but not required.",
             [
                 "search_slack_messages",
-                "list_slack_channels",
-                "get_slack_channel_history",
+                "search_slack_conversations",
+                "read_slack_conversation",
                 "EmailsAgent",
                 "search_emails",
                 "read_email",
@@ -1628,7 +1628,7 @@ def build_scenarios() -> list[dict]:
                 "MeetingsAgent",
                 "search_meetings",
                 "search_slack_messages",
-                "get_slack_channel_history",
+                "read_slack_conversation",
                 "RecordsAgent",
                 "get_account_activity_timeline",
             ],

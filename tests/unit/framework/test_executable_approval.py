@@ -346,7 +346,9 @@ async def test_unmocked_eval_tool_keeps_live_approval_and_execution_guards(monke
     events = [
         event
         async for event in tool.run(
-            runtime=_runtime(RuntimeContext(eval_environment="demo"), call_id="live_eval_call"),
+            runtime=_runtime(
+                RuntimeContext(eval_environment="demo", interactive_client=True), call_id="live_eval_call"
+            ),
             input="{}",
             call_id="live_eval_call",
             execution_guard=authority_context(),

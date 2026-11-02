@@ -177,7 +177,10 @@ async def test_tool_rechecks_after_preapproval_metadata_before_effect(owned_envi
         EvalEnvironmentAttemptPhase.TOOL,
         EvalEnvironmentAttemptPhase.TOOL,
     ]
-    assert any("owned source drift" in str(event.content) for event in events)
+    # The public error shape is sanitized; the drift surfaces as the eval-environment error type.
+    assert any(
+        event.type.value == "error" and event.content["error_type"] == "EvalEnvironmentError" for event in events
+    )
 
 
 async def test_verified_judge_cannot_reset_or_bypass_completed_candidate_receipts(owned_environment):

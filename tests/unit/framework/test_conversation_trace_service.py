@@ -123,7 +123,7 @@ async def test_conversation_trace_emits_turn_parts_once_for_multiple_usage_event
             for index in (1, 2)
         ]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return [
             ConversationPartData(
                 id="tool_request_1",
@@ -334,7 +334,7 @@ async def test_conversation_trace_emits_execution_parts_once_per_call(monkeypatc
             {"id": 2, "usage_event_key": "usage_2", "conversation_id": "conv_1", "call_id": "call_1"},
         ]
 
-    async def _parts(_conversation_id, part_types=None):
+    async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False):  # noqa: ARG001
         return [
             ConversationPartData(
                 id="text_1",

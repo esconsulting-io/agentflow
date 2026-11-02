@@ -22,6 +22,7 @@ from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
 from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.context import eval_environment_scope
@@ -86,6 +87,20 @@ async def get_eval_conversation_run_context(
     )
 
 
+async def _internal_experiment_id(conversation_id: str | None, principal: AuthenticatedPrincipal) -> str:
+    """The experiment a machine eval turn belongs to: a new one, or the one its conversation already carries.
+
+    A follow-up turn names the conversation its first turn created. Continuing it keeps that conversation's
+    experiment; ``_chat_with_agent_impl`` still enforces editor access and refuses every non-experiment conversation.
+    """
+    if conversation_id is None:
+        return str(uuid4())
+    conversation = await ConversationService.get_conversation(conversation_id, user_id=principal.user_id)
+    if conversation is None or conversation.origin_type != EXPERIMENT_ORIGIN_TYPE or not conversation.origin_id:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found.")
+    return conversation.origin_id
+
+
 @internal_router.post("/{id}/chat")
 async def chat_with_agent_internal(
     request: BaseAgentRequest,
@@ -112,7 +127,7 @@ async def chat_with_agent_internal(
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_environment=eval_environment,
         eval_guardrails_enabled=eval_guardrails_enabled_from_header(eval_guardrails, eval_environment=eval_environment),
-        experiment_id=str(uuid4()),
+        experiment_id=await _internal_experiment_id(request.conversation_id, current_principal),
         request_started_at=(
             http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
         ),

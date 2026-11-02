@@ -12,7 +12,7 @@ from framework.evals.context import active_prompt_eval_environment
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartitionRequired
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block, wrap_prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
 from framework.security.redaction import redact_text
 from framework.wiki import WikiScopePartition, list_wiki_directory_summaries, list_wiki_page_summaries, wiki_service
@@ -56,7 +56,7 @@ def _render_xml(
     root_pages_truncated = len(root_page_paths) > MAX_ROOT_PAGES
     directories_truncated = len(directories) > MAX_TOP_LEVEL_DIRECTORIES
 
-    lines: list[str] = []
+    lines = ["<available_wiki>"]
     if visible_directories:
         lines.append("  <top_level_directories>")
         for directory in visible_directories:
@@ -65,7 +65,6 @@ def _render_xml(
     else:
         lines.append("  <top_level_directories />")
 
-    lines.append("")
     if root_pages:
         lines.append("  <root_pages>")
         for path in root_pages:
@@ -75,8 +74,9 @@ def _render_xml(
         lines.append("  <root_pages />")
 
     if root_pages_truncated or directories_truncated:
-        lines.extend(("", "  <more_available>true</more_available>"))
-    return wrap_prompt_block("available_wiki", "\n".join(lines))
+        lines.append("  <more_available>true</more_available>")
+    lines.append("</available_wiki>")
+    return "\n".join(lines)
 
 
 @prompt_block(

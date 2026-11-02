@@ -1031,7 +1031,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
     )
     assert prepared.runtime_prompt_blocks == {}
     assert prepared.user_prompt_reminder_blocks == [
-        "<retargeted_context>\n\nchild context\n\n</retargeted_context>",
+        "<retargeted_context>\nchild context\n</retargeted_context>",
     ]
 
 

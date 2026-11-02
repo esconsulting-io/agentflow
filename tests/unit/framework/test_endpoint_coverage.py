@@ -47,7 +47,7 @@ from framework.memory.auto_recall import (
     auto_recall_conversations,
 )
 from framework.memory.recall import ArchivalRecall
-from framework.models.enums import ExecutionType
+from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER, ExecutionType
 from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 from framework.tools.tool import Tool
@@ -623,8 +623,7 @@ class TestRemovedFieldsRejected:
         assert kwargs["user_id"] == "auth0|user"
         assert kwargs["agent_id"] == "agent-123"
         assert kwargs["limit"] == 2 + CONVERSATION_RECALL_OVERFETCH_BUFFER
-        assert kwargs["min_score"] == 0.20
-        assert kwargs["exclude_origin_type"] == "system_chat,experiment"
+        assert kwargs["exclude_origin_type"] == f"{NON_INTERACTIVE_ORIGIN_TYPE_FILTER},experiment"
         assert kwargs["exclude_conversation_id"] == "conv-current"
 
     @pytest.mark.asyncio

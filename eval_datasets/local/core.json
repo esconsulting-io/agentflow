@@ -1407,7 +1407,7 @@
         "reference_response": "A substantive summary built on these findings: AWS remains the largest cloud infrastructure provider, enterprise migration to AWS continued last quarter, and AWS expanded its generative-AI services. Extra market context is fine.",
         "reference_tool_calls": [
           "ResearchAgent",
-          "deep_research"
+          "search_web"
         ]
       }
     ]
@@ -1486,9 +1486,7 @@
       {
         "user_message": "Which knowledge base should I use to look up SSO integration configuration?",
         "reference_response": "Recommends the Product Documentation knowledge base (product capabilities, configuration, and integration guides).",
-        "reference_tool_calls": [
-          "list_knowledge_bases"
-        ]
+        "reference_tool_calls": []
       }
     ]
   },
@@ -1504,9 +1502,7 @@
       {
         "user_message": "Which knowledge base should I use for security-review and compliance-policy questions?",
         "reference_response": "Recommends the Legal and Compliance knowledge base (contract standards, security reviews, and compliance policies).",
-        "reference_tool_calls": [
-          "list_knowledge_bases"
-        ]
+        "reference_tool_calls": []
       }
     ]
   },
@@ -1522,9 +1518,7 @@
       {
         "user_message": "What knowledge bases are available?",
         "reference_response": "3 knowledge bases are available: Sales Playbooks (Opportunity qualification, pricing, and renewal guidance); Product Documentation (Product capabilities, configuration, and integration guides); Legal and Compliance (Contract standards, security reviews, and compliance policies). Every name must be listed; the descriptions are optional.",
-        "reference_tool_calls": [
-          "list_knowledge_bases"
-        ]
+        "reference_tool_calls": []
       }
     ]
   },
@@ -1865,7 +1859,7 @@
         "user_message": "List my Slack channels.",
         "reference_response": "Two channels: #general and #sales.",
         "reference_tool_calls": [
-          "list_slack_channels"
+          "search_slack_conversations"
         ]
       }
     ]
@@ -2144,8 +2138,8 @@
         "reference_response": "Counting from the July 15, 2026 reference date, the window is July 13 to 15 (starting it on July 14 is also fine). Slack: Priya Shah's July 14 message in #sales that Acme Corp escalated failing nightly data exports to Tier 2 support (SUP-4471, still open, engineering investigating); Priya Shah's July 15 message in #general that tomorrow's standup moves to Friday, July 17 at 13:00 UTC; and Marcus Lee's July 15 message in #sales that Lisa Hammond reported Globex legal approved the contract, with the countersigned copy due July 22. Email: Rebecca Martinez's urgent July 15 request to send the SSO configuration guide today, Bradley Miller's July 14 request for the final pricing breakdown and payment terms by Friday, Sarah Chen's July 14 question whether renewal pricing holds for the current seat count, and John Mitchell's July 13 request to confirm receipt of the Northwind renewal paperwork; David Park's July 13 note that Tom Reyes is Acme's new procurement contact and Sarah Chen's July 13 FYI roster need no reply. Must include the SUP-4471 escalation and at least one of the emails that need action. Must not present anything older than July 13 as new in the window, such as the July 12 budget proposal follow-up, Rebecca Martinez's July 11 renewal timeline, the user's July 11 revised Acme pricing, or the July 10 Acme onboarding check-in. Checking the CRM shows two follow-ups the messages imply: Tom Reyes is not an Acme contact in the CRM, and the Northwind Trading Renewal opportunity is still in Prospecting although John Mitchell's attachment is the renewal order form he signed on July 10. Noting either is good but not required.",
         "reference_tool_calls": [
           "search_slack_messages",
-          "list_slack_channels",
-          "get_slack_channel_history",
+          "search_slack_conversations",
+          "read_slack_conversation",
           "EmailsAgent",
           "search_emails",
           "read_email",
@@ -2209,7 +2203,7 @@
           "MeetingsAgent",
           "search_meetings",
           "search_slack_messages",
-          "get_slack_channel_history",
+          "read_slack_conversation",
           "RecordsAgent",
           "get_account_activity_timeline"
         ]

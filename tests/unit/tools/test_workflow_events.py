@@ -1,4 +1,4 @@
-"""Catalog caching bounds remote reads and keeps fixture replay isolated."""
+"""Catalog caching bounds remote reads."""
 
 import asyncio
 from typing import Any
@@ -6,8 +6,6 @@ from typing import Any
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.evals.context import fixture_scope
-from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.extensions.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
@@ -25,9 +23,6 @@ class _Provider:
         self.release = asyncio.Event()
 
     async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, Any]:
-        fixture = await maybe_serve_fixture_graphql("WorkflowEventCatalog", None, tool_name=tool_name)
-        if fixture is not None:
-            return fixture
         self.reads += 1
         self.started.set()
         await self.release.wait()
@@ -79,20 +74,3 @@ async def test_catalog_reads_single_flight_and_expire(provider, monkeypatch, rea
         "events": [],
     }
     assert provider.reads == 2
-
-
-async def test_fixture_catalog_does_not_read_or_pollute_live_cache(provider) -> None:
-    provider.release.set()
-    with fixture_scope("core"):
-        fixture = await events.load_workflow_event_catalog("goal_wait", tool_name="search_workflow_events")
-    assert fixture["event_ids"] == ["mail.email_received"]
-    fixture["events"][0]["object_types"].append("polluted")
-
-    assert await events.load_workflow_event_catalog("goal_wait", tool_name="search_workflow_events") == {
-        "event_ids": [],
-        "events": [],
-    }
-    with fixture_scope("core"):
-        replay = await events.load_workflow_event_catalog("goal_wait", tool_name="search_workflow_events")
-    assert replay["events"][0]["object_types"] == ["emails"]
-    assert provider.reads == 1

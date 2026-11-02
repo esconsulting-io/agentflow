@@ -31,7 +31,6 @@ ORCHESTRATION_LIVE_TOOLS = frozenset(
         "SlackAgent",
         "TasksAgent",
         "get_cached_result",
-        "get_current_conversation_link",
         "get_sub_agent_progress",
         "message_parent",
         "message_sub_agent",
@@ -46,8 +45,6 @@ CORE_LIVE_TOOLS = sorted(ORCHESTRATION_LIVE_TOOLS | GOAL_STATE_TOOL_NAMES)
 # What a refusal of an unavailable tool points to: the mocked tools that hold the workspace's documents and files
 # for the file-system tools, and nothing for tools that read no workspace data.
 CORE_TOOL_ALTERNATIVES = {
-    "list_directory": ["load_wiki", "search_attachments"],
-    "read_file": ["load_wiki", "read_email_attachment", "search_attachments"],
     "get_user_location": [],
     "model_council": [],
 }
@@ -1763,11 +1760,6 @@ def build_knowledge_interactions(
 
     interactions.extend(
         [
-            read_interaction(
-                "list_knowledge_bases",
-                {"knowledge_bases": knowledge["knowledge_bases"]},
-                is_default=True,
-            ),
             # The catalog names the knowledge bases; none holds a document, so every search finds nothing.
             read_interaction(
                 "retrieval",

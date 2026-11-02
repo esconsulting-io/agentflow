@@ -141,24 +141,7 @@ _PROVIDER_RATE_LIMIT_TYPES = {
 _PROVIDER_TIMEOUT_TYPES = {
     "Timeout",
     "StreamIdleTimeout",
-    "ConnectTimeout",
-    "ReadTimeout",
-    "WriteTimeout",
-    "PoolTimeout",
-    "LiteLLMTimeout",
     "provider_timeout",
-}
-_NETWORK_ERROR_TYPES = {
-    "ConnectionError",
-    "ConnectionResetError",
-    "BrokenPipeError",
-    "NetworkError",
-    "ConnectError",
-    "ReadError",
-    "WriteError",
-    "RemoteProtocolError",
-    "LiteLLMAPIConnectionError",
-    "network",
 }
 _PROVIDER_UNAVAILABLE_TYPES = {
     "APIConnectionError",
@@ -354,8 +337,6 @@ def _category_from_error(
         return "generation_failed"
     if error_type == "ToolDraftValidationUnavailableError":
         return "tool_unavailable"
-    if error_type in _NETWORK_ERROR_TYPES:
-        return "network"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"

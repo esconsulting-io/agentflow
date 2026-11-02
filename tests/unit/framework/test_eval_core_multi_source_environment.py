@@ -63,9 +63,9 @@ SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
         ("search_emails", {"view": "threads", "awaiting": "our_reply"}, "updated rollout checklist"),
     ],
     "core_multi_source_recent_act_on_01": [
-        ("list_slack_channels", {}, '"id": "C002"'),
-        ("get_slack_channel_history", {"channel_id": "C002"}, "(SUP-4471)"),
-        ("get_slack_channel_history", {"channel_id": "C001"}, "Friday, July 17 at 13:00 UTC"),
+        ("search_slack_conversations", {}, '"id": "C002"'),
+        ("read_slack_conversation", {"conversation_id": "C002"}, "(SUP-4471)"),
+        ("read_slack_conversation", {"conversation_id": "C001"}, "Friday, July 17 at 13:00 UTC"),
         ("search_emails", {"view": "messages", "start": "2026-07-13T00:00:00Z"}, "Finance approval needed by Friday"),
         ("read_email_attachment", {"attachment_id": catalog_id("att-northwind-001")}, "Date signed: July 10, 2026"),
         ("get_opportunity_information", {"opportunity_id": "opp-northwind-renewal-001"}, '"stage": "Prospecting"'),
@@ -84,8 +84,8 @@ SOURCES: dict[str, list[tuple[str, dict[str, Any], str]]] = {
         ("search_emails", LAST_WEEK_MAIL, "New procurement contact at Acme"),
         ("search_emails", LAST_WEEK_MAIL, "Northwind Trading renewal timeline"),
         ("search_meetings", LAST_WEEK, "Globex Renewal Call"),
-        ("get_slack_channel_history", {"channel_id": "C002"}, "Acme Corp escalated"),
-        ("get_slack_channel_history", {"channel_id": "C002"}, "Spoke with Lisa Hammond at Globex"),
+        ("read_slack_conversation", {"conversation_id": "C002"}, "Acme Corp escalated"),
+        ("read_slack_conversation", {"conversation_id": "C002"}, "Spoke with Lisa Hammond at Globex"),
     ],
 }
 
@@ -177,11 +177,11 @@ async def test_mailbox_listing_without_a_keyword_returns_the_inbox_in_the_calls_
 
 
 async def test_channel_history_returns_the_channels_messages_newest_first():
-    """Fails when get_slack_channel_history is refused: a sweep of recent Slack then depends on guessing the
+    """Fails when read_slack_conversation is refused: a sweep of recent Slack then depends on guessing the
     keywords of messages it has not seen."""
-    result = await _dispatch("get_slack_channel_history", {"channel_id": "C002"})
+    result = await _dispatch("read_slack_conversation", {"conversation_id": "C002"})
 
-    assert (result["conversation_id"], [(message["user"], message["timestamp"]) for message in result["messages"]]) == (
-        "C002",
-        [("Marcus Lee", "2026-07-15T07:30:00+00:00"), ("Priya Shah", "2026-07-14T17:05:00+00:00")],
+    assert (result["conversation"], [message["time"] for message in result["messages"]]) == (
+        {"name": "#sales"},
+        ["2026-07-15T07:30:00+00:00", "2026-07-14T17:05:00+00:00"],
     )

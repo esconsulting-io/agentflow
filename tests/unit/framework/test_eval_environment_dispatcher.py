@@ -69,7 +69,7 @@ def test_goal_state_tool_classification_is_explicit_and_complete():
         "wait_for_any",
         "create_artifact_for_review",
         "wait_for_artifact_response",
-        "list_goal_wait_events",
+        "search_workflow_events",
     } == GOAL_STATE_TOOL_NAMES
 
 
@@ -708,7 +708,7 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
             conversation_id="wiki-call",
             input=call,
         )
-        assert live[-1].content["error_type"] == "WIKI_MEMORY_ERROR"
+        assert live[-1].content["error_type"] == "ToolValidationError"
         assert mocked[-1].content == live[-1].content
 
     corrected = await _events(
@@ -889,11 +889,6 @@ async def test_core_unknown_opportunity_id_reads_as_the_live_not_found():
 @pytest.mark.parametrize(
     ("tool_name", "message"),
     [
-        (
-            "read_file",
-            "`read_file` is not available in this eval environment; the environment answers related requests through "
-            "`load_wiki`, `read_email_attachment`, `search_attachments`.",
-        ),
         ("model_council", "`model_council` is not available in this eval environment."),
     ],
 )
@@ -1762,7 +1757,7 @@ async def test_core_environment_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "latest Anthropic news"},
     )
-    assert "Anthropic" in anthropic["results"][0]["title"]
+    assert "Anthropic" in anthropic["sources"][0]["citation"]["title"]
 
     apple = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1770,7 +1765,7 @@ async def test_core_environment_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Apple Inc recent news"},
     )
-    assert "Apple" in apple["results"][0]["title"]
+    assert "Apple" in apple["sources"][0]["citation"]["title"]
 
     microsoft = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1778,7 +1773,7 @@ async def test_core_environment_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Microsoft cloud news"},
     )
-    assert "Microsoft" in microsoft["results"][0]["title"]
+    assert "Microsoft" in microsoft["sources"][0]["citation"]["title"]
 
     tesla_ticker = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1795,8 +1790,8 @@ async def test_core_environment_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "recent SEC filings for Tesla"},
     )
-    assert tesla_sec_search["results"][0]["title"] == "Tesla, Inc. Form 10-Q filed 2026-07-01"
-    assert tesla_sec_search["results"][0]["date"] == "2026-07-01"
+    assert tesla_sec_search["sources"][0]["citation"]["title"] == "Tesla, Inc. Form 10-Q filed 2026-07-01"
+    assert tesla_sec_search["sources"][0]["date"] == "2026-07-01"
 
     tesla_news = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1804,15 +1799,15 @@ async def test_core_environment_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Tesla quarterly update"},
     )
-    assert tesla_news["results"][0]["title"] == "Tesla quarterly update"
+    assert tesla_news["sources"][0]["citation"]["title"] == "Tesla quarterly update"
 
     aws = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
         conversation_id="core-research-aws",
-        tool_name="deep_research",
+        tool_name="search_web",
         arguments={"query": "Amazon Web Services market position"},
     )
-    assert "largest cloud infrastructure provider" in aws["summary"]
+    assert "largest cloud infrastructure provider" in aws["sources"][0]["citation"]["title"]
 
     empty = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1820,7 +1815,7 @@ async def test_core_environment_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "ZzzObscureHoldings999"},
     )
-    assert empty["results"] == []
+    assert empty["sources"] == []
 
     acme = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -1828,7 +1823,7 @@ async def test_core_environment_returns_entity_specific_research_results():
         tool_name="search_web",
         arguments={"query": "Acme Corp recent news"},
     )
-    assert "Acme" in acme["results"][0]["title"]
+    assert "Acme" in acme["sources"][0]["citation"]["title"]
 
     northwind_emails = await dispatcher.dispatch_eval_environment_tool(
         eval_environment="core",
@@ -2396,13 +2391,9 @@ async def test_core_environment_supports_standup_update_and_most_recent_meeting(
 
 @pytest.mark.asyncio
 async def test_core_environment_lists_multiple_kbs_and_writes_minimal_q3_page():
-    knowledge_bases = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="core",
-        conversation_id="core-kb-list-expanded",
-        tool_name="list_knowledge_bases",
-        arguments={},
-    )
-    assert {kb["name"] for kb in knowledge_bases["knowledge_bases"]} == {
+    # The catalog reaches the model through <available_knowledge_bases>, rendered from the environment state.
+    knowledge_bases = dispatcher.get_eval_environment_initial_state_value("core", "knowledge_bases")
+    assert {kb["name"] for kb in knowledge_bases} == {
         "Sales Playbooks",
         "Product Documentation",
         "Legal and Compliance",
