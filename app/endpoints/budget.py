@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -60,7 +60,6 @@ from framework.plugins.registry import PluginProviderNotFoundError
 from framework.services.user_budget_service import list_user_monthly_budgets, set_user_monthly_budget
 
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
-_BUDGET_CENT = Decimal("0.01")
 
 
 class BudgetMutationMetadata(TypedDict):
@@ -179,14 +178,15 @@ class PrimaryBudgetResponse(DecimalCompatibilityResponse):
 class BudgetUpdateRequest(BaseModel):
     """Update payload — ``None`` clears the override.
 
-    Positive values override the default. Zero and negative values are
-    rejected at the endpoint layer so the UI can surface a validation
+    Positive values override the default and are stored exactly, to the eight
+    decimal places the budget ledger keeps; finer or non-decimal input is a 422.
+    Zero and negative values are rejected so the UI can surface a validation
     message instead of silently disabling budget enforcement.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    tenant_cap_usd: float | None = None
+    tenant_cap_usd: Decimal | None = Field(default=None, gt=0, decimal_places=8, allow_inf_nan=False)
     user_budget_enabled: bool | None = None
     counter_rules: dict[str, BudgetCounterRule] | None = None
     expected_lock_version: int | None = Field(default=None, ge=1)
@@ -286,25 +286,11 @@ class UserBudgetUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     user_id: str
-    user_cap_usd: float | None
+    # user_budget_config.monthly_budget_usd is NUMERIC(10, 2): reject, never round.
+    user_cap_usd: Decimal | None = Field(gt=0, max_digits=10, decimal_places=2, allow_inf_nan=False)
     reason: str = Field(
         default="Administrative user budget update", strict=True, min_length=1, max_length=1000, pattern=r"\S"
     )
-
-
-def _validate_cap(cap_usd: float | None) -> float | None:
-    if cap_usd is None:
-        return None
-    try:
-        value = Decimal(str(cap_usd))
-    except (InvalidOperation, ValueError):
-        value = Decimal("NaN")
-    if not value.is_finite() or value < _BUDGET_CENT:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="cap_usd must be at least 0.01 when provided (use null to clear).",
-        )
-    return float(value.quantize(_BUDGET_CENT, rounding=ROUND_HALF_UP))
 
 
 def _validate_user_id_for_request(user_id: str) -> str:
@@ -477,10 +463,12 @@ async def prepare_budget(
 ) -> BudgetResponse:
     """Prepare only the selected funder for ordinary budget management.
 
-    This explicit mutation shares chat's first-use barriers. Existing accounting,
-    rebuilding authorities and lost Redis state still require recovery. Budget
-    GETs remain read-only; callers can safely retry this operation after a save
-    or when opening a scope in a new month, without sending a paid request.
+    This explicit mutation shares chat's first-use barriers. It is also the
+    administrator's re-enrollment after an extension stops funding the tenant.
+    Existing accounting, rebuilding authorities and lost Redis state still
+    require recovery. Budget GETs remain read-only; callers can safely retry
+    this operation after a save or when opening a scope in a new month, without
+    sending a paid request.
     """
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_first_use import ensure_runtime_fence
@@ -496,7 +484,11 @@ async def prepare_budget(
         authority = runtime_authority()
         await finish_context_policy_change(db.async_session_factory, authority, context)
         await ensure_runtime_fence(
-            db.async_session_factory, authority, context=context, instant=datetime.now(timezone.utc)
+            db.async_session_factory,
+            authority,
+            context=context,
+            instant=datetime.now(timezone.utc),
+            explicit_enrollment=True,
         )
     except AuthorityUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
@@ -532,9 +524,10 @@ async def update_budget(
     enabled_guardrails = _enabled_guardrails(current_user)
     update_fields: dict[str, object] = {}
     if "tenant_cap_usd" in request.model_fields_set:
-        cap = _validate_cap(request.tenant_cap_usd)
         update_fields["monthly_cap_usd"] = (
-            registered_budget_policy_default(budget_context.policy_template_id).monthly_cap_usd if cap is None else cap
+            registered_budget_policy_default(budget_context.policy_template_id).monthly_cap_usd
+            if request.tenant_cap_usd is None
+            else request.tenant_cap_usd
         )
     if "user_budget_enabled" in request.model_fields_set:
         if "user" not in enabled_guardrails:
@@ -869,10 +862,9 @@ async def update_user_budget(
     audit = budget_mutation_metadata(current_user, http_request, reason=request.reason)
     _require_user_budget_capability(current_user)
     user_id = _validate_user_id_for_request(request.user_id)
-    user_cap_usd = _validate_cap(request.user_cap_usd)
     monthly_budget = await set_user_monthly_budget(
         user_id,
-        user_cap_usd,
+        request.user_cap_usd,
         updated_by=current_user.user_id,
         **audit,
     )

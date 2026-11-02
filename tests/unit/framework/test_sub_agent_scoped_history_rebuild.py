@@ -1367,9 +1367,9 @@ def test_scoped_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
     # the marker, so the assertion below is not vacuous.
     assert len(original_content) >= 5000
 
-    evicted = evict_stale_tool_results(history)
+    assert evict_stale_tool_results(history).evicted == 0
 
-    surviving = next(m for m in evicted if m["role"] == "tool")
+    surviving = next(m for m in history if m["role"] == "tool")
     assert surviving["content"] == original_content
     assert "cr_deepresearch42" in surviving["content"]
 

@@ -83,6 +83,7 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_table("batch_job_items", "batch worker storage is migration-defined"),
     _migration_table("batch_jobs", "batch worker storage is migration-defined"),
     _migration_table("brand_profile", "singleton brand data was introduced and evolved by migrations"),
+    _migration_table("budget_funding_provider", "withdrawn-extension funding fence uses explicit SQL"),
     _migration_table("cached_results", "tool-result cache storage is migration-defined"),
     _migration_table("funder_authorities", "generation-fenced funder recovery uses explicit SQL"),
     _migration_table("funder_attempt_bindings", "immutable admission enrollment uses explicit SQL"),

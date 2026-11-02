@@ -509,14 +509,15 @@ async def rebuild_funder(
                     await session.execute(
                         sa.text("""
                 SELECT b.attempt_id, b.enrollment_order, b.evidence_digest, b.ceiling_usd,
-                    e.kind, e.outcome_digest, e.budget_charge_usd,
+                    e.kind, e.previous_digest, e.outcome_digest, e.budget_charge_usd,
                     t.outcome_digest AS terminal_digest, t.budget_charge_usd AS terminal_charge
                 FROM funder_attempt_bindings b
-                LEFT JOIN LATERAL (SELECT kind, outcome_digest, budget_charge_usd FROM funder_delivery_events
-                    WHERE attempt_id=b.attempt_id AND sequence<=:events ORDER BY sequence DESC LIMIT 1) e ON true
+                LEFT JOIN LATERAL (SELECT kind, previous_digest, outcome_digest, budget_charge_usd
+                    FROM funder_delivery_events WHERE attempt_id=b.attempt_id AND sequence<=:events
+                    ORDER BY sequence DESC LIMIT 1) e ON true
                 LEFT JOIN LATERAL (SELECT outcome_digest, budget_charge_usd FROM funder_delivery_events
-                    WHERE attempt_id=b.attempt_id AND kind IN ('settle','release')
-                        AND sequence<=:events LIMIT 1) t ON true
+                    WHERE attempt_id=b.attempt_id AND kind IN ('settle','release','expire')
+                        AND sequence<=:events ORDER BY sequence LIMIT 1) t ON true
                 WHERE b.subject_key=:subject AND b.period_start=:period
                     AND b.enrollment_order>:cursor AND b.enrollment_order<=:bindings
                 ORDER BY b.enrollment_order LIMIT :limit
@@ -538,7 +539,10 @@ async def rebuild_funder(
         payload = []
         for row in rows:
             charge = row["budget_charge_usd"] if row["kind"] is not None else Decimal(0)
-            phase = "reserved" if row["kind"] is None else "released" if row["kind"] == "release" else "settled"
+            # Delivery applies a release that follows an expiry as a correction
+            # of a settled zero; rebuild must reproduce that same attempt state.
+            released = row["kind"] == "release" and row["previous_digest"] is None
+            phase = "reserved" if row["kind"] is None else "released" if released else "settled"
             payload.append(
                 {
                     "attempt_id": str(row["attempt_id"]),

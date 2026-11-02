@@ -303,6 +303,7 @@ class LiteLLMReranker:
                 operation="rerank",
                 usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
                 duration_ms=duration_ms,
+                no_spend_proven=False,
                 error_type=error_type or "ProviderOutcomeUncertain",
                 budget_reservations=budget_reservations,
                 provider_request_id=provider_request_id,
@@ -469,9 +470,7 @@ class LiteLLMReranker:
                 provider_started = True
                 response: Any = await litellm.arerank(**rerank_kwargs)
             except (asyncio.CancelledError, Exception) as exc:
-                provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(
-                    type(exc).__name__
-                )
+                provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
                 logger.warning(
                     f"Rerank provider call failed for {resolved_model_name}: {exc}",
                     event="rerank.provider_call_failed",

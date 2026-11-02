@@ -370,7 +370,7 @@ async def test_prompt_change_clears_native_continuation_before_next_model_call()
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
         new=AsyncMock(),
     ) as mock_clear:
-        await manager.invalidate_for_prompt_change()
+        await manager.invalidate("prompt_changed")
 
     mock_clear.assert_awaited_once_with("conv_1")
     assert manager.prepare_metadata() == {}

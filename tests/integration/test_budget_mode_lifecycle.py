@@ -200,7 +200,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                         await dispatch(await context())
                 else:
                     await record(await dispatch(await context()))
-                    assert await deliver_funder_events(sessions, authority, tenant_id=principal.tenant_name) == 1
+                    assert await deliver_funder_events(sessions, authority, tenant_id=principal.tenant_name) == 0
                 latest = await funder_runtime.load_runtime_fence(
                     sessions, context=await context(), instant=datetime.now(timezone.utc)
                 )

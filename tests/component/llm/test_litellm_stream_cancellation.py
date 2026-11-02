@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import ExecutionContext
@@ -91,7 +92,7 @@ async def test_stop_returns_before_silent_receipt_without_losing_billing_or_disp
         model,
         ExecutionContext(call_id="silent", cancellation_token=token),
         True,
-        provider_dispatch_attempt=SimpleNamespace(),
+        provider_dispatch_attempt=ProviderDispatchAttempt("dispatch-1", "tenant-123", "usage-1"),
         stream_cleanup=slot,
     )
     managed = service._managed_stream_response(wrapped, slot)
@@ -161,7 +162,12 @@ async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatc
 
         async def _do(self, input, context, **kwargs):
             async for _ in service._wrap_stream_with_metrics(
-                provider(), [], "openai/gpt-5.4", context, True, provider_dispatch_attempt=SimpleNamespace()
+                provider(),
+                [],
+                "openai/gpt-5.4",
+                context,
+                True,
+                provider_dispatch_attempt=ProviderDispatchAttempt("dispatch-1", "tenant-123", "usage-1"),
             ):
                 pass
             dispatched.append("next-tool")

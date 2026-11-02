@@ -1,5 +1,6 @@
 """Real admin API policy edits and Redis headroom on isolated financial state."""
 
+from contextlib import asynccontextmanager
 from decimal import Decimal
 import importlib
 import uuid
@@ -27,7 +28,13 @@ from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_s
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_holds(monkeypatch):
+@asynccontextmanager
+async def admin_budget_api(monkeypatch):
+    """Admin budget API over real Postgres policy storage and Redis admission.
+
+    ``dispatch(max_tokens)`` admits one chat whose ceiling is
+    1000 input tokens x $0.25/M + ``max_tokens`` x $2/M.
+    """
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, database, context, _, authority):
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
@@ -58,7 +65,7 @@ async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_h
         app.include_router(budget.router)
         app.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: principal
 
-        async def dispatch():
+        async def dispatch(max_tokens):
             return await llm.arm_provider_dispatch_accounting(
                 tenant_id="es268-disposable",
                 model="openai/gpt-5.4-mini",
@@ -66,24 +73,44 @@ async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_h
                 budget_reservations=None,
                 price_snapshot=_price_snapshot(),
                 charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
-                request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
+                request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": max_tokens},
                 context=LLMUsageContext(budget_context=context),
             )
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://qa") as client:
-            lowered = await client.put("/admin/budget", json={"tenant_cap_usd": "0.30", "reason": "near limit QA"})
-            assert lowered.status_code == 200, lowered.text
-            assert lowered.json()["primary_budget"]["effective_cap_usd"] == 0.30
-            assert await dispatch() is not None
-            with pytest.raises(llm.BudgetLimitReached):
-                await dispatch()
-            read = await client.get("/admin/budget")
-            assert read.status_code == 200, read.text
-            assert read.json()["primary_budget"]["unsettled_reserved_usd"] == 0.25025
-            raised = await client.put("/admin/budget", json={"tenant_cap_usd": "0.60", "reason": "raise for QA"})
-            assert raised.status_code == 200, raised.text
-            assert raised.json()["primary_budget"]["unsettled_reserved_usd"] == 0.25025
-            assert await dispatch() is not None
+            yield sessions, client, dispatch
+
+
+async def test_admin_cap_is_stored_and_enforced_exactly_not_rounded_to_cents(monkeypatch):
+    """F8: a $1.222 cap was silently stored as $1.22, so a $1.221 call was refused."""
+    async with admin_budget_api(monkeypatch) as (sessions, client, dispatch):
+        too_fine = await client.put("/admin/budget", json={"tenant_cap_usd": 1.123456789, "reason": "QA"})
+        assert too_fine.status_code == 422, too_fine.text
+        saved = await client.put("/admin/budget", json={"tenant_cap_usd": 1.222, "reason": "exact cap QA"})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["tenant_cap_usd_exact"] == "1.222"
+        async with sessions() as session:
+            assert await session.scalar(sa.text("SELECT cap_usd FROM funder_authorities")) == Decimal("1.222")
+        with pytest.raises(llm.BudgetLimitReached):
+            await dispatch(611375)  # $1.223 ceiling
+        assert await dispatch(610375) is not None  # $1.221 ceiling
+
+
+async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_holds(monkeypatch):
+    async with admin_budget_api(monkeypatch) as (sessions, client, dispatch):
+        lowered = await client.put("/admin/budget", json={"tenant_cap_usd": "0.30", "reason": "near limit QA"})
+        assert lowered.status_code == 200, lowered.text
+        assert lowered.json()["primary_budget"]["effective_cap_usd"] == 0.30
+        assert await dispatch(125000) is not None
+        with pytest.raises(llm.BudgetLimitReached):
+            await dispatch(125000)
+        read = await client.get("/admin/budget")
+        assert read.status_code == 200, read.text
+        assert read.json()["primary_budget"]["unsettled_reserved_usd"] == 0.25025
+        raised = await client.put("/admin/budget", json={"tenant_cap_usd": "0.60", "reason": "raise for QA"})
+        assert raised.status_code == 200, raised.text
+        assert raised.json()["primary_budget"]["unsettled_reserved_usd"] == 0.25025
+        assert await dispatch(125000) is not None
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM budget_change_audit")) == 2
             assert (
