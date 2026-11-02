@@ -19,7 +19,6 @@ from framework.attachments.parsers import (
     MAX_PREVIEW_COLUMNS,
     MAX_PREVIEW_ROWS,
     MAX_TEXT_LENGTH,
-    PARSER_REGISTRY,
     CSVParser,
     DocxParser,
     ExcelParser,
@@ -403,6 +402,41 @@ async def test_csv_preview_drops_the_row_the_byte_bound_cut_in_half(tmp_path) ->
     # rather than parsed into a short, silently wrong final row.
     assert result["structured"]["row_count"] == MAX_PREVIEW_ROWS
     assert result["text"].count("closed-won") == MAX_PREVIEW_ROWS
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_cuts_at_a_record_boundary_not_a_quoted_newline(tmp_path) -> None:
+    """A quoted field may contain newlines; the cut must not land inside one."""
+    header = "date,note,stage\n"
+    note = "\n".join(["line"] * 3000)
+    record = f'2026-09-19,"{note}",closed-won\n'
+    # Fewer complete records than MAX_PREVIEW_ROWS fit in the budget, so pandas
+    # reads up to the cut, and the cut lands inside a quoted multiline field.
+    complete_records = (MAX_PREVIEW_BYTES - len(header)) // len(record)
+    cut_in_record = (MAX_PREVIEW_BYTES - len(header)) % len(record)
+    assert complete_records < MAX_PREVIEW_ROWS
+    assert record.index('"') < cut_in_record < record.rindex('"')
+    csv_path = tmp_path / "multiline.csv"
+    csv_path.write_text(header + record * (complete_records * 3), encoding="utf-8")
+
+    result = await CSVParser().parse(str(csv_path))
+
+    assert result["structured"]["row_count"] == complete_records
+    assert result["text"].count("closed-won") == complete_records
+    assert result["content_preview_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_csv_preview_closes_a_quoted_field_larger_than_the_byte_bound(tmp_path) -> None:
+    """A first record larger than the budget stays one parseable, truncated row."""
+    csv_path = tmp_path / "huge-cell.csv"
+    csv_path.write_text('"' + "line\n" * MAX_PREVIEW_BYTES + '",id\n1,2\n', encoding="utf-8")
+
+    result = await CSVParser().parse(str(csv_path))
+
+    (column_name,) = result["structured"]["schema"]
+    assert column_name.startswith("line\nline\n")
     assert result["content_preview_truncated"] is True
 
 

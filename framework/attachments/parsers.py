@@ -9,6 +9,7 @@ import asyncio
 import io
 import json
 from pathlib import Path
+import re
 from typing import Any, Protocol, runtime_checkable
 
 from bs4 import BeautifulSoup
@@ -88,8 +89,28 @@ def _drop_partial_utf8_tail(chunk: bytes) -> bytes:
     return chunk
 
 
+_CSV_QUOTE = b'"'
+_CSV_QUOTE_OR_NEWLINE = re.compile(rb'["\n]')
+
+
+def _last_csv_record_end(chunk: bytes) -> tuple[int | None, bool]:
+    """Return the offset of the last newline outside quotes, and whether ``chunk`` ends inside quotes.
+
+    An escaped quote (``""``) toggles the quote state twice, so counting every
+    quote byte tracks RFC 4180 quoting exactly.
+    """
+    inside_quotes = False
+    record_end: int | None = None
+    for match in _CSV_QUOTE_OR_NEWLINE.finditer(chunk):
+        if match.group() == _CSV_QUOTE:
+            inside_quotes = not inside_quotes
+        elif not inside_quotes:
+            record_end = match.start()
+    return record_end, inside_quotes
+
+
 def _read_bounded_preview_chunk(file_path: str) -> tuple[bytes, bool]:
-    """Read at most ``MAX_PREVIEW_BYTES`` of ``file_path``, ending on a row boundary.
+    """Read at most ``MAX_PREVIEW_BYTES`` of ``file_path``, ending on a CSV record boundary.
 
     Returns the chunk and whether the file was cut short by the byte bound.
     """
@@ -100,14 +121,20 @@ def _read_bounded_preview_chunk(file_path: str) -> tuple[bytes, bool]:
         return chunk, False
 
     chunk = chunk[:MAX_PREVIEW_BYTES]
-    # A byte cut lands mid-row, so drop the trailing partial line and the last
-    # row is never silently malformed. A file with no row boundary inside the
-    # budget has no line to drop; keep the chunk as the single row it is and
-    # only shed a split multi-byte character.
-    head, separator, _ = chunk.rpartition(b"\n")
-    if separator:
-        return head, True
-    return _drop_partial_utf8_tail(chunk), True
+    # A byte cut lands mid-record, so drop the trailing partial record and the
+    # last row is never silently malformed. A record ends at a newline outside
+    # quotes: a quoted field may itself contain newlines, and cutting at one of
+    # those leaves an unterminated quote pandas refuses to parse.
+    record_end, cut_inside_quotes = _last_csv_record_end(chunk)
+    if record_end is not None:
+        return chunk[:record_end], True
+    # No record boundary inside the budget: keep the chunk as the single row it
+    # is, shed a split multi-byte character, and terminate the quoted field the
+    # cut landed in so the row still parses.
+    chunk = _drop_partial_utf8_tail(chunk)
+    if cut_inside_quotes:
+        chunk += _CSV_QUOTE
+    return chunk, True
 
 
 def _parse_text_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -> dict[str, Any]:
