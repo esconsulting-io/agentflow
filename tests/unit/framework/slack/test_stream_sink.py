@@ -190,7 +190,7 @@ async def test_stream_sink_falls_back_to_single_post_message_when_stream_methods
     assert client.calls == [
         (
             "chat.postMessage",
-            {"channel": "D123", "thread_ts": "1737678000.123456", "text": "hello world"},
+            {"channel": "D123", "thread_ts": "1737678000.123456", "markdown_text": "hello world"},
         )
     ]
 
@@ -231,7 +231,7 @@ async def test_stream_sink_falls_back_when_start_stream_returns_unsupported_erro
         ("chat.startStream", {"channel": "C123", "thread_ts": "1737678000.123456"}),
         (
             "chat.postMessage",
-            {"channel": "C123", "thread_ts": "1737678000.123456", "text": "fallback text"},
+            {"channel": "C123", "thread_ts": "1737678000.123456", "markdown_text": "fallback text"},
         ),
     ]
 
@@ -247,7 +247,7 @@ async def test_stream_sink_falls_back_when_sdk_chat_stream_append_is_unsupported
     assert client.calls == [
         (
             "chat.postMessage",
-            {"channel": "C123", "thread_ts": "1737678000.123456", "text": "fallback text"},
+            {"channel": "C123", "thread_ts": "1737678000.123456", "markdown_text": "fallback text"},
         )
     ]
 
@@ -265,7 +265,7 @@ async def test_stream_sink_fallback_posts_only_unstreamed_tail_after_append_fail
         ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "hello"}),
         ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": " world"}),
         ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
-        ("chat.postMessage", {"channel": "D123", "thread_ts": "1737678000.123456", "text": "world"}),
+        ("chat.postMessage", {"channel": "D123", "thread_ts": "1737678000.123456", "markdown_text": "world"}),
     ]
 
 
@@ -306,13 +306,19 @@ async def test_stream_sink_applies_broad_mention_policy_to_post_message(monkeypa
     client = PostMessageOnlySlackClient()
     sink = SlackStreamSink(slack_client=client, channel_id="D123")
 
-    await sink.append("fallback <!channel>")
+    await sink.append("**Bold** and *italic* [docs](https://example.com) <@U123> <!channel>\n")
+    await sink.append("```python\nprint('**literal**')\n```")
     await sink.finish()
 
     assert client.calls == [
         (
             "chat.postMessage",
-            {"channel": "D123", "thread_ts": None, "text": "fallback &lt;!channel&gt;"},
+            {
+                "channel": "D123",
+                "thread_ts": None,
+                "markdown_text": "**Bold** and *italic* [docs](https://example.com) <@U123> &lt;!channel&gt;\n"
+                "```python\nprint('**literal**')\n```",
+            },
         )
     ]
 
@@ -358,11 +364,12 @@ async def test_stream_sink_finishes_sdk_stream_with_block_kit_blocks() -> None:
     ]
 
 
-async def test_stream_sink_posts_block_message_when_streaming_is_unavailable() -> None:
+async def test_stream_sink_posts_block_message_when_streaming_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "SLACK_BROAD_MENTION_POLICY", "block")
     client = PostMessageOnlySlackClient()
     sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456")
     rendered = SlackRenderedResponse(
-        markdown_text="Here is the status:",
+        markdown_text="**Here** is the status for <@U123>: <!here>",
         fallback_text="Weekly status",
         blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}}],
     )
@@ -377,7 +384,7 @@ async def test_stream_sink_posts_block_message_when_streaming_is_unavailable() -
                 "thread_ts": "1737678000.123456",
                 "text": "Weekly status",
                 "blocks": [
-                    {"type": "section", "text": {"type": "mrkdwn", "text": "Here is the status:"}},
+                    {"type": "markdown", "text": "**Here** is the status for <@U123>: &lt;!here&gt;"},
                     {"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}},
                 ],
             },

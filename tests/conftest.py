@@ -10,6 +10,7 @@ import contextlib
 import gc
 import importlib.machinery
 import importlib.util
+import logging
 import os
 from pathlib import Path
 import sys
@@ -20,6 +21,21 @@ import uuid
 import warnings
 
 import pytest
+
+
+@pytest.fixture
+def caplog(caplog):
+    """Capture framework diagnostics even when its logger does not propagate to root."""
+    logger = logging.getLogger("agent_framework")
+    attached = not logger.propagate and caplog.handler not in logger.handlers
+    if attached:
+        logger.addHandler(caplog.handler)
+    try:
+        yield caplog
+    finally:
+        if attached:
+            logger.removeHandler(caplog.handler)
+
 
 # Tests inherit only environment variables supplied by the invoking process.
 # Never load a developer .env implicitly: it can contain a real tenant database
@@ -408,21 +424,6 @@ def _clear_model_catalog_spec_overrides():
     yield
     clear_spec_overrides()
     get_model_catalog_service.cache_clear()
-
-
-@pytest.fixture(scope="function", autouse=True)
-def _clear_agent_artifact_name_cache():
-    """Drop the per-(tenant, agent) artifact-name cache around every test.
-
-    It is process-global and keyed on tenant names tests reuse freely
-    (``tenant-a``, ``t1``), so an entry written by one test would otherwise
-    answer another test's read and make failures collection-order dependent.
-    """
-    from framework.artifacts import clear_agent_artifact_names_cache
-
-    clear_agent_artifact_names_cache()
-    yield
-    clear_agent_artifact_names_cache()
 
 
 @pytest.fixture(scope="function", autouse=True)

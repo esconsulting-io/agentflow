@@ -13,8 +13,9 @@ import asyncio
 from dataclasses import dataclass
 import sys
 from typing import Any
+from urllib.parse import urlencode
+import uuid
 
-from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
 from config.settings import settings
 from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import get_logger
@@ -24,9 +25,10 @@ from framework.services.slack_integration_service import (
     SlackIntegrationService,
     get_slack_integration_service,
 )
+from framework.slack.commands import parse_slack_command
 from framework.slack.events import SlackTurn
-from framework.slack.http_dispatcher import SlackHttpDispatcher
-from framework.slack.interactive import SlackRegenerateAction
+from framework.slack.http_dispatcher import SlackHttpDispatcher, get_slack_http_dispatcher
+from framework.slack.jobs import SlackTurnJob, queue_slack_turn
 from framework.slack.socket_worker import run_bolt_socket_mode_worker
 from framework.tenant_discovery import resolve_business_tenants
 
@@ -115,15 +117,33 @@ async def _run_tenant_socket_worker(
     last_dormant_reason: str | None = None
 
     async def handle_turn(turn: SlackTurn) -> None:
-        await dispatcher.dispatch_turn(
+        await queue_slack_turn(
             tenant_id=tenant_id,
-            turn=turn,
-            slack_event_type=turn.route,
-            receipt_payload=_receipt_payload(turn),
+            request=SlackTurnJob(bot_id=integration_service.bot_id, kind="event", payload=dict(turn.raw_payload)),
+            delivery_id=turn.event_id,
         )
 
-    async def handle_regenerate(action: SlackRegenerateAction) -> None:
-        await dispatcher.dispatch_regenerate_action(tenant_id=tenant_id, action=action)
+    async def handle_regenerate(payload: dict[str, Any]) -> None:
+        await dispatcher.enqueue_interactivity(payload, tenant_id)
+
+    async def handle_command(payload: dict[str, Any]) -> None:
+        command = parse_slack_command(urlencode(payload).encode())
+        bot = await integration_service.require_bot(tenant_id=tenant_id)
+        if command.command not in bot.commands:
+            raise ValueError("Slack command is not configured for this bot.")
+        installation = await integration_service.require_enabled_installation(
+            tenant_id=tenant_id,
+            slack_team_id=command.team_id,
+        )
+        if installation.app_id != command.api_app_id:
+            raise ValueError("Slack command app identity does not match this bot.")
+        await queue_slack_turn(
+            tenant_id=tenant_id,
+            request=SlackTurnJob(
+                bot_id=integration_service.bot_id, kind="command", payload=command.model_dump(mode="json")
+            ),
+            delivery_id=str(command.invocation_id),
+        )
 
     while True:
         try:
@@ -137,12 +157,15 @@ async def _run_tenant_socket_worker(
                 event="slack_socket_worker_tenant_start",
                 data={"tenant_id": tenant_id, "slack_team_id": tokens.slack_team_id},
             )
+            bot = await integration_service.require_bot(tenant_id=tenant_id)
             await run_bolt_socket_mode_worker(
                 app_token=tokens.app_token,
                 bot_token=tokens.bot_token,
                 turn_handler=handle_turn,
                 max_concurrency=settings.SLACK_SOCKET_MODE_CONCURRENCY,
                 regenerate_handler=handle_regenerate,
+                commands=bot.commands,
+                command_handler=handle_command,
             )
         except asyncio.CancelledError:
             raise
@@ -174,18 +197,25 @@ async def _run_tenant_socket_worker(
         await asyncio.sleep(retry_delay)
 
 
-async def _supervise_socket_workers(
-    *,
-    integration_service: SlackIntegrationService,
-    dispatcher: SlackHttpDispatcher,
-) -> None:
+async def _discover_socket_mode_bots() -> set[tuple[str, uuid.UUID, str]]:
+    """``(tenant, bot, revision)`` for every active Slack bot; a revision change restarts that bot's socket."""
+    desired: set[tuple[str, uuid.UUID, str]] = set()
+    for tenant_id in await asyncio.to_thread(_discover_socket_mode_tenants):
+        async with tenant_context(tenant_id):
+            bots = await get_slack_integration_service().list_bots(tenant_id=tenant_id)
+        desired.update((tenant_id, bot.id, bot.updated_at.isoformat()) for bot in bots if bool(bot.is_active))
+    return desired
+
+
+async def _supervise_socket_workers() -> None:
+    """One supervisor for every tenant's bots: per-bot socket tasks under the discovery-failure budget."""
     discovery_interval = max(1, settings.SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS)
     consecutive_discovery_failures = 0
-    tasks: dict[str, asyncio.Task[None]] = {}
+    tasks: dict[tuple[str, uuid.UUID, str], asyncio.Task[None]] = {}
     try:
         while True:
             try:
-                tenant_ids = await asyncio.to_thread(_discover_socket_mode_tenants)
+                desired = await _discover_socket_mode_bots()
             except Exception as exc:
                 consecutive_discovery_failures += 1
                 # ECS injects secrets at task startup. A process retry cannot
@@ -200,37 +230,39 @@ async def _supervise_socket_workers(
                     event="slack_socket_worker_discovery_failed",
                     data={"error": str(exc), "retry_delay_seconds": discovery_interval},
                 )
-                tenant_ids = []
+                desired = set()
             else:
                 consecutive_discovery_failures = 0
 
-            desired = set(tenant_ids)
-            for tenant_id in sorted(desired - set(tasks)):
+            for key in sorted(tasks.keys() - desired):
+                task = tasks.pop(key)
                 logger.info(
-                    "Discovered Slack Socket Mode tenant",
-                    event="slack_socket_worker_tenant_discovered",
-                    data={"tenant_id": tenant_id},
-                )
-                tasks[tenant_id] = asyncio.create_task(
-                    _run_tenant_socket_worker(
-                        tenant_id=tenant_id,
-                        integration_service=integration_service,
-                        dispatcher=dispatcher,
-                    ),
-                    name=f"slack-socket-{tenant_id}",
-                )
-
-            removed = set(tasks) - desired
-            for tenant_id in sorted(removed):
-                task = tasks.pop(tenant_id)
-                logger.info(
-                    "Stopping Slack Socket Mode tenant worker after tenant discovery changed",
+                    "Stopping Slack Socket Mode bot worker after discovery changed",
                     event="slack_socket_worker_tenant_removed",
-                    data={"tenant_id": tenant_id},
+                    data={"tenant_id": key[0], "bot_id": str(key[1])},
                 )
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-
+            for key in sorted(desired - tasks.keys()):
+                tenant_id, bot_id, _revision = key
+                logger.info(
+                    "Discovered Slack Socket Mode bot",
+                    event="slack_socket_worker_tenant_discovered",
+                    data={"tenant_id": tenant_id, "bot_id": str(bot_id)},
+                )
+                tasks[key] = asyncio.create_task(
+                    _run_tenant_socket_worker(
+                        tenant_id=tenant_id,
+                        integration_service=get_slack_integration_service(bot_id),
+                        dispatcher=get_slack_http_dispatcher(bot_id),
+                    ),
+                    name=f"slack-socket-{tenant_id}-{bot_id}",
+                )
+            # Surface an unexpected bot worker failure instead of silently retaining a dead task.
+            for key, task in list(tasks.items()):
+                if task.done():
+                    del tasks[key]
+                    await task
             await asyncio.sleep(discovery_interval)
     finally:
         for task in tasks.values():
@@ -238,38 +270,8 @@ async def _supervise_socket_workers(
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
-def _receipt_payload(turn: SlackTurn) -> dict[str, Any]:
-    if isinstance(turn.raw_payload, dict):
-        return dict(turn.raw_payload)
-    return dict(turn.origin_metadata)
-
-
-async def _initialize_agentflow_runtime() -> None:
-    """Initialize shared runtime state required by in-process Slack chat turns."""
-    from app.endpoints.shared import set_agent_registry
-    from framework.bootstrap.startup import get_application
-    from framework.tools.tool_pool import init_tool_pools
-
-    init_tool_pools()
-    application = await get_application()
-    if application.registry is None:
-        raise RuntimeError("AgentFlow application startup did not initialize the agent registry.")
-    set_agent_registry(application.registry)
-    logger.info(
-        "AgentFlow runtime initialized for Slack Socket Mode worker",
-        event="slack_socket_worker_runtime_initialized",
-    )
-
-
 async def _main() -> int:
-    register_app_slack_turn_handler_factory()
-    await _initialize_agentflow_runtime()
-    integration_service = get_slack_integration_service()
-    dispatcher = SlackHttpDispatcher(integration_service=integration_service)
-    await _supervise_socket_workers(
-        integration_service=integration_service,
-        dispatcher=dispatcher,
-    )
+    await _supervise_socket_workers()
     return 0
 
 

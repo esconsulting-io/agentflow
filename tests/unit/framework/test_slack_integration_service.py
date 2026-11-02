@@ -385,42 +385,6 @@ class _SlackAuthTestClient:
 
 
 @pytest.mark.asyncio
-async def test_tenant_slack_app_settings_store_credentials_encrypted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
-    get_encryption_service.cache_clear()
-    try:
-        session = _SaveSession(None)
-        service = SlackIntegrationService()
-
-        @contextlib.asynccontextmanager
-        async def fake_database_for_tenant(tenant_id: str):
-            assert tenant_id == "tenant-a"
-            yield _LookupDatabase(session)
-
-        service._database_for_tenant = fake_database_for_tenant  # type: ignore[method-assign]
-
-        settings = await service.save_app_settings(
-            tenant_id="tenant-a",
-            updated_by_user_id="auth0|admin",
-            client_id="123.abc",
-            client_secret="client-secret",
-            signing_secret="signing-secret",
-        )
-
-        stored = session._row
-        assert stored.integration_id == "slack_agent"
-        assert stored.status == "configured"
-        assert stored.encrypted_credentials["client_secret"] != "client-secret"
-        assert "client-secret" not in stored.encrypted_credentials["client_secret"]
-        assert settings.client_id == "123.abc"
-        assert settings.client_secret_configured is True
-        assert settings.signing_secret_configured is True
-        assert settings.client_secret_last_four == "cret"
-    finally:
-        get_encryption_service.cache_clear()
-
-
-@pytest.mark.asyncio
 async def test_get_installation_lookup_returns_workspace_row() -> None:
     row = SimpleNamespace(
         slack_team_id="T123",
@@ -614,6 +578,7 @@ async def test_update_thread_binding_metadata_locks_binding_row_before_merge() -
 @pytest.mark.asyncio
 async def test_require_enabled_installation_blocks_disabled_install() -> None:
     service = SlackIntegrationService()
+    service.require_bot = AsyncMock(return_value=SimpleNamespace(is_active=True))
     service.get_installation = AsyncMock(return_value=SimpleNamespace(slack_team_id="T123", is_enabled=False))
 
     with pytest.raises(SlackInstallationDisabledError, match="disabled"):

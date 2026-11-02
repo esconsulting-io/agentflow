@@ -28,6 +28,7 @@ from framework.llm.model_registry import (
     build_llm_config,
     normalize_supported_model_id,
     require_tenant_owned_system_agent_llm_config_update,
+    validate_image_generation_model_id,
     validate_json_schema_model_id,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -46,10 +47,16 @@ from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
-    expand_required_tool_ids,
-    resolve_agent_tool_snapshot,
+    lock_catalog_resource_assignments,
+    validate_tool_assignment_ids,
 )
-from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
+from framework.services.execution_guard import (
+    acquire_locks,
+    agent_lock_key,
+    relationship_lock_key,
+    relationship_lock_keys,
+)
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,
@@ -301,24 +308,8 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
     if not tool_ids and agent_id is None:
         return []
 
-    parsed_ids: list[uuid.UUID] = []
-    seen: set[str] = set()
-    canonical_ids: list[str] = []
-    for index, tool_id in enumerate(tool_ids):
-        if not isinstance(tool_id, str):
-            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must be a canonical UUID string")
-        try:
-            parsed = uuid.UUID(tool_id)
-        except ValueError as exc:
-            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must be a canonical UUID string") from exc
-        canonical_id = str(parsed)
-        if tool_id != canonical_id:
-            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must use canonical UUID form")
-        if canonical_id in seen:
-            raise InvalidToolAssignmentsError(f"Duplicate tool id at index {index}: {canonical_id}")
-        seen.add(canonical_id)
-        canonical_ids.append(canonical_id)
-        parsed_ids.append(parsed)
+    canonical_ids = validate_tool_assignment_ids(tool_ids)
+    parsed_ids = [uuid.UUID(tool_id) for tool_id in canonical_ids]
 
     async with db.async_session_factory() as session:
         if agent_id is None:
@@ -489,6 +480,7 @@ class SubAgentService:
         enable_reflection: bool = False,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
         reflection_model: str | None = None,
+        image_generation_model: str | None = None,
         reflection_criteria: str | None = None,
         require_approval: bool = False,
         voice: str | None = None,
@@ -509,6 +501,8 @@ class SubAgentService:
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         reflection_model = _validate_reflection_model(reflection_model)
+        if image_generation_model is not None:
+            validate_image_generation_model_id(image_generation_model)
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
         tenant_name = require_prompt_cache_tenant_name()
@@ -550,13 +544,6 @@ class SubAgentService:
             artifact_ids,
         )
         validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
-        selected_tool_ids = await expand_required_tool_ids(
-            db,
-            tool_ids=selected_tool_ids,
-            kb_ids=validated_kb_ids,
-            skill_ids=validated_skill_ids,
-            artifact_ids=validated_artifact_ids,
-        )
         validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)
         desired_parent_ids = parent_ids if parent_ids is not None else [parent_agent_id]
         if desired_parent_ids and parent_agent_id not in desired_parent_ids:
@@ -612,6 +599,7 @@ class SubAgentService:
             kb_retrieval_options=kb_retrieval_options if kb_retrieval_options is not None else KBRetrievalOptions(),
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
+            image_generation_model=image_generation_model,
             reflection_criteria=reflection_criteria,
             max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
@@ -648,6 +636,13 @@ class SubAgentService:
             block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
         async with db.async_session_factory() as session:
+            await lock_catalog_resource_assignments(
+                session,
+                knowledge_base_ids=validated_kb_ids,
+                skill_ids=validated_skill_ids,
+                artifact_ids=validated_artifact_ids,
+                tool_ids=selected_tool_ids,
+            )
             await db.lock_agent_model_policy_in_session(session)
             if source_agent is not None:
                 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
@@ -745,6 +740,8 @@ class SubAgentService:
             return None
 
         updates = dict(updates)
+        if updates.get("image_generation_model") is not None:
+            validate_image_generation_model_id(updates["image_generation_model"])
         if "reflection_model" in updates:
             updates["reflection_model"] = _validate_reflection_model(updates["reflection_model"])
         if parent_agent_id is not None:
@@ -783,6 +780,7 @@ class SubAgentService:
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
+            "image_generation_model",
             "reflection_criteria",
             "require_approval",
             "tool_ids",
@@ -850,13 +848,6 @@ class SubAgentService:
             new_tool_ids = await validate_tool_ids(db, updates.pop("tool_ids"), agent_id=agent_id) or []
         raw_tool_approval_overrides = updates.pop("tool_approval_overrides", None)
 
-        resource_update_requested = (
-            kb_update_requested
-            or skill_update_requested
-            or artifact_update_requested
-            or tool_assignment_update_requested
-        )
-
         if "require_approval" in updates:
             current_metadata = dict(updates.get("metadata") or original_metadata)
             require_approval = updates.pop("require_approval")
@@ -885,6 +876,13 @@ class SubAgentService:
             updates["metadata"] = current_metadata
 
         async with db.async_session_factory() as session:
+            await lock_catalog_resource_assignments(
+                session,
+                knowledge_base_ids=requested_kb_ids if kb_update_requested else None,
+                skill_ids=new_skill_ids if skill_update_requested else None,
+                artifact_ids=new_artifact_ids if artifact_update_requested else None,
+                tool_ids=new_tool_ids if tool_assignment_update_requested else None,
+            )
             if "llm_config" in updates or updates.get("is_active") is True:
                 await db.lock_agent_model_policy_in_session(session)
             if kb_update_requested:
@@ -898,32 +896,17 @@ class SubAgentService:
                 )
             if parent_update_requested:
                 await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)
-            resolved_tool_ids: list[str] | None = None
-            preserve_existing_tool_sources = False
-            # Resolve the tool snapshot inside the write transaction, under the
-            # agent advisory lock, so a resource attach committed concurrently
-            # (its converged required tools) is observed instead of clobbered.
-            if resource_update_requested:
-                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
-                    session,
-                    agent_id,
-                    requested_tool_ids=new_tool_ids if tool_assignment_update_requested else None,
-                    requested_kb_ids=new_kb_ids if kb_update_requested else None,
-                    requested_skill_ids=new_skill_ids if skill_update_requested else None,
-                    requested_artifact_ids=new_artifact_ids if artifact_update_requested else None,
-                )
             tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
             updated = await db.update_agent_configuration_in_session(
                 session,
                 agent_id,
                 updates,
-                tool_ids=resolved_tool_ids,
+                tool_ids=new_tool_ids if tool_assignment_update_requested else None,
                 kb_ids=new_kb_ids if kb_update_requested else None,
                 skill_ids=new_skill_ids if skill_update_requested else None,
                 artifact_ids=new_artifact_ids if artifact_update_requested else None,
                 guardrail_ids=new_guardrail_ids if guardrail_update_requested else None,
                 tool_approval_overrides=tool_approval_overrides,
-                preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
             if updated is None:
                 raise LookupError(f"Sub-agent '{agent_id}' no longer exists")
@@ -965,6 +948,7 @@ class SubAgentService:
             if success:
                 for active_parent_id in parent_ids:
                     await SubAgentService._write_parent_sub_agent_count(session, active_parent_id)
+                await sync_agent_tool_requirements(db, agent_ids=parent_ids, session=session)
             await session.commit()
         if success:
             logger.info(f"Deleted sub-agent '{agent.name}' (ID: {agent_id})")
@@ -1222,6 +1206,7 @@ class SubAgentService:
             )
             if result.rowcount:
                 await SubAgentService._write_parent_sub_agent_count(session, parent_id)
+                await sync_agent_tool_requirements(db, agent_ids=[parent_id, child_id], session=session)
             await session.commit()
             return bool(result.rowcount)
 
@@ -1231,6 +1216,7 @@ class SubAgentService:
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await SubAgentService._set_parent_agent_ids_in_session(session, child_id, parent_ids)
+            await sync_agent_tool_requirements(db, agent_ids=[child_id], session=session)
             await session.commit()
             return result
 
@@ -1273,7 +1259,11 @@ class SubAgentService:
         desired_parent_ids = set(parent_ids)
         await acquire_locks(
             session,
-            [relationship_lock_key(parent_id, child_id) for parent_id in current_parent_ids | desired_parent_ids],
+            [
+                agent_lock_key(child_id),
+                *(agent_lock_key(parent_id) for parent_id in current_parent_ids | desired_parent_ids),
+                *(relationship_lock_key(parent_id, child_id) for parent_id in current_parent_ids | desired_parent_ids),
+            ],
         )
 
         for parent_id in parent_ids:
@@ -1299,6 +1289,12 @@ class SubAgentService:
         for parent_id in current_parent_ids | desired_parent_ids:
             await SubAgentService._write_parent_sub_agent_count(session, parent_id)
 
+        # The caller reconciles the child's final resource set; doing that here
+        # would validate its old skills during an atomic parent/resource update.
+        db = await get_database()
+        await sync_agent_tool_requirements(
+            db, agent_ids=sorted(current_parent_ids | desired_parent_ids), session=session
+        )
         return sorted(parent_ids)
 
     @staticmethod

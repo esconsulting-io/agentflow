@@ -57,6 +57,7 @@ from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
+    ImageGenerationModelId,
     JsonSchemaModelId,
     build_llm_config,
     validate_llm_config_update,
@@ -88,6 +89,7 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.subagent_service import (
     InvalidPromptCompositionError,
@@ -172,7 +174,9 @@ class _SubAgentAssignments(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tool_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact tool catalog IDs to assign")
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(
+        ..., description="Exact optional tool selections; required capability tools are attached automatically"
+    )
     kb_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact knowledge base IDs to assign")
     skill_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of skill IDs to assign")
     artifact_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of artifact type IDs to assign")
@@ -236,6 +240,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     # Omitted/null stores null (inherit the tenant/global judge); a concrete id
     # pins this agent's judge (validated schema-capable).
     reflection_model: JsonSchemaModelId | None = None
+    image_generation_model: ImageGenerationModelId | None = None
     reflection_criteria: ReflectionCriteria | None = Field(
         default=None,
         description="Optional per-agent addendum appended to the reflection judge rubric.",
@@ -330,7 +335,9 @@ class SubAgentCreateRequest(_SubAgentAssignments):
 class SubAgentUpdateRequest(_SubAgentAssignments):
     """Request model for updating a sub-agent."""
 
-    tool_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact tool catalog IDs to assign")
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None, description="Exact optional tool selections; required capability tools are attached automatically"
+    )
     kb_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact knowledge base IDs to assign")
     skill_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="List of skill IDs to assign")
     artifact_ids: list[str] | SkipJsonSchema[None] = Field(
@@ -359,6 +366,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     # Null is a MEANINGFUL update here: it switches the agent to inherit the
     # tenant/global judge. Exempted from the null-guard below.
     reflection_model: JsonSchemaModelId | None = None
+    image_generation_model: ImageGenerationModelId | None = None
     reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     require_approval: StrictBool | SkipJsonSchema[None] = Field(
         default=None,
@@ -380,7 +388,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
             field_name
             for field_name in self.model_fields_set
             - assignment_fields
-            - {"prompt_chips", "reflection_model", "reflection_criteria"}
+            - {"prompt_chips", "reflection_model", "image_generation_model", "reflection_criteria"}
             if getattr(self, field_name) is None
         )
         if invalid_fields:
@@ -456,6 +464,7 @@ class SubAgentResponse(BaseModel):
     retrieval_mode: RetrievalMode = "both"
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
+    image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None
     require_approval: bool
     voice: str
@@ -494,6 +503,7 @@ class SubAgentConfigResponse(BaseModel):
     enable_reflection: bool
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
+    image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None
     require_approval: bool
     max_reflection_attempts: int
@@ -557,6 +567,7 @@ async def _build_sub_agent_response(
         enable_reflection=agent.enable_reflection,
         retrieval_mode=agent.retrieval_mode,
         reflection_model=agent.reflection_model,
+        image_generation_model=agent.image_generation_model,
         reflection_criteria=agent.reflection_criteria,
         require_approval=_requires_delegation_approval(agent),
         voice=agent.voice,
@@ -803,6 +814,7 @@ async def create_sub_agent(
             enable_reflection=request.enable_reflection,
             max_reflection_attempts=request.max_reflection_attempts,
             reflection_model=request.reflection_model,
+            image_generation_model=request.image_generation_model,
             reflection_criteria=request.reflection_criteria,
             require_approval=request.require_approval,
             voice=request.voice,
@@ -959,6 +971,7 @@ async def get_sub_agent_config(
         kb_retrieval_options=sub_config.kb_retrieval_options,
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
+        image_generation_model=sub_config.image_generation_model,
         reflection_criteria=sub_config.reflection_criteria,
         require_approval=_requires_delegation_approval(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
@@ -996,6 +1009,8 @@ async def update_sub_agent(
             updates["prompt_chips"] = None
         # Explicit null on reflection_model means "switch to inherit" — carry it
         # through the exclude_none dump so the column is cleared, not preserved.
+        if "image_generation_model" in request.model_fields_set:
+            updates["image_generation_model"] = request.image_generation_model
         if "reflection_model" in request.model_fields_set and request.reflection_model is None:
             updates["reflection_model"] = None
         # Explicit null or empty string on reflection_criteria means "clear the
@@ -1215,6 +1230,8 @@ async def remove_tool_from_subagent(
     db = await get_database()
     try:
         unassigned = await db.unassign_tool_from_agent(subagent_id, tool.id)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if not unassigned:

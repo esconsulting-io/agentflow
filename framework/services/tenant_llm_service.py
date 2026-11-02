@@ -46,6 +46,7 @@ from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
     get_default_enabled_model_ids,
+    get_image_generation_model_ids,
     get_known_model_ids,
     get_model_category,
     get_model_provider,
@@ -62,6 +63,7 @@ from framework.llm.model_registry import (
     supports_json_schema_response_format,
     supports_tools,
     supports_vision,
+    validate_image_generation_model_id,
     validate_json_schema_model_id,
 )
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
@@ -116,10 +118,12 @@ _RATE_CARD_OPERATION_BY_MODEL_CATEGORY = {
     "chat": "chat_completion",
     "embedding": "embedding",
     "rerank": "rerank",
+    "image_generation": "image_generation",
 }
 _REQUIRED_RATE_CARD_METERS_BY_OPERATION = {
     "chat_completion": frozenset({"input_tokens", "output_tokens"}),
     "embedding": frozenset({"input_tokens"}),
+    "image_generation": frozenset({"input_tokens", "output_tokens", "output_image_tokens"}),
 }
 LLM_KEY_MODES = {"platform", "byo"}
 SUPPORTED_PROVIDER_IDS = frozenset(
@@ -152,7 +156,12 @@ def _get_platform_non_chat_model_ids() -> frozenset[str]:
     """Read code-owned non-chat models after extension registration."""
     return frozenset(
         model
-        for model in [*get_supported_model_ids(), *SUPPORTED_RERANK_MODEL_IDS, *get_supported_embedding_model_ids()]
+        for model in [
+            *get_supported_model_ids(),
+            *get_image_generation_model_ids(),
+            *SUPPORTED_RERANK_MODEL_IDS,
+            *get_supported_embedding_model_ids(),
+        ]
         if model and get_model_category(model) != "chat"
     )
 
@@ -226,6 +235,7 @@ class TenantModelPolicy:
     # default"; the reflection resolver then falls back to the platform default
     # or the cheapest enabled schema-capable chat model.
     default_reflection_model: str | None = None
+    default_image_generation_model: str | None = None
 
     @property
     def uses_byo(self) -> bool:
@@ -244,6 +254,8 @@ class TenantModelPolicy:
         if not self.is_provider_enabled(provider) or model in self.disabled_models:
             return False
         if category == "chat" and (model not in self.enabled_models or not is_agentflow_model_catalog_id(model)):
+            return False
+        if category == "image_generation" and not self.uses_byo and model not in self.enabled_models:
             return False
         return not self.uses_byo or model in self.allowed_models
 
@@ -328,7 +340,7 @@ def resolve_model_access_availability(
     if get_model_category(model_id) == "chat" and not supports_tools(model_id):
         return ModelAccessAvailability(False, _UNVERIFIED_TOOL_SUPPORT_REASON, "unavailable")
     category = get_model_category(model_id)
-    if category in {"embedding", "rerank"} and not requires_exact_provider_cost_receipt(model_id):
+    if category in {"embedding", "rerank", "image_generation"} and not requires_exact_provider_cost_receipt(model_id):
         from framework.billing.code_pricing import code_catalog_rate_card
         from framework.billing.provider_rate_cards import ProviderRateCardPricingError
 
@@ -504,6 +516,7 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
         for model in model_ids
         if model in supported_embedding_model_ids
         or model in SUPPORTED_RERANK_MODEL_IDS
+        or model in get_image_generation_model_ids()
         or is_model_catalog_candidate(model)
         or is_catalog_model(model)
     }
@@ -812,7 +825,9 @@ class TenantLLMService:
             models,
             field_name="enabled_models",
             item_label="enabled model",
-            supported_ids=set(get_agentflow_model_catalog_ids()) | set(retained_model_ids),
+            supported_ids=set(get_agentflow_model_catalog_ids())
+            | set(get_image_generation_model_ids())
+            | set(retained_model_ids),
         )
 
     @staticmethod
@@ -1085,6 +1100,7 @@ class TenantLLMService:
         disabled_models: frozenset[str],
         enabled_embedding_models: frozenset[str] | None = None,
         default_reflection_model: str | None = None,
+        default_image_generation_model: str | None = None,
     ) -> TenantModelPolicy:
         return TenantModelPolicy(
             mode=policy.mode,
@@ -1097,6 +1113,7 @@ class TenantLLMService:
                 enabled_embedding_models if enabled_embedding_models is not None else policy.enabled_embedding_models
             ),
             default_reflection_model=default_reflection_model,
+            default_image_generation_model=default_image_generation_model,
         )
 
     async def _get_model_policy_in_session(self, session, policy_state: _TenantModelPolicyState) -> TenantModelPolicy:
@@ -1310,6 +1327,7 @@ class TenantLLMService:
         list[LLMConfigurationModel],
         dict[str, str | None],
         str | None,
+        str | None,
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
         if session is not None and get_current_tenant() != tenant_id:
@@ -1324,6 +1342,7 @@ class TenantLLMService:
                     TenantConfigModel.llm_enabled_embedding_models,
                     TenantConfigModel.llm_helper_models,
                     TenantConfigModel.default_reflection_model,
+                    TenantConfigModel.default_image_generation_model,
                     LLMConfigurationModel,
                 )
                 .select_from(TenantConfigModel)
@@ -1342,8 +1361,8 @@ class TenantLLMService:
             raise ValueError("Tenant LLM policy row is missing.")
 
         state = self._model_policy_state_from_row(rows[0][:5])
-        configs = [row[7] for row in rows if row[7] is not None]
-        return state, configs, self._validate_persisted_helper_models(rows[0][5]), rows[0][6]
+        configs = [row[8] for row in rows if row[8] is not None]
+        return state, configs, self._validate_persisted_helper_models(rows[0][5]), rows[0][6], rows[0][7]
 
     async def _validate_agent_model_access_in_session(
         self,
@@ -1673,9 +1692,13 @@ class TenantLLMService:
         *,
         session: AsyncSession | None = None,
     ) -> tuple[list[LLMConfigurationModel], TenantModelPolicy, dict[str, str | None]]:
-        state, configs, helper_models, default_reflection_model = await self._load_model_policy_inputs(
-            tenant_id, session=session
-        )
+        (
+            state,
+            configs,
+            helper_models,
+            default_reflection_model,
+            default_image_generation_model,
+        ) = await self._load_model_policy_inputs(tenant_id, session=session)
         policy = self._build_model_policy_from_configs(state.mode, configs)
         policy = self._with_model_availability(
             policy,
@@ -1684,6 +1707,7 @@ class TenantLLMService:
             disabled_models=state.disabled_models,
             enabled_embedding_models=state.enabled_embedding_models,
             default_reflection_model=default_reflection_model,
+            default_image_generation_model=default_image_generation_model,
         )
         return configs, policy, helper_models
 
@@ -1784,6 +1808,63 @@ class TenantLLMService:
                     """
                     UPDATE tenant_config
                     SET default_reflection_model = :model,
+                        updated_by_user_id = :updated_by,
+                        updated_at = NOW()
+                    WHERE id = CAST(:id AS UUID)
+                    """
+                ),
+                {
+                    "id": _TENANT_CONFIG_SINGLETON_ID,
+                    "model": normalized,
+                    "updated_by": updated_by,
+                },
+            )
+            await session.commit()
+        return normalized
+
+    async def set_default_image_generation_model(
+        self,
+        tenant_id: str,
+        model: str | None,
+        *,
+        updated_by: str,
+    ) -> str | None:
+        """Set an enabled image-generation default; null uses an available provider."""
+        normalized = validate_image_generation_model_id(model) if model is not None else None
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
+            if normalized is not None:
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            LLMConfigurationModel.is_active,
+                            LLMConfigurationModel.deleted_at.is_(None),
+                        )
+                    )
+                )
+                configs = list(result.scalars().all())
+                policy = self._with_model_availability(
+                    self._build_model_policy_from_configs(policy_state.mode, configs),
+                    disabled_providers=policy_state.disabled_providers,
+                    enabled_models=policy_state.enabled_models,
+                    disabled_models=policy_state.disabled_models,
+                    enabled_embedding_models=policy_state.enabled_embedding_models,
+                )
+                if not policy.is_model_enabled(normalized):
+                    raise ValueError(f"Model {normalized!r} is not available in this tenant.")
+                credentials = await self.resolve_litellm_credentials(
+                    tenant_id,
+                    normalized,
+                    credential_mode=policy.mode,
+                    provider_snapshot=TenantProviderConfigurationSnapshot(tenant_id, tuple(configs)),
+                )
+                if not credentials.params.get("api_key"):
+                    raise ValueError(f"Configure credentials for image model {normalized!r} before selecting it.")
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE tenant_config
+                    SET default_image_generation_model = :model,
                         updated_by_user_id = :updated_by,
                         updated_at = NOW()
                     WHERE id = CAST(:id AS UUID)

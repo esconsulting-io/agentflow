@@ -72,9 +72,10 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     For the sender sign-off, use reliable identity context from `<current_user>`
     and explicit user guidance. Never emit a placeholder such as `[Your Name]`.
     In an interactive flow, ask for the user's standard signature when a sign-off
-    is needed but cannot be inferred; after the user explicitly provides or confirms
+    is needed but cannot be inferred. After the user explicitly provides or confirms
     it, save one ``kind="core"``, ``scope="user"`` memory containing the exact
-    preference with the ``save_memory`` tool.
+    preference only when ``save_memory`` is available and memory settings permit it.
+    Otherwise use the signature for this draft without claiming it has been saved.
     """
     body = content.get("body") or ""
     subject = content.get("subject") or "Untitled email"

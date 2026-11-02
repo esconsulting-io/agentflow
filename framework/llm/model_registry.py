@@ -111,7 +111,7 @@ ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "h
 ReasoningMode: TypeAlias = Literal["omitted", "enabled", "disabled", "effort", "budget"]
 ReasoningCapabilityState: TypeAlias = Literal["unsupported", "unknown", "supported", "mandatory"]
 ReasoningEffortSupport: TypeAlias = Literal["unknown", "none", "allowlist", "all"]
-ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
+ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank", "image_generation"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
@@ -225,6 +225,33 @@ class ReasoningCapabilities:
 NO_REASONING_CONTROLS = ReasoningCapabilities(state="unsupported")
 
 
+@dataclass(frozen=True)
+class ImageGenerationCapabilities:
+    sizes: tuple[str, ...]
+    qualities: tuple[str, ...]
+    output_formats: tuple[str, ...]
+    backgrounds: tuple[str, ...]
+    aspect_ratios: tuple[str, ...]
+    default_size: str
+    default_quality: str | None
+    image_output_cost_per_1k_tokens: str
+    pricing_source: str
+
+    def __post_init__(self) -> None:
+        for name in ("sizes", "qualities", "output_formats", "backgrounds", "aspect_ratios"):
+            values = getattr(self, name)
+            if not isinstance(values, (list, tuple)) or any(type(value) is not str or not value for value in values):
+                raise ValueError(f"Invalid image capability {name}")
+            object.__setattr__(self, name, tuple(values))
+        if self.default_size not in self.sizes or (
+            self.default_quality is not None and self.default_quality not in self.qualities
+        ):
+            raise ValueError("Image defaults must be supported options")
+        price = Decimal(self.image_output_cost_per_1k_tokens)
+        if not price.is_finite() or price <= 0:
+            raise ValueError("Image output price must be positive")
+
+
 @dataclass
 class ModelSpec:
     """
@@ -267,6 +294,7 @@ class ModelSpec:
     max_temperature: float = 2.0
     # Vision/image input support
     supports_vision: bool = False
+    image_generation: ImageGenerationCapabilities | None = None
     # Native function/tool calling support. ``None`` means the provider has
     # not published capability metadata; it is distinct from explicit false.
     supports_tools: bool | None = False
@@ -313,6 +341,12 @@ class ModelSpec:
     catalog_discovered_at: str | None = None
 
     def __post_init__(self) -> None:
+        if isinstance(self.image_generation, dict):
+            self.image_generation = ImageGenerationCapabilities(**self.image_generation)
+        if self.image_generation is not None and (
+            self.cost_per_1k_tokens is None or type(self.max_tokens) is not int or self.max_tokens <= 0
+        ):
+            raise ValueError("Image-generation models require token prices and an output limit")
         if isinstance(self.reasoning, Mapping):
             self.reasoning = ReasoningCapabilities.from_payload(self.reasoning)
         elif not isinstance(self.reasoning, ReasoningCapabilities):
@@ -1587,8 +1621,12 @@ def get_default_reasoning_effort(model: str) -> str | None:
 
 
 def get_supported_model_ids() -> list[str]:
-    """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
-    return [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
+    """Return provider-qualified model IDs (e.g., 'openai/gpt-4o'); image models are listed separately."""
+    return [
+        model
+        for model in [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
+        if get_model_category(model) != "image_generation"
+    ]
 
 
 def get_supported_embedding_model_ids() -> tuple[str, ...]:
@@ -1604,11 +1642,14 @@ def get_catalog_model_ids() -> list[str]:
 
 def get_known_model_ids() -> list[str]:
     """Return every exact model id the process can price and describe."""
-    return [*get_supported_model_ids(), *get_catalog_model_ids()]
+    return [*get_supported_model_ids(), *get_image_generation_model_ids(), *get_catalog_model_ids()]
 
 
 def get_model_category(model: str) -> ModelCategory:
     """Return the runtime and display category for an exact model ID."""
+    spec = get_model_spec(model)
+    if spec is not None and spec.image_generation is not None:
+        return "image_generation"
     normalized = model.split("/", 1)[-1].lower()
     if (
         "embedding" in normalized
@@ -1839,6 +1880,8 @@ def _validate_llm_config_values(
             field_name=f"{field_name}.model",
             allow_none=False,
         )
+        if get_model_category(config["model"]) != "chat":
+            raise ValueError(f"{field_name}.model must be a chat model; configure image_generation_model separately")
     if "temperature" in config:
         temperature = config["temperature"]
         if isinstance(temperature, bool) or not isinstance(temperature, int | float):
@@ -2034,6 +2077,19 @@ def validate_json_schema_model_id(model: str) -> str:
 
 
 JsonSchemaModelId: TypeAlias = Annotated[SupportedModelId, AfterValidator(validate_json_schema_model_id)]
+
+
+def validate_image_generation_model_id(model: str) -> str:
+    if model not in get_image_generation_model_ids():
+        raise ValueError(f"Model {model!r} does not support image generation")
+    return model
+
+
+ImageGenerationModelId: TypeAlias = Annotated[str, AfterValidator(validate_image_generation_model_id)]
+
+
+def get_image_generation_model_ids() -> tuple[str, ...]:
+    return tuple(model for model, spec in _code_model_specs().items() if spec.image_generation is not None)
 
 
 def supports_top_p(model: str) -> bool:

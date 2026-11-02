@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from framework.identity.principal import (
     AuthenticatedPrincipal,
@@ -22,6 +22,9 @@ from framework.identity.principal import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
+
+if TYPE_CHECKING:
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
 logger = get_logger()
 
@@ -43,8 +46,8 @@ current_tools: ContextVar[frozenset[str] | None] = ContextVar(
     "current_tools",
     default=None,
 )
-current_runtime_artifact_types: ContextVar[frozenset[str] | None] = ContextVar(
-    "current_runtime_artifact_types",
+current_runtime_resources: "ContextVar[RuntimeResourceCatalog | None]" = ContextVar(
+    "current_runtime_resources",
     default=None,
 )
 current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=False)
@@ -530,11 +533,18 @@ def _clear_request_cache_value(key: str) -> None:
             current_request_cache.set(next_cache)
 
 
+def is_goal_mode_active() -> bool:
+    """Return the goal scope bound by the executing agent, never catalog state."""
+    cache = current_request_cache.get()
+    return cache is not None and cache.get("goal_mode_active") is True
+
+
 def bind_resource_scopes_from_request_context(request_context: Any) -> None:
     """Restore serialized resource allowlists carried by background jobs."""
     if request_context is None:
         return
 
+    _set_request_cache_value("goal_mode_active", _request_context_value(request_context, "goal_mode_active") is True)
     knowledge_bases = _request_context_value(request_context, REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY)
     if knowledge_bases is not None:
         set_knowledge_bases(knowledge_bases)
@@ -637,16 +647,20 @@ def get_tools() -> frozenset[str] | None:
     return current_tools.get()
 
 
-def set_runtime_artifact_types(artifact_types: frozenset[str] | None) -> None:
-    """Set the exact artifact type names the agent may produce or be taught in this run."""
-    current_runtime_artifact_types.set(
-        None if artifact_types is None else _validate_context_string_set(artifact_types, "artifact_types")
-    )
+def set_runtime_resources(resources: "RuntimeResourceCatalog | None") -> None:
+    """Bind this run's dependency-graph composition of skills, artifacts and unavailable producers."""
+    current_runtime_resources.set(resources)
+
+
+def get_runtime_resources() -> "RuntimeResourceCatalog | None":
+    """Return this run's bound resource composition, if resolved."""
+    return current_runtime_resources.get()
 
 
 def get_runtime_artifact_types() -> frozenset[str] | None:
-    """Return this run's assigned, runtime-enabled artifact type names, if resolved."""
-    return current_runtime_artifact_types.get()
+    """Return the artifact type names available to this run, if resolved."""
+    resources = current_runtime_resources.get()
+    return None if resources is None else frozenset(artifact.name for artifact in resources.artifacts)
 
 
 def _clear_request_scoped_state() -> None:
@@ -659,7 +673,7 @@ def _clear_request_scoped_state() -> None:
     current_personalization.set(None)
     current_memory_policy.set(None)
     current_tools.set(None)
-    current_runtime_artifact_types.set(None)
+    current_runtime_resources.set(None)
 
 
 def clear_context() -> None:

@@ -564,7 +564,7 @@ async def test_initial_admission_and_resume_keep_round_trips_bounded(claimed_cre
 
 
 @pytest.fixture
-async def creation_job(processing_tenant, pipeline, monkeypatch):
+async def creation_job(processing_tenant, processing_tool_catalog, pipeline, monkeypatch):
     """Own a complete creation operation, sources, job, agent, and cleanup."""
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
     operation_id = uuid4()
@@ -922,8 +922,10 @@ async def test_recovery_and_cleanup_defer_until_cancelled_storage_executor_settl
                 {"expired": creation._now() - timedelta(seconds=1), "id": ownership.attempt_id},
             )
             await session.commit()
-        assert (await creation.recover_creation_operations(job.tenant))["recovered"] == 0
+        await creation.recover_creation_operations(job.tenant)
         current = await creation.get_operation(str(job.operation_id), job.tenant)
+        assert current["status"] == "processing"
+        assert current["attempt"]["id"] == str(ownership.attempt_id)
         await creation.cancel_operation(
             str(job.operation_id), job.tenant, "source-creation-owner", current["version"], "cancel-source-seam"
         )

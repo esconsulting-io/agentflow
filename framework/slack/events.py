@@ -7,6 +7,7 @@ from typing import Any, Literal
 import uuid
 
 SlackRoute = Literal[
+    "slash_command",
     "message.im",
     "app_mention",
     "assistant_thread_started",
@@ -83,7 +84,7 @@ class SlackTurn:
     route: SlackRoute
     team_id: str
     channel_id: str
-    thread_ts: str
+    thread_ts: str | None
     message_ts: str
     event_ts: str
     text: str

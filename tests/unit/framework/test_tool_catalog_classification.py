@@ -5,7 +5,6 @@ from framework.tools.catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     MCP_RESOURCE_TOOL_NAMES,
     NEW_AGENT_DEFAULT_TOOL_NAMES,
-    PLANNING_TOOL_NAMES,
     RESOURCE_REQUIRED_TOOL_LABELS,
     SKILL_LOADER_TOOL_NAME,
     TOOL_SOURCE_VALUES,
@@ -17,21 +16,16 @@ from tools.goals import GOAL_STATE_TOOL_NAMES
 pytestmark = pytest.mark.unit
 
 
-def test_resource_required_labels_own_exactly_the_requirement_constants() -> None:
-    """The catalog owns one exact name for every resource-required tool."""
-    expected_tools = {
-        *KB_CAPABILITY_TOOL_NAMES,
-        SKILL_LOADER_TOOL_NAME,
-        ARTIFACT_LOADER_TOOL_NAME,
-        *MCP_RESOURCE_TOOL_NAMES,
-    }
-    assert set(RESOURCE_REQUIRED_TOOL_LABELS) == expected_tools
+def test_resource_required_labels_name_every_capability_requirement() -> None:
+    """The catalog owns one exact label set for every capability-required tool."""
     for tool_name in KB_CAPABILITY_TOOL_NAMES:
         assert RESOURCE_REQUIRED_TOOL_LABELS[tool_name] == ("Knowledge bases",)
     assert RESOURCE_REQUIRED_TOOL_LABELS[SKILL_LOADER_TOOL_NAME] == ("Skills",)
     assert RESOURCE_REQUIRED_TOOL_LABELS[ARTIFACT_LOADER_TOOL_NAME] == ("Artifacts",)
     for tool_name in MCP_RESOURCE_TOOL_NAMES:
         assert RESOURCE_REQUIRED_TOOL_LABELS[tool_name] == ("MCP servers",)
+    assert RESOURCE_REQUIRED_TOOL_LABELS["message_parent"] == ("Parent agents",)
+    assert RESOURCE_REQUIRED_TOOL_LABELS["get_cached_result"] == ("Conversation history",)
 
 
 def test_tool_source_is_one_exact_four_value_contract() -> None:
@@ -44,39 +38,16 @@ def test_tool_source_is_one_exact_four_value_contract() -> None:
             validate_tool_source(invalid)
 
 
-def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
-    assert {
-        "ask_question",
-        "create_artifact",
-        "read_artifact",
-        "update_artifact",
-        "delete_wiki",
-        "edit_wiki",
-        "forget_memory",
-        "get_cached_result",
-        "get_sub_agent_progress",
-        *GOAL_STATE_TOOL_NAMES,
-        "load_artifact_spec",
-        "load_skill",
-        "load_wiki",
-        "message_parent",
-        "message_sub_agent",
-        "move_wiki",
-        *PLANNING_TOOL_NAMES,
-        "read_attachment",
-        "read_conversation",
-        "recall_memory",
-        "retrieval",
-        "save_memory",
-        "search_attachments",
-        "search_current_conversation",
-        "search_past_conversations",
-        "search_web",
-        "stop_sub_agent",
-        "write_wiki",
-    } == NEW_AGENT_DEFAULT_TOOL_NAMES
-    assert is_default_for_new_agent("load_skill") is True
-    assert is_default_for_new_agent("message_parent") is True
+def test_new_agent_defaults_leave_requirements_to_agent_configuration() -> None:
+    assert is_default_for_new_agent("save_as_file") is True
+    assert is_default_for_new_agent("message_parent") is False
+    assert is_default_for_new_agent("message_sub_agent") is False
+    assert is_default_for_new_agent("get_cached_result") is False
+    assert is_default_for_new_agent("planning") is False
+    assert is_default_for_new_agent("update_plan") is False
+    assert is_default_for_new_agent("retrieval") is False
+    assert is_default_for_new_agent("read_kb_document") is False
+    assert all(not is_default_for_new_agent(name) for name in GOAL_STATE_TOOL_NAMES)
     assert "recommended" not in TOOL_SOURCE_VALUES
 
 

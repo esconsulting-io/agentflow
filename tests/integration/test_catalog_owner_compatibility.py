@@ -1,7 +1,7 @@
 """Always-on readers protect ownership before and after operator activation."""
 
 import json
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -94,132 +94,6 @@ async def test_preclassification_receipts_never_become_tenant_wide(scoped_draft,
                 ),
                 {"owner": path[-1].scope_id, "id": resource_id},
             )
-
-
-@pytest.mark.parametrize("size", [1, 25])
-@pytest.mark.parametrize("change", ["classification", "legacy-receipt", "stored-malformed"])
-async def test_independent_primed_caches_resolve_ownership_after_commit(processing_tenant, monkeypatch, size, change):
-    from sqlalchemy import event
-
-    from framework.artifacts import catalog
-    from framework.database.connection import get_database
-    from framework.database.migration_models import Agent, AgentArtifacts
-    from framework.plugins.contracts import ScopeRef
-    from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
-    from framework.utils.local_ttl_cache import TtlLruCache
-
-    db = await get_database()
-    root = ScopeRef(provider="external", scope_type="product", scope_id=uuid4().hex)
-    leaf = ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex)
-    agent_id = str(uuid4())
-    rows = [
-        await db.create_db_artifact(
-            name=f"cache_probe_{uuid4().hex}",
-            label="Fictional brief",
-            description="Fictional cache probe",
-            body="Use supplied facts.",
-            created_by_user_id="cache-author",
-            available=True,
-        )
-        for _ in range(size)
-    ]
-    async with db.async_session_factory() as session, session.begin():
-        session.add(Agent(id=agent_id, name=f"CacheProbe{agent_id[:8]}", is_system_agent=False))
-        await session.flush()
-        session.add_all([AgentArtifacts(agent_id=agent_id, artifact_id=UUID(row["id"])) for row in rows])
-
-    async def generation(_tenant):
-        return 0
-
-    monkeypatch.setattr(catalog, "_tenant_generation", generation)
-    caches = [TtlLruCache(ttl_seconds=300, max_entries=8), TtlLruCache(ttl_seconds=300, max_entries=8)]
-    set_auth_principal(
-        authenticated_principal_fixture(
-            user_id="catalog-reader",
-            tenant_name=processing_tenant,
-            runtime_provider="external",
-            runtime_scope_path=({"provider": root.provider, "scopeType": root.scope_type, "scopeId": root.scope_id},),
-        )
-    )
-    names = frozenset(row["name"] for row in rows)
-    for cache in caches:
-        monkeypatch.setattr(catalog, "_agent_artifact_names_cache", cache)
-        assert await catalog.list_artifact_names(db=db, tenant_id=processing_tenant, agent_id=agent_id) == names
-    # A separate transaction represents another replica's classification or
-    # legacy receipt change. Neither cache receives an invalidation event.
-    async with db.async_session_factory() as session, session.begin():
-        for row in rows:
-            if change in {"classification", "stored-malformed"}:
-                await session.execute(
-                    text("UPDATE artifacts SET owner_scope=CAST(:owner AS jsonb) WHERE id=CAST(:id AS uuid)"),
-                    {
-                        "owner": json.dumps(
-                            leaf.model_dump()
-                            if change == "classification"
-                            else {"provider": "\t", "scope_type": "hq", "scope_id": "one"}
-                        ),
-                        "id": row["id"],
-                    },
-                )
-            else:
-                await upsert_scoped_resource_binding_in_session(
-                    session,
-                    provider=leaf.provider,
-                    scope_type=leaf.scope_type,
-                    scope_id=leaf.scope_id,
-                    resource_type="artifact_type",
-                    resource_id=row["id"],
-                    binding_action="add",
-                    binding_document={
-                        "scoped_creation": True,
-                        "scoped_creation_scope_type": leaf.scope_type,
-                        "scoped_creation_scope_id": leaf.scope_id,
-                        "enabled": True,
-                    },
-                )
-    queries = []
-    leases = []
-
-    def query(_connection, _cursor, statement, *_args):
-        queries.append(statement)
-
-    def checkout(*_args):
-        leases.append(1)
-
-    event.listen(db.engine.sync_engine, "before_cursor_execute", query)
-    event.listen(db.engine.sync_engine, "checkout", checkout)
-    try:
-        for cache in caches:
-            monkeypatch.setattr(catalog, "_agent_artifact_names_cache", cache)
-            queries.clear()
-            leases.clear()
-            assert (
-                await catalog.list_artifact_names(db=db, tenant_id=processing_tenant, agent_id=agent_id) == frozenset()
-            )
-            assert len(queries) == 1
-            assert len(leases) == 1
-            assert queries[0].lstrip().startswith("SELECT")
-            assert db.engine.sync_engine.pool.checkedout() == 0
-        if change == "stored-malformed":
-            for cache in caches:
-                cache.clear()
-                monkeypatch.setattr(catalog, "_agent_artifact_names_cache", cache)
-                queries.clear()
-                leases.clear()
-                assert (
-                    await catalog.list_artifact_names(db=db, tenant_id=processing_tenant, agent_id=agent_id)
-                    == frozenset()
-                )
-                assert len(queries) == len(leases) == 2
-    finally:
-        event.remove(db.engine.sync_engine, "before_cursor_execute", query)
-        event.remove(db.engine.sync_engine, "checkout", checkout)
-        if change == "stored-malformed":
-            async with db.async_session_factory() as session, session.begin():
-                await session.execute(
-                    text("UPDATE artifacts SET owner_scope=NULL WHERE id=ANY(:ids)"),
-                    {"ids": [UUID(row["id"]) for row in rows]},
-                )
 
 
 @pytest.mark.parametrize("kind", ["artifact", "skill"])

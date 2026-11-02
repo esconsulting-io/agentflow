@@ -15,7 +15,8 @@ from typing import Annotated, NoReturn
 from pydantic import Field
 
 from framework import tool
-from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts import get_artifact, is_llm_authored_artifact_type
+from framework.artifacts.runtime import list_runtime_artifacts
 from framework.artifacts.specs import artifact_spec_body_problem
 from framework.context.tool_context import get_agent_id, get_artifacts, get_auth_principal
 from framework.database.connection import get_database
@@ -92,7 +93,7 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
     principal = get_auth_principal()
     enabled = [
         artifact
-        for artifact in await list_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
+        for artifact in await list_runtime_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
         if runtime_resource_is_enabled(
             principal,
             resource_type="artifact_type",
@@ -114,6 +115,15 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             artifact_type,
         )
 
+    # The run composition carries metadata only; read the teaching body for the one type requested.
+    if not spec.body:
+        spec = await get_artifact(db, spec.id)
+        if spec is None:
+            _raise_loader_error(
+                "ARTIFACT_TYPE_NOT_FOUND",
+                f"Artifact type '{artifact_type}' is no longer in this agent's catalog.",
+                artifact_type,
+            )
     if spec.mdx_source is not None and spec.example_data is not None:
         body = build_custom_artifact_mdx_teaching_prompt(
             name=spec.name,

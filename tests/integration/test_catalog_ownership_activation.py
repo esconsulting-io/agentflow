@@ -784,11 +784,33 @@ async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(p
                 session, tenant=processing_tenant, expected_revision=revision, deactivate=True, apply=True
             )
 
-    writer = asyncio.create_task(upsert(**fields, description="Unselected upsert"))
-    deactivation = None
+    writer = asyncio.create_task(upsert(**fields, description="Scoped insert", **owner))
+    deactivation = waiting_writer = None
+    waiting_started = asyncio.Event()
+    waiting_pid = []
+
+    def observe_waiting_writer(connection, _cursor, statement, parameters, _context, _many):
+        if (
+            asyncio.current_task().get_name() == "unselected-upsert"
+            and "pg_advisory_xact_lock" in statement
+            and "resource-dependency-edit" in str(parameters)
+        ):
+            waiting_pid.append(connection.connection.driver_connection.get_server_pid())
+            waiting_started.set()
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", observe_waiting_writer)
     try:
         await asyncio.wait_for(reached_insert.wait(), timeout=5)
-        await upsert(**fields, description="Scoped insert", **owner)
+        waiting_writer = asyncio.create_task(
+            upsert(**fields, description="Unselected upsert"), name="unselected-upsert"
+        )
+        await asyncio.wait_for(waiting_started.wait(), timeout=5)
+        async with db.async_session_factory() as observer, asyncio.timeout(5):
+            while not await observer.scalar(
+                text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"), {"pid": waiting_pid[0]}
+            ):
+                await asyncio.sleep(0)
+        assert not waiting_writer.done()
         deactivation = asyncio.create_task(deactivate())
         await asyncio.wait_for(deactivation_started.wait(), timeout=5)
         async with db.async_session_factory() as observer:
@@ -802,13 +824,24 @@ async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(p
                 raise AssertionError("Deactivation crossed the absent-row upsert before ON CONFLICT")
         assert not deactivation.done()
         release_insert.set()
-        await asyncio.wait_for(writer, timeout=5)
+        await asyncio.wait_for(asyncio.gather(writer, waiting_writer), timeout=5)
+        assert (await (db.get_db_skill if kind == "skill" else db.get_db_artifact)(id=resource_id))[
+            "description"
+        ] == "Unselected upsert"
+        from framework.services.catalog_ownership import catalog_owners
+
+        async with db.async_session_factory() as session:
+            owners = await catalog_owners(session, "skill" if kind == "skill" else "artifact_type", [resource_id])
+        assert owners[resource_id] == path[-1]
         assert (await asyncio.wait_for(deactivation, timeout=5))["state"] == "inactive"
         with pytest.raises(CatalogOwnershipInactive):
             await upsert(**fields, description="Forbidden after deactivation")
     finally:
         release_insert.set()
-        for task in (writer, deactivation):
+        event.remove(db.engine.sync_engine, "before_cursor_execute", observe_waiting_writer)
+        for task in (writer, waiting_writer, deactivation):
             if task is not None and not task.done():
                 task.cancel()
-        await asyncio.gather(*(task for task in (writer, deactivation) if task is not None), return_exceptions=True)
+        await asyncio.gather(
+            *(task for task in (writer, waiting_writer, deactivation) if task is not None), return_exceptions=True
+        )

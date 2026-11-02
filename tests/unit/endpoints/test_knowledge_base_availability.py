@@ -6,6 +6,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import availability
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
+from framework.services.agent_tool_requirements import RequiredToolError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -24,6 +25,26 @@ def _admin():
         email="admin@example.com",
         tenant_name="test-tenant",
     )
+
+
+@pytest.mark.asyncio
+async def test_enablement_reports_conflict_when_required_tool_is_disabled(monkeypatch):
+    database = SimpleNamespace(
+        set_db_knowledge_base_available=AsyncMock(
+            side_effect=RequiredToolError("Required tools are missing or disabled: read_kb_document")
+        )
+    )
+    monkeypatch.setattr(availability, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(availability, "require_tenant_admin_principal", AsyncMock())
+    with pytest.raises(HTTPException) as error:
+        await availability.update_knowledge_base_availability(
+            SimpleNamespace(),
+            availability.KnowledgeBaseAvailabilityUpdate(available=True),
+            id="kb-1",
+            current_user=_admin(),
+        )
+    assert error.value.status_code == 409
+    assert error.value.detail == "Required tools are missing or disabled: read_kb_document"
 
 
 @pytest.mark.asyncio

@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context.tool_context import set_runtime_artifact_types
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tools.goals import artifact_creation
 from tools.goals.artifact_creation import create_artifact_for_review
 
@@ -56,7 +56,7 @@ async def test_create_artifact_for_review_persists_validated_assigned_artifact(
     monkeypatch.setattr(artifact_creation, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(artifact_creation, "list_artifacts", list_artifacts)
     monkeypatch.setattr(artifact_creation.ArtifactService, "create_artifact_with_context", create_artifact)
-    set_runtime_artifact_types(frozenset({"draft_email"}))
+    bind_runtime_artifact_types_fixture(frozenset({"draft_email"}))
 
     result = await create_artifact_for_review(
         artifact_type="draft_email",
@@ -95,7 +95,7 @@ async def test_create_artifact_for_review_rejects_outside_review_catalog(
     monkeypatch.setattr(artifact_creation, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(artifact_creation, "list_artifacts", AsyncMock(return_value=catalog))
     monkeypatch.setattr(artifact_creation.ArtifactService, "create_artifact_with_context", create_artifact)
-    set_runtime_artifact_types(frozenset(artifact.name for artifact in catalog))
+    bind_runtime_artifact_types_fixture(frozenset(artifact.name for artifact in catalog))
 
     with pytest.raises(ToolError, match=message):
         await create_artifact_for_review(
@@ -121,7 +121,7 @@ async def test_create_artifact_for_review_rejects_type_denied_by_empty_runtime_s
     monkeypatch.setattr(artifact_creation, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(artifact_creation, "list_artifacts", _list_artifacts)
     monkeypatch.setattr(artifact_creation.ArtifactService, "create_artifact_with_context", create_artifact)
-    set_runtime_artifact_types(frozenset())
+    bind_runtime_artifact_types_fixture(frozenset())
 
     with pytest.raises(ToolError, match="is not assigned to this agent"):
         await create_artifact_for_review(

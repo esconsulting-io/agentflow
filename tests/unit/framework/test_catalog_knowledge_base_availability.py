@@ -1,4 +1,7 @@
+"""Owner revocation and response boundaries; real KB lifecycle tests cover database convergence."""
+
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,6 +15,9 @@ class _Result:
     def __init__(self, row: dict[str, Any] | None) -> None:
         self.row = row
 
+    def scalars(self) -> list[str]:
+        return []
+
     def mappings(self) -> "_Result":
         return self
 
@@ -22,16 +28,10 @@ class _Result:
 class _Session:
     def __init__(self, row: dict[str, Any] | None) -> None:
         self.row = row
-        self.statements: list[Any] = []
-        self.params: dict[str, Any] | None = None
         self.committed = False
 
-    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
-        self.statements.append(statement)
-        if params is not None:
-            self.params = params
-            return _Result(self.row)
-        return _Result(None)
+    async def execute(self, _statement: Any, _params: dict[str, Any] | None = None) -> _Result:
+        return _Result(self.row)
 
     async def commit(self) -> None:
         self.committed = True
@@ -79,7 +79,7 @@ class _Database(_ContentCatalogMixin):
             "id": "kb-1",
             "name": "Support",
             "available": False,
-            "changed": False,
+            "changed": True,
             "owner_provider": None,
             "owner_scope_type": None,
             "owner_scope_id": None,
@@ -89,7 +89,10 @@ class _Database(_ContentCatalogMixin):
 )
 async def test_set_knowledge_base_availability_commits_and_reports_change_state(
     row: dict[str, Any] | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    revoke = AsyncMock()
+    monkeypatch.setattr("framework.execution.runtime_sessions.revoke_runtime_snapshots_for_scope_in_session", revoke)
     session = _Session(row)
 
     result = await _Database(session).set_db_knowledge_base_available("kb-1", False)
@@ -100,42 +103,11 @@ async def test_set_knowledge_base_availability_commits_and_reports_change_state(
         expected.pop("owner_scope_type")
         expected.pop("owner_scope_id")
     assert result == expected
-    assert session.params == {"id": "kb-1", "available": False}
     assert session.committed is True
-    query = str(session.statements[0])
-    assert "FOR UPDATE" in query
-    assert "target.available IS DISTINCT FROM :available" in query
-    assert "updated_at = CURRENT_TIMESTAMP" in query
-    assert "false AS changed" in query
     if row and row["changed"] and row["owner_provider"]:
-        assert any("runtime_session_scope_members" in str(statement) for statement in session.statements[1:])
+        revoke.assert_awaited_once_with(session, provider="xplor", scope_type="account", scope_id="downtown")
     else:
-        assert len(session.statements) == 1
-
-
-@pytest.mark.asyncio
-async def test_ownerless_availability_change_has_no_runtime_authority_to_revoke() -> None:
-    session = _Session(
-        {
-            "id": "kb-ownerless",
-            "name": "Quarantined",
-            "available": False,
-            "changed": True,
-            "owner_provider": None,
-            "owner_scope_type": None,
-            "owner_scope_id": None,
-        }
-    )
-
-    result = await _Database(session).set_db_knowledge_base_available("kb-ownerless", False)
-
-    assert result == {
-        "id": "kb-ownerless",
-        "name": "Quarantined",
-        "available": False,
-        "changed": True,
-    }
-    assert len(session.statements) == 1
+        revoke.assert_not_awaited()
 
 
 @pytest.mark.asyncio

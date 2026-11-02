@@ -153,6 +153,8 @@ class ArtifactDefault:
     export_formats: frozenset[ArtifactExportFormat] = field(default_factory=frozenset)
     default_export_format: ArtifactExportFormat | None = None
     new_agent_order: int | None = None
+    required_tools: tuple[str, ...] = ()
+    required_skills: tuple[str, ...] = ()
     # Synchronous, artifact-owned transform from a cached tool result into the
     # artifact's canonical content shape. Cache lookup remains middleware-owned.
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None
@@ -283,6 +285,13 @@ def default_artifact_ids_for_new_agents() -> list[str]:
         duplicates = sorted(order for order in set(orders) if orders.count(order) > 1)
         raise RuntimeError(f"Duplicate artifact new_agent_order values: {duplicates}")
     return [default.id for default in ordered]
+
+
+def get_artifact_defaults() -> tuple[ArtifactDefault, ...]:
+    """Read registered runtime metadata, discovering a changed root set once."""
+    if _artifact_discovery_roots() != _DISCOVERED_ROOTS:
+        load_artifact_defaults()
+    return tuple(_DEFAULTS.values())
 
 
 def get_artifact_default(name: str) -> ArtifactDefault | None:

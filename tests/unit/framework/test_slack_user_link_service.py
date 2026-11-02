@@ -105,7 +105,11 @@ async def test_admin_bot_install_rejects_openid_scopes(monkeypatch: pytest.Monke
     async def credentials(**_kwargs):
         return SimpleNamespace(client_id="123.client")
 
+    async def bot(**_kwargs):
+        return SimpleNamespace(bot_scopes=["chat:write"])
+
     monkeypatch.setattr(integration_service, "get_app_credentials", credentials)
+    monkeypatch.setattr(integration_service, "require_bot", bot)
     monkeypatch.setattr(service_module.settings, "SLACK_USER_SCOPES", "openid,profile,email")
 
     with pytest.raises(ValueError, match="separate Slack user-linking"):

@@ -29,6 +29,7 @@ from framework.database.connection import get_current_tenant
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.definition import GuardrailDefinition
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
@@ -263,6 +264,7 @@ class TenantToolState:
                     for tool_name in all_tools
                 }
 
+                await lock_catalog_resource_assignments(session, tool_names=default_consumers_by_tool.keys())
                 await acquire_locks(
                     session,
                     [
@@ -370,6 +372,7 @@ class TenantToolState:
                                 is_active = true,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE agent_tools.assignment_source = :assignment_source
+                              AND agent_tools.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                               AND COALESCE(agent_tools.config, '{}'::jsonb)->>'_managed_by_kb_capability'
                                   IS DISTINCT FROM 'true'
                               AND (agent_tools.is_active IS DISTINCT FROM true
@@ -390,6 +393,7 @@ class TenantToolState:
                         WHERE at.tool_id = t.id AND t.source = 'system' AND t.name = ANY(:active_names)
                           AND t.is_active = true AND at.assignment_source = :assignment_source
                           AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
+                          AND at.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                           AND NOT EXISTS (
                               SELECT 1 FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
                                   AS desired(agent_id text, tool_id uuid)

@@ -70,7 +70,8 @@ def scan_markdown_code_state(
     return fence_char, fence_length, inline_length, line_indent
 
 
-def _presentation_markers(content: str) -> Iterator[re.Match[str]]:
+def iter_artifact_markers(content: str) -> Iterator[re.Match[str]]:
+    """Yield valid presentation markers outside Markdown code, retaining their positions."""
     fence_char: str | None = None
     fence_length = 0
     inline_length = 0
@@ -95,7 +96,7 @@ def split_artifact_markers(content: str) -> tuple[str, list[str]]:
     ids: dict[str, None] = {}
     parts: list[str] = []
     cursor = 0
-    for marker in _presentation_markers(content):
+    for marker in iter_artifact_markers(content):
         parts.append(content[cursor : marker.start()])
         ids[marker.group("artifact_id")] = None
         cursor = marker.end()
@@ -117,7 +118,7 @@ def project_artifact_history(content: str) -> tuple[str, list[dict[str, str]]]:
     parts: list[str] = []
     facts: list[dict[str, str]] = []
     cursor = 0
-    for marker in _presentation_markers(content):
+    for marker in iter_artifact_markers(content):
         parts.append(content[cursor : marker.start()])
         if marker.group("stream_status") == "complete" and marker.group("renderable") == "true":
             parts.append(f'<artifact ref="{marker.group("artifact_id")}" />')

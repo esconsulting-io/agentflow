@@ -15,6 +15,7 @@ from app.endpoints.shared import ToolDryRunRequest
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.enums import ExecutionType
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
@@ -33,6 +34,14 @@ from framework.tools.integration_dependencies import (
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(scope="module", autouse=True)
+def load_app_before_registry_mocks():
+    # The shared teardown cleans main.agent_registry. Load it before any test
+    # substitutes registry entries, so standalone runs cannot discover tools
+    # for the first time while those substitutes are installed.
+    import main  # noqa: F401
 
 
 @pytest.mark.parametrize("status", ["unavailable", "needs_review"])
@@ -1280,12 +1289,6 @@ async def test_update_tool_enabled_allows_existing_system_tool_assignments(monke
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
-    converged: list[tuple[object, str]] = []
-
-    async def fake_converge_agent_required_tools(db, agent_id: str) -> None:
-        converged.append((db, agent_id))
-
-    monkeypatch.setattr(management, "converge_agent_required_tools", fake_converge_agent_required_tools)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
     monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeRegistry())
@@ -1297,7 +1300,6 @@ async def test_update_tool_enabled_allows_existing_system_tool_assignments(monke
         current_user=_user_principal(),
     )
 
-    assert converged == [(fake_db, "agent-main")]
     assert fake_db.assigned == [("agent-main", "planning")]
     assert result.name == "planning"
     assert result.enabled is True
@@ -1386,12 +1388,6 @@ async def test_update_tool_enabled_allows_new_active_catalog_tool_for_customized
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
-    converged: list[tuple[object, str]] = []
-
-    async def fake_converge_agent_required_tools(db, agent_id: str) -> None:
-        converged.append((db, agent_id))
-
-    monkeypatch.setattr(management, "converge_agent_required_tools", fake_converge_agent_required_tools)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
     monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeRegistry())
@@ -1404,7 +1400,6 @@ async def test_update_tool_enabled_allows_new_active_catalog_tool_for_customized
         current_user=_user_principal(),
     )
 
-    assert converged == [(fake_db, "customized-agent")]
     assert fake_db.assigned == [("customized-agent", "future-tool-id")]
     assert FakeAgent.registered == ["future_tool"]
     assert result.name == "future_tool"
@@ -2627,6 +2622,12 @@ _TOOL_INFO_FIELD_ORDER = (
     "created_by_user_id",
     "default_for_new_agent",
     "required_for",
+    "required_tools",
+    "required_skills",
+    "required_artifacts",
+    "available_during",
+    "required_by",
+    "automatically_attached",
     "agents",
     "mcp_server_id",
     "mcp_server_name",
@@ -2652,3 +2653,50 @@ def test_tool_summary_fields_are_a_typed_subset_of_tool_info():
         assert field.annotation == full[name].annotation, name
         assert field.is_required() == full[name].is_required(), name
         assert field.get_default(call_default_factory=True) == full[name].get_default(call_default_factory=True), name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["disable_assignment", "unregister", "disable_catalog"])
+async def test_required_tool_removal_returns_conflict_without_removing_runtime_tool(monkeypatch, operation):
+    runtime_tool = _runtime_tool("get_cached_result", description="Recover a result")
+    persisted = ToolData(
+        id=str(uuid4()), name="get_cached_result", description="Recover a result", function_code="", source="system"
+    )
+    manager = Mock()
+    manager.get_tool.return_value = runtime_tool
+    agent = SimpleNamespace(name="MainAgent", _db_agent_id="agent-main", tool_manager=manager)
+    detail = "Tool 'get_cached_result' is required for Conversation history"
+    db = SimpleNamespace(unassign_tool_from_agent=AsyncMock(side_effect=RequiredToolError(detail)))
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", AsyncMock())
+    monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management, "_resolve_tool_for_enablement", AsyncMock(return_value=(runtime_tool, persisted)))
+    monkeypatch.setattr(
+        management, "_resolve_global_tool_for_enablement", AsyncMock(return_value=(persisted, runtime_tool))
+    )
+    monkeypatch.setattr(
+        management,
+        "_get_agent_tool_assignments",
+        AsyncMock(
+            return_value={
+                "get_cached_result": management.ToolAssignmentState(enabled=True, config={}, tool_id=persisted.id),
+            }
+        ),
+    )
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=persisted))
+    monkeypatch.setattr(ToolService, "set_tool_active", AsyncMock(side_effect=RequiredToolError(detail)))
+    with pytest.raises(HTTPException) as raised:
+        if operation == "disable_catalog":
+            await management.update_global_tool_enabled(
+                management.ToolAvailabilityUpdate(enabled=False), persisted.id, _user_principal()
+            )
+        elif operation == "unregister":
+            await management.unregister_tool("agent-main", persisted.id, False, _user_principal())
+        else:
+            await management.update_tool_enabled(
+                management.ToolAvailabilityUpdate(enabled=False), "agent-main", persisted.id, _user_principal()
+            )
+    assert raised.value.status_code == 409
+    assert raised.value.detail == detail
+    manager.remove_tool.assert_not_called()

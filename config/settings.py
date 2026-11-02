@@ -809,7 +809,7 @@ class Settings(BaseSettings):
     NEWSAPI_API_KEY: str | None = None
 
     # Slack Agent OAuth / Events API. Tenant Slack app credentials are stored
-    # encrypted in tenant_integrations; SLACK_SIGNING_SECRET is only for the
+    # encrypted per binding in slack_bots; SLACK_SIGNING_SECRET is only for the
     # legacy shared callback route.
     SLACK_SIGNING_SECRET: str | None = None
     SLACK_REDIRECT_URI: str | None = None

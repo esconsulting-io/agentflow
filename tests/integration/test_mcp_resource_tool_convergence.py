@@ -19,11 +19,8 @@ from sqlalchemy import text
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp.service import McpService
-from framework.services.agent_resource_tool_requirements import (
-    converge_agent_required_tools,
-    resolve_agent_tool_snapshot,
-)
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.tool_service import ToolService
 from framework.tools.catalog import MCP_RESOURCE_TOOL_NAMES
 from tests.fixtures.principals import canonical_test_user_id
@@ -108,19 +105,16 @@ async def test_enabling_one_mcp_tool_converges_the_resource_tools(fixture: _Fixt
     database = await get_database()
 
     await database.assign_tool_to_agent(fixture.agent_id, fixture.plain_tool_id)
-    await converge_agent_required_tools(database, fixture.agent_id)
-    assert await _assigned_names(fixture.agent_id) == {"get_cached_result"}
+    await sync_agent_tool_requirements(database, agent_ids=[fixture.agent_id])
+    assert not set(MCP_RESOURCE_TOOL_NAMES) & await _assigned_names(fixture.agent_id)
 
+    # Assigning an MCP-server tool converges its resource readers in the same write.
     await database.assign_tool_to_agent(fixture.agent_id, fixture.mcp_tool_id)
-    await converge_agent_required_tools(database, fixture.agent_id)
-    assert await _assigned_names(fixture.agent_id) == {
-        "get_cached_result",
-        fixture.mcp_tool_name,
-        *MCP_RESOURCE_TOOL_NAMES,
-    }
+    converged = await _assigned_names(fixture.agent_id)
+    assert {fixture.mcp_tool_name, *MCP_RESOURCE_TOOL_NAMES} <= converged
 
-    await converge_agent_required_tools(database, fixture.agent_id)
-    assert len(await _assigned_names(fixture.agent_id)) == 4
+    await sync_agent_tool_requirements(database, agent_ids=[fixture.agent_id])
+    assert await _assigned_names(fixture.agent_id) == converged
 
 
 @pytest.mark.asyncio
@@ -129,29 +123,17 @@ async def test_tool_snapshots_add_resource_tools_only_with_an_mcp_tool(fixture: 
     resource_tool_ids = await _resource_tool_ids()
 
     async with database.async_session_factory() as session:
-        without_mcp, _ = await resolve_agent_tool_snapshot(
-            session,
-            fixture.agent_id,
-            requested_tool_ids=[fixture.plain_tool_id],
-            requested_kb_ids=None,
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
-        )
-        await session.rollback()
-    async with database.async_session_factory() as session:
-        with_mcp, _ = await resolve_agent_tool_snapshot(
-            session,
-            fixture.agent_id,
-            requested_tool_ids=[fixture.plain_tool_id, fixture.mcp_tool_id],
-            requested_kb_ids=None,
-            requested_skill_ids=None,
-            requested_artifact_ids=None,
-        )
-        await session.rollback()
+        await database.replace_agent_assignments_in_session(session, fixture.agent_id, tool_ids=[fixture.plain_tool_id])
+        await session.commit()
+    assert not set(MCP_RESOURCE_TOOL_NAMES) & await _assigned_names(fixture.agent_id)
 
-    assert without_mcp == [fixture.plain_tool_id]
-    assert with_mcp[:2] == [fixture.plain_tool_id, fixture.mcp_tool_id]
-    assert set(with_mcp[2:]) == resource_tool_ids
+    async with database.async_session_factory() as session:
+        await database.replace_agent_assignments_in_session(
+            session, fixture.agent_id, tool_ids=[fixture.plain_tool_id, fixture.mcp_tool_id]
+        )
+        await session.commit()
+    assignments = (await get_active_agent_tool_assignments(database, [fixture.agent_id]))[fixture.agent_id]
+    assert resource_tool_ids <= set(assignments.tool_ids)
 
 
 @pytest.mark.asyncio

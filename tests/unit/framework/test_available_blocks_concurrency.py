@@ -25,10 +25,10 @@ from framework.context.tool_context import (
     set_artifacts,
     set_is_tenant_admin,
     set_knowledge_bases,
-    set_runtime_artifact_types,
     set_skills,
     set_tenant_context,
 )
+from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
 
@@ -98,15 +98,15 @@ class TestAvailableSkillsConcurrency:
         from prompts.dynamic.available_skills import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
-        set_runtime_artifact_types(frozenset())
+        bind_runtime_artifact_types_fixture(frozenset())
 
-        async def _list_skills(*, db, agent_id, scope):
+        async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 
         captured: dict[str, list] = {}
         with (
-            patch.object(block_module, "list_skills", side_effect=_list_skills),
+            patch.object(block_module, "list_runtime_skills", side_effect=_list_skills),
             patch.object(catalog_block, "get_database", return_value=object()),
         ):
             await asyncio.gather(
@@ -142,10 +142,10 @@ class TestAvailableSkillsConcurrency:
         from framework.prompts.block_registry import PromptBlockEmpty
         from prompts.dynamic.available_skills import PROMPT as block_module
 
-        set_runtime_artifact_types(frozenset())
+        bind_runtime_artifact_types_fixture(frozenset())
         # No set_agent_id() — block must signal empty without touching the DB.
         with (
-            patch.object(block_module, "list_skills", side_effect=AssertionError("DB must not be hit")),
+            patch.object(block_module, "list_runtime_skills", side_effect=AssertionError("DB must not be hit")),
             pytest.raises(PromptBlockEmpty),
         ):
             await block_module.render()
@@ -180,7 +180,7 @@ class TestAvailableArtifactsConcurrency:
 
         captured: dict[str, list] = {}
         with (
-            patch.object(block_module, "list_artifacts", side_effect=_list_artifacts),
+            patch.object(block_module, "list_runtime_artifacts", side_effect=_list_artifacts),
             patch.object(catalog_block, "get_database", return_value=object()),
         ):
             await asyncio.gather(

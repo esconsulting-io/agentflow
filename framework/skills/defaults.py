@@ -63,14 +63,11 @@ _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # across processes and tenants.
 _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
 
+# Independent playbooks preselected by creation UIs. Canvas, podcast, planning,
+# report and goal playbooks are derived from the tools/artifacts/runs that need
+# them through the resource dependency graph, so they are not listed here.
 DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
     "brand",
-    "goal-management",
-    "html-canvas",
-    "html-template-registry",
-    "motion-html-canvas",
-    "podcast-production",
-    "report-preparation",
     "rich-ui",
 )
 

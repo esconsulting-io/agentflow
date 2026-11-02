@@ -110,6 +110,14 @@ class SlackRenderedResponse:
         return bool(self.blocks)
 
 
+def markdown_text_block(text: str) -> dict[str, str]:
+    """Render agent Markdown with Slack's native formatter and mention policy."""
+    return {
+        "type": "markdown",
+        "text": apply_slack_broad_mention_policy(text, policy=settings.SLACK_BROAD_MENTION_POLICY),
+    }
+
+
 def could_be_slack_block_kit_payload_prefix(text: str) -> bool:
     """Return True while a streamed prefix could still become a renderable Block Kit payload."""
     stripped = text.lstrip()

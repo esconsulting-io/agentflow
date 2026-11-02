@@ -137,7 +137,8 @@ class _FakeAgentLookupSession:
         sql = str(stmt)
         if (
             "SELECT is_system_agent, extra_metadata AS metadata, llm_config, enable_reflection, retrieval_mode, "
-            "max_reflection_attempts, reflection_model, reflection_criteria FROM agents" not in sql
+            "max_reflection_attempts, reflection_model, image_generation_model, reflection_criteria FROM agents"
+            not in sql
         ):
             raise AssertionError(f"Unexpected SQL: {sql}")
         self.select_params.append(params)
@@ -284,6 +285,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
                 retrieval_mode="tool_calls",
                 max_reflection_attempts=4,
                 reflection_model="openai/gpt-5.4",
+                image_generation_model=None,
                 reflection_criteria="Always cite the source table.",
             )
         ]
@@ -688,6 +690,8 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         return skills, artifacts
 
     monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
+    # Requirement convergence runs real PostgreSQL in the integration suite.
+    monkeypatch.setattr("framework.services.agent_tool_requirements.sync_agent_tool_requirements", AsyncMock())
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     skill_default = SimpleNamespace(
@@ -750,6 +754,8 @@ async def test_sync_resource_catalog_applies_extension_agent_artifact_default(mo
         return skills, artifacts
 
     monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
+    # Requirement convergence runs real PostgreSQL in the integration suite.
+    monkeypatch.setattr("framework.services.agent_tool_requirements.sync_agent_tool_requirements", AsyncMock())
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     artifact_default = SimpleNamespace(

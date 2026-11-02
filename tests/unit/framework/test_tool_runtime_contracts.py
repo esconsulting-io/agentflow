@@ -363,3 +363,33 @@ def test_bounded_jsonable_small_container_still_serialized():
     payload = {"a": 1, "b": ["x", "y"], "c": None}
 
     assert _bounded_tool_result_to_jsonable(payload) == payload
+
+
+@pytest.mark.asyncio
+async def test_hidden_runtime_does_not_mask_tool_failure_or_make_it_retryable():
+    async def failing_tool(query: str, *, runtime: ToolRuntimeContext):
+        assert runtime.conversation.history[0]["content"] == "prior request"
+        raise RuntimeError("Storage bucket is not provisioned")
+
+    tool = Tool(
+        name="failing_runtime_tool",
+        description="Failure boundary probe",
+        func=failing_tool,
+        strict_runtime_contract=True,
+    )
+    events = [
+        event
+        async for event in tool.run(
+            input={"query": "save"},
+            runtime=build_tool_runtime_context(
+                call_id="runtime-failure",
+                conversation_id="runtime-failure-conversation",
+                conversation_history=[{"role": "user", "content": "prior request"}],
+            ),
+        )
+    ]
+    errors = [event.content for event in events if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0]["error_type"] == "RuntimeError"
+    assert errors[0]["error_message"] == "Storage bucket is not provisioned"
+    assert errors[0]["retryable"] is False

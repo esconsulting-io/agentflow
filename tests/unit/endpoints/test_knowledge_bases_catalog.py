@@ -110,7 +110,14 @@ async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch, cou
     assert captured["agent_id"] == "agent-db-id"
     assert captured["enforce_read_policy"] is True
     assert result == [
-        {"id": "kb-1", "name": "Knowledge", "description": "Assigned KB", "file_count": 0, "chunk_count": 0}
+        {
+            "id": "kb-1",
+            "name": "Knowledge",
+            "description": "Assigned KB",
+            "available": True,
+            "file_count": 0,
+            "chunk_count": 0,
+        }
     ]
 
 
@@ -164,7 +171,9 @@ async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(
 
     result = await catalog.get_agent_knowledge_bases(request=_request(), id="MainAgent", current_user=_scoped_user())
 
-    assert result == [{"id": "kb-owned", "name": "Owned", "description": None, "file_count": 0, "chunk_count": 0}]
+    assert result == [
+        {"id": "kb-owned", "name": "Owned", "description": None, "available": True, "file_count": 0, "chunk_count": 0}
+    ]
 
 
 @pytest.mark.asyncio
@@ -460,3 +469,21 @@ async def test_agent_kb_search_results_carry_citation_identity(monkeypatch):
     assert chunk["source"] == "kb://kb-1/doc-1"
     assert chunk["kb_id"] == "kb-1"
     assert chunk["score_kind"] == "rrf"
+
+
+@pytest.mark.asyncio
+async def test_detaching_a_resource_another_selection_includes_is_a_conflict(monkeypatch) -> None:
+    from framework.services.agent_tool_requirements import RequiredResourceError
+
+    invalidate = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "invalidate_agent_resource_runtime_cache", invalidate)
+    unassign = AsyncMock(side_effect=RequiredResourceError("Skill 'planning' is required by tool 'planning'"))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await shared_endpoint.detach_agent_resource(
+            "agent-1", operation="skill detach", unassign=unassign, not_assigned_detail="missing"
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Skill 'planning' is required by tool 'planning'"
+    invalidate.assert_not_awaited()

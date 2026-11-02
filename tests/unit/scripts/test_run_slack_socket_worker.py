@@ -1,6 +1,8 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
+import uuid
 
 from psycopg import OperationalError
 from psycopg.errors import InvalidPassword
@@ -121,6 +123,9 @@ async def test_load_tenant_socket_tokens_treats_missing_app_credentials_as_dorma
 @pytest.mark.asyncio
 async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
     captured: dict[str, object] = {}
+    queued = AsyncMock()
+    bot_id = uuid.uuid4()
+    monkeypatch.setattr(run_slack_socket_worker, "queue_slack_turn", queued)
 
     async def fake_load_tenant_socket_tokens(*, tenant_id, integration_service):
         assert tenant_id == "tenant_a"
@@ -140,12 +145,40 @@ async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await run_slack_socket_worker._run_tenant_socket_worker(
             tenant_id="tenant_a",
-            integration_service=object(),
+            integration_service=SimpleNamespace(
+                bot_id=bot_id, require_bot=AsyncMock(return_value=SimpleNamespace(commands=[]))
+            ),
             dispatcher=object(),
         )
 
     assert captured["app_token"] == "xapp-tenant"
     assert captured["bot_token"] == "xoxb-tenant"
+
+    from framework.slack.events import normalize_slack_event
+
+    payload = {
+        "type": "event_callback",
+        "api_app_id": "A123",
+        "team_id": "T123",
+        "event_id": "Ev123",
+        "event": {
+            "type": "message",
+            "channel_type": "im",
+            "channel": "D123",
+            "user": "U123",
+            "text": "hello",
+            "ts": "1.2",
+        },
+    }
+    turn = normalize_slack_event(payload)
+    assert turn is not None
+    await captured["turn_handler"](turn)
+    queued.assert_awaited_once()
+    request = queued.call_args.kwargs["request"]
+    assert request.bot_id == bot_id
+    assert request.kind == "event"
+    assert request.payload == payload
+    assert queued.call_args.kwargs["delivery_id"] == "Ev123"
 
 
 @pytest.mark.asyncio
@@ -180,7 +213,7 @@ async def test_run_tenant_socket_worker_logs_dormant_state_once_and_activates_wi
     with pytest.raises(asyncio.CancelledError):
         await run_slack_socket_worker._run_tenant_socket_worker(
             tenant_id="tenant_a",
-            integration_service=object(),
+            integration_service=SimpleNamespace(require_bot=AsyncMock(return_value=SimpleNamespace(commands=[]))),
             dispatcher=object(),
         )
 
@@ -215,7 +248,7 @@ async def test_run_tenant_socket_worker_keeps_invalid_configuration_as_warning(m
     with pytest.raises(asyncio.CancelledError):
         await run_slack_socket_worker._run_tenant_socket_worker(
             tenant_id="tenant_a",
-            integration_service=object(),
+            integration_service=SimpleNamespace(require_bot=AsyncMock(return_value=SimpleNamespace(commands=[]))),
             dispatcher=object(),
         )
 
@@ -231,34 +264,64 @@ async def test_run_tenant_socket_worker_keeps_invalid_configuration_as_warning(m
 
 
 @pytest.mark.asyncio
-async def test_supervisor_starts_discovered_tenant_workers(monkeypatch):
-    started: list[str] = []
-    real_sleep = asyncio.sleep
+async def test_supervisor_isolates_multiple_bots_in_one_tenant_and_cancels_them_on_shutdown(monkeypatch):
+    started = set()
+    stopped = set()
+    first, second = uuid.uuid4(), uuid.uuid4()
+    bots = [SimpleNamespace(id=id, is_active=True, updated_at=datetime.now(timezone.utc)) for id in [first, second]]
+    all_started = asyncio.Event()
 
-    async def fake_run_tenant_socket_worker(*, tenant_id, integration_service, dispatcher):
-        started.append(tenant_id)
-        await asyncio.Event().wait()
+    async def worker(*, tenant_id, integration_service, dispatcher):
+        key = (tenant_id, integration_service.bot_id)
+        started.add(key)
+        if len(started) == 2:
+            all_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.add(key)
 
-    async def fast_sleep(_delay):
-        await real_sleep(0)
+    async def stop_after_start(_delay):
+        await all_started.wait()
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(run_slack_socket_worker, "_discover_socket_mode_tenants", lambda: ["tenant_a", "tenant_b"])
-    monkeypatch.setattr(run_slack_socket_worker, "_run_tenant_socket_worker", fake_run_tenant_socket_worker)
-    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", fast_sleep)
+    service = SimpleNamespace(list_bots=AsyncMock(return_value=bots))
 
+    def integration(bot_id=None):
+        return service if bot_id is None else SimpleNamespace(bot_id=bot_id)
+
+    monkeypatch.setattr(run_slack_socket_worker, "_discover_socket_mode_tenants", lambda: ["tenant_a"])
+    monkeypatch.setattr(run_slack_socket_worker, "get_slack_integration_service", integration)
+    monkeypatch.setattr(run_slack_socket_worker, "get_slack_http_dispatcher", lambda bot_id: bot_id)
+    monkeypatch.setattr(run_slack_socket_worker, "_run_tenant_socket_worker", worker)
+    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", stop_after_start)
     with pytest.raises(asyncio.CancelledError):
-        await run_slack_socket_worker._supervise_socket_workers(
-            integration_service=object(),
-            dispatcher=object(),
-        )
+        await run_slack_socket_worker._supervise_socket_workers()
+    assert started == {("tenant_a", first), ("tenant_a", second)}
+    assert stopped == started
 
-    assert started == ["tenant_a", "tenant_b"]
+
+@pytest.fixture
+def one_bot_per_tenant(monkeypatch):
+    """Each discovered tenant has exactly one active bot, so tenant-level supervision assertions still apply."""
+    revision = datetime.now(timezone.utc)
+
+    class _Service:
+        def __init__(self, bot_id=None):
+            self.bot_id = bot_id
+
+        async def list_bots(self, *, tenant_id):
+            return [SimpleNamespace(id=uuid.uuid5(uuid.NAMESPACE_URL, tenant_id), is_active=True, updated_at=revision)]
+
+    monkeypatch.setattr(run_slack_socket_worker, "get_slack_integration_service", lambda bot_id=None: _Service(bot_id))
+    monkeypatch.setattr(run_slack_socket_worker, "get_slack_http_dispatcher", lambda bot_id: bot_id)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [OperationalError, InvalidPassword])
-async def test_supervisor_exits_on_repeated_discovery_failure_and_drains_tenant_workers(monkeypatch, error_type):
+async def test_supervisor_exits_on_repeated_discovery_failure_and_drains_tenant_workers(
+    one_bot_per_tenant, monkeypatch, error_type
+):
     discoveries = 0
     stopped: list[str] = []
     real_sleep = asyncio.sleep
@@ -287,10 +350,7 @@ async def test_supervisor_exits_on_repeated_discovery_failure_and_drains_tenant_
     monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", next_cycle)
 
     with pytest.raises(RuntimeError, match="task replacement is required to reload credentials") as error:
-        await run_slack_socket_worker._supervise_socket_workers(
-            integration_service=object(),
-            dispatcher=object(),
-        )
+        await run_slack_socket_worker._supervise_socket_workers()
 
     assert discoveries == 4
     assert sorted(stopped) == ["tenant_a", "tenant_b"]
@@ -301,7 +361,7 @@ async def test_supervisor_exits_on_repeated_discovery_failure_and_drains_tenant_
 @pytest.mark.parametrize("failures_before_success", [1, 2])
 @pytest.mark.parametrize("discovered_tenants", [[], ["tenant_a"]])
 async def test_supervisor_retries_transient_discovery_failure_and_resets_budget(
-    monkeypatch, failures_before_success, discovered_tenants
+    one_bot_per_tenant, monkeypatch, failures_before_success, discovered_tenants
 ):
     discoveries = 0
     started: list[str] = []
@@ -330,91 +390,9 @@ async def test_supervisor_retries_transient_discovery_failure_and_resets_budget(
     monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", next_cycle)
 
     with pytest.raises(asyncio.CancelledError):
-        await run_slack_socket_worker._supervise_socket_workers(
-            integration_service=object(),
-            dispatcher=object(),
-        )
+        await run_slack_socket_worker._supervise_socket_workers()
 
     assert discoveries == 2 * (failures_before_success + 1)
     assert started == discovered_tenants * 2
     expected_delay = run_slack_socket_worker.settings.SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS
     assert delays == [expected_delay] * discoveries
-
-
-@pytest.mark.asyncio
-async def test_initialize_agentflow_runtime_sets_shared_registry(monkeypatch):
-    registry = object()
-    calls: list[tuple[str, object | None]] = []
-
-    def fake_init_tool_pools():
-        calls.append(("init_tool_pools", None))
-
-    async def fake_get_application():
-        calls.append(("get_application", None))
-        return SimpleNamespace(registry=registry)
-
-    def fake_set_agent_registry(value):
-        calls.append(("set_agent_registry", value))
-
-    monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", fake_init_tool_pools)
-    monkeypatch.setattr("framework.bootstrap.startup.get_application", fake_get_application)
-    monkeypatch.setattr("app.endpoints.shared.set_agent_registry", fake_set_agent_registry)
-
-    await run_slack_socket_worker._initialize_agentflow_runtime()
-
-    assert calls == [
-        ("init_tool_pools", None),
-        ("get_application", None),
-        ("set_agent_registry", registry),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_initialize_agentflow_runtime_requires_registry(monkeypatch):
-    async def fake_get_application():
-        return SimpleNamespace(registry=None)
-
-    monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
-    monkeypatch.setattr("framework.bootstrap.startup.get_application", fake_get_application)
-
-    with pytest.raises(RuntimeError, match="did not initialize the agent registry"):
-        await run_slack_socket_worker._initialize_agentflow_runtime()
-
-
-@pytest.mark.asyncio
-async def test_main_initializes_runtime_before_supervising(monkeypatch):
-    calls: list[str] = []
-    expected_integration_service = object()
-
-    async def fake_initialize_agentflow_runtime():
-        calls.append("initialize")
-
-    async def fake_supervise_socket_workers(*, integration_service, dispatcher):
-        assert integration_service is expected_integration_service
-        assert isinstance(dispatcher, FakeSlackHttpDispatcher)
-        calls.append("supervise")
-        raise asyncio.CancelledError
-
-    class FakeSlackHttpDispatcher:
-        def __init__(self, *, integration_service):
-            self.integration_service = integration_service
-            calls.append("dispatcher")
-
-    monkeypatch.setattr(
-        run_slack_socket_worker,
-        "register_app_slack_turn_handler_factory",
-        lambda: calls.append("register"),
-    )
-    monkeypatch.setattr(run_slack_socket_worker, "_initialize_agentflow_runtime", fake_initialize_agentflow_runtime)
-    monkeypatch.setattr(
-        run_slack_socket_worker,
-        "get_slack_integration_service",
-        lambda: (calls.append("integration"), expected_integration_service)[1],
-    )
-    monkeypatch.setattr(run_slack_socket_worker, "SlackHttpDispatcher", FakeSlackHttpDispatcher)
-    monkeypatch.setattr(run_slack_socket_worker, "_supervise_socket_workers", fake_supervise_socket_workers)
-
-    with pytest.raises(asyncio.CancelledError):
-        await run_slack_socket_worker._main()
-
-    assert calls == ["register", "initialize", "integration", "dispatcher", "supervise"]

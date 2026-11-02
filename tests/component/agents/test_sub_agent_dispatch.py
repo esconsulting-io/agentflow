@@ -32,6 +32,7 @@ from framework.services.agent_tool_assignment_service import (
     require_active_agent_tools,
 )
 from framework.services.approval_manager import get_approval_manager
+from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -1207,7 +1208,10 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
     _use_real_authority(monkeypatch, relationship_snapshot=only_slack_remains)
     # The in-memory delegator carries a DB id but no catalog: it has no artifact assignments,
     # and its tool rows are completed through the outbox, which has no database here.
-    monkeypatch.setattr("framework.agents.agent.resolve_runtime_artifact_types", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
 
     async def no_guardrails(**_kwargs):

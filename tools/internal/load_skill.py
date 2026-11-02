@@ -7,20 +7,15 @@ from typing import Annotated, Literal, NoReturn
 from pydantic import Field
 
 from framework import tool
-from framework.context.tool_context import (
-    get_agent_id,
-    get_auth_principal,
-    get_runtime_artifact_types,
-    get_skills,
-    get_tools,
-)
+from framework.context.tool_context import get_agent_id, get_auth_principal, get_skills, get_tools, is_goal_mode_active
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.brand_profile_service import render_runtime_brand_skill
-from framework.skills import Skill, filter_skills_for_runtime, get_skill, list_skills
+from framework.skills import Skill, filter_skills_for_runtime, get_skill
+from framework.skills.runtime import list_runtime_skills
 from framework.tools.clean_validation import AppliesWhen
 
 logger = get_logger()
@@ -72,19 +67,12 @@ def _skill_not_found_message(skill_name: str, available_skills: list[Skill]) -> 
 def _raise_requirements_unavailable(
     skill: Skill,
     available_tool_names: frozenset[str],
-    available_artifact_types: frozenset[str],
     inputs: dict[str, object],
 ) -> NoReturn:
     missing_tools = sorted((skill.required_tools | {TOOL_NAME}) - available_tool_names)
-    missing_artifacts = sorted(skill.required_artifacts - available_artifact_types)
-    needs = []
-    if missing_tools:
-        needs.append(f"tools {', '.join(missing_tools)}")
-    if missing_artifacts:
-        needs.append(f"artifact types {', '.join(missing_artifacts)}")
     _raise_loader_error(
         "SKILL_REQUIREMENTS_UNAVAILABLE",
-        f"Skill '{skill.name}' needs {' and '.join(needs)}, which are not enabled for this run; continue "
+        f"Skill '{skill.name}' needs tools {', '.join(missing_tools)}, which are not enabled for this run; continue "
         "without the skill.",
         inputs,
     )
@@ -195,13 +183,16 @@ async def load_skill(
     available_tool_names = get_tools()
     if available_tool_names is None:
         _raise_loader_error("MISSING_CONTEXT", "load_skill requires a resolved runtime tool catalog.", inputs)
-    available_artifact_types = get_runtime_artifact_types()
-    if available_artifact_types is None:
-        _raise_loader_error("MISSING_CONTEXT", "load_skill requires a resolved runtime artifact catalog.", inputs)
 
     db = await get_database()
     # Exact name match against the agent's bound catalog only — no aliases.
-    bound_skills = await list_skills(db=db, agent_id=agent_id, scope=get_skills())
+    bound_skills = await list_runtime_skills(
+        db=db,
+        agent_id=agent_id,
+        scope=get_skills(),
+        goal_mode_active=is_goal_mode_active(),
+        tool_names=available_tool_names,
+    )
     principal = get_auth_principal()
     bound_skills = [
         skill
@@ -213,15 +204,13 @@ async def load_skill(
             resource_id=str(skill.id),
         )
     ]
-    available_skills = filter_skills_for_runtime(bound_skills, available_tool_names, available_artifact_types)
+    available_skills = filter_skills_for_runtime(bound_skills, available_tool_names)
     skill = next((s for s in bound_skills if s.name == skill_name), None)
     if skill is None:
         _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
 
-    if TOOL_NAME not in available_tool_names or not skill.is_available_for_runtime(
-        available_tool_names, available_artifact_types
-    ):
-        _raise_requirements_unavailable(skill, available_tool_names, available_artifact_types, inputs)
+    if TOOL_NAME not in available_tool_names or not skill.is_available_for_runtime(available_tool_names):
+        _raise_requirements_unavailable(skill, available_tool_names, inputs)
 
     if skill.name == BRAND_SKILL_NAME:
         return await _load_runtime_brand_content(action=action, file_path=file_path, query=query, inputs=inputs)
@@ -236,8 +225,8 @@ async def load_skill(
         if hydrated_skill is None:
             _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
         skill = hydrated_skill
-        if not skill.is_available_for_runtime(available_tool_names, available_artifact_types):
-            _raise_requirements_unavailable(skill, available_tool_names, available_artifact_types, inputs)
+        if not skill.is_available_for_runtime(available_tool_names):
+            _raise_requirements_unavailable(skill, available_tool_names, inputs)
         return await skill.load_content(db)
     try:
         return await skill.load_content(db, file_path=file_path)

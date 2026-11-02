@@ -125,7 +125,7 @@ async def test_available_artifacts_filters_canonical_artifact_type_decision() ->
 
     try:
         with (
-            patch.object(available_artifacts_prompt, "list_artifacts", side_effect=_list_artifacts),
+            patch.object(available_artifacts_prompt, "list_runtime_artifacts", side_effect=_list_artifacts),
             patch.object(catalog_block, "get_database", return_value=object()),
         ):
             rendered = await available_artifacts_prompt.render()

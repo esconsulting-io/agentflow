@@ -13,7 +13,7 @@ import asyncpg.connection
 import pytest
 from sqlalchemy import event, text
 
-from framework.context.tool_context import clear_context, set_runtime_artifact_types, set_skills
+from framework.context.tool_context import clear_context, set_skills
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import (
     Agent,
@@ -31,6 +31,7 @@ from framework.execution.runtime_partition import bound_scope_partition
 import framework.prompts  # noqa: F401 - discover the production builders
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 NAMES = [
@@ -123,7 +124,7 @@ async def preparation_fixture(monkeypatch, count):
         monkeypatch.setattr(module, "get_database", database)
     set_full_context_fixture(None, os.environ["TENANT"], user_id, agent_id=agent_id)
     # A real run binds its assigned artifact types before prompt blocks render.
-    set_runtime_artifact_types(frozenset(f"prompt_{suffix}_{index:03}" for index in range(count)))
+    bind_runtime_artifact_types_fixture(frozenset(f"prompt_{suffix}_{index:03}" for index in range(count)))
     registry = PromptBlockRegistry()
     for name in NAMES:
         registry._register(replace(prompt_block_registry.get_block(name)))
@@ -219,9 +220,11 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
         await db.engine.dispose()  # Truly cold pool, not only a cold prompt cache.
         async with counted_pool(db) as cold:
             result = await registry.build_blocks("MainAgent", names=NAMES, raise_on_error=True)
+        # Each catalog composes skill, artifact, and tool roots in one session.
+        # Bulk statements and checkouts stay flat from one to fifty resources.
         assert cold.checkouts == 9
-        assert cold.statements == 13
-        assert cold.ownership_queries == 2
+        assert cold.statements == 19
+        assert cold.ownership_queries == 4
         # SQLAlchemy's statement counter misses driver metadata round trips.
         # These cold builders must use already-known scalar codecs.
         assert cold.type_introspections == 0
@@ -249,8 +252,8 @@ async def test_cold_warm_preparation_counts_and_scope_isolation(monkeypatch, cou
             await asyncio.gather(*list(registry._refresh_tasks.values()))
         assert results == [result] * 3
         assert stale.checkouts == 13
-        assert stale.statements == 17
-        assert stale.ownership_queries == 2
+        assert stale.statements == 23
+        assert stale.ownership_queries == 4
         assert stale.peak <= 4
         # Changing a signed/request allowlist must not reuse the broader cached catalog.
         set_skills([])

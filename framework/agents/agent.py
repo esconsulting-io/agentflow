@@ -66,24 +66,23 @@ from framework.agents.trace_phases import (
     queue_trace_phase_persistence,
     trace_phase_events_from_exception,
 )
-from framework.artifacts import (
-    Artifact,
-    is_llm_authored_artifact_type,
-    list_artifacts,
-    resolve_runtime_artifact_types,
-)
+from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
+from framework.artifacts.runtime import list_runtime_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
     get_auth_principal,
-    get_runtime_artifact_types,
+    get_runtime_resources,
+    get_skills,
     get_tenant_id,
+    get_tools,
     get_user_id,
+    is_goal_mode_active,
     set_agent_id,
     set_agent_name,
-    set_runtime_artifact_types,
+    set_runtime_resources,
     set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
@@ -176,11 +175,13 @@ from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, rec
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES, SystemEventTriggerType
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
-from framework.skills import Skill, list_skills
+from framework.skills import Skill
+from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     supersede_streamed_artifacts,
 )
+from framework.tools.catalog import MCP_RESOURCE_TOOL_NAMES
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import (
@@ -1096,6 +1097,10 @@ class Agent(PromptMixin, Executable):
         # Background-only tools a tool-inheriting worker holds through its own
         # assignment rows; they are rechecked against ``_db_agent_id``.
         self._own_assignment_tool_names: frozenset[str] = frozenset()
+        # Run-only Standard tool candidates bound by ``with_runtime_tool_catalog``;
+        # ``None`` on every agent that is not such a per-run fork.
+        self._run_tool_candidates: dict[str, Any] | None = None
+        self._run_tool_fingerprints: dict[str, str] = {}
         # Exact active DB assignment names captured when this runtime was built.
         # Registry cache hits compare this snapshot with the live DB before reuse.
         self._active_tool_assignment_names: frozenset[str] = frozenset()
@@ -1159,11 +1164,50 @@ class Agent(PromptMixin, Executable):
         previous_agent_name = get_agent_name()
         self._bind_agent_context()
         try:
-            async for event in super().run(input=input, **kwargs):
+            from framework.services.run_tool_catalog import run_tool_names
+
+            required_run_tools = run_tool_names(
+                kwargs.get("request_context"), configured_retrieval_mode=self.config.retrieval_mode
+            )
+            agent = await self.with_runtime_tool_catalog() if required_run_tools else self
+            async for event in super(Agent, agent).run(input=input, **kwargs):
                 yield event
         finally:
             set_agent_id(previous_agent_id)
             set_agent_name(previous_agent_name)
+
+    async def with_runtime_tool_catalog(self) -> "Agent":
+        """Build an isolated candidate catalog; only this run's requirements activate it."""
+        if not self._db_agent_id or self._run_tool_candidates is not None:
+            return self
+        from copy import copy
+        from types import SimpleNamespace
+
+        from framework.registry import tool_registry
+        from framework.services.run_tool_catalog import load_run_tool_catalog, run_tool_fingerprint
+
+        agent = copy(self)
+        agent.tool_manager = self.tool_manager.fork()
+        catalog = await load_run_tool_catalog()
+        agent._run_tool_candidates = {
+            name: row for name, row in catalog.items() if agent.tool_manager.get_tool(name) is None
+        }
+        agent._run_tool_fingerprints = {
+            name: run_tool_fingerprint(row) for name, row in agent._run_tool_candidates.items()
+        }
+        for name, row in agent._run_tool_candidates.items():
+            agent.tool_manager.register_tool(tool_registry.get_tool(name))
+            timeout = row.configuration.get("execution_timeout")
+            if timeout is not None:
+                agent.tool_manager.set_execution_timeout_override(name, timeout)
+        agent.tool_manager.apply_catalog_policies(
+            self._db_agent_id,
+            [
+                SimpleNamespace(name=name, configuration=row.configuration)
+                for name, row in agent._run_tool_candidates.items()
+            ],
+        )
+        return agent
 
     def _register_tools(self, tools: list[Tool]) -> int:
         """Register tools into the agent's ToolManager; returns count of newly registered tools."""
@@ -1281,12 +1325,18 @@ class Agent(PromptMixin, Executable):
         return self.tool_manager.list_tools(format="objects")
 
     async def list_skills(self) -> list[Skill]:
-        """Skills assigned to this agent via the agent_skills junction."""
+        """Explicit skills and playbooks included by this agent’s resources."""
         if not self._db_agent_id:
             return []
         return [
             skill
-            for skill in await list_skills(db=await get_database(), agent_id=self._db_agent_id)
+            for skill in await list_runtime_skills(
+                db=await get_database(),
+                agent_id=self._db_agent_id,
+                scope=get_skills(),
+                tool_names=get_tools(),
+                goal_mode_active=is_goal_mode_active(),
+            )
             if runtime_resource_is_enabled(
                 get_auth_principal(),
                 resource_type="skill",
@@ -1296,12 +1346,14 @@ class Agent(PromptMixin, Executable):
         ]
 
     async def list_artifacts(self) -> list[Artifact]:
-        """Artifacts assigned to this agent via the agent_artifacts junction."""
+        """Explicit artifacts and outputs included by this agent’s resources."""
         if not self._db_agent_id:
             return []
         return [
             artifact
-            for artifact in await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
+            for artifact in await list_runtime_artifacts(
+                db=await get_database(), agent_id=self._db_agent_id, include_body=True
+            )
             if runtime_resource_is_enabled(
                 get_auth_principal(),
                 resource_type="artifact_type",
@@ -1310,26 +1362,47 @@ class Agent(PromptMixin, Executable):
             )
         ]
 
-    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:
-        """Bind this run's available artifact types and return the subset the model may hand-author.
+    async def bind_runtime_artifact_types(
+        self,
+        request_context: RuntimeContext,
+        *,
+        tool_names: frozenset[str] | None = None,
+        omit_unavailable_producers: bool = True,
+    ) -> frozenset[str]:
+        """Bind this run's resource composition and return the artifact types the model may hand-author.
 
-        The bound set gates artifact-teaching skills and artifact-producing
-        tools. The returned subset is the stream parser's allow-list.
-        Non-LLM-authored types are excluded from it: they are produced by their
-        owning tool and must never be parsed out of model-authored prose, which
-        would let the model fabricate their bodies.
+        The resource dependency graph is the single answer to which skills and
+        artifact types this run has, and which producer tools are omitted because
+        a resource they need is missing, paused, scope-excluded or
+        policy-disabled. ``tool_names=None`` composes from the agent's assigned
+        roots (callers that bind before the run's tool catalog is known); the
+        main run rebinds with its exact callable tools, and with
+        ``omit_unavailable_producers=False`` an explicitly selected producer
+        whose resources are unavailable fails instead of being dropped.
 
-        This runs on every run, so ``list_artifact_names`` caches per
-        ``(tenant, agent)``. The tenant comes from the same context var
-        ``get_database()`` routes on, so the cached names always belong to the
-        database they were read from; an unbound tenant reads uncached.
+        The returned subset is the stream parser's allow-list. Non-LLM-authored
+        types are excluded from it: they are produced by their owning tool and
+        must never be parsed out of model-authored prose, which would let the
+        model fabricate their bodies.
         """
-        artifact_types = await resolve_runtime_artifact_types(
-            agent_id=self._db_agent_id,
-            scope=request_context.artifacts,
+        from framework.services.runtime_resource_catalog import RuntimeResourceCatalog, runtime_resource_catalog
+
+        if not self._db_agent_id:
+            resources = RuntimeResourceCatalog(skills=[], artifacts=[])
+        else:
+            resources = await runtime_resource_catalog(
+                db=await get_database(),
+                agent_id=self._db_agent_id,
+                skill_scope=request_context.skills,
+                artifact_scope=request_context.artifacts,
+                tool_names=tool_names,
+                goal_mode_active=request_context.goal_mode_active,
+                omit_unavailable_producers=omit_unavailable_producers,
+            )
+        set_runtime_resources(resources)
+        return frozenset(
+            artifact.name for artifact in resources.artifacts if is_llm_authored_artifact_type(artifact.name)
         )
-        set_runtime_artifact_types(artifact_types)
-        return frozenset(name for name in artifact_types if is_llm_authored_artifact_type(name))
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
@@ -1481,7 +1554,36 @@ class Agent(PromptMixin, Executable):
                 tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=tool_filter)
         else:
             tools = self.tool_definitions
-        return self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
+        from framework.services.run_tool_catalog import run_tool_names
+
+        forked = self._run_tool_candidates is not None
+        candidates = self._run_tool_candidates or {}
+        required = run_tool_names(request_context, configured_retrieval_mode=self.config.retrieval_mode)
+        automatic = required.intersection(candidates)
+        enforced = required if forked else automatic
+        if forked and (missing := required - set(self.list_tools())):
+            raise ValueError(f"Required run tools are missing or disabled: {', '.join(sorted(missing))}")
+        if selected_tools is not None:
+            selected_names = self._tool_names_from_definitions(tools)
+            if missing := enforced - selected_names:
+                raise ValueError(f"Run requires tools excluded by selected_tools: {', '.join(sorted(missing))}")
+            if unavailable := selected_names.intersection(candidates) - automatic:
+                raise ValueError(f"Tools are unavailable for this run: {', '.join(sorted(unavailable))}")
+        elif candidates:
+            tools = [
+                definition
+                for definition in tools
+                if not self._tool_names_from_definitions([definition]).intersection(candidates)
+            ]
+            tools = (
+                [*tools, *self.tool_manager.get_filtered_tool_definitions(tool_filter=sorted(automatic))]
+                if automatic
+                else tools
+            )
+        filtered = self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
+        if missing := enforced - self._tool_names_from_definitions(filtered):
+            raise ValueError(f"Required run tools are unavailable: {', '.join(sorted(missing))}")
+        return filtered
 
     def _validate_selected_tool_filter_entries(self, selected_tools: list[str] | None) -> None:
         validated_selected_tools = validate_selected_tools(selected_tools)
@@ -1515,9 +1617,17 @@ class Agent(PromptMixin, Executable):
         )
 
         resource_decisions = runtime_resource_decisions(get_auth_principal())
-        runtime_artifact_types = get_runtime_artifact_types()
+        runtime_resources = get_runtime_resources()
+        unavailable_tool_names = (
+            runtime_resources.unavailable_tool_names if runtime_resources is not None else frozenset()
+        )
         retrieval_mode = resolve_retrieval_mode(
             self.config.retrieval_mode, request_context.retrieval_mode if request_context is not None else None
+        )
+        from framework.mcp.runtime_tool import McpTool
+
+        has_mcp_tools = any(
+            isinstance(self.tool_manager.get_tool(name), McpTool) for name in self._tool_names_from_definitions(tools)
         )
         filtered: list[dict[str, Any]] = []
         for definition in tools:
@@ -1527,9 +1637,17 @@ class Agent(PromptMixin, Executable):
                 filtered.append(definition)
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
+            if (
+                request_context is not None
+                and request_context.knowledge_bases == []
+                and tool_name in KB_RETRIEVAL_TOOL_NAMES
+            ):
+                continue
             if retrieval_mode == "automatic" and tool_name in KB_RETRIEVAL_TOOL_NAMES:
                 continue
             tool = self.tool_manager.get_tool(tool_name)
+            if tool_name in MCP_RESOURCE_TOOL_NAMES and not has_mcp_tools:
+                continue
             # Connection prompts are rebuilt from this request's authorized
             # selection, never carried forward from a previous user's run.
             if isinstance(tool, McpConnectionPromptTool):
@@ -1559,11 +1677,9 @@ class Agent(PromptMixin, Executable):
             # sub-agents run, so an agent without sub-agents can never use them.
             if getattr(tool, "requires_sub_agents", False) and not has_sub_agents:
                 continue
-            # A tool that produces an artifact type is offered only while that type is assigned and enabled.
-            required_artifacts = getattr(tool, "required_artifacts", frozenset())
-            if required_artifacts and (
-                runtime_artifact_types is None or not required_artifacts <= runtime_artifact_types
-            ):
+            # A producer whose graph dependencies (artifact types, playbooks)
+            # are unavailable to this run is omitted with them.
+            if tool_name in unavailable_tool_names:
                 continue
             # Saved, selected and inherited question grants never transfer
             # ownership of the user conversation to a delegated worker.
@@ -4079,8 +4195,9 @@ class Agent(PromptMixin, Executable):
             "Prepare request context",
             result=request_context_result,
         ):
-            allowed_artifact_types = await self.bind_runtime_artifact_types(request_context)
-            request_context_result["artifact_type_count"] = len(allowed_artifact_types)
+            # A delegated run inherits its parent's bound composition; this run
+            # binds its own once its exact callable catalog is known.
+            set_runtime_resources(None)
             # Resolve the catalog once. ``_prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
             # the two fields the runtime tool filter reads --
@@ -4099,6 +4216,7 @@ class Agent(PromptMixin, Executable):
                 request_context=request_context,
             )
             from framework.mcp.connection_prompt import add_mcp_connection_prompts
+            from framework.mcp.runtime_tool import McpTool
 
             connection_prompts = await add_mcp_connection_prompts(
                 manager=self.tool_manager,
@@ -4111,8 +4229,33 @@ class Agent(PromptMixin, Executable):
                 cached_tools,
                 visible_mcp_tool_names=visible_mcp_tool_names,
             )
+            if not any(
+                isinstance(self.tool_manager.get_tool(name), McpTool)
+                for name in self._tool_names_from_definitions(cached_tools)
+            ):
+                cached_tools = [
+                    definition
+                    for definition in cached_tools
+                    if not self._tool_names_from_definitions([definition]).intersection(set(MCP_RESOURCE_TOOL_NAMES))
+                ]
             cached_tools = [*cached_tools, *connection_prompts]
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+            allowed_artifact_types = await self.bind_runtime_artifact_types(
+                request_context,
+                tool_names=frozenset(allowed_tool_names),
+                omit_unavailable_producers=selected_tools is None,
+            )
+            request_context_result["artifact_type_count"] = len(allowed_artifact_types)
+            runtime_resources = get_runtime_resources()
+            if runtime_resources is not None and runtime_resources.unavailable_tool_names:
+                cached_tools = [
+                    definition
+                    for definition in cached_tools
+                    if not self._tool_names_from_definitions([definition]).intersection(
+                        runtime_resources.unavailable_tool_names
+                    )
+                ]
+                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
             context.budget_context = request_context.budget_context
@@ -4480,6 +4623,11 @@ class Agent(PromptMixin, Executable):
             own_assignment_agent_id=self._db_agent_id if self._own_assignment_tool_names else None,
             own_assignment_tool_names=self._own_assignment_tool_names,
             own_tool_fingerprints=self._active_tool_policy_fingerprints,
+            runtime_tool_fingerprints={
+                name: fingerprint
+                for name, fingerprint in self._run_tool_fingerprints.items()
+                if name in allowed_tool_names
+            },
         )
 
         params = LLMCallOverrides(

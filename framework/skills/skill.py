@@ -58,11 +58,14 @@ class Skill:
             return self.is_available_in_catalog
         return self.is_available_in_catalog and self.is_registered_to_agent
 
-    def is_available_for_runtime(
-        self, available_tool_names: frozenset[str], available_artifact_types: frozenset[str]
-    ) -> bool:
-        """Return whether this skill's required tools are callable and its artifacts available this run."""
-        return self.required_tools <= available_tool_names and self.required_artifacts <= available_artifact_types
+    def is_available_for_runtime(self, available_tool_names: frozenset[str]) -> bool:
+        """Return whether this skill's required tools are callable this run.
+
+        Artifact availability is not checked here: the resource dependency graph
+        includes a skill's ``required_artifacts`` with it and omits the skill
+        when one of them is unavailable.
+        """
+        return self.required_tools <= available_tool_names
 
     async def load_content(self, db, file_path: str | None = None, *, session: AsyncSession | None = None) -> str:
         """Return the SKILL.md body, or the contents of a support file."""
@@ -212,11 +215,9 @@ def _row_to_skill(row, *, owner_scope: ScopeRef | None) -> Skill:
     )
 
 
-def filter_skills_for_runtime(
-    skills: Sequence[Skill], available_tool_names: frozenset[str], available_artifact_types: frozenset[str]
-) -> list[Skill]:
-    """Keep only skills whose tool and artifact requirements are satisfied by this run."""
-    return [skill for skill in skills if skill.is_available_for_runtime(available_tool_names, available_artifact_types)]
+def filter_skills_for_runtime(skills: Sequence[Skill], available_tool_names: frozenset[str]) -> list[Skill]:
+    """Keep only skills whose required tools are callable in this run."""
+    return [skill for skill in skills if skill.is_available_for_runtime(available_tool_names)]
 
 
 async def count_skills_by_agent_ids(db, agent_ids: Sequence[str], *, session=None) -> dict[str, int]:
@@ -247,18 +248,25 @@ async def list_skills(
     agent_id: str | None = None,
     scope: list[str] | None = None,
     include_disabled: bool = False,
+    include_unavailable: bool = False,
     session: AsyncSession | None = None,
+    names: list[str] | None = None,
 ) -> list[Skill]:
     """Skills visible to an agent, sorted by name.
 
     - ``agent_id=None`` returns every enabled, active skill in the tenant.
+    - ``include_unavailable`` retains globally paused metadata for active registrations.
+      ``include_disabled`` additionally includes removed agent registrations.
     - ``scope`` is an allowlist intersect (skill ids) for per-call narrowing;
       it can't grant skills the agent isn't already entitled to via the
       ``agent_skills`` junction.
     """
+    params = {} if names is None else {"names": names}
     async with session_scope(db, session) as scoped_session:
         if agent_id:
-            disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
+            assignment_filter = "" if include_disabled else "AND a.is_active = true"
+            availability_filter = "" if include_disabled or include_unavailable else "AND s.enabled = true"
+            name_filter = "" if names is None else "AND s.name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(
                     "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, s.required_artifacts, "
@@ -268,13 +276,14 @@ async def list_skills(
                     "FROM skills s "
                     "JOIN agent_skills a ON s.id = a.skill_id "
                     "WHERE a.agent_id = :agent_id AND s.is_active = true "
-                    f"{disabled_filter} "
+                    f"{assignment_filter} {availability_filter} {name_filter} "
                     "ORDER BY s.name"
                 ),
-                {"agent_id": agent_id},
+                {**params, "agent_id": agent_id},
             )
         else:
-            disabled_filter = "" if include_disabled else "AND enabled = true"
+            disabled_filter = "" if include_disabled or include_unavailable else "AND enabled = true"
+            name_filter = "" if names is None else "AND name = ANY(CAST(:names AS text[]))"
             result = await scoped_session.execute(
                 sa_text(
                     "SELECT id, name, description, '' AS body, tags, required_tools, required_artifacts, "
@@ -282,8 +291,9 @@ async def list_skills(
                     "NULL AS is_registered_to_agent, "
                     "created_by_user_id, is_system_skill, created_at, updated_at, revision, owner_scope "
                     "FROM skills WHERE is_active = true "
-                    f"{disabled_filter} ORDER BY name"
-                )
+                    f"{disabled_filter} {name_filter} ORDER BY name"
+                ),
+                params,
             )
         rows = result.all()
         owners = await catalog_owners(scoped_session, "skill", [str(_row_value(row, "id", 0)) for row in rows])

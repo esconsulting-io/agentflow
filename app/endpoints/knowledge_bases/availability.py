@@ -12,6 +12,7 @@ from framework.database.connection import get_database
 from framework.knowledge import kb_registry
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.agent_tool_requirements import RequiredToolError
 
 
 class KnowledgeBaseAvailabilityUpdate(BaseModel):
@@ -47,6 +48,8 @@ async def update_knowledge_base_availability(
             status_code=409,
             detail="Knowledge base is quarantined and requires reviewed ownership recovery before enablement.",
         ) from exc
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not row:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
 

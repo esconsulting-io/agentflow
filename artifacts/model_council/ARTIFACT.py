@@ -4,6 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
+    required_tools=("model_council",),
     artifact_type="model_council",
     label="Model Council",
     icon="chats",
@@ -12,7 +13,6 @@ from framework.artifacts import artifact
     auto_open="on_complete",
     supports_streaming=False,
     llm_authored=False,
-    new_agent_order=90,
     description="A multi-LLM deliberation produced by the Model Council tool. Written imperatively by the tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

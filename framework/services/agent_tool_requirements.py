@@ -1,0 +1,356 @@
+"""Agent-owned tool requirements, independent of catalog origin and optional defaults."""
+
+from collections.abc import Collection
+from dataclasses import dataclass
+import json
+from typing import Any, Literal
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
+from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.resource_dependencies import ResourceGraph, ResourceKind, ResourceRef
+from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
+from framework.tools.catalog import (
+    ARTIFACT_LOADER_TOOL_NAME,
+    BASELINE_TOOL_LABELS,
+    MCP_RESOURCE_TOOL_NAMES,
+    SKILL_LOADER_TOOL_NAME,
+)
+from framework.utils.db_session import session_scope
+
+SUB_AGENT_CONTROL_TOOL_NAMES = ("message_sub_agent", "get_sub_agent_progress", "stop_sub_agent")
+PARENT_AGENT_TOOL_NAME = "message_parent"
+
+REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
+USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"
+
+
+class RequiredResourceError(ValueError):
+    """Removing a resource would break a capability the agent still selects (HTTP 409)."""
+
+
+class RequiredToolError(RequiredResourceError):
+    """An agent capability requires a tool that cannot be removed or supplied."""
+
+
+@dataclass(frozen=True)
+class ToolRequirement:
+    name: str
+    tool_id: str | None
+    reasons: tuple[str, ...]
+
+
+async def _graph_with_skill_rows(session: AsyncSession) -> ResourceGraph:
+    """Code edges plus every active skill row's editable tool/artifact edges (one bounded read)."""
+    from framework.services.resource_dependencies import resource_dependencies
+
+    graph = resource_dependencies()
+    rows = await session.execute(
+        text("SELECT name, required_tools, required_artifacts FROM skills WHERE is_active = true")
+    )
+    for row in rows:
+        edges = graph.setdefault(("skill", row.name), set())
+        edges.update(("tool", name) for name in validate_skill_required_tools(row.required_tools))
+        edges.update(("artifact", name) for name in validate_skill_required_artifacts(row.required_artifacts))
+    return graph
+
+
+async def require_resource_not_included(
+    session: AsyncSession, agent_id: str, kind: Literal["skill", "artifact"], name: str
+) -> None:
+    """Reject removing an explicit skill/artifact that another selection of the agent still includes.
+
+    Removing such a root would be inert (the graph keeps composing it), so a
+    single-resource removal names the owners instead of pretending to succeed.
+    """
+    from framework.services.resource_dependencies import resource_closure
+
+    graph = await _graph_with_skill_rows(session)
+    rows = await session.execute(
+        text("""
+            SELECT 'tool' AS kind, t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id
+            WHERE a.agent_id = :agent_id AND a.is_active = true AND t.is_active = true
+              AND (a.assignment_source <> 'system_default'
+                   OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')
+            UNION ALL
+            SELECT 'skill', s.name FROM agent_skills a JOIN skills s ON s.id = a.skill_id
+            WHERE a.agent_id = :agent_id AND a.is_active = true AND s.is_active = true
+            UNION ALL
+            SELECT 'artifact', r.name FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id
+            WHERE a.agent_id = :agent_id AND a.is_active = true AND r.is_active = true
+        """),
+        {"agent_id": agent_id},
+    )
+    target: ResourceRef = (kind, name)
+    owners = sorted(
+        f"{row.kind} '{row.name}'"
+        for row in rows
+        if (row.kind, row.name) != target and target in resource_closure({(row.kind, row.name)}, graph)
+    )
+    if owners:
+        raise RequiredResourceError(f"{kind.title()} '{name}' is required by {', '.join(owners)}")
+
+
+async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind, name: str) -> list[str]:
+    """Find direct and graph owners, including a just-archived root."""
+    from framework.services.resource_dependencies import required_resource_names
+
+    graph = await _graph_with_skill_rows(session)
+    owners = [
+        {"kind": kind, "name": name},
+        *[
+            {"kind": owner_kind, "name": owner_name}
+            for owner_kind, owner_name in graph
+            if name in required_resource_names(owner_kind, owner_name, kind, graph=graph)
+        ],
+    ]
+    return list(
+        (
+            await session.execute(
+                text(
+                    "WITH owners AS (SELECT kind, name FROM jsonb_to_recordset(CAST(:owners AS jsonb)) "
+                    "AS owner(kind text, name text)), consumers AS ("
+                    "SELECT a.agent_id FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
+                    "JOIN owners o ON o.kind = 'tool' AND o.name = t.name WHERE a.is_active = true "
+                    "UNION SELECT a.agent_id FROM agent_artifacts a JOIN artifacts r ON r.id = a.artifact_id "
+                    "JOIN owners o ON o.kind = 'artifact' AND o.name = r.name WHERE a.is_active = true "
+                    "UNION SELECT a.agent_id FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
+                    "JOIN owners o ON o.kind = 'skill' AND o.name = s.name WHERE a.is_active = true) "
+                    "SELECT c.agent_id FROM consumers c JOIN agents a ON a.id = c.agent_id "
+                    "ORDER BY c.agent_id"
+                ),
+                {"owners": json.dumps(owners)},
+            )
+        ).scalars()
+    )
+
+
+async def sync_agents_for_tool_skill(db: Any, skill_name: str, *, session: AsyncSession | None = None) -> None:
+    """Converge direct and indirect consumers in one caller-owned transaction."""
+    owns_session = session is None
+    async with session_scope(db, session) as scoped_session:
+        agent_ids = await resource_consumer_agent_ids(scoped_session, "skill", skill_name)
+        await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=scoped_session)
+        if owns_session:
+            await scoped_session.commit()
+
+
+async def get_agent_tool_requirements(
+    session: AsyncSession, agent_ids: Collection[str] | None = None
+) -> dict[str, dict[str, ToolRequirement]]:
+    """Read explicit owners, including inactive ones; tenant scans target active agents."""
+    if agent_ids is not None and not agent_ids:
+        return {}
+    from framework.artifacts.catalog import NON_LLM_AUTHORED_ARTIFACT_TYPES
+    from framework.artifacts.defaults import get_artifact_defaults
+    from framework.services.resource_dependencies import dependency_rows
+
+    non_authored = NON_LLM_AUTHORED_ARTIFACT_TYPES | {
+        spec.name for spec in get_artifact_defaults() if not spec.llm_authored
+    }
+    rows = await session.execute(
+        text("""
+            WITH RECURSIVE targets AS (
+                SELECT id FROM agents
+                WHERE (CAST(:agent_ids AS text[]) IS NULL AND is_active = true)
+                   OR id = ANY(CAST(:agent_ids AS text[]))
+            ), dependencies AS (
+                SELECT owner_kind, owner, kind, name, reason
+                FROM jsonb_to_recordset(CAST(:dependencies AS jsonb))
+                    AS edge(owner_kind text, owner text, kind text, name text, reason text)
+                UNION
+                SELECT 'skill', s.name, 'tool', required.name, 'Skill: ' || s.name
+                FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_tools) required(name)
+                WHERE s.is_active = true
+                UNION
+                SELECT 'skill', s.name, 'artifact', required.name, 'Skill: ' || s.name
+                FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_artifacts) required(name)
+                WHERE s.is_active = true
+                UNION
+                SELECT 'skill', name, 'tool', :skill_loader, 'Skills' FROM skills WHERE is_active = true
+                UNION
+                SELECT 'artifact', name, 'tool', :artifact_loader, 'Artifacts' FROM artifacts
+                WHERE is_active = true AND name <> ALL(CAST(:non_authored AS text[]))
+                UNION
+                SELECT 'tool', t.name, 'tool', reader.name, 'MCP servers'
+                FROM tools t CROSS JOIN unnest(CAST(:mcp_readers AS text[])) reader(name)
+                WHERE t.source = 'mcp_server' AND t.is_active = true
+            ), agent_requirements AS (
+                SELECT a.id AS agent_id, baseline.name, baseline.reason
+                FROM targets a CROSS JOIN jsonb_to_recordset(CAST(:baseline AS jsonb)) baseline(name text, reason text)
+                UNION ALL
+                SELECT a.id, name, 'Knowledge bases'
+                FROM targets a CROSS JOIN unnest(CAST(:kb_tools AS text[])) required(name)
+                WHERE EXISTS (
+                    SELECT 1 FROM agent_knowledge_bases r JOIN knowledge_bases kb ON kb.id = r.knowledge_base_id
+                    WHERE r.agent_id = a.id AND r.is_active = true AND kb.available = true
+                )
+                UNION ALL
+                SELECT a.id, name, 'Sub-agents'
+                FROM targets a CROSS JOIN unnest(CAST(:sub_agent_tools AS text[])) required(name)
+                WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents child ON child.id = r.child_id
+                              WHERE r.parent_id = a.id AND r.is_active = true AND child.is_active = true)
+                UNION ALL
+                SELECT a.id, :parent_tool, 'Parent agents' FROM targets a
+                WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents parent ON parent.id = r.parent_id
+                              WHERE r.child_id = a.id AND r.is_active = true AND parent.is_active = true)
+            ), roots AS (
+                SELECT agent_id, 'tool'::text AS kind, name, reason,
+                       'agent'::text AS root_kind, reason AS root_name FROM agent_requirements
+                UNION ALL
+                SELECT a.id, 'tool', t.name, 'Selected tool', 'tool', t.name
+                FROM targets a JOIN agent_tools r ON r.agent_id = a.id AND r.is_active = true
+                JOIN tools t ON t.id = r.tool_id AND t.is_active = true
+                WHERE r.assignment_source <> 'system_default'
+                   OR r.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
+                UNION ALL
+                SELECT a.id, 'skill', s.name, 'Selected skill', 'skill', s.name
+                FROM targets a JOIN agent_skills r ON r.agent_id = a.id AND r.is_active = true
+                JOIN skills s ON s.id = r.skill_id AND s.is_active = true AND s.enabled = true
+                UNION ALL
+                SELECT a.id, 'artifact', artifact.name, 'Selected artifact', 'artifact', artifact.name
+                FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.is_active = true
+                JOIN artifacts artifact ON artifact.id = r.artifact_id
+                    AND artifact.is_active = true AND artifact.available = true
+            ), expanded AS (
+                SELECT * FROM roots
+                UNION
+                SELECT r.agent_id, edge.kind, edge.name, edge.reason, r.root_kind, r.root_name
+                FROM expanded r JOIN dependencies edge ON edge.owner_kind = r.kind AND edge.owner = r.name
+            )
+            SELECT r.agent_id, r.name, t.id::text AS tool_id,
+                   array_agg(DISTINCT r.reason ORDER BY r.reason) AS reasons
+            FROM expanded r LEFT JOIN tools t ON t.name = r.name
+            WHERE r.kind = 'tool' AND NOT (r.root_kind = 'tool' AND r.root_name = r.name)
+            GROUP BY r.agent_id, r.name, t.id ORDER BY r.agent_id, r.name
+        """),
+        {
+            "agent_ids": list(agent_ids) if agent_ids is not None else None,
+            "baseline": json.dumps(
+                [
+                    {"name": name, "reason": reason}
+                    for name, reasons in BASELINE_TOOL_LABELS.items()
+                    for reason in reasons
+                ]
+            ),
+            "dependencies": json.dumps(dependency_rows()),
+            "non_authored": sorted(non_authored),
+            "skill_loader": SKILL_LOADER_TOOL_NAME,
+            "artifact_loader": ARTIFACT_LOADER_TOOL_NAME,
+            "mcp_readers": list(MCP_RESOURCE_TOOL_NAMES),
+            "kb_tools": list(KB_CAPABILITY_TOOL_NAMES),
+            "sub_agent_tools": list(SUB_AGENT_CONTROL_TOOL_NAMES),
+            "parent_tool": PARENT_AGENT_TOOL_NAME,
+        },
+    )
+    result: dict[str, dict[str, ToolRequirement]] = (
+        {agent_id: {} for agent_id in agent_ids} if agent_ids is not None else {}
+    )
+    for row in rows:
+        result.setdefault(row.agent_id, {})[row.name] = ToolRequirement(row.name, row.tool_id, tuple(row.reasons))
+    return result
+
+
+async def sync_agent_tool_requirements(
+    db: Any, *, agent_ids: Collection[str] | None = None, session: AsyncSession | None = None
+) -> int:
+    """Converge grants atomically, retaining explicit selections and prior opt-outs.
+
+    Required capabilities override a prior tool opt-out only while required.
+    That opt-out is restored when its final requirement disappears. Existing
+    explicit active grants are never adopted, so removing a resource cannot
+    delete a tool the user independently selected.
+    """
+    if session is None:
+        async with db.async_session_factory() as owned:
+            changed = await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=owned)
+            await owned.commit()
+            return changed
+    if agent_ids is None:
+        agent_ids = list((await session.execute(text("SELECT id FROM agents WHERE is_active = true"))).scalars())
+    if not agent_ids:
+        return 0
+    await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
+    requirements = await get_agent_tool_requirements(session, agent_ids)
+    names = sorted({name for tools in requirements.values() for name in tools})
+    await acquire_locks(session, [tool_lock_key(name) for name in names])
+    available = set(
+        (
+            await session.execute(
+                text("SELECT name FROM tools WHERE is_active = true AND name = ANY(CAST(:names AS text[]))"),
+                {"names": names},
+            )
+        ).scalars()
+    )
+    missing = sorted(set(names) - available)
+    if missing:
+        raise RequiredToolError(f"Required tools are missing or disabled: {', '.join(missing)}")
+    grants = [
+        {"agent_id": agent_id, "tool_id": r.tool_id, "reasons": list(r.reasons)}
+        for agent_id, tools in requirements.items()
+        for r in tools.values()
+    ]
+    params = {"agent_ids": list(agent_ids), "grants": json.dumps(grants)}
+    # Restore an earlier explicit opt-out before deleting the remaining implicit
+    # grants. The old KB marker is adopted during this same reconciliation.
+    obsolete = """
+        at.agent_id = ANY(CAST(:agent_ids AS text[]))
+        AND at.assignment_source = 'system_default'
+        AND (at.config->>'_managed_by_tool_requirement' = 'true'
+             OR at.config->>'_managed_by_kb_capability' = 'true')
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS r(agent_id text, tool_id uuid)
+            WHERE r.agent_id = at.agent_id AND r.tool_id = at.tool_id
+        )
+    """
+    await session.execute(
+        text(f"""
+            UPDATE agent_tools at SET is_active = false, assignment_source = 'user',
+                config = at.config - '_managed_by_tool_requirement' - '_managed_by_kb_capability'
+                                   - '_user_disabled_before_requirement' - '_required_by',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE {obsolete} AND at.config->>'_user_disabled_before_requirement' = 'true'
+        """),
+        params,
+    )
+    await session.execute(text(f"DELETE FROM agent_tools at WHERE {obsolete}"), params)
+    await session.execute(
+        text("""
+            UPDATE agent_tools at SET config = at.config - '_required_by', updated_at = CURRENT_TIMESTAMP
+            WHERE at.agent_id = ANY(CAST(:agent_ids AS text[])) AND at.config ? '_required_by'
+              AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS r(agent_id text, tool_id uuid)
+                  WHERE r.agent_id = at.agent_id AND r.tool_id = at.tool_id
+              )
+        """),
+        params,
+    )
+    result = await session.execute(
+        text("""
+            INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+            SELECT r.agent_id, r.tool_id,
+                   jsonb_build_object('_managed_by_tool_requirement', true, '_required_by', r.reasons),
+                   true, 'system_default'
+            FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS r(agent_id text, tool_id uuid, reasons jsonb)
+            ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                is_active = true,
+                assignment_source = CASE WHEN NOT agent_tools.is_active THEN 'system_default'
+                                         ELSE agent_tools.assignment_source END,
+                config = (agent_tools.config - '_managed_by_kb_capability' - 'disabled_reason')
+                    || jsonb_build_object('_required_by', EXCLUDED.config->'_required_by')
+                    || CASE WHEN NOT agent_tools.is_active
+                                  OR (agent_tools.assignment_source = 'system_default'
+                                      AND agent_tools.config->>'_managed_by_kb_capability' = 'true')
+                            THEN jsonb_build_object('_managed_by_tool_requirement', true) ELSE '{}'::jsonb END
+                    || CASE WHEN agent_tools.assignment_source = 'user' AND NOT agent_tools.is_active
+                            THEN jsonb_build_object('_user_disabled_before_requirement', true) ELSE '{}'::jsonb END,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE NOT agent_tools.is_active
+               OR agent_tools.config->>'_managed_by_kb_capability' = 'true'
+               OR agent_tools.config->'_required_by' IS DISTINCT FROM EXCLUDED.config->'_required_by'
+        """),
+        params,
+    )
+    return result.rowcount or 0

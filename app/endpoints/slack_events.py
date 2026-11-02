@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
-from framework.services.slack_integration_service import get_slack_integration_service
+from framework.services.slack_integration_service import (
+    DEFAULT_SLACK_BOT_ID,
+    SlackIntegrationError,
+    get_slack_integration_service,
+)
+from framework.slack.commands import parse_slack_command
 from framework.slack.http_dispatcher import get_slack_http_dispatcher
 from framework.slack.http_events import (
     SlackHttpRequestError,
@@ -17,9 +24,48 @@ from framework.slack.http_events import (
     parse_slack_json_body,
     verify_slack_http_signature,
 )
+from framework.slack.jobs import SlackTurnJob, queue_slack_turn
 
 logger = get_logger()
 router = APIRouter(prefix="/slack", tags=["slack"])
+
+
+@router.post("/tenants/{tenant_id}/commands", name="receive_tenant_slack_command")
+async def receive_tenant_slack_command(
+    tenant_id: str,
+    request: Request,
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
+) -> dict[str, str]:
+    tenant = _validated_tenant_path(tenant_id)
+    try:
+        async with asyncio.timeout(2.5):
+            service = get_slack_integration_service(bot_id)
+            secret = await service.get_app_signing_secret(tenant_id=tenant)
+            body = await _verified_slack_body(request, signing_secret=secret, tenant_id=tenant)
+            if len(body) > 65536:
+                raise HTTPException(413, detail="Slack command body is too large.")
+            try:
+                command = parse_slack_command(body)
+            except SlackHttpRequestError as exc:
+                raise HTTPException(400, detail=str(exc)) from exc
+            bot = await service.require_bot(tenant_id=tenant)
+            if command.command not in bot.commands:
+                raise HTTPException(400, detail="This command is not configured for this bot.")
+            installation = await service.require_enabled_installation(tenant_id=tenant, slack_team_id=command.team_id)
+            if str(installation.app_id) != command.api_app_id:
+                raise HTTPException(403, detail="Slack app identity does not match this bot.")
+            if not command.text.strip():
+                return {"response_type": "ephemeral", "text": "Add a message after the command."}
+            await queue_slack_turn(
+                tenant_id=tenant,
+                request=SlackTurnJob(bot_id=bot_id, kind="command", payload=command.model_dump(mode="json")),
+                delivery_id=str(command.invocation_id),
+            )
+    except SlackIntegrationError as exc:
+        raise HTTPException(403, detail="Slack bot is not available for this workspace.") from exc
+    except TimeoutError as exc:
+        raise HTTPException(503, detail="The Slack request could not be accepted in time.") from exc
+    return {"response_type": "ephemeral", "text": "Your request has been queued."}
 
 
 @router.post("/events")
@@ -52,9 +98,10 @@ async def receive_slack_interactivity(request: Request) -> dict[str, bool]:
 async def receive_tenant_slack_event(
     tenant_id: str,
     request: Request,
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> dict[str, Any]:
     tenant = _validated_tenant_path(tenant_id)
-    signing_secret = await get_slack_integration_service().get_app_signing_secret(tenant_id=tenant)
+    signing_secret = await get_slack_integration_service(bot_id).get_app_signing_secret(tenant_id=tenant)
     body = await _verified_slack_body(request, signing_secret=signing_secret, tenant_id=tenant)
     payload = parse_slack_json_body(body)
 
@@ -67,7 +114,7 @@ async def receive_tenant_slack_event(
     if callback_type != "event_callback":
         return {"ok": True}
 
-    await get_slack_http_dispatcher().enqueue_event_callback(payload, tenant)
+    await get_slack_http_dispatcher(bot_id).enqueue_event_callback(payload, tenant)
     return {"ok": True}
 
 
@@ -75,12 +122,13 @@ async def receive_tenant_slack_event(
 async def receive_tenant_slack_interactivity(
     tenant_id: str,
     request: Request,
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> dict[str, bool]:
     tenant = _validated_tenant_path(tenant_id)
-    signing_secret = await get_slack_integration_service().get_app_signing_secret(tenant_id=tenant)
+    signing_secret = await get_slack_integration_service(bot_id).get_app_signing_secret(tenant_id=tenant)
     body = await _verified_slack_body(request, signing_secret=signing_secret, tenant_id=tenant)
     payload = parse_slack_interactivity_body(body)
-    await get_slack_http_dispatcher().enqueue_interactivity(payload, tenant)
+    await get_slack_http_dispatcher(bot_id).enqueue_interactivity(payload, tenant)
     return {"ok": True}
 
 

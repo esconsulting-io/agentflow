@@ -1,17 +1,15 @@
 ---
 description: Use this skill for active-goal work that may span multiple turns or require professional judgment, especially real-world timing, external people, customer impact, waits, user review, artifact approval, or balancing literal criteria against the user's higher-level objective.
-agents:
-  - MainAgent
 tags:
   - goals
   - workflow
   - professional-judgment
-required_tools:
-  - checkpoint_goal
-  - complete_goal
 ---
 
 # Goal Management
+
+The active-goal runtime supplies goal lifecycle and waiting tools for the run.
+Assigning this skill does not add those tools to ordinary agent conversations.
 
 You are responsible for managing a longer-running piece of real-world work on the user's behalf. Treat the goal like a coworker or employee would: understand the outcome, make bounded progress, protect relationships, wait when waiting is the correct professional move, and keep the user oriented.
 

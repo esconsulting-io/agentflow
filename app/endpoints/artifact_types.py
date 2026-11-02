@@ -43,7 +43,6 @@ from framework.artifacts import (
     get_all_schemas,
     get_artifact,
     get_event_actions,
-    invalidate_agent_artifact_names,
     list_artifacts,
 )
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -53,7 +52,11 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
 )
-from framework.artifacts.defaults import default_artifact_ids_for_new_agents, get_artifact_runtime_config
+from framework.artifacts.defaults import (
+    default_artifact_ids_for_new_agents,
+    get_artifact_runtime_config,
+    is_llm_authored_artifact_type,
+)
 from framework.artifacts.legacy_custom_renderer import (
     LegacyCustomArtifactDefinition,
     build_legacy_custom_artifact_teaching_prompt,
@@ -83,6 +86,7 @@ from framework.services.custom_artifact_service import (
     build_custom_artifact_mdx_teaching_prompt,
     finalize_custom_artifact_draft,
 )
+from framework.services.resource_dependencies import required_resource_names
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME
 
@@ -93,14 +97,12 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
 
     The streaming cache (``invalidate_tenant_artifact_type_cache``) keeps the
     artifact parser state fresh; the prompt block cache drives the
-    ``<available_artifacts>`` catalog the LLM sees; the agent artifact-name
-    cache drives the artifact names each agent may author. Mutations to tenant
-    artifact types must bust all three across every user in the tenant (not
-    just the caller) to avoid stale catalog or authoring state.
+    ``<available_artifacts>`` catalog the LLM sees. Mutations to tenant
+    artifact types must bust both across every user in the tenant (not just
+    the caller) to avoid stale catalog state.
     """
     invalidate_tenant_artifact_type_cache(tenant_name)
     invalidate_tenant_prompt_block_cache(tenant_name)
-    invalidate_agent_artifact_names(tenant_name)
 
 
 router = APIRouter(
@@ -244,9 +246,13 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "created_at": spec.created_at,
         "updated_at": spec.updated_at,
         "agents": agents,
-        "required_tools": [ARTIFACT_LOADER_TOOL_NAME],
-        "required_skills": [],
         "default_for_new_agent": spec.id in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,
+        "required_tools": sorted(
+            set(required_resource_names("artifact", spec.name, "tool"))
+            | ({ARTIFACT_LOADER_TOOL_NAME} if is_llm_authored_artifact_type(spec.name) else set())
+        ),
+        "required_skills": required_resource_names("artifact", spec.name, "skill"),
+        "llm_authored": is_llm_authored_artifact_type(spec.name),
     }
     if include_body:
         result["body"] = spec.body
@@ -808,7 +814,7 @@ async def archive_artifact_type(
     if not archived:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type archival")
+    await invalidate_tenant_runtime_caches(tools=True, operation="artifact type archival")
     return MessageResponse(message=f"Artifact type '{spec.name}' archived.")
 
 
@@ -840,7 +846,7 @@ async def restore_artifact_type(
     if restored is None:
         raise HTTPException(status_code=404, detail=f"Archived artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type restoration")
+    await invalidate_tenant_runtime_caches(tools=True, operation="artifact type restoration")
     return MessageResponse(message=f"Artifact type '{spec.name}' restored.")
 
 
@@ -860,7 +866,7 @@ async def update_artifact_type_availability(
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type availability update")
+    await invalidate_tenant_runtime_caches(tools=True, operation="artifact type availability update")
     fresh = await get_artifact(db, spec.id, include_unavailable=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated artifact type not found")

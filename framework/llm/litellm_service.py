@@ -1822,6 +1822,7 @@ def _preflight_provider_rate_card(
         "chat_completion": {"input_tokens", "output_tokens"},
         "embedding": {"input_tokens"},
         "tts": {"input_characters"},
+        "image_generation": {"input_tokens", "output_tokens", "output_image_tokens"},
     }.get(operation, set())
     if operation == "rerank":
         rerank_meters = meters & {"input_tokens", "search_queries"}
@@ -4606,6 +4607,7 @@ async def arm_provider_dispatch_accounting(
         raise LLMUsageAccountingError("Provider dispatch requires captured reservation prices")
     from framework.billing.request_price_ceiling import (
         estimate_provider_batch_reservation,
+        image_request_estimate,
         price_request_reservation,
         request_output_limit,
     )
@@ -4664,6 +4666,8 @@ async def arm_provider_dispatch_accounting(
                 "input_tokens": input_tokens,
                 "output_tokens": request_output_limit(params),
             }
+        elif price_snapshot.operation == "image_generation":
+            reservation_estimate = image_request_estimate(params)
         if operation != PROVIDER_BATCH_DISPATCH_OPERATION:
             # Always reprice the actual request; an earlier snapshot/hold is not
             # permission to reuse a different request's estimate.

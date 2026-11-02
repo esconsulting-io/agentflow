@@ -392,6 +392,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
             "scoped_skills",
             "scoped_artifacts",
             "tool_approval_policies",
+            "goal_mode_active",
         }
     )
     original_scoped_values = {key: (key in request_cache, request_cache.get(key)) for key in scoped_keys}
@@ -411,6 +412,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
             {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
         )
 
+    request_cache["goal_mode_active"] = runtime.client.goal_mode_active
     cache_token = current_request_cache.set(request_cache)
     interactive_token = current_interactive_client.set(runtime.client.interactive)
     agent_token = current_agent_id.set(runtime.identity.agent_id)

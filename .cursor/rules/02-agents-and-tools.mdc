@@ -93,11 +93,16 @@ class ResearchAgent(SubAgent):  # Must inherit SubAgent, NOT Agent
 ```
 
 Tools do **not** cascade through the parent graph, and tool definitions never declare consuming agents.
-`agents/tool_defaults.py` declares bundled initial `system_default` assignments during tenant convergence. Runtime
-availability comes only from active `agent_tools` rows. User enable/disable and exact-selection decisions are durable
-on the individual tool row, so convergence preserves those rows while adding newly introduced defaults that have no
+`agents/tool_defaults.py` declares bundled initial `system_default` assignments during tenant convergence.
+Persistent availability comes from active `agent_tools` rows. Authorized run-only Standard readers/loaders
+and active-goal tools use an isolated catalog with live dispatch checks. User enable/disable and exact-selection
+decisions are durable on the individual tool row, so convergence preserves those rows while adding newly introduced defaults that have no
 user decision. `framework/tools/catalog.py` contains a much smaller recommended set that creation UIs preselect for
-new agents and sub-agents; it is product guidance, not a type or eligibility rule. Flag-only internal capabilities
+new agents and sub-agents; it is product guidance, not a type or eligibility rule. Catalog source `system` is
+shown as Standard. Required assignments are separately reconciled by `framework/services/agent_tool_requirements.py`:
+conversation recovery is always required, resource requirements follow active assignments, and delegation controls follow
+active parent-child relationships. Required grants cannot be individually disabled; removing their last prerequisite
+removes only managed grants, preserving explicit selections and restoring earlier opt-outs. Flag-only internal capabilities
 such as reflection are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
 `tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 
@@ -353,27 +358,37 @@ runs the conversation's root agent, and is idempotent on duplicate seeds. Genera
 manifests (`framework/artifacts/manifest.py`) expose per-action `triggers_follow_up` so frontends
 and docs can reflect the wake-up contract.
 
-### Artifact assignment is the only gate
+### One resource dependency graph
 
-An agent learns about and emits only the artifact types assigned to it for the current run.
-`framework/artifacts/catalog.py::resolve_runtime_artifact_types` is the single answer: the agent's available
-`agent_artifacts` rows, intersected with the request's artifact-id scope and the signed runtime policy. An agent
-without a database id gets the empty set. `Agent.bind_runtime_artifact_types(request_context)` binds it
-(`set_runtime_artifact_types`) before tools resolve and prompt blocks render. Prompt previews, chat tool preflight and
-prewarm bind it the same way. Everything below reads that one set:
-- Skills declare the artifact types they teach with `required_artifacts:` frontmatter (`skills.required_artifacts`).
-  `<available_skills>` lists a skill, and `load_skill` loads it, only when every declared type is in the set.
-- Tools declare the artifact types they produce with `@tool(required_artifacts=(...))`. The runtime tool filter hides
-  the tool unless every type is in the set. Turning a tool-produced artifact off therefore turns its producer off.
-- The stream parser allow-list is the LLM-authored subset. `ArtifactMiddleware` requires it, buffers every known
-  artifact tag, and fails closed on an unassigned one (closed, unclosed at stream end, or `ref="cr_..."`). Its single
-  seam, `_strip_unassigned_artifact`, logs the type and replaces the tag with a short `UNASSIGNED_ARTIFACT_NOTE`, so
-  raw tag text never reaches the user or the saved response.
+Tool, skill, artifact and KB selections are roots of one dependency graph
+(`framework/services/resource_dependencies.py`, design in `docs/agent-resource-dependencies.md`). Each edge has one
+declaration: tools name the artifact types they produce (`@tool(required_artifacts=(...))`) and their playbooks
+(`TOOL_REQUIRED_SKILLS` / `TOOL_COMPANIONS` in `framework/tools/catalog.py`); artifacts name the tools and skills they
+need (`@artifact(required_tools=..., required_skills=...)`; LLM-authored types also need `load_artifact_spec`); skills
+name `required_tools` and `required_artifacts:` frontmatter on their catalog row, plus bundled companions
+(`framework/skills/catalog.py::SKILL_COMPANIONS`). Tool↔artifact dependencies are bidirectional: selecting a producer
+includes its output, and selecting an output supplies its tools.
 
-Convergence fills assignments but never overrides a user's choice. Tenant bootstrap grants the artifact types needed by
-each default skill and default tool grant (insert-if-absent, so a disabled row stays disabled). Attaching one skill
-(`attach_agent_resource_with_required_tools`) adds the types it teaches. A full assignment snapshot treats the
-submitted artifact selection as authoritative, so a dependent skill or tool goes dormant instead of re-adding the type.
+The same graph drives:
+- **Convergence** — `framework/services/agent_tool_requirements.py::sync_agent_tool_requirements` grants every
+  capability-required tool (baseline conversation/attachment/mention tools, sub-agent controls for parents,
+  `message_parent` for children, KB tools for assigned available KBs, loaders, MCP resource readers, graph closures)
+  as `system_default` rows marked `_managed_by_tool_requirement` with `_required_by` reasons, restoring an earlier
+  user opt-out once the last requirement goes. Derived skills and artifacts are never persisted; only independent
+  roots are. Removing a still-required tool returns HTTP 409.
+- **Runtime** — `framework/services/runtime_resource_catalog.py::runtime_resource_catalog` composes a run's skills and
+  artifact types from the agent's roots, the run's callable tools, scopes, goal mode and the signed runtime policy.
+  `Agent.bind_runtime_artifact_types(request_context, tool_names=...)` binds that composition
+  (`set_runtime_resources`) once the run's tool catalog is resolved; prompt previews, chat tool preflight and prewarm
+  bind it from assigned roots. A producer whose dependencies are missing, paused, scope-excluded or policy-disabled is
+  omitted from the run (`unavailable_tool_names`); explicitly selecting it fails. `<available_skills>`,
+  `<available_artifacts>`, `load_skill` and `load_artifact_spec` read the bound composition.
+- The stream parser allow-list is the LLM-authored subset of the bound artifact types. `ArtifactMiddleware` requires
+  it, buffers every known artifact tag, and fails closed on an unbound one (closed, unclosed at stream end, or
+  `ref="cr_..."`). Its single seam, `_strip_unassigned_artifact`, logs the type and replaces the tag with a short
+  `UNASSIGNED_ARTIFACT_NOTE`, so raw tag text never reaches the user or the saved response.
+- Prompt Builder composes an unsaved draft with the same resolver; Agent Lab accepts derived resource ids only when
+  the source agent's graph includes them.
 
 Sandboxed HTML artifacts (`html_canvas`, `motion_html_canvas`) validate generated documents
 through `framework/artifacts/html_safety.py::validate_html_canvas_document` before persistence:

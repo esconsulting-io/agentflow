@@ -47,7 +47,6 @@ from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
-from framework.artifacts import invalidate_agent_artifact_names
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
 from framework.artifacts.markers import artifact_marker_ids
 from framework.artifacts.summarizers import artifact_title
@@ -68,6 +67,7 @@ from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
+    ImageGenerationModelId,
     JsonSchemaModelId,
     ReasoningConfig,
     ReasoningEffortValue,
@@ -122,6 +122,7 @@ from framework.services.agent_resource_tool_requirements import (
     AgentResourceType,
     attach_agent_resource_with_required_tools as attach_agent_resource_with_required_tools_in_transaction,
 )
+from framework.services.agent_tool_requirements import RequiredResourceError
 from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES, ArtifactService
 from framework.services.budget_warning_service import get_for_turn
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
@@ -837,6 +838,12 @@ class ToolInfo(BaseModel):
     created_by_user_id: str | None = None
     default_for_new_agent: bool = False
     required_for: list[str] = Field(default_factory=list)
+    required_tools: list[str] = Field(default_factory=list)
+    required_skills: list[str] = Field(default_factory=list)
+    required_artifacts: list[str] = Field(default_factory=list)
+    available_during: list[str] = Field(default_factory=list)
+    required_by: list[str] = Field(default_factory=list)
+    automatically_attached: bool = False
     agents: list[ToolAgentInfo] = Field(default_factory=list)
     # For ``source == "mcp_server"`` tools: which connected MCP server the tool came from.
     # ``mcp_server_id`` is the ``mcp_servers`` UUID (stable, for grouping/filtering);
@@ -1879,6 +1886,7 @@ class AgentConfigResponse(BaseModel):
     max_reflection_attempts: int
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
+    image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None = None
     tool_ids: list[str]
     kb_ids: list[str]
@@ -1914,6 +1922,7 @@ class AgentConfigUpdate(BaseModel):
     # Null is a MEANINGFUL update: switch the agent to inherit the tenant/global
     # judge. Exempted from the null-guard below.
     reflection_model: JsonSchemaModelId | None = None
+    image_generation_model: ImageGenerationModelId | None = None
     reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     tool_ids: list[str] | SkipJsonSchema[None] = None
     kb_ids: list[str] | SkipJsonSchema[None] = None
@@ -1931,7 +1940,13 @@ class AgentConfigUpdate(BaseModel):
         the tenant/global judge), not "leave unchanged". ``reflection_criteria``
         is exempt too: null clears the rubric addendum.
         """
-        nullable_fields = {"prompt_chips", "mention_type_keys", "reflection_model", "reflection_criteria"}
+        nullable_fields = {
+            "prompt_chips",
+            "mention_type_keys",
+            "reflection_model",
+            "image_generation_model",
+            "reflection_criteria",
+        }
         invalid_fields = sorted(
             field_name for field_name in self.model_fields_set - nullable_fields if getattr(self, field_name) is None
         )
@@ -2355,14 +2370,7 @@ async def invalidate_runtime_caches_after_commit(
     """Best-effort cache invalidation after an irreversible database commit."""
     unique_agent_ids = list(dict.fromkeys(agent_ids))
 
-    # Every agent, sub-agent and agent-resource mutation funnels through here
-    # after committing, so this is where the per-agent artifact-name cache is
-    # dropped: an artifact attach/detach, an agent's replaced artifact selection
-    # and a deleted artifact type all change what the agent may author. Drops
-    # the whole tenant, so a caller that passes no agent id still clears. Runs
-    # first — the registry branch below can return early.
     tenant_id = get_current_tenant()
-    invalidate_agent_artifact_names(tenant_id)
     # Resource selections also change the catalogs shown to the model. Rebuilding
     # agent instances alone leaves these independently cached prompt blocks stale.
     if tenant_id is not None:
@@ -2458,8 +2466,15 @@ async def detach_agent_resource(
     unassign: Callable[[], Awaitable[bool]],
     not_assigned_detail: str,
 ) -> None:
-    """Detach or disable one agent resource and invalidate its runtime tree."""
-    removed = await unassign()
+    """Detach or disable one agent resource and invalidate its runtime tree.
+
+    A resource another selection still includes is protected: the removal rolls
+    back and returns HTTP 409 naming the owners.
+    """
+    try:
+        removed = await unassign()
+    except RequiredResourceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not removed:
         raise HTTPException(status_code=404, detail=not_assigned_detail)
     await invalidate_agent_resource_runtime_cache(agent_db_id, tools=False, operation=operation)

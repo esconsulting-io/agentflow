@@ -10,13 +10,9 @@ from framework.artifacts.action_specs import (
 )
 from framework.artifacts.catalog import (
     Artifact as Artifact,
-    clear_agent_artifact_names_cache as clear_agent_artifact_names_cache,
     derive_status as derive_status,
     get_artifact as get_artifact,
-    invalidate_agent_artifact_names as invalidate_agent_artifact_names,
-    list_artifact_names as list_artifact_names,
     list_artifacts as list_artifacts,
-    resolve_runtime_artifact_types as resolve_runtime_artifact_types,
 )
 from framework.artifacts.defaults import (
     ArtifactAutoOpen as ArtifactAutoOpen,

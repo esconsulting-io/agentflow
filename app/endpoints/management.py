@@ -108,19 +108,18 @@ from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_relationships,
 )
-from framework.services.agent_resource_tool_requirements import (
-    converge_agent_required_tools,
-    resolve_agent_tool_snapshot,
-)
+from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
+from framework.services.resource_dependencies import required_resource_names
 from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
     validate_artifact_ids,
@@ -140,11 +139,15 @@ from framework.services.tool_service import (
     ToolService,
     tool_runtime_from_data,
 )
+from framework.skills.catalog import required_skill_names
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
+    RUN_RESOURCE_TOOL_LABELS,
     SYSTEM_TOOL_SOURCE,
+    TOOL_COMPANIONS,
+    TOOL_REQUIRED_SKILLS,
     is_default_for_new_agent,
     required_for_resource_labels,
     validate_tool_source,
@@ -478,6 +481,7 @@ def _build_agent_config_response(
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         reflection_model=config.reflection_model,
+        image_generation_model=config.image_generation_model,
         reflection_criteria=config.reflection_criteria,
         tool_ids=visible_tool_ids,
         kb_ids=kb_ids,
@@ -796,6 +800,12 @@ async def _build_tool_info(
         created_by_user_id=persisted_tool.created_by_user_id if persisted_tool is not None else None,
         default_for_new_agent=is_default_for_new_agent(tool.name),
         required_for=list(required_for_resource_labels(tool.name)),
+        required_tools=list(TOOL_COMPANIONS.get(tool.name, ())),
+        required_skills=sorted(required_skill_names(set(TOOL_REQUIRED_SKILLS.get(tool.name, ())))),
+        required_artifacts=required_resource_names("tool", tool.name, "artifact"),
+        available_during=list(RUN_RESOURCE_TOOL_LABELS.get(tool.name, ())),
+        required_by=assignment_config.get("_required_by", []) if assignment_config is not None else [],
+        automatically_attached=bool(assignment_config and assignment_config.get("_managed_by_tool_requirement")),
         # The per-agent fallback mirrors the global catalog's ``agents``
         # contract: only an enabled assignment counts as an active one.
         agents=assigned_agents
@@ -1264,6 +1274,7 @@ async def _apply_agent_config_updates(
                 "enable_reflection",
                 "max_reflection_attempts",
                 "reflection_model",
+                "image_generation_model",
                 "reflection_criteria",
                 "llm_config",
             }
@@ -1284,8 +1295,9 @@ async def _apply_agent_config_updates(
     updates = config_update.model_dump(exclude_none=True)
     if prompt_chips_was_set and config_update.prompt_chips is None:
         updates["prompt_chips"] = None
-    # Explicit null on reflection_model means "switch to inherit" — carry it
-    # through the exclude_none dump so the column is cleared, not preserved.
+    # Explicit null on model overrides restores inheritance; preserve it through exclude_none.
+    if "image_generation_model" in config_update.model_fields_set:
+        updates["image_generation_model"] = config_update.image_generation_model
     if "reflection_model" in config_update.model_fields_set and config_update.reflection_model is None:
         updates["reflection_model"] = None
     # Explicit null or empty string on reflection_criteria means "clear the rubric
@@ -1361,12 +1373,17 @@ async def _apply_agent_config_updates(
         updates["metadata"] = current_metadata
 
     async with db.async_session_factory() as session:
-        resolved_tool_ids: list[str] | None = None
-        if "llm_config" in updates or updates.get("is_active") is True:
-            await db.lock_agent_model_policy_in_session(session)
-        preserve_existing_tool_sources = False
-        if new_kb_ids is not None:
-            try:
+        try:
+            await lock_catalog_resource_assignments(
+                session,
+                knowledge_base_ids=new_kb_ids,
+                skill_ids=new_skill_ids,
+                artifact_ids=new_artifact_ids,
+                tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
+            )
+            if "llm_config" in updates or updates.get("is_active") is True:
+                await db.lock_agent_model_policy_in_session(session)
+            if new_kb_ids is not None:
                 new_kb_ids = await validate_knowledge_base_ids(
                     db,
                     raw_kb_ids,
@@ -1375,39 +1392,21 @@ async def _apply_agent_config_updates(
                     lock_for_assignment=True,
                     authorize_assignment=authorize_kb_assignment,
                 )
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-        # Resolve the tool snapshot inside the write transaction, under the agent
-        # advisory lock, so a resource attach committed concurrently is observed
-        # here instead of being clobbered by a stale desired list.
-        try:
-            if tool_resource_fields:
-                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
-                    session,
-                    agent_id,
-                    requested_tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
-                    requested_kb_ids=new_kb_ids if "kb_ids" in resource_fields else None,
-                    requested_skill_ids=new_skill_ids if "skill_ids" in resource_fields else None,
-                    requested_artifact_ids=new_artifact_ids if "artifact_ids" in resource_fields else None,
-                )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-        try:
             tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
             updated_agent = await db.update_agent_configuration_in_session(
                 session,
                 agent_id,
                 updates,
-                tool_ids=resolved_tool_ids,
+                tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
                 kb_ids=new_kb_ids,
                 skill_ids=new_skill_ids,
                 artifact_ids=new_artifact_ids,
                 guardrail_ids=new_guardrail_ids,
                 tool_approval_overrides=tool_approval_overrides,
-                preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
-        except (InvalidToolAssignmentsError, ValueError) as exc:
+        except RequiredToolError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if updated_agent is None:
             raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
@@ -1660,7 +1659,10 @@ async def update_global_tool_enabled(
 
     persisted, _runtime_tool = await _resolve_global_tool_for_enablement(tool_identifier)
 
-    updated = await ToolService.set_tool_active(persisted.id, update.enabled)
+    try:
+        updated = await ToolService.set_tool_active(persisted.id, update.enabled)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
@@ -2128,7 +2130,6 @@ async def update_tool_enabled(
     try:
         if update.enabled:
             await db.assign_tool_to_agent(agent_id, persisted.id if persisted is not None else tool.id)
-            await converge_agent_required_tools(db, agent_id)
             if not agent.tool_manager.get_tool(tool.name):
                 agent.register_tool(tool)
         else:
@@ -2137,6 +2138,8 @@ async def update_tool_enabled(
             )
             await db.unassign_tool_from_agent(agent_id, tool_id)
             agent.tool_manager.remove_tool(tool.name)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -2762,6 +2765,8 @@ async def unregister_tool(
     db = await get_database()
     try:
         await db.unassign_tool_from_agent(agent_id, persisted.id if persisted is not None else tool.id)
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     success = agent.tool_manager.remove_tool(tool.name)

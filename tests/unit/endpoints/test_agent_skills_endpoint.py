@@ -40,6 +40,7 @@ def _expected_skill_fields(skill: Skill) -> dict:
     managed = skill.name == "brand"
     return {
         "required_tools": sorted(skill.required_tools),
+        "required_skills": [],
         "required_artifacts": sorted(skill.required_artifacts),
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
@@ -73,7 +74,9 @@ async def test_agent_skills_include_registered_support_files(monkeypatch: pytest
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False, session=None) -> list[Skill]:
+    async def _list_skills(
+        *, db: _FakeDB, agent_id: str, include_disabled: bool = False, include_unavailable: bool = False, session=None
+    ) -> list[Skill]:
         assert agent_id == "agent-1"
         assert include_disabled is False
         return [brand, magazine]
@@ -147,7 +150,9 @@ async def test_agent_skills_file_query_count_is_constant(
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    async def _list_skills(*, db: _FakeDB, agent_id: str, include_disabled: bool = False, session=None) -> list[Skill]:
+    async def _list_skills(
+        *, db: _FakeDB, agent_id: str, include_disabled: bool = False, include_unavailable: bool = False, session=None
+    ) -> list[Skill]:
         query_counts["catalog"] += 1
         assert agent_id == "agent-db-id"
         return skills
@@ -419,5 +424,5 @@ async def test_delete_skill_invalidates_tenant_runtime_caches(monkeypatch: pytes
     assert deleted_ids == [skill.id]
     # Deleting a skill deactivates its catalog row for every attached agent,
     # so cached agent trees across the tenant must be rebuilt.
-    runtime_invalidation.assert_awaited_once_with(tools=False, operation="skill deletion")
+    runtime_invalidation.assert_awaited_once_with(tools=True, operation="skill deletion")
     assert response.message == "Skill 'custom-skill' deleted."

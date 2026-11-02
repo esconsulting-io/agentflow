@@ -16,6 +16,12 @@ from sqlalchemy import text
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
 
+# Rare dependency-definition mutations serialize with each other; assignments
+# instead share-lock their concrete resource rows and remain concurrent.
+# Catalog writers hold the ownership activation SHARE guard before this mutex,
+# so an operator drain cannot overtake writers queued for dependency edits.
+RESOURCE_DEPENDENCY_EDIT_LOCK = "resource-dependency-edit"
+
 
 def agent_lock_key(agent_id: str) -> str:
     return f"agent:{agent_id}"
@@ -87,6 +93,7 @@ async def execution_guard(
     agent_id: str | None = None,
     tool_names: Collection[str] = (),
     expected_tool_fingerprints: Mapping[str, str] | None = None,
+    runtime_tool_fingerprints: Mapping[str, str] | None = None,
     parent_agent_id: str | None = None,
     child_agent_ids: Collection[str] = (),
     expected_relationship_fingerprints: Mapping[str, str] | None = None,
@@ -130,6 +137,7 @@ async def execution_guard(
                 requested_tools,
                 expected_tool_fingerprints,
                 session=session,
+                runtime_fingerprints=runtime_tool_fingerprints,
             )
         if parent_agent_id is not None:
             await require_active_sub_agent_relationships(

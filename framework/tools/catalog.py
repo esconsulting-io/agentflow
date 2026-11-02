@@ -21,14 +21,15 @@ TOOL_SOURCE_VALUES = frozenset(
     }
 )
 
-PLANNING_TOOL_NAMES = ("planning", "update_plan")
 SKILL_LOADER_TOOL_NAME = "load_skill"
 ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
 # Agents that can call a connected MCP server can also read the resources it publishes.
 MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 
 # This product default is not a tool type or an eligibility rule. Creation UIs
-# preselect these tools and submit the user's exact final choice.
+# preselect these tools and submit the user's exact final choice. Tools that a
+# capability requires (baseline, sub-agent, parent, KB, skill and artifact
+# loaders) are derived from the dependency graph instead of preselected here.
 NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
     {
         "ask_question",
@@ -36,33 +37,60 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "delete_wiki",
         "edit_wiki",
         "forget_memory",
-        "get_cached_result",
-        "get_sub_agent_progress",
-        *GOAL_STATE_TOOL_NAMES,
-        "load_artifact_spec",
-        "load_skill",
         "load_wiki",
-        "message_parent",
-        "message_sub_agent",
         "move_wiki",
-        *PLANNING_TOOL_NAMES,
-        "read_attachment",
-        "read_conversation",
         "read_artifact",
-        "update_artifact",
+        "read_conversation",
         "recall_memory",
-        "retrieval",
+        "save_as_file",
         "save_memory",
-        "search_attachments",
         "search_current_conversation",
         "search_past_conversations",
         "search_web",
-        "stop_sub_agent",
+        "update_artifact",
         "write_wiki",
     }
 )
 
+BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
+    "get_cached_result": ("Conversation history",),
+    "search_current_conversation": ("Conversation history",),
+    "search_past_conversations": ("Conversation history",),
+    "read_conversation": ("Conversation history",),
+    "search_attachments": ("Attachments",),
+    "read_attachment": ("Attachments",),
+    "get_mention_context": ("Mentions",),
+}
+
+# These are execution playbooks, not a reverse index of every skill that uses
+# a tool. For example, file export must not grant report-preparation guidance.
+TOOL_REQUIRED_SKILLS: dict[str, tuple[str, ...]] = {
+    "create_html_canvas": ("html-canvas",),
+    "create_motion_html_canvas": ("motion-html-canvas",),
+    "create_podcast_episode": ("podcast-production",),
+    "planning": ("planning",),
+}
+
+TOOL_COMPANIONS: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(TOOL_REQUIRED_SKILLS, (SKILL_LOADER_TOOL_NAME,)),
+    "planning": ("update_plan", SKILL_LOADER_TOOL_NAME),
+    "retrieval": ("read_kb_document",),
+}
+GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}
+RUN_RESOURCE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
+    "retrieval": ("Run knowledge bases",),
+    "read_kb_document": ("Run knowledge bases",),
+    SKILL_LOADER_TOOL_NAME: ("Run skills", "Active goal"),
+    ARTIFACT_LOADER_TOOL_NAME: ("Run artifacts",),
+    **dict.fromkeys(GOAL_RUNTIME_TOOL_NAMES, ("Active goal",)),
+}
+
 RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {
+    **BASELINE_TOOL_LABELS,
+    "message_sub_agent": ("Sub-agents",),
+    "get_sub_agent_progress": ("Sub-agents",),
+    "stop_sub_agent": ("Sub-agents",),
+    "message_parent": ("Parent agents",),
     **dict.fromkeys(KB_CAPABILITY_TOOL_NAMES, ("Knowledge bases",)),
     SKILL_LOADER_TOOL_NAME: ("Skills",),
     ARTIFACT_LOADER_TOOL_NAME: ("Artifacts",),

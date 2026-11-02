@@ -34,12 +34,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.agent import Agent
-from framework.context.tool_context import set_runtime_artifact_types
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.artifact_review_markers import _UNUSABLE_STREAM_STATUSES
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [
@@ -192,7 +192,7 @@ class _ReflectionDraftAgent(Agent):
 
     async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:  # noqa: ARG002
         # No real DB: the scenario's agent is assigned exactly the report artifact.
-        set_runtime_artifact_types(frozenset({"report"}))
+        bind_runtime_artifact_types_fixture(frozenset({"report"}))
         return frozenset({"report"})
 
     async def reflect(

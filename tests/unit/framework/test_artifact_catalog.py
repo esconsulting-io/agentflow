@@ -12,7 +12,6 @@ from framework.artifacts.catalog import (
     Artifact,
     derive_status,
     get_artifact,
-    list_artifact_names,
     list_artifacts,
 )
 
@@ -221,8 +220,6 @@ class TestListArtifacts:
         assert artifacts[0].owner_scope.model_dump() == owner
         assert artifacts[1].owner_scope is None
         assert len(session.executed) == 2
-        assert session.executed[0].params is None
-        assert "WHERE is_active = true AND available = true ORDER BY name" in session.executed[0].statement
 
     @pytest.mark.asyncio
     async def test_scope_empty_list_returns_empty_result(self) -> None:
@@ -291,74 +288,3 @@ class TestGetArtifact:
         artifact = await get_artifact(db=db, id_or_name="missing")
 
         assert artifact is None
-
-
-class TestListArtifactNames:
-    """Prompt assembly reads this on every turn, so it must stay a narrow read.
-
-    A fake session is the only seam at unit level, so the query's shape is
-    asserted as SQL text. Each clause asserted here is one the query cannot lose
-    without a production bug: dropping ``a.available = true`` tells the agent it
-    may author a type the tenant switched off, and re-selecting ``body`` /
-    ``render_spec`` / ``example_content`` puts the teaching prompt, renderer
-    definition and worked example on the wire to read two metadata columns.
-    """
-
-    @pytest.mark.asyncio
-    async def test_reads_only_id_and_name_of_the_agents_available_assignments(self) -> None:
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None), ("id-calendar", "calendar", None)]))
-        db = _FakeDb(session)
-
-        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123")
-
-        assert names == frozenset({"report", "calendar"})
-        statement = " ".join(session.executed[0].statement.split())
-        assert statement == (
-            "SELECT a.id::text, a.name FROM artifacts a "
-            "JOIN agent_artifacts j ON a.id = j.artifact_id "
-            "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
-            "AND a.available = true"
-        )
-        assert session.executed[0].params == {"agent_id": "agent-123"}
-
-    @pytest.mark.asyncio
-    async def test_scope_never_reaches_sql_so_the_cached_row_set_stays_reusable(self) -> None:
-        """``scope`` is per-request state; the cached entry must outlive it.
-
-        Pushing the allowlist into the query would make the fetched rows answer
-        only that one request's narrowing, which is exactly what cannot be
-        shared with the next turn.
-        """
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None), ("id-calendar", "calendar", None)]))
-        db = _FakeDb(session)
-
-        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=["id-report"])
-
-        assert names == frozenset({"report"})
-        assert "id::text IN" not in session.executed[0].statement
-        assert session.executed[0].params == {"agent_id": "agent-123"}
-
-    @pytest.mark.asyncio
-    async def test_empty_scope_narrows_to_nothing_instead_of_everything(self) -> None:
-        """An empty allowlist grants no artifacts — it must not read as 'unscoped'."""
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None)]))
-        db = _FakeDb(session)
-
-        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=[])
-
-        assert names == frozenset()
-
-    @pytest.mark.asyncio
-    async def test_scope_cannot_grant_an_artifact_the_agent_is_not_assigned(self) -> None:
-        """The allowlist intersects the junction result; it never adds to it."""
-        session = _FakeSession(_FakeResult(rows=[("id-report", "report", None)]))
-        db = _FakeDb(session)
-
-        names = await list_artifact_names(
-            db=db,
-            tenant_id="tenant-a",
-            agent_id="agent-123",
-            scope=["id-report", "id-not-assigned"],
-        )
-
-        assert names == frozenset({"report"})

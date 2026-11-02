@@ -150,16 +150,7 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
-    expected_names = (
-        "draft_plan",
-        "html_canvas",
-        "magazine",
-        "model_council",
-        "model_election",
-        "motion_html_canvas",
-        "report",
-        "podcast_episode",
-    )
+    expected_names = ("report",)
     assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in expected_names]
 
 
@@ -743,7 +734,7 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
     )
 
     assert set_calls == [(artifact_id, False)]
-    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type availability update")
+    runtime_invalidation.assert_awaited_once_with(tools=True, operation="artifact type availability update")
     assert response["available"] is False
 
 
@@ -1042,9 +1033,9 @@ async def test_archive_artifact_type_invalidates_catalog_runtime(monkeypatch: py
 
     assert archived == [(artifact_id, "custom_artifact")]
     assert invalidated_tenants == ["tenant-a"]
-    # The inactive catalog row drops out of runtime joins; preserve assignments
-    # so restore can make the resource available again without reconfiguration.
-    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type archival")
+    # Catalog lifecycle also converges implicit tools; expire executable caches
+    # while retaining resource assignments for restoration.
+    runtime_invalidation.assert_awaited_once_with(tools=True, operation="artifact type archival")
     assert response.message == "Artifact type 'custom_artifact' archived."
 
 
@@ -1178,7 +1169,7 @@ async def test_restore_artifact_type_reactivates_definition_with_assignments_int
 
     assert restored_ids == [artifact_id]
     assert response.message == "Artifact type 'custom_artifact' restored."
-    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type restoration")
+    runtime_invalidation.assert_awaited_once_with(tools=True, operation="artifact type restoration")
 
 
 @pytest.mark.asyncio
