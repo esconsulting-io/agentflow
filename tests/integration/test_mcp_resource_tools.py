@@ -434,7 +434,7 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
             names = agent.resolve_selected_tool_names(None)
             assert {name, "list_mcp_resources", "read_mcp_resource"} <= names
             assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(
-                agent.resolve_selected_tool_names(["read_file"])
+                agent.resolve_selected_tool_names(["read_attachment"])
             )
             set_tools(names)
             resources = _result(await _run(list_mcp_resources, {"server": server}, agent_id=agent_id))

@@ -15,6 +15,7 @@ from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.registry import TenantToolState, tool_registry
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.customer_toolkit_service import _deactivate_tool, _reactivate_tool
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.catalog import BASELINE_TOOL_LABELS
@@ -105,7 +106,7 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
             "search_current_conversation",
             "search_past_conversations",
             "read_conversation",
-            "read_file",
+            "read_attachment",
             "search_attachments",
             "get_mention_context",
         }
@@ -142,7 +143,10 @@ async def test_main_agent_can_read_saved_drafts_after_tool_convergence(monkeypat
         session.add(Agent(id=agent_id, name=agent_name, is_system_agent=True))
         await session.commit()
     try:
+        # Tenant convergence is the tool sync followed by requirement sync; get_cached_result is a baseline
+        # requirement of every agent, not a persisted bundled default.
         await TenantToolState().sync_system_tools_to_db(database)
+        await sync_agent_tool_requirements(database, agent_ids=[agent_id])
         assignments = await get_active_agent_tool_assignments(database, [agent_id])
         assert "get_cached_result" in assignments[agent_id].tool_names
         assert await _assignment(database, agent_id, "get_cached_result") == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)

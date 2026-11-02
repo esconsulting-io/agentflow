@@ -149,6 +149,10 @@ async def _fresh_db_instance(_tenant_context):
     await close_database()
 
 
+# An independently selected search keeps its document reader; view_slides is granted only by an available KB.
+INDEPENDENT_SEARCH_TOOL_NAMES = {"retrieval", "read_kb_document"}
+
+
 @pytest.fixture
 async def lifecycle_state():
     db = await get_database()
@@ -195,9 +199,10 @@ async def test_kb_pause_restores_implicit_tools_without_changing_saved_owners(
         assert await db.get_knowledge_bases(state.agent_id) == [state.kb_id]
         rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
         if available or independent_search:
-            assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
+            expected = set(KB_CAPABILITY_TOOL_NAMES) if available else INDEPENDENT_SEARCH_TOOL_NAMES
+            assert set(rows) == expected
             assert all(row.is_active for row in rows.values())
-            await require_active_agent_tools(db, state.agent_id, list(KB_CAPABILITY_TOOL_NAMES))
+            await require_active_agent_tools(db, state.agent_id, sorted(expected))
             if independent_search:
                 assert rows["retrieval"].assignment_source == "user"
         else:
@@ -306,7 +311,7 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
         await require_active_agent_tools(db, state.agent_id, ["get_cached_result"])
         assert await db.get_knowledge_bases(state.agent_id) == []
         rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
-        assert set(rows) == (set(KB_CAPABILITY_TOOL_NAMES) if independent_search else set())
+        assert set(rows) == (INDEPENDENT_SEARCH_TOOL_NAMES if independent_search else set())
         async with db.async_session_factory() as session:
             revoked = list(
                 (
