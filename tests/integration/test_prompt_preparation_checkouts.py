@@ -31,7 +31,6 @@ from framework.execution.runtime_partition import bound_scope_partition
 import framework.prompts  # noqa: F401 - discover the production builders
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 NAMES = [
@@ -123,8 +122,6 @@ async def preparation_fixture(monkeypatch, count):
     for module in (catalog_block, memory_service, wiki_service, brand_profile_service, tenant_config_service, mentions):
         monkeypatch.setattr(module, "get_database", database)
     set_full_context_fixture(None, os.environ["TENANT"], user_id, agent_id=agent_id)
-    # A real run binds its assigned artifact types before prompt blocks render.
-    bind_runtime_artifact_types_fixture(frozenset(f"prompt_{suffix}_{index:03}" for index in range(count)))
     registry = PromptBlockRegistry()
     for name in NAMES:
         registry._register(replace(prompt_block_registry.get_block(name)))

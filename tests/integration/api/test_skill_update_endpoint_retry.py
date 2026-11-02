@@ -230,7 +230,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
 
         # And the skill renders in the agent's available-skills catalog.
         skill = await get_skill(db, skill_id, include_disabled=True)
-        assert filter_skills_for_runtime([skill], frozenset(converged), frozenset()) == [skill]
+        assert filter_skills_for_runtime([skill], frozenset(converged)) == [skill]
     finally:
         await _delete_agent(db, agent_id)
         await _delete_skill(db, skill_id)
