@@ -3,6 +3,7 @@ Conversation title generation service with database integration.
 """
 
 import asyncio
+from dataclasses import dataclass
 import hashlib
 
 from framework.context.tool_context import get_tenant_id
@@ -30,12 +31,19 @@ def _strip_wrapping_quotes(title: str) -> str:
 _DEFAULT_CONVERSATION_TITLE = conversation_title_store.DEFAULT_TITLE
 
 
+@dataclass(frozen=True)
+class _InflightGeneration:
+    task: asyncio.Task[str | None]
+    force: bool
+    message: str
+
+
 class ConversationTitleService:
     """Service for generating conversation titles."""
 
     def __init__(self, llm_service: LiteLLMService | None = None):
         self.llm_service = llm_service
-        self._inflight: dict[tuple[str, str], asyncio.Task[str | None]] = {}
+        self._inflight: dict[tuple[str, str], _InflightGeneration] = {}
 
     @staticmethod
     def _current_tenant() -> str:
@@ -58,33 +66,38 @@ class ConversationTitleService:
         tenant = self._current_tenant()
         inflight_key = (tenant, conversation_id)
 
-        # A forced refresh waits for the generation already in flight and then
-        # replaces its title; an unforced call shares that generation's result.
-        while (existing_task := self._inflight.get(inflight_key)) is not None:
-            if not force:
-                return await asyncio.shield(existing_task)
-            await asyncio.shield(existing_task)
-            if self._inflight.get(inflight_key) is existing_task:
+        # An unforced call shares the generation already in flight, as does a forced
+        # call that would regenerate from the same seed the in-flight forced run uses.
+        # Any other forced refresh waits for that generation and then replaces its title.
+        while (existing := self._inflight.get(inflight_key)) is not None:
+            if not force or (existing.force and existing.message == message):
+                return await asyncio.shield(existing.task)
+            await asyncio.shield(existing.task)
+            if self._inflight.get(inflight_key) is existing:
                 self._inflight.pop(inflight_key, None)
 
         # Reserve before any await; callers share the database lookup and model
         # request without serializing unrelated conversations behind a lock.
-        task = asyncio.create_task(
-            self._do_generate_title(
-                message,
-                conversation_id,
-                max_length,
-                tenant_id=tenant,
-                force=force,
-                user_seq=user_seq,
-                claim_token=claim_token,
-            )
+        generation = _InflightGeneration(
+            task=asyncio.create_task(
+                self._do_generate_title(
+                    message,
+                    conversation_id,
+                    max_length,
+                    tenant_id=tenant,
+                    force=force,
+                    user_seq=user_seq,
+                    claim_token=claim_token,
+                )
+            ),
+            force=force,
+            message=message,
         )
-        self._inflight[inflight_key] = task
+        self._inflight[inflight_key] = generation
         try:
-            return await task
+            return await generation.task
         finally:
-            if self._inflight.get(inflight_key) is task:
+            if self._inflight.get(inflight_key) is generation:
                 self._inflight.pop(inflight_key, None)
 
     async def _do_generate_title(
