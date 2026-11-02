@@ -21,7 +21,7 @@ def test_upgrade_records_a_judge_for_every_run_including_runs_that_predate_judge
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the upgrade refuses, or leaves without a judge, the runs created before judge attempts existed."""
-    migration = importlib.import_module("migrations.versions.0264_evaluation_run_judge")
+    migration = importlib.import_module("migrations.versions.0306_evaluation_judges")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     try:
@@ -48,7 +48,7 @@ def test_upgrade_records_a_judge_for_every_run_including_runs_that_predate_judge
                 )
             )
             monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
-            migration.upgrade()
+            migration._upgrade_evaluation_run_judge()
             judges = {
                 row.id: (row.judge_model_id, row.judge_reasoning)
                 for row in connection.execute(
@@ -60,5 +60,5 @@ def test_upgrade_records_a_judge_for_every_run_including_runs_that_predate_judge
 
     assert judges == {
         "judged": ("openai/gpt-5.4-nano", {"mode": "omitted"}),
-        "pre-judge": (migration.JUDGE_AGENT_MODEL_ID, {"mode": "omitted"}),
+        "pre-judge": (migration._evaluation_run_judge_JUDGE_AGENT_MODEL_ID, {"mode": "omitted"}),
     }

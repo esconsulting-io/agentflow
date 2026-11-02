@@ -122,21 +122,18 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
             sa.text(f"ALTER TABLE conversations ADD CONSTRAINT check_conversation_origin_type {head_constraint}")
         )
 
-        eval_origin_migration = importlib.import_module("migrations.versions.0240_eval_attempt_origin")
-        monkeypatch.setattr(eval_origin_migration, "op", Operations(MigrationContext.configure(connection)))
-        eval_origin_migration.upgrade()
+        experiment_migration = importlib.import_module("migrations.versions.0301_experiment_origin")
+        monkeypatch.setattr(experiment_migration, "op", Operations(MigrationContext.configure(connection)))
+        experiment_migration.upgrade()
         connection.execute(
             sa.text(
                 """
                 INSERT INTO conversations (id, origin_type, extra_metadata, created_at, updated_at)
-                VALUES (:conversation_id, 'eval_attempt', '{"surface":"internal_eval"}'::jsonb, now(), now())
+                VALUES (:conversation_id, 'experiment', '{"surface":"internal_eval"}'::jsonb, now(), now())
                 """
             ),
             {"conversation_id": legacy_experiment_id},
         )
-        experiment_migration = importlib.import_module("migrations.versions.0241_experiment_origin")
-        monkeypatch.setattr(experiment_migration, "op", Operations(MigrationContext.configure(connection)))
-        experiment_migration.upgrade()
         migrated_origin = connection.execute(
             sa.text("SELECT origin_type FROM conversations WHERE id = :conversation_id"),
             {"conversation_id": legacy_experiment_id},

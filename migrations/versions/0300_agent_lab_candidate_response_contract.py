@@ -1,7 +1,7 @@
 """Collapse Agent Lab lane metadata into candidates and responses.
 
-Revision ID: 0238_agent_lab_candidate_response_contract
-Revises: 0237_non_dispatch_retirement
+Revision ID: 0300_agent_lab_candidate_response_contract
+Revises: 0291_funder_hold_expiry
 """
 
 from __future__ import annotations
@@ -9,8 +9,8 @@ from __future__ import annotations
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0238_agent_lab_candidate_response_contract"
-down_revision = "0237_non_dispatch_retirement"
+revision = "0300_agent_lab_candidate_response_contract"
+down_revision = "0291_funder_hold_expiry"
 branch_labels = None
 depends_on = None
 
@@ -357,6 +357,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     raise RuntimeError(
-        "Revision 0238_agent_lab_candidate_response_contract is irreversible: "
+        "Revision 0300_agent_lab_candidate_response_contract is irreversible: "
         "the old duplicated Agent Lab metadata cannot be reconstructed safely"
     )

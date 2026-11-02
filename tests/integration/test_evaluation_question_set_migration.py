@@ -19,7 +19,7 @@ pytestmark = [
 
 
 def test_question_set_migration_downgrade_preserves_deleted_run_snapshots(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.reload(importlib.import_module("migrations.versions.0248_evaluation_run_question_set_ids"))
+    migration = importlib.reload(importlib.import_module("migrations.versions.0303_evaluation_question_sets"))
     database_url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(database_url)
     schema = f"test_eval_question_set_migration_{uuid4().hex}"
@@ -47,7 +47,7 @@ def test_question_set_migration_downgrade_preserves_deleted_run_snapshots(monkey
             )
             monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
 
-            migration.upgrade()
+            migration._upgrade_evaluation_run_question_set_ids()
             connection.execute(
                 sa.text(
                     "INSERT INTO evaluation_runs (id, question_set_ids) "
@@ -55,7 +55,7 @@ def test_question_set_migration_downgrade_preserves_deleted_run_snapshots(monkey
                 )
             )
             connection.execute(sa.text("DELETE FROM evaluation_question_sets WHERE id = 'set-deleted-later'"))
-            migration.downgrade()
+            migration._downgrade_evaluation_run_question_set_ids()
 
             restored = dict(
                 connection.execute(sa.text("SELECT id, question_set_id FROM evaluation_runs ORDER BY id")).all()

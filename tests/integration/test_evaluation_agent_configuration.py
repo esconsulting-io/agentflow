@@ -32,7 +32,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 def test_configuration_migration_preserves_old_rows_and_refuses_to_discard_saved_baselines(monkeypatch):
-    migration = importlib.import_module("migrations.versions.0272_evaluation_agent_configuration")
+    migration = importlib.import_module("migrations.versions.0307_evaluation_lab_configurations")
     engine = sa.create_engine(
         parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     )
@@ -43,7 +43,7 @@ def test_configuration_migration_preserves_old_rows_and_refuses_to_discard_saved
             )
             connection.execute(text("INSERT INTO evaluation_runs VALUES ('original','completed')"))
             monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
-            migration.upgrade()
+            migration._upgrade_evaluation_agent_configuration()
             assert connection.execute(text("SELECT status,agent_configuration FROM evaluation_runs")).one() == (
                 "completed",
                 None,
@@ -52,12 +52,12 @@ def test_configuration_migration_preserves_old_rows_and_refuses_to_discard_saved
                 text("UPDATE evaluation_runs SET agent_configuration=CAST(:saved AS jsonb)"), {"saved": '{"version":1}'}
             )
             with pytest.raises(RuntimeError, match="must be preserved"):
-                migration.downgrade()
+                migration._downgrade_evaluation_agent_configuration()
             assert connection.execute(text("SELECT agent_configuration FROM evaluation_runs")).scalar_one() == {
                 "version": 1
             }
             connection.execute(text("UPDATE evaluation_runs SET agent_configuration=NULL"))
-            migration.downgrade()
+            migration._downgrade_evaluation_agent_configuration()
             assert connection.execute(text("SELECT id,status FROM evaluation_runs")).one() == ("original", "completed")
     finally:
         engine.dispose()

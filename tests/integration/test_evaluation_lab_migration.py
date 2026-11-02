@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.mark.parametrize("populated", [False, True])
 def test_lab_migration_round_trip_or_refusal_preserves_records(monkeypatch, populated):
-    migration = importlib.import_module("migrations.versions.0269_evaluation_lab_configurations")
+    migration = importlib.import_module("migrations.versions.0307_evaluation_lab_configurations")
     engine = sa.create_engine(
         parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     )
@@ -31,7 +31,7 @@ def test_lab_migration_round_trip_or_refusal_preserves_records(monkeypatch, popu
                 )
             )
             monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
-            migration.upgrade()
+            migration._upgrade_evaluation_lab_configurations()
             if populated:
                 connection.execute(
                     sa.text(
@@ -46,7 +46,7 @@ def test_lab_migration_round_trip_or_refusal_preserves_records(monkeypatch, popu
                     )
                 )
                 with pytest.raises(RuntimeError, match="must be preserved"):
-                    migration.downgrade()
+                    migration._downgrade_evaluation_lab_configurations()
                 assert (
                     connection.execute(
                         sa.text(
@@ -56,7 +56,7 @@ def test_lab_migration_round_trip_or_refusal_preserves_records(monkeypatch, popu
                     == 2
                 )
             else:
-                migration.downgrade()
+                migration._downgrade_evaluation_lab_configurations()
                 columns = (
                     connection.execute(
                         sa.text(
