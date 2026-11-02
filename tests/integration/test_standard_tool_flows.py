@@ -9,12 +9,12 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import get_tools, set_conversation_id, set_tools
+from framework.context.tool_context import get_tools, set_conversation_id, set_runtime_resources, set_tools
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
-from framework.models.executable import ExecutionContext
+from framework.models.executable import ExecutionContext, reserve_owned_seq_block
 from framework.registry import TenantToolState
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.services.conversation_service import ConversationService
@@ -118,12 +118,16 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
             },
         )
         call_id = f"flow-{uuid4()}"
+        # Like a real run, the dispatch writes its parts from a conversation seq block it owns.
+        initial_seq, seq_block_end = await reserve_owned_seq_block(conversation_id)
         context = ExecutionContext(
             call_id=call_id,
             root_call_id=call_id,
             conversation_id=conversation_id,
             user_id=user_id,
             stream=False,
+            initial_seq=initial_seq,
+            seq_block_end=seq_block_end,
         )
         calls = [
             {
@@ -161,7 +165,8 @@ async def test_new_agent_defaults_include_only_report_and_its_dependencies(custo
         await session.commit()
     resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
     assert {artifact.name for artifact in resources.artifacts} == {"report"}
-    assert {skill.name for skill in resources.skills} == {"report-preparation"}
+    # New agents keep HEAD's brand and rich-ui playbooks beside the report's own.
+    assert {skill.name for skill in resources.skills} == {"brand", "report-preparation", "rich-ui"}
     configured = await AgentFactory.create_from_db(agent._db_agent_id)
     assert {"load_skill", "load_artifact_spec"} <= set(configured.list_tools())
     assert "planning" not in configured.list_tools()
@@ -175,7 +180,7 @@ async def test_new_agent_defaults_include_only_report_and_its_dependencies(custo
         assert isinstance(json.loads(await dispatch(configured, conversation_id, user_id, name, arguments)), str)
 
 
-async def test_empty_custom_agent_recovers_current_and_past_conversations_with_memory_off(custom_agent):
+async def test_empty_custom_agent_recovers_conversations_and_memory_off_gates_past_ones(custom_agent):
     db, agent, conversation_id, user_id = custom_agent
     from framework.services.settings_service import SettingsPatch, SettingsService
 
@@ -191,6 +196,17 @@ async def test_empty_custom_agent_recovers_current_and_past_conversations_with_m
     try:
         await ConversationService.add_user_message_part(
             conversation_id=previous.id, content="Orion decision is emerald.", seq=0
+        )
+        # HEAD keeps the memory-off refusal for past conversations (graph owner question a).
+        for name, arguments in (
+            ("search_past_conversations", {"query": "Orion"}),
+            ("read_conversation", {"target_conversation_id": previous.id}),
+        ):
+            refused = json.loads(await dispatch(agent, conversation_id, user_id, name, arguments))
+            assert refused["error_type"] == "MEMORY_DISABLED"
+            assert "emerald" not in json.dumps(refused)
+        await SettingsService().update_settings(
+            user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": True}})
         )
         found = await dispatch(agent, conversation_id, user_id, "search_past_conversations", {"query": "Orion"})
         assert "emerald" in found
@@ -237,11 +253,11 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
     )
     found = await dispatch(agent, conversation_id, user_id, "search_attachments", {"query": "evidence"})
     assert file_id in found
-    read = await dispatch(agent, conversation_id, user_id, "read_file", {"path": file_id})
+    read = await dispatch(agent, conversation_id, user_id, "read_attachment", {"file_id": file_id})
     assert "Evidence" in read
     # A new factory instance for the following turn still has access, without adding writers.
     next_turn = await AgentFactory.create_from_db(agent._db_agent_id)
-    assert {"read_file", "search_attachments", "get_mention_context"} <= set(next_turn.list_tools())
+    assert {"read_attachment", "search_attachments", "get_mention_context"} <= set(next_turn.list_tools())
     assert {"write_file", "edit_file", "planning"}.isdisjoint(next_turn.list_tools())
     set_full_context_fixture(
         bearer_token=None,
@@ -249,8 +265,9 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
         user_id=canonical_test_user_id("foreign-reader"),
         agent_id=agent._db_agent_id,
     )
-    denied = await dispatch(agent, conversation_id, user_id, "read_file", {"path": file_id})
-    assert "ACCESS_DENIED" in denied
+    denied = await dispatch(agent, conversation_id, user_id, "read_attachment", {"file_id": file_id})
+    # read_attachment answers an unauthorized reader exactly as a missing file (no existence leak).
+    assert json.loads(denied)["error_type"] == "NOT_FOUND"
     assert "Evidence" not in denied
 
 
@@ -453,9 +470,11 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[motion])
         await session.commit()
+    # HEAD's html-template-registry declares required_artifacts: html_canvas, whose playbook joins with it.
     assert {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
         "motion-html-canvas",
         "html-template-registry",
+        "html-canvas",
     }
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[])
@@ -465,7 +484,8 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[template])
         await session.commit()
     assert [skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)] == [
-        "html-template-registry"
+        "html-canvas",
+        "html-template-registry",
     ]
 
 
@@ -473,7 +493,11 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
     ("tool_name", "playbook", "expected"),
     [
         ("create_html_canvas", "html-canvas", {"html-canvas", "html-template-registry"}),
-        ("create_motion_html_canvas", "motion-html-canvas", {"motion-html-canvas", "html-template-registry"}),
+        (
+            "create_motion_html_canvas",
+            "motion-html-canvas",
+            {"motion-html-canvas", "html-template-registry", "html-canvas"},
+        ),
         ("create_podcast_episode", "podcast-production", {"podcast-production"}),
         ("planning", "planning", {"planning"}),
     ],
@@ -499,14 +523,12 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     from framework.artifacts.runtime import list_runtime_artifacts
 
     outputs = await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)
-    assert [output.name for output in outputs] == [
-        {
-            "create_html_canvas": "html_canvas",
-            "create_motion_html_canvas": "motion_html_canvas",
-            "create_podcast_episode": "podcast_episode",
-            "planning": "draft_plan",
-        }[tool_name]
-    ]
+    assert [output.name for output in outputs] == {
+        "create_html_canvas": ["html_canvas"],
+        "create_motion_html_canvas": ["html_canvas", "motion_html_canvas"],
+        "create_podcast_episode": ["podcast_episode"],
+        "planning": ["draft_plan"],
+    }[tool_name]
     async with db.async_session_factory() as session:
         assert (
             await session.scalar(
@@ -656,8 +678,8 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[artifact.id])
         await session.commit()
     if artifact_name == "draft_skill":
-        # Authoring resources remain admin-only even when assigned.
-        assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
+        # Core has no built-in admin gate on authoring resources (an extension resource policy may add one,
+        # #1884); the draft is exercised as an admin, as the authoring UI does.
         set_full_context_fixture(
             bearer_token=None,
             tenant_id=get_current_tenant(),
@@ -678,7 +700,11 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
         body = await dispatch(
             configured, conversation_id, user_id, "load_artifact_spec", {"artifact_type": artifact_name}
         )
-        assert json.loads(body) == artifact.body
+        assert json.loads(body).startswith(
+            f"{artifact.body}\n\nWhen read_artifact and update_artifact are available, edit a saved instance"
+        )
+    # The checks below read the agent's composition outside that bound run.
+    set_runtime_resources(None)
     async with db.async_session_factory() as session:
         assert (
             await session.scalar(
@@ -903,7 +929,9 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
     ]
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert len(errors) == 1
-    assert errors[0]["error_type"] == "ValueError"
+    assert errors[0]["error_type"] == "ResourceCompositionError"
+    assert errors[0]["error_category"] == "validation_error"
+    assert errors[0]["retryable"] is False
     assert errors[0]["error_message"] == (
         "Run tool scope excludes required tool dependencies: load_artifact_spec, load_skill"
     )
@@ -1000,7 +1028,9 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
         assert len(captured) == 1
         tools, skills, artifacts = captured[-1]
         assert "planning" not in tools
-        assert ("update_plan" in tools) is independent_updater
+        # update_plan edits the draft_plan artifact, which needs the planning playbook: even an independently
+        # selected updater is unavailable while that playbook is missing; its saved choice survives (below).
+        assert "update_plan" not in tools
         assert ("load_skill" in tools) is bool(shared_skills)
         assert skills == shared_skills
         assert artifacts == shared_artifacts
@@ -1008,6 +1038,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
         errors = [event.content for event in explicit if event.type == EventType.ERROR]
         assert len(errors) == 1
         assert errors[0]["error_message"] == "Required skill is missing or disabled: planning"
+        assert errors[0]["retryable"] is False
         assert len(captured) == 1
         # The saved producer selection is durable while it is unavailable at runtime.
         assert "planning" in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
