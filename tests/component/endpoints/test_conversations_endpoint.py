@@ -1962,6 +1962,7 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = AsyncMock(
         return_value={
             "type_counts": {},
@@ -1970,6 +1971,7 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
             "max_seq": 1,
             "streaming_text_count": 0,
             "streaming_text_signature": None,
+            "pending_collaboration": False,
         }
     )
 
@@ -2072,11 +2074,13 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
             "max_seq": max((part.seq for part in parts), default=0),
             "streaming_text_count": 0,
             "streaming_text_signature": None,
+            "pending_collaboration": False,
         }
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
@@ -2157,11 +2161,13 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
             "max_seq": 0,
             "streaming_text_count": 0,
             "streaming_text_signature": None,
+            "pending_collaboration": False,
         }
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
@@ -2218,6 +2224,7 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = AsyncMock(
         return_value={
             "type_counts": {},
@@ -2226,6 +2233,7 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
             "max_seq": 0,
             "streaming_text_count": 0,
             "streaming_text_signature": None,
+            "pending_collaboration": False,
         }
     )
 
@@ -2520,11 +2528,13 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
             "max_seq": max((part.seq for part in parts), default=0),
             "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
             "streaming_text_signature": conversations._streaming_text_signature(parts),
+            "pending_collaboration": False,
         }
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
@@ -3000,6 +3010,7 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
             "max_seq": max((part.seq for part in parts), default=0),
             "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
             "streaming_text_signature": conversations._streaming_text_signature(parts),
+            "pending_collaboration": False,
             "pending_execution_count": pending_count,
             "pending_execution_signature": conversations.pending_execution_signature(
                 [part for part in parts if conversations._is_pending_execution_part(part)]
@@ -3009,6 +3020,7 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
@@ -3149,11 +3161,13 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
             "max_seq": max((part.seq for part in parts), default=0),
             "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
             "streaming_text_signature": conversations._streaming_text_signature(parts),
+            "pending_collaboration": False,
         }
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[])
     mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.has_pending_root_wake = AsyncMock(return_value=False)
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (

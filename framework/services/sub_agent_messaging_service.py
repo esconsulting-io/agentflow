@@ -29,7 +29,7 @@ from pydantic import Field
 
 from framework.batch.job_store import (
     get_status,
-    increment_child_message_wake_count,
+    increment_child_message_wake_count_in_session,
     is_running_async_job_status,
     is_terminal_async_job_status,
     list_runnable_sub_agent_jobs,
@@ -39,7 +39,11 @@ from framework.batch.job_store import (
     validate_async_job_access,
 )
 from framework.batch.processor import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
-from framework.batch.wake_throttle import conversation_wake_budget, increment_conversation_wake_count
+from framework.batch.wake_throttle import (
+    conversation_wake_budget,
+    decrement_conversation_wake_count,
+    increment_conversation_wake_count,
+)
 from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_database
@@ -375,7 +379,7 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
     ``send_and_wait`` child distinguish "parent ran but chose not to reply" from
     "wake never ran" instead of silently guessing.
     """
-    from framework.batch.processor import child_message_wake_seed_part_id
+    from framework.services.child_message_wake_jobs import child_message_wake_seed_part_id
 
     seed_part_id = child_message_wake_seed_part_id(job_id, seq)
     db = await get_database()
@@ -526,6 +530,52 @@ async def _persist_child_message_in_scope(
     )
 
 
+async def _reserve_parent_message_wake(
+    session: Any, *, tenant_id: str, conversation_id: str, child_call_id: str, job_id: str
+) -> str | None:
+    """Reserve one parent wake inside the publication transaction, or return the rejection note."""
+    wake_count = await increment_child_message_wake_count_in_session(session, job_id)
+    if wake_count > CHILD_MESSAGE_WAKE_BUDGET:
+        logger.warning(
+            "Child→parent wake budget exhausted; message dropped and parent not woken",
+            event="message_parent.budget_exhausted",
+            data={
+                "budget_scope": "task",
+                "task_id": job_id,
+                "child_call_id": child_call_id,
+                "wake_count": wake_count,
+                "budget": CHILD_MESSAGE_WAKE_BUDGET,
+            },
+        )
+        return (
+            "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
+            "finish your work, and let it complete."
+        )
+    conversation_wake_count = await increment_conversation_wake_count(
+        tenant_id=tenant_id, conversation_id=conversation_id
+    )
+    aggregate_budget = conversation_wake_budget()
+    if conversation_wake_count > aggregate_budget:
+        await decrement_conversation_wake_count(tenant_id=tenant_id, conversation_id=conversation_id)
+        logger.warning(
+            "Conversation parent-message wake budget exhausted; message dropped and parent not woken",
+            event="message_parent.budget_exhausted",
+            data={
+                "budget_scope": "conversation",
+                "task_id": job_id,
+                "conversation_id": conversation_id,
+                "child_call_id": child_call_id,
+                "conversation_wake_count": conversation_wake_count,
+                "budget": aggregate_budget,
+            },
+        )
+        return (
+            "Message not sent: this conversation has reached its aggregate parent-message budget across all "
+            "sub-agents. Stop messaging the parent, finish your work, and let it complete."
+        )
+    return None
+
+
 async def deliver_to_parent(
     job: SubAgentJob,
     *,
@@ -543,8 +593,8 @@ async def deliver_to_parent(
     A reply delivered inline is a row this call consumed but did not write; its seq goes to
     ``consumed_seqs`` (the calling runtime's executor-owned sink), never into the result.
 
-    The aggregate per-conversation budget is checked before the per-task one, so a message the conversation
-    budget refuses never burns a slot of the task's own budget. Over either budget nothing is written and the
+    Both wake budgets are reserved atomically with the publication, so a message either budget refuses, or
+    one whose publication does not commit, consumes neither. Over either budget nothing is written and the
     parent is not woken.
     """
     job_id = job.task_id
@@ -553,102 +603,51 @@ async def deliver_to_parent(
     root_call_id = job.root_call_id
     sub_agent_name = job.tool_name
 
-    # Aggregate per-conversation budget. The per-child budget below bounds one
-    # child, but a woken parent can dispatch more children that each wake again,
-    # so total interim fan-out per conversation is unbounded without this cap.
-    # Checked FIRST so a rejection here never burns a slot off the per-child
-    # counter (which would otherwise permanently shrink that child's budget for
-    # a message it never sent). Over budget, nothing is written and the parent is
-    # not woken.
-    conversation_wake_count = await increment_conversation_wake_count(
-        tenant_id=tenant_id,
-        conversation_id=conversation_id,
-    )
-    aggregate_budget = conversation_wake_budget()
-    if conversation_wake_count > aggregate_budget:
-        logger.warning(
-            "Conversation parent-message wake budget exhausted; message dropped and parent not woken",
-            event="message_parent.budget_exhausted",
-            data={
-                "budget_scope": "conversation",
-                "task_id": job_id,
-                "conversation_id": conversation_id,
-                "child_call_id": child_call_id,
-                "conversation_wake_count": conversation_wake_count,
-                "budget": aggregate_budget,
-            },
-        )
-        return {
-            "sent": False,
-            "task_id": job_id,
-            "mode": mode,
-            "note": (
-                "Message not sent: this conversation has reached its aggregate parent-message budget across all "
-                "sub-agents. Stop messaging the parent, finish your work, and let it complete."
-            ),
-        }
-
-    # Per-delegation wake budget. Incremented only after the aggregate gate
-    # passes and immediately before persistence, so a looping child past the cap
-    # cannot keep appending parts and burning seq blocks; over budget we persist
-    # nothing further and return the "wrap up" note.
-    wake_count = await increment_child_message_wake_count(job_id)
-    if wake_count > CHILD_MESSAGE_WAKE_BUDGET:
-        logger.warning(
-            "Child→parent wake budget exhausted; message dropped and parent not woken",
-            event="message_parent.budget_exhausted",
-            data={
-                "budget_scope": "task",
-                "task_id": job_id,
-                "child_call_id": child_call_id,
-                "wake_count": wake_count,
-                "budget": CHILD_MESSAGE_WAKE_BUDGET,
-            },
-        )
-        return {
-            "sent": False,
-            "task_id": job_id,
-            "mode": mode,
-            "note": (
-                "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
-                "finish your work, and let it complete."
-            ),
-        }
-
     from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
     from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 
-    message_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     db = await get_database()
     async with db.async_session_factory() as session:
-        persisted = await _persist_child_message_in_scope(
-            conversation_id=conversation_id,
-            child_call_id=child_call_id,
-            root_call_id=root_call_id,
-            sub_agent_name=sub_agent_name,
-            message=message,
-            mode=mode,
-            seq=message_seq,
-            session=session,
+        # Both budgets are reserved in this publication: the per-task count is a
+        # write in ``session``, so a rejection or a failed commit returns it; the
+        # shared conversation count is released when the publication does not
+        # commit. Over either budget nothing is written and the parent is not woken.
+        rejection = await _reserve_parent_message_wake(
+            session, tenant_id=tenant_id, conversation_id=conversation_id, child_call_id=child_call_id, job_id=job_id
         )
-        wake_payload = {
-            "user_id": user_id,
-            "job_id": job_id,
-            "conversation_id": conversation_id,
-            "sub_agent_name": sub_agent_name,
-            "child_call_id": child_call_id,
-            "message": message,
-            "wants_reply": mode == "send_and_wait",
-            "seq": persisted.seq,
-        }
-        if knowledge_base_scope is not None:
-            wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
-        wake_outbox_id = await enqueue_outbox_in_session(
-            session,
-            HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
-            wake_payload,
-        )
-        await session.commit()
+        if rejection is not None:
+            await session.rollback()
+            return {"sent": False, "task_id": job_id, "mode": mode, "note": rejection}
+        try:
+            message_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+            persisted = await _persist_child_message_in_scope(
+                conversation_id=conversation_id,
+                child_call_id=child_call_id,
+                root_call_id=root_call_id,
+                sub_agent_name=sub_agent_name,
+                message=message,
+                mode=mode,
+                seq=message_seq,
+                session=session,
+            )
+            # The saved message is the wake's only content source; the intent carries its id.
+            wake_payload: dict[str, Any] = {
+                "user_id": user_id,
+                "job_id": job_id,
+                "conversation_id": conversation_id,
+                "message_part_id": persisted.id,
+            }
+            if knowledge_base_scope is not None:
+                wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+            wake_outbox_id = await enqueue_outbox_in_session(
+                session,
+                HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+                wake_payload,
+            )
+            await session.commit()
+        except BaseException:
+            await decrement_conversation_wake_count(tenant_id=tenant_id, conversation_id=conversation_id)
+            raise
 
     # Persisting the child transcript row and wake intent in one transaction
     # prevents a process death from leaving a delivered child message with no

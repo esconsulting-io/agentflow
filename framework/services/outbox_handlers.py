@@ -620,59 +620,26 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
-    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+    from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
     from framework.services.child_message_wake_jobs import (
-        child_message_wake_request_payload,
+        CHILD_MESSAGE_WAKE_OPERATION,
+        child_message_wake_request,
         enqueue_child_message_wake_job,
+        resolve_child_message_part_id,
     )
 
-    if "wants_reply" not in payload:
-        raise ValueError("Child-message wake payload requires wants_reply")
-    wants_reply = _outbox_bool(payload["wants_reply"], "wants_reply")
-    if wants_reply is None:
-        raise ValueError("Child-message wake payload wants_reply must be a bool")
-    if "seq" not in payload:
-        raise ValueError("Child-message wake payload requires seq")
-    seq = _outbox_non_negative_int(payload["seq"], "seq")
-    if seq is None:
-        raise ValueError("Child-message wake payload seq must be a non-negative int")
-
-    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
-    child_job_id = require_non_empty_str(payload.get("job_id"), "job_id")
-    conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
-    sub_agent_name = require_non_empty_str(payload.get("sub_agent_name"), "sub_agent_name")
-    child_call_id = require_non_empty_str(payload.get("child_call_id"), "child_call_id")
-    message = require_non_empty_str(payload.get("message"), "message")
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
-    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
-    knowledge_base_scope = (
-        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
-        if raw_knowledge_base_scope is not None
-        else None
+    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    # The saved message part is the wake's only content source; intents persisted before
+    # part ids carry its (child call, seq) instead.
+    request = child_message_wake_request(
+        conversation_id=payload.get("conversation_id"),
+        child_job_id=payload.get("job_id"),
+        message_part_id=await resolve_child_message_part_id(payload),
+        knowledge_base_scope=payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY),
     )
-    wake_job_id = await enqueue_child_message_wake_job(
-        session=session,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        child_job_id=child_job_id,
-        conversation_id=conversation_id,
-        sub_agent_name=sub_agent_name,
-        child_call_id=child_call_id,
-        message=message,
-        wants_reply=wants_reply,
-        seq=seq,
-        knowledge_base_scope=knowledge_base_scope,
-    )
-    request_payload = child_message_wake_request_payload(
-        conversation_id=conversation_id,
-        child_job_id=child_job_id,
-        sub_agent_name=sub_agent_name,
-        child_call_id=child_call_id,
-        message=message,
-        wants_reply=wants_reply,
-        seq=seq,
-        knowledge_base_scope=knowledge_base_scope,
-    )
+    wake_job_id = await enqueue_child_message_wake_job(session, tenant_id=tenant_id, user_id=user_id, request=request)
+    request_payload = {"operation": CHILD_MESSAGE_WAKE_OPERATION, **request}
 
     async def _dispatch() -> None:
         from framework.batch.processor import process_async_job

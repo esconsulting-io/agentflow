@@ -480,7 +480,9 @@ The chat budget is 53 checkouts per completed stand-in turn. PostgreSQL root-tur
 acquiring the lease, which binds the turn's run in the same transaction; reloading the conversation after
 acquisition so history reflects every earlier turn; enriching the already admitted user message; and releasing
 the lease. Admission only moves the sequence reservation and user-message insert ahead of acquisition, and write
-fences reuse their caller's transaction. A contended turn adds one acquisition attempt per poll while it waits.
+fences reuse their caller's transaction. A contended turn adds one acquisition attempt per poll while it waits. Background
+turns add nothing to an ordinary chat turn: receipt state is read in the acquisition transaction and written only
+when the turn's input held a receipt, inside the run's own finalization transaction.
 
 The eval fixture is a cancelled run created and cancelled before sampling, with no candidate or judge
 provider calls. It supplies the saved question-set/run IDs, and the tool catalog supplies a real mock

@@ -144,6 +144,7 @@ async def _create_in_flight_workflow_conversation(
         agent_id=agent_id,
         stream=False,
         origin_type="workflow_chat",
+        execution_kind="foreground",
     )
 
     seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id)

@@ -104,6 +104,7 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.services import agent_chat_runtime
+from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
@@ -1388,6 +1389,11 @@ async def _rebuild_chat_history_for_request(
                 agent,
                 conversation,
             )
+            # A window would hide receipts the model must still see verbatim.
+            if checkpoint_min_seq is not None and any(
+                seq <= checkpoint_min_seq for seq in unconsumed_receipt_seqs(conversation_metadata)
+            ):
+                checkpoint_min_seq, summary_text = None, None
 
         try:
             history = await Agent._rebuild_llm_history_from_parts(

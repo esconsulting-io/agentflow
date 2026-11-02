@@ -53,6 +53,7 @@ async def create_goal_start_follow_up_run(
         agent_id=agent_id,
         stream=False,
         origin_type=_TRIGGER_TYPE,
+        execution_kind="background",
     )
     run = await ConversationService.get_run(run_id)
     if run is None:

@@ -1073,6 +1073,11 @@ class ConversationService:
         return await db.get_conversation_run(run_id)
 
     @staticmethod
+    async def has_active_foreground_run(conversation_id: str) -> bool:
+        db = await get_database()
+        return await db.has_active_foreground_conversation_run(conversation_id)
+
+    @staticmethod
     async def get_run_by_root_call_id(root_call_id: str) -> ConversationRunData | None:
         """Lookup the conversation run whose ``root_call_id`` matches."""
         db = await get_database()
@@ -1106,13 +1111,19 @@ class ConversationService:
         *,
         status: str,
         error_info: dict[str, Any] | None = None,
+        consume_receipt_seqs: frozenset[int] = frozenset(),
     ) -> ConversationRunData | None:
-        """Persist the first terminal outcome for an open run."""
+        """Persist the first terminal outcome for an open run.
+
+        ``consume_receipt_seqs`` are child-notice receipts consumed in the same transaction.
+        """
         ConversationService._validate_run_status(status)
         if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
             raise ValueError(f"Conversation run final status must be terminal: {status!r}")
         db = await get_database()
-        settled = await db.finalize_conversation_run_if_open(run_id, status=status, error_info=error_info)
+        settled = await db.finalize_conversation_run_if_open(
+            run_id, status=status, error_info=error_info, consume_receipt_seqs=consume_receipt_seqs
+        )
         await _notify_run_terminal(settled)
         return settled
 

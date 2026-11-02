@@ -1239,6 +1239,7 @@ _CONVERSATION_STREAM_CHANGE_STATE_CURSOR_KEYS = frozenset(
         "streaming_text_signature",
         "pending_execution_count",
         "pending_execution_signature",
+        "pending_collaboration",
         "marker_signatures",
         "conversation_replay_version",
     }
@@ -1507,6 +1508,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
     is_active = (
         bool(active_runs)
         or bool(pending_execution_count)
+        or bool(parts_stats["pending_collaboration"])
         or any(_run_has_pending_guardrail_settlement(run) for run in runs)
         or (not runs and bool(parts_stats.get("streaming_text_count")))
     )
@@ -1529,6 +1531,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
             "streaming_text_signature": parts_stats.get("streaming_text_signature"),
             "pending_execution_count": pending_execution_count,
             "pending_execution_signature": parts_stats.get("pending_execution_signature"),
+            "pending_collaboration": bool(parts_stats["pending_collaboration"]),
             "marker_signatures": [_conversation_marker_to_response(marker).model_dump() for marker in markers],
             "conversation_replay_version": int(getattr(conversation, "replay_version", 0) or 0),
             "budget_warning_signatures": budget_warnings,
@@ -1542,6 +1545,7 @@ async def _build_conversation_stream_snapshot(
     *,
     run_result: tuple[list[ConversationRunData], list[ConversationRunData]] | None = None,
     markers: list[ConversationMarkerData] | None = None,
+    pending_collaboration: bool | None = None,
 ) -> dict[str, Any]:
     """Build a durable, UI-ready snapshot for stream resume/reconnect clients."""
     conversation = await ConversationService.get_conversation(conversation_id)
@@ -1549,6 +1553,8 @@ async def _build_conversation_stream_snapshot(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
+    if pending_collaboration is None:
+        pending_collaboration = await db.has_pending_root_wake(conversation_id)
     run_result_source: Awaitable[tuple[list[ConversationRunData], list[ConversationRunData]]]
     if run_result is None:
         run_result_source = _list_conversation_stream_runs(conversation_id)
@@ -1609,6 +1615,7 @@ async def _build_conversation_stream_snapshot(
     is_active = (
         bool(active_runs)
         or bool(pending_execution_parts)
+        or pending_collaboration
         or any(_run_has_pending_guardrail_settlement(run) for run in runs)
         or (not runs and bool(streaming_parts))
     )
@@ -1650,6 +1657,7 @@ async def _build_conversation_stream_snapshot(
             "pending_execution_part_ids": pending_execution_part_ids,
             "pending_execution_count": len(pending_execution_parts),
             "pending_execution_signature": pending_execution_signature(pending_execution_parts),
+            "pending_collaboration": pending_collaboration,
             "marker_signatures": marker_payloads,
             "conversation_replay_version": int(getattr(conversation, "replay_version", 0) or 0),
             "budget_warning_signatures": budget_warnings,
@@ -1944,6 +1952,7 @@ async def _conversation_stream_events(
                     user_id,
                     run_result=change_state.get("_run_result"),
                     markers=change_state.get("_markers"),
+                    pending_collaboration=change_state["cursor"]["pending_collaboration"],
                 )
                 if change_token_available:
                     last_change_token = change_token

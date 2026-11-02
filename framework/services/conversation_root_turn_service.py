@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from datetime import timedelta
 import time
 import uuid
@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_async_session, get_database, resolved_tenant_name
 from framework.database.migration_models import ConversationRootTurnLease
+from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 
 ROOT_TURN_LEASE_SECONDS = 60
 ROOT_TURN_RENEWAL_SECONDS = 20
@@ -56,10 +57,14 @@ class RootTurnAuthority:
 
 @dataclass(frozen=True)
 class RootTurnGrant:
-    """A successful acquisition; ``replaced_expired_owner`` means the previous owner died holding the turn."""
+    """A successful acquisition; ``replaced_expired_owner`` means the previous owner died holding the turn.
+
+    ``unconsumed_receipt_seqs`` is read in the acquiring transaction; only the owner changes it afterwards.
+    """
 
     authority: RootTurnAuthority
     replaced_expired_owner: bool
+    unconsumed_receipt_seqs: frozenset[int]
 
 
 def _require_identity(value: str) -> None:
@@ -196,9 +201,14 @@ async def acquire_root_turn(
                 )
                 if bound is None:
                     raise RootTurnAuthorityLost("Root run is no longer executable")
+            conversation_metadata = await session.scalar(
+                sa.text("SELECT extra_metadata FROM conversations WHERE id=:conversation_id"),
+                {"conversation_id": conversation_id},
+            )
     return RootTurnGrant(
         RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
         replaced_expired_owner=current is not None and bool(current[0]),
+        unconsumed_receipt_seqs=unconsumed_receipt_seqs(conversation_metadata or {}),
     )
 
 
@@ -261,6 +271,9 @@ class RootTurnLease:
     lost: BaseException | None = None
     released: bool = False
     owner_task: asyncio.Task | None = None
+    # Receipts still awaiting a successful root run, and those this turn's input history included.
+    unconsumed_receipt_seqs: set[int] = dataclass_field(default_factory=set)
+    input_receipt_seqs: set[int] = dataclass_field(default_factory=set)
 
     def check(self) -> None:
         if self.lost is not None:

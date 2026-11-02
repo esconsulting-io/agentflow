@@ -7,12 +7,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.batch import processor
-from framework.batch.background_follow_up import background_result_extra_metadata
+from framework.batch.background_follow_up import background_result_extra_metadata, is_cancelled_background_result
 from framework.batch.job_store import _recovered_background_result
 from framework.batch.processor import (
     _consume_background_runner_events,
     _execute_background_job,
-    _is_cancelled_result,
     process_sub_agent_job,
     process_tool_job,
 )
@@ -282,13 +281,13 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
     assert sub_agent.called is False
 
 
-def test_is_cancelled_result_detects_operation_cancelled_payload():
-    assert _is_cancelled_result({"error_type": "OperationCancelled"}) is True
-    assert _is_cancelled_result({"cancelled": True}) is True
-    assert _is_cancelled_result({"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}) is True
-    assert _is_cancelled_result({"error_type": "OtherError"}) is False
-    assert _is_cancelled_result({"error_type": None}) is False
-    assert _is_cancelled_result("not-a-dict") is False
+def test_is_cancelled_background_result_detects_operation_cancelled_payload():
+    assert is_cancelled_background_result({"error_type": "OperationCancelled"}) is True
+    assert is_cancelled_background_result({"cancelled": True}) is True
+    assert is_cancelled_background_result({"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}) is True
+    assert is_cancelled_background_result({"error_type": "OtherError"}) is False
+    assert is_cancelled_background_result({"error_type": None}) is False
+    assert is_cancelled_background_result("not-a-dict") is False
 
 
 def test_background_result_extra_metadata_lifts_contract_terminal_outcome():

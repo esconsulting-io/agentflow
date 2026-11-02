@@ -547,6 +547,7 @@ async def run_tool_directly(
                     agent_id=tool_owner_db_id,
                     stream=True,
                     origin_type=origin_type,
+                    execution_kind="foreground",
                 )
                 lifecycle.run_id = _require_stream_conversation_run(lifecycle.run_id, surface="Direct tool")
             else:
@@ -558,6 +559,7 @@ async def run_tool_directly(
                     agent_id=tool_owner_db_id,
                     stream=False,
                     origin_type=origin_type,
+                    execution_kind="foreground",
                 )
 
             try:
@@ -984,6 +986,7 @@ async def run_sub_agent_directly(
                 agent_id=sub_agent_db_id,
                 stream=True,
                 origin_type=origin_type,
+                execution_kind="foreground",
                 client_call_id=request.call_id,
             )
             lifecycle.run_id = _require_stream_conversation_run(lifecycle.run_id, surface="Direct sub-agent")
@@ -996,6 +999,7 @@ async def run_sub_agent_directly(
                 agent_id=sub_agent_db_id,
                 stream=False,
                 origin_type=origin_type,
+                execution_kind="foreground",
                 client_call_id=request.call_id,
             )
         # Run row now exists — the in-flight-run query gates further submits,

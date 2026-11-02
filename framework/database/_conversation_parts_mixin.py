@@ -36,6 +36,7 @@ from framework.exceptions import OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS
+from framework.services.child_notice_receipts import REGISTER_RECEIPT_SQL, is_root_receipt
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.execution_contract import (
     EXECUTION_REQUEST_PART_TYPES,
@@ -62,6 +63,23 @@ async def _fence_root_turn(session: AsyncSession, conversation_id: str) -> None:
     from framework.services.conversation_root_turn_service import fence_current_root_turn
 
     await fence_current_root_turn(session, conversation_id)
+
+
+# Committed root-wake intents not yet run: they keep a conversation stream live
+# between a child's completion or message and its parent's turn.
+PENDING_ROOT_WAKE_SQL = """
+    EXISTS (
+        SELECT 1 FROM persistence_outbox
+        WHERE handler IN ('trigger_background_follow_up', 'trigger_child_message_wake')
+          AND payload->>'conversation_id' = :conversation_id
+          AND next_retry_at < 'infinity'::timestamptz
+    ) OR EXISTS (
+        SELECT 1 FROM batch_jobs
+        WHERE metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')
+          AND status IN ('queued', 'processing')
+          AND metadata->'config'->>'conversation_id' = :conversation_id
+    )
+"""
 
 
 class _ConversationPartsMixin:
@@ -207,6 +225,14 @@ class _ConversationPartsMixin:
         structural_clause = (
             ", structural_version = structural_version + 1" if self._part_is_structural_history_write(part) else ""
         )
+        params: dict[str, Any] = {}
+        if is_root_receipt(
+            part_type=part.part_type, parent_call_id=part.parent_call_id, extra_metadata=part.extra_metadata
+        ):
+            if type(part.seq) is not int:
+                raise ValueError("A child-notice receipt requires its seq")
+            structural_clause += f", {REGISTER_RECEIPT_SQL}"
+            params["receipt_seq"] = part.seq
         # ``GREATEST`` clamps both timestamps monotonically — two concurrent
         # inserts that capture ``now`` in Python may commit in the opposite
         # order, and a naked SET would let the later commit drag
@@ -230,6 +256,7 @@ class _ConversationPartsMixin:
                 "now": utc_now_naive(),
                 "is_visible": is_visible,
                 "conversation_id": part.conversation_id,
+                **params,
             },
         )
 
@@ -1426,7 +1453,10 @@ class _ConversationPartsMixin:
                                 aggregate_summary.streaming_text_count,
                                 aggregate_summary.streaming_text_signature,
                                 aggregate_summary.pending_execution_count,
-                                pending_summary.pending_rows
+                                pending_summary.pending_rows,
+                                ("""
+                                + PENDING_ROOT_WAKE_SQL
+                                + """) AS pending_collaboration
                             FROM type_summary
                             CROSS JOIN aggregate_summary
                             CROSS JOIN pending_summary
@@ -1476,10 +1506,17 @@ class _ConversationPartsMixin:
                     "streaming_text_signature": row["streaming_text_signature"] if streaming_text_count else None,
                     "pending_execution_count": pending_execution_count,
                     "pending_execution_signature": pending_signature,
+                    "pending_collaboration": row["pending_collaboration"],
                 }
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")
             raise
+
+    async def has_pending_root_wake(self, conversation_id: str) -> bool:
+        async with self.async_session_factory() as session:
+            return bool(
+                await session.scalar(text("SELECT " + PENDING_ROOT_WAKE_SQL), {"conversation_id": conversation_id})
+            )
 
     async def get_conversation_stream_change_token(self, conversation_id: str) -> dict[str, Any] | None:
         """Return cheap scalar fields that change when stream change state may need a refresh."""
@@ -1493,7 +1530,8 @@ class _ConversationPartsMixin:
                                 "       (SELECT max(cr.updated_at) FROM conversation_runs cr "
                                 "        WHERE cr.conversation_id = c.id) AS runs_updated_at, "
                                 "       (SELECT max(cm.updated_at) FROM conversation_markers cm "
-                                "        WHERE cm.conversation_id = c.id) AS markers_updated_at "
+                                "        WHERE cm.conversation_id = c.id) AS markers_updated_at, "
+                                "(" + PENDING_ROOT_WAKE_SQL + ") AS pending_collaboration "
                                 "FROM conversations c WHERE c.id = :conversation_id"
                             ),
                             {"conversation_id": conversation_id},

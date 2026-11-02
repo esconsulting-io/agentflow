@@ -89,6 +89,7 @@ from framework.context_usage import attach_context_usage_snapshot, build_context
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.evals.reference import eval_environment_now
+from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -160,6 +161,7 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
+from framework.services.child_notice_receipts import record_input_receipts
 from framework.services.conversation_root_turn_service import check_current_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
@@ -4364,6 +4366,8 @@ class Agent(PromptMixin, Executable):
             try:
                 _, context.conversation_history = await asyncio.gather(load_task, memory_task)
                 memory_result["message_count"] = len(context.conversation_history)
+                if not is_sub_agent_call:
+                    record_input_receipts(context.conversation_id, context.conversation_history)
             except BaseException:
                 for task in (load_task, memory_task):
                     if not task.done():
@@ -4537,6 +4541,7 @@ class Agent(PromptMixin, Executable):
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
             # A turn that lost its root-turn authority must not start another model call.
             check_current_root_turn()
+            await yield_to_foreground(call_id=context.call_id)
             outcome = TurnOutcome.CONTINUE
             async with contextlib.aclosing(
                 self._run_turn(

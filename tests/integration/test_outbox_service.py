@@ -25,6 +25,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
@@ -322,35 +323,33 @@ class TestDrainOutbox:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("scope_partition_key", [None, "scope:v1:sha256:" + "a" * 64], ids=["legacy", "scoped"])
-    async def test_child_message_wake_survives_outbox_drain_and_completes_from_the_durable_job(
-        self,
-        monkeypatch,
-        scope_partition_key,
-    ):
+    async def test_legacy_child_message_wake_drains_into_a_part_id_only_job(self, monkeypatch, scope_partition_key):
+        """Fails if an intent persisted with message text and seq is lost, copies the text into its job,
+        or runs its wake outside the conversation's durable partition."""
         from framework.batch.processor import process_async_job
-        from framework.services import outbox_service
+        from framework.services import child_message_wake_jobs, outbox_service
 
         def _capture_post_commit(coro, **_kwargs):
             coro.close()
 
         monkeypatch.setattr(outbox_service, "fire_and_forget", _capture_post_commit)
 
-        child_job_id = "sub_agent_call_outbox_integration"
+        child_call_id = f"call_outbox_{uuid4().hex}"
+        child_job_id = f"sub_agent_{child_call_id}"
         conversation_id = f"conv_outbox_{uuid4().hex}"
         agent_id = f"agent_outbox_{uuid4().hex}"
         seq = 424242
-        wake_job_id = child_message_wake_job_id(child_job_id=child_job_id, seq=seq)
         payload = {
             "user_id": canonical_test_user_id("auth0|outbox-integration"),
             "job_id": child_job_id,
             "conversation_id": conversation_id,
             "sub_agent_name": "ResearchAgent",
-            "child_call_id": "call_outbox_integration",
+            "child_call_id": child_call_id,
             "message": "Need a decision.",
             "wants_reply": True,
             "seq": seq,
         }
-
+        message_part_id = f"child_message_{uuid4().hex}"
         try:
             db = await get_database()
             async with db.async_session_factory() as session:
@@ -365,16 +364,25 @@ class TestDrainOutbox:
                     )
                 )
                 await session.commit()
-            await enqueue_outbox(
-                HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
-                payload,
-                apply_inline=False,
+            await db.create_conversation_part(
+                ConversationPartData(
+                    id=message_part_id,
+                    conversation_id=conversation_id,
+                    part_type="agent_text",
+                    seq=seq,
+                    content="Need a decision.",
+                    call_id=child_call_id,
+                    parent_call_id=child_call_id,
+                    status="completed",
+                    extra_metadata={"message_kind": "child_agent_message", "message_mode": "send_and_wait"},
+                )
             )
+            await enqueue_outbox(HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, payload, apply_inline=False)
 
             assert await drain_outbox(limit=1) == 1
             assert await _count_outbox_rows() == 0
 
-            db = await get_database()
+            wake_job_id = child_message_wake_job_id(child_job_id=child_job_id, message_part_id=message_part_id)
             async with db.async_session_factory() as session:
                 row = (
                     (
@@ -388,56 +396,40 @@ class TestDrainOutbox:
                 )
             assert row["status"] == "queued"
             assert row["metadata"]["operation"] == "child_message_wake"
-            assert row["metadata"]["config"]["child_job_id"] == child_job_id
-            assert row["metadata"]["config"]["message"] == "Need a decision."
+            assert row["metadata"]["config"] == {
+                "background_auth_mode": "internal_proxy",
+                "conversation_id": conversation_id,
+                "child_job_id": child_job_id,
+                "message_part_id": message_part_id,
+            }
 
-            async def _wake_parent_in_conversation_partition(**_kwargs):
+            async def _wake_parent_in_conversation_partition(*_args, **_kwargs):
                 assert current_runtime_scope_partition() == scope_partition_key
                 assert current_personal_scope_partition() == scope_partition_key
+                return "completed"
 
             monkeypatch.setattr("config.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
             wake_parent = AsyncMock(side_effect=_wake_parent_in_conversation_partition)
-            # Keep discovery real: the worker must find this scoped conversation
-            # before it can bind the durable partition for the wake-up handler.
-            monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", wake_parent)
-
-            request_payload = dict(row["metadata"]["config"])
-            request_payload["operation"] = row["metadata"]["operation"]
+            monkeypatch.setattr(child_message_wake_jobs, "wake_parent_with_child_message", wake_parent)
             await process_async_job(
                 wake_job_id,
-                request_payload=request_payload,
+                request_payload={"operation": row["metadata"]["operation"], **row["metadata"]["config"]},
                 tenant_id=os.environ["TENANT"],
                 user_id=payload["user_id"],
             )
             assert current_runtime_scope_partition() is None
-
-            wake_parent.assert_awaited_once_with(
-                job_id=child_job_id,
-                conversation_id=payload["conversation_id"],
-                sub_agent_name=payload["sub_agent_name"],
-                child_call_id=payload["child_call_id"],
-                message=payload["message"],
-                wants_reply=True,
-                seq=seq,
-                child_is_terminal=False,
-                knowledge_base_scope=None,
-            )
+            wake_parent.assert_awaited_once()
             async with db.async_session_factory() as session:
                 completed_status = await session.scalar(
-                    sa.text("SELECT status FROM batch_jobs WHERE id = :job_id"),
-                    {"job_id": wake_job_id},
+                    sa.text("SELECT status FROM batch_jobs WHERE id = :job_id"), {"job_id": wake_job_id}
                 )
             assert completed_status == "completed"
         finally:
             db = await get_database()
             async with db.async_session_factory() as session:
                 await session.execute(
-                    sa.text("DELETE FROM batch_job_items WHERE job_id = :job_id"),
-                    {"job_id": wake_job_id},
-                )
-                await session.execute(
-                    sa.text("DELETE FROM batch_jobs WHERE id = :job_id"),
-                    {"job_id": wake_job_id},
+                    sa.text("DELETE FROM batch_jobs WHERE metadata->'config'->>'conversation_id' = :cid"),
+                    {"cid": conversation_id},
                 )
                 await session.execute(sa.delete(Conversation).where(Conversation.id == conversation_id))
                 await session.execute(sa.delete(Agent).where(Agent.id == agent_id))

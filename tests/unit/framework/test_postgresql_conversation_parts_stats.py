@@ -80,6 +80,7 @@ async def test_get_conversation_parts_stats_uses_single_active_parts_aggregate()
             "streaming_text_count": 1,
             "streaming_text_signature": "stream-hash",
             "pending_execution_count": 1,
+            "pending_collaboration": False,
             "pending_rows": [
                 {
                     "id": "tool_call_1",

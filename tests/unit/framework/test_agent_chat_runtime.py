@@ -66,6 +66,7 @@ async def test_start_conversation_run_does_not_create_lifecycle_marker(monkeypat
         agent_id="agent_123",
         stream=True,
         origin_type="user_chat",
+        execution_kind="foreground",
     )
 
     assert run_id == "run_123"
@@ -87,6 +88,7 @@ async def test_conversation_run_starts_require_canonical_user_id(start_run) -> N
             agent_id="agent_123",
             stream=True,
             origin_type="user_chat",
+            execution_kind="foreground",
         )
 
 
@@ -103,7 +105,9 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
         error_info={"error_type": "ToolError"},
     )
 
-    finalize_run.assert_awaited_once_with("run_123", status="failed", error_info={"error_type": "ToolError"})
+    finalize_run.assert_awaited_once_with(
+        "run_123", status="failed", error_info={"error_type": "ToolError"}, consume_receipt_seqs=frozenset()
+    )
     create_marker.assert_not_awaited()
 
 

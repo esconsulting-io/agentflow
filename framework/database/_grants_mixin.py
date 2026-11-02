@@ -42,8 +42,9 @@ class _GrantsMixin:
         required_rank = CONVERSATION_GRANT_ACCESS_ORDER[required_access_level]
         return [level for level, rank in CONVERSATION_GRANT_ACCESS_ORDER.items() if rank >= required_rank]
 
-    def _conversation_grant_exists(self, *, user_id: str, required_access_level: str) -> Any:
-        allowed_levels = self._levels_satisfying(required_access_level)
+    @staticmethod
+    def _conversation_grant_exists(*, user_id: str, required_access_level: str) -> Any:
+        allowed_levels = _GrantsMixin._levels_satisfying(required_access_level)
         return exists().where(
             ConversationGrant.conversation_id == Conversation.id,
             ConversationGrant.revoked_at.is_(None),

@@ -19,6 +19,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import (
@@ -31,6 +32,11 @@ from framework.models.question_models import QuestionPermissionError
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.child_notice_receipts import (
+    consume_turn_receipts,
+    note_turn_receipts_consumed,
+    turn_input_receipts,
+)
 from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
@@ -461,14 +467,18 @@ async def start_conversation_run(
     agent_id: str,
     stream: bool,
     origin_type: str,
+    execution_kind: ExecutionKind,
     client_call_id: str | None = None,
     session: AsyncSession | None = None,
 ) -> str:
     """Persist the root conversation run and fail if lifecycle tracking cannot start.
 
-    ``session`` creates the run inside the caller's transaction.
+    ``session`` creates the run inside the caller's transaction. ``execution_kind`` "foreground" marks a
+    human-requested turn; background turns yield to it.
     """
     _require_conversation_run_user_id(user_id)
+    if execution_kind not in EXECUTION_KINDS:
+        raise ValueError(f"execution_kind must be one of {sorted(EXECUTION_KINDS)}")
     run = await ConversationService.create_run(
         conversation_id=conversation_id,
         message_id=message_id,
@@ -479,6 +489,7 @@ async def start_conversation_run(
             "agent_id": agent_id,
             "stream": stream,
             "origin_type": origin_type,
+            EXECUTION_KIND_KEY: execution_kind,
             **({"client_call_id": client_call_id} if client_call_id else {}),
         },
         session=session,
@@ -495,6 +506,7 @@ async def start_conversation_run_best_effort(
     agent_id: str,
     stream: bool,
     origin_type: str,
+    execution_kind: ExecutionKind,
     client_call_id: str | None = None,
 ) -> str | None:
     """Persist the root run without blocking chat on lifecycle bookkeeping failures."""
@@ -508,6 +520,7 @@ async def start_conversation_run_best_effort(
             agent_id=agent_id,
             stream=stream,
             origin_type=origin_type,
+            execution_kind=execution_kind,
             client_call_id=client_call_id,
         )
     except Exception as e:  # noqa: BLE001
@@ -525,15 +538,25 @@ async def settle_conversation_run(
 ) -> dict[str, Any] | None:
     """Finalize the root run; when that fails, still leave the run failed.
 
-    Returns ``None`` when the requested outcome was recorded. Otherwise returns
-    the failure the run settled with; the caller must report the turn as that
-    failure. When even the failed write cannot land, orphan recovery
-    (``ConversationService.reap_orphaned_run``) settles the run later.
+    A completed turn consumes the child-notice receipts its input history
+    included in the same transaction that records the outcome, so a failed
+    finalization never loses a receipt. Returns ``None`` when the requested
+    outcome was recorded. Otherwise returns the failure the turn settled with;
+    the caller must report the turn as that failure. When even the failed write
+    cannot land, orphan recovery (``ConversationService.reap_orphaned_run``)
+    settles the run later.
     """
-    if run_id is None:
-        return None
+    receipts = turn_input_receipts() if status == "completed" else frozenset()
     try:
-        await ConversationService.finalize_run(run_id, status=status, error_info=error_info)
+        if run_id is None:
+            if receipts:
+                await consume_turn_receipts()
+            return None
+        settled = await ConversationService.finalize_run(
+            run_id, status=status, error_info=error_info, consume_receipt_seqs=receipts
+        )
+        if settled is not None:
+            note_turn_receipts_consumed(receipts)
         return None
     except Exception as exc:  # noqa: BLE001 - a run must not stay open because its requested outcome failed to land
         failure = {
@@ -542,10 +565,12 @@ async def settle_conversation_run(
             "requested_status": status,
         }
         logger.error(
-            f"Failed to finalize conversation run {run_id} as {status}; settling it as failed",
+            f"Failed to settle conversation run {run_id} as {status}; settling it as failed",
             event="conversation_run.finalize_failed",
             data={"run_id": run_id, "requested_status": status, "error_type": type(exc).__name__},
         )
+    if run_id is None:
+        return failure
     try:
         # The run belongs to this caller even when its root-turn authority was lost.
         with detached_root_turn():

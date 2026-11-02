@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 import os
+from types import SimpleNamespace
 import uuid
 
 from psycopg import sql as psycopg_sql
@@ -305,3 +307,243 @@ async def bootstrapped_tenant(
 ) -> AsyncIterator[str]:
     async with _bound_tenant(disposable_bootstrapped_tenant, monkeypatch) as tenant:
         yield tenant
+
+
+@dataclass
+class CompletionIntent:
+    """A finished background sub-agent whose completion has not yet reached its root agent."""
+
+    tenant: str
+    owner: str
+    agent_id: str
+    child_name: str
+    cid: str
+    partition: str
+    call_id: str
+    source_id: str
+    payload: dict
+    provider_calls: list[dict] = field(default_factory=list)
+    replies: list[str] = field(default_factory=list)
+    # 1-based provider call numbers that answer with a calculator call instead of text.
+    calculator_calls: set[int] = field(default_factory=set)
+    # Awaited when the given 1-based provider call starts.
+    on_call: dict[int, Callable[[], Awaitable[None]]] = field(default_factory=dict)
+
+
+async def create_completed_sub_agent_source(
+    state: CompletionIntent, *, finding: int = 17, status: str = "completed"
+) -> dict:
+    """Persist one more root-level background sub-agent and return its completion payload."""
+    from framework.batch import background_follow_up, job_store
+    from framework.execution.runtime_context import RuntimeContext
+    from framework.execution.runtime_partition import bound_scope_partition
+    from framework.services.conversation_service import ConversationService
+    from framework.services.execution_contract import build_execution_part_id
+    from framework.services.execution_service import ExecutionService
+
+    call_id = f"completion_child_{uuid.uuid4().hex}"
+    source_id = job_store.sub_agent_async_job_id(state.cid, call_id)
+    await job_store.create_job(
+        source_id,
+        state.owner,
+        [],
+        job_store.JobMetadata(
+            operation="sub_agent_async",
+            tenant_id=state.tenant,
+            config={
+                "agent_id": state.agent_id,
+                "conversation_id": state.cid,
+                "tool_call_id": call_id,
+                "tool_name": state.child_name,
+                "parent_call_id": "original_root",
+                "root_call_id": "original_root",
+                "depth": 1,
+                "request_context": RuntimeContext(background_task_id=source_id).to_payload(),
+            },
+        ),
+    )
+    with bound_scope_partition(state.partition):
+        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
+        await ExecutionService.start_execution_part(
+            call_id,
+            state.cid,
+            state.child_name,
+            "sub_agent_request",
+            {"input": "Return the supported finding"},
+            parent_call_id="original_root",
+            root_call_id="original_root",
+            seq=seq,
+        )
+        if status == "completed":
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(state.cid, call_id), output_data={"finding": finding}, seq=seq + 1
+            )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE batch_jobs SET status=CAST(:status AS text), "
+                "completed_at=CASE WHEN CAST(:status AS text)='completed' THEN NOW() END WHERE id=:id"
+            ),
+            {"id": source_id, "status": status},
+        )
+        await session.commit()
+    return background_follow_up.build_background_completion_follow_up_payload(
+        job_id=source_id,
+        conversation_id=state.cid,
+        role="sub-agent",
+        tool_name=state.child_name,
+        tool_call_id=call_id,
+        success=True,
+        result={"finding": finding},
+    )
+
+
+@pytest_asyncio.fixture
+async def completion_intent(processing_tenant, monkeypatch) -> AsyncIterator[CompletionIntent]:
+    """A root conversation with one finished background child; only the provider SDK is substituted."""
+    from config import settings as config_settings
+    from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from framework.context.tool_context import clear_context
+    from framework.execution.runtime_partition import bound_scope_partition
+    from framework.llm import litellm_service
+    from framework.models.agent_models import AgentConfig
+    from framework.services.conversation_service import ConversationService
+    from framework.utils import redis_pool
+    from framework.utils.async_tasks import drain_background_tasks
+    from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+    # Real admission and cancellation run against an isolated Redis database.
+    redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(litellm_service, "REDIS_URL", redis_url)
+    redis_pool.reset_shared_redis()
+    await close_funder_runtime()
+    await start_funder_runtime()
+    owner = canonical_test_user_id(f"completion_owner_{uuid.uuid4().hex}")
+    agent_id = f"completion_parent_{uuid.uuid4().hex}"
+    set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=owner, agent_id=agent_id)
+    db = await get_database()
+    await db.create_agent(
+        AgentConfig(
+            id=agent_id,
+            name=agent_id,
+            is_system_agent=False,
+            enable_reflection=False,
+            llm_config={"model": "openai/gpt-5.4"},
+        )
+    )
+    child_id = f"completion_child_agent_{uuid.uuid4().hex}"
+    child_name = f"ResearchChild_{uuid.uuid4().hex[:12]}"
+    await db.create_agent(
+        AgentConfig(
+            id=child_id,
+            name=child_name,
+            is_system_agent=False,
+            enable_reflection=False,
+            llm_config={"model": "openai/gpt-5.4"},
+        )
+    )
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:parent, :child, true)"),
+            {"parent": agent_id, "child": child_id},
+        )
+        await session.commit()
+    partition = f"test:completion:{uuid.uuid4().hex}"
+    with bound_scope_partition(partition):
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=owner, agent_id=agent_id, title="Background completion"
+        )
+    state = CompletionIntent(processing_tenant, owner, agent_id, child_name, conversation.id, partition, "", "", {})
+    state.payload = await create_completed_sub_agent_source(state)
+    state.call_id = state.payload["tool_call_id"]
+    state.source_id = state.payload["job_id"]
+
+    async def provider_stream(**kwargs):
+        state.provider_calls.append(kwargs)
+        number = len(state.provider_calls)
+        hook = state.on_call.get(number)
+        if hook is not None:
+            await hook()
+
+        async def chunks():
+            response = SimpleNamespace(
+                id=f"resp_completion_{uuid.uuid4().hex}",
+                status="completed",
+                output=[],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
+            )
+            yield SimpleNamespace(type="response.created", response=response)
+            if number in state.calculator_calls:
+                item_id, call_id = f"fc_{uuid.uuid4().hex}", f"call_{uuid.uuid4().hex}"
+                item = {"type": "function_call", "call_id": call_id, "id": item_id, "name": "calculator"}
+                yield SimpleNamespace(
+                    type="response.output_item.added",
+                    output_index=0,
+                    item=SimpleNamespace(**item, arguments="", model_dump=lambda: {**item, "arguments": ""}),
+                )
+                yield SimpleNamespace(
+                    type="response.function_call_arguments.done",
+                    output_index=0,
+                    item_id=item_id,
+                    arguments='{"number1": 6, "number2": 7, "operator": "*"}',
+                )
+            else:
+                reply = state.replies.pop(0) if state.replies else "Supported finding: 17."
+                yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta=reply)
+            yield SimpleNamespace(type="response.completed", response=response)
+
+        return chunks()
+
+    monkeypatch.setattr("framework.llm.litellm_service._litellm_any.aresponses", provider_stream)
+    try:
+        yield state
+    finally:
+        await drain_background_tasks(timeout=10)
+        set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=owner, agent_id=agent_id)
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("DELETE FROM persistence_outbox WHERE payload->>'conversation_id'=:cid"), {"cid": state.cid}
+            )
+            await session.execute(
+                sa.text("DELETE FROM batch_jobs WHERE metadata->'config'->>'conversation_id'=:cid"),
+                {"cid": state.cid},
+            )
+            await session.commit()
+        with bound_scope_partition(partition):
+            await ConversationService.delete_conversation(state.cid)
+        await db.delete_agent(agent_id)
+        await db.delete_agent(child_id)
+        clear_context()
+        await litellm_service.close_litellm_request_cache()
+        await close_funder_runtime()
+        await redis_pool.close_shared_redis()
+
+
+async def assign_calculator(agent_id: str) -> None:
+    """Give an agent the real calculator tool so a turn can make a second model call."""
+    from framework.registry import tool_registry
+
+    db = await get_database()
+    await tool_registry.sync_system_tools_to_db(db)
+    async with db.async_session_factory() as session:
+        tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name='calculator'"))
+    if tool_id is None:
+        raise RuntimeError("The calculator tool must be in the tenant catalog")
+    assert await db.assign_tool_to_agent(agent_id, str(tool_id))
+
+
+def provider_user_text(call: dict) -> str:
+    """Every user-role text item the provider received."""
+    texts = []
+    for item in call["input"]:
+        if item.get("role") != "user":
+            continue
+        content = item.get("content")
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            texts.extend(block.get("text", "") for block in content if isinstance(block, dict))
+    return "\n".join(texts)

@@ -5,14 +5,25 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from sqlalchemy import Select, or_, select
+
+from framework.database.migration_models import BatchJob, Conversation
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
-from framework.services.execution_contract import TERMINAL_DETAIL_KEYS, TERMINAL_OUTCOMES
+from framework.services.execution_contract import (
+    TERMINAL_DETAIL_KEYS,
+    TERMINAL_OUTCOME_BLOCKED,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    TERMINAL_OUTCOMES,
+)
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
+
+BACKGROUND_FOLLOW_UP_OPERATION = "background_completion_follow_up"
 
 
 def background_follow_up_seed_part_id(job_id: str) -> str:
@@ -101,3 +112,65 @@ def knowledge_base_scope_from_async_job_config(config: Mapping[str, Any]) -> Kno
         if raw_scope is not None:
             return KnowledgeBaseScopeProjection.from_payload(raw_scope)
     return None
+
+
+def owned_background_source(*, source_job_id: str, user_id: str) -> Select:
+    """The background job and its conversation, while its owner may still edit that conversation."""
+    from framework.database._grants_mixin import _GrantsMixin
+
+    return (
+        select(
+            BatchJob.status,
+            BatchJob.job_metadata.label("metadata"),
+            Conversation.agent_id.label("conversation_agent_id"),
+            Conversation.scope_partition_key,
+        )
+        .join(Conversation, Conversation.id == BatchJob.job_metadata["config"]["conversation_id"].astext)
+        .where(
+            BatchJob.id == source_job_id,
+            BatchJob.created_by_user_id == user_id,
+            or_(
+                Conversation.owner_user_id == user_id,
+                _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+            ),
+        )
+    )
+
+
+def is_cancelled_background_result(result: Any) -> bool:
+    return isinstance(result, dict) and (
+        result.get("cancelled") is True
+        or result.get("terminal_outcome") in {TERMINAL_OUTCOME_USER_STOPPED, TERMINAL_OUTCOME_BLOCKED}
+        or result.get("error_type") == "OperationCancelled"
+    )
+
+
+def background_completion_prompt(
+    *, role: str, tool_name: str, tool_call_id: str, job_id: str, result: Any, success: bool
+) -> str:
+    """The hidden receipt that asks the root agent to report one finished background call."""
+    incomplete = isinstance(result, dict) and result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
+    if incomplete:
+        status = "incomplete"
+    else:
+        status = "cancelled" if is_cancelled_background_result(result) else ("completed" if success else "failed")
+    prompt = (
+        f"A non-blocking {role} call you initiated has finished.\n"
+        f"- name: {tool_name}\n"
+        f"- call_id: {tool_call_id}\n"
+        f"- task_id: {job_id}\n"
+        f"- status: {status}\n\n"
+        "The tool/sub-agent output is already in conversation history. "
+        "Respond to the user with a concise update. "
+        "If the delegated work was one step of a larger request, continue it now "
+        "(dispatch the next tool/sub-agent or produce the deliverable). "
+        "Do not re-run work that already succeeded. "
+        "Do not dump raw JSON."
+    )
+    if incomplete and role == "sub-agent":
+        prompt += (
+            " This attempt exhausted its execution budget; the task is NOT complete. "
+            "Use message_sub_agent with this task_id and instructions to continue from its saved history. "
+            "Use the returned task_id for subsequent messages. Verify the actual result before claiming completion."
+        )
+    return prompt

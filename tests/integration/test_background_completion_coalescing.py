@@ -1,0 +1,345 @@
+"""Receipts are consumed by any successful root run whose input history included their seq.
+
+Background turns yield to foreground runs by deferring their durable job.
+Only the provider SDK is substituted.
+"""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+import sqlalchemy as sa
+
+from framework.batch import background_follow_up, job_store
+from framework.database.connection import get_database
+from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.runtime_partition import bound_scope_partition
+from framework.services import background_follow_up_jobs
+from framework.services.agent_chat_runtime import start_conversation_run
+from framework.services.child_notice_receipts import unconsumed_receipt_seqs
+from framework.services.conversation_service import ConversationService
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_service import enqueue_outbox
+from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from tests.fixtures.principals import set_full_context_fixture
+from tests.integration.conftest import (
+    CompletionIntent,
+    assign_calculator,
+    create_completed_sub_agent_source,
+    provider_user_text,
+)
+from tests.integration.test_background_completion_follow_up_recovery import poll_then_crash, run_queued_jobs
+from tests.integration.test_chat_turn_admission import _post, chat  # noqa: F401
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
+
+
+async def queue_follow_up(state: CompletionIntent, payload: dict) -> str:
+    """Commit the follow-up job; this process dies before dispatch, so only the worker runs it."""
+    await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, payload, apply_inline=False)
+    assert await poll_then_crash(state) == 1
+    job_id = background_follow_up_jobs.background_follow_up_job_id(payload["job_id"])
+    if (await job_store.get_status(job_id))["status"] == "processing":
+        await recover_dead_claim(job_id, state)
+    return job_id
+
+
+async def recover_dead_claim(job_id: str, state: CompletionIntent) -> None:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE batch_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=:id"), {"id": job_id}
+        )
+        await session.commit()
+    assert await job_store.recover_stale_async_jobs(tenant_id=state.tenant) == 1
+
+
+async def make_runnable(job_id: str) -> None:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("UPDATE batch_jobs SET run_after=NULL WHERE id=:id"), {"id": job_id})
+        await session.commit()
+
+
+async def start_foreground_run(state: CompletionIntent, label: str) -> str:
+    with bound_scope_partition(state.partition):
+        return await start_conversation_run(
+            conversation_id=state.cid,
+            message_id=f"{label}_message",
+            root_call_id=f"{label}_root",
+            user_id=state.owner,
+            agent_id=state.agent_id,
+            stream=False,
+            origin_type="user_chat",
+            execution_kind="foreground",
+        )
+
+
+async def unconsumed(state: CompletionIntent) -> frozenset[int]:
+    with bound_scope_partition(state.partition):
+        conversation = await ConversationService.get_conversation(state.cid)
+    return unconsumed_receipt_seqs(conversation.metadata)
+
+
+async def receipt(state: CompletionIntent, source_job_id: str):
+    with bound_scope_partition(state.partition):
+        return await ConversationService.get_conversation_part(
+            background_follow_up.background_follow_up_seed_part_id(source_job_id)
+        )
+
+
+async def run_human_turn(state: CompletionIntent, run_id: str):
+    """A root run that is not a follow-up: the stand-in for the admitted foreground chat turn."""
+    set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
+    with bound_scope_partition(state.partition):
+        return await trigger_agent_follow_up(
+            conversation_id=state.cid,
+            prompt="What is the status?",
+            seed_part_id=f"{run_id}_input",
+            trigger_type="user_chat",
+            trigger_display="User asked for status",
+            call_id_prefix="foreground",
+            conversation_run_id=run_id,
+        )
+
+
+async def test_admitted_foreground_run_defers_the_job_without_spending_attempts(completion_intent):
+    """Fails if a background turn waits for, races or fails against an admitted foreground run."""
+    state = completion_intent
+    foreground = await start_foreground_run(state, "waiting_human")
+    job_id = await queue_follow_up(state, state.payload)
+
+    await run_queued_jobs(state)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        job = (
+            await session.execute(
+                sa.text("SELECT status, run_after, failed_attempts FROM batch_jobs WHERE id=:id"), {"id": job_id}
+            )
+        ).one()
+    assert (job.status, job.failed_attempts) == ("queued", 0) and job.run_after is not None
+    assert state.provider_calls == []
+    assert await receipt(state, state.source_id) is None
+
+    await ConversationService.finalize_run(foreground, status="completed")
+    await make_runnable(job_id)
+    await run_queued_jobs(state)
+    assert (await job_store.get_status(job_id))["status"] == "completed"
+    assert len(state.provider_calls) == 1
+
+
+async def test_foreground_admitted_mid_turn_consumes_the_receipt_and_the_rerun_is_skipped(completion_intent):
+    """Fails if a yielded receipt is lost, delivered twice, or consumed without a successful run."""
+    state = completion_intent
+    await assign_calculator(state.agent_id)
+    state.calculator_calls = {1}
+    foreground: list[str] = []
+
+    async def admit_human() -> None:
+        foreground.append(await start_foreground_run(state, "mid_turn_human"))
+
+    state.on_call[1] = admit_human
+    job_id = await queue_follow_up(state, state.payload)
+
+    await run_queued_jobs(state)
+
+    # The background turn made one model call, then yielded before its next one.
+    assert len(state.provider_calls) == 1
+    job = await job_store.get_status(job_id)
+    assert job["status"] == "queued"
+    saved = await receipt(state, state.source_id)
+    assert saved is not None
+    assert await unconsumed(state) == {saved.seq}
+    with bound_scope_partition(state.partition):
+        yielded = await ConversationService.get_conversation_parts(
+            state.cid, root_call_id=background_follow_up.background_follow_up_call_id(state.source_id)
+        )
+    # Yielding is not a failure: the turn leaves no error or partial answer behind.
+    assert [part.part_type for part in yielded] == ["user", "tool_request", "tool_response"]
+    assert all(part.error_info is None for part in yielded)
+
+    # The human turn's input history holds the receipt verbatim; its success consumes it.
+    result = await run_human_turn(state, foreground[0])
+    assert result.error is None and not result.skipped
+    assert saved.content in provider_user_text(state.provider_calls[-1])
+    assert await unconsumed(state) == frozenset()
+    calls_after_human_turn = len(state.provider_calls)
+
+    await make_runnable(job_id)
+    await run_queued_jobs(state)
+    job = await job_store.get_status(job_id)
+    assert job["status"] == "completed"
+    assert len(state.provider_calls) == calls_after_human_turn
+
+
+async def test_failed_root_run_does_not_consume_its_receipt(completion_intent):
+    """Fails if a receipt is consumed by a run that did not complete successfully."""
+    state = completion_intent
+
+    async def provider_rejects() -> None:
+        raise ValueError("Controlled SDK failure before output")
+
+    state.on_call[1] = provider_rejects
+    job_id = await queue_follow_up(state, state.payload)
+    await run_queued_jobs(state)
+
+    saved = await receipt(state, state.source_id)
+    assert saved is not None
+    assert await unconsumed(state) == {saved.seq}
+    assert (await job_store.get_status(job_id))["status"] == "queued"
+
+    await make_runnable(job_id)
+    await run_queued_jobs(state)
+    assert (await job_store.get_status(job_id))["status"] == "completed"
+    assert saved.content in provider_user_text(state.provider_calls[-1])
+    assert await unconsumed(state) == frozenset()
+
+
+async def test_one_successful_turn_consumes_every_receipt_in_its_input(completion_intent):
+    """Fails if receipts already delivered together still cost one model call each."""
+    state = completion_intent
+    await assign_calculator(state.agent_id)
+    second_payload = await create_completed_sub_agent_source(state, finding=23)
+    state.calculator_calls = {1}
+    foreground: list[str] = []
+
+    async def admit_human() -> None:
+        foreground.append(await start_foreground_run(state, "coalescing_human"))
+
+    state.on_call[1] = admit_human
+    first_job = await queue_follow_up(state, state.payload)
+    await run_queued_jobs(state)
+    first = await receipt(state, state.source_id)
+    assert first is not None
+    await ConversationService.finalize_run(foreground[0], status="completed")
+
+    second_job = await queue_follow_up(state, second_payload)
+    await make_runnable(first_job)
+    # The second completion's turn holds the first receipt in history and its own as input.
+    worker_calls = len(state.provider_calls)
+    await make_runnable(second_job)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        # Run the second job alone first.
+        await session.execute(
+            sa.text("UPDATE batch_jobs SET run_after=NOW()+INTERVAL '1 hour' WHERE id=:id"), {"id": first_job}
+        )
+        await session.commit()
+    await run_queued_jobs(state)
+    assert len(state.provider_calls) == worker_calls + 1
+    second = await receipt(state, second_payload["job_id"])
+    wire = provider_user_text(state.provider_calls[-1])
+    assert first.content in wire and second.content in wire
+    assert await unconsumed(state) == frozenset()
+
+    await make_runnable(first_job)
+    await run_queued_jobs(state)
+    assert (await job_store.get_status(first_job))["status"] == "completed"
+    assert len(state.provider_calls) == worker_calls + 1
+
+
+async def test_successful_chat_turn_consumes_the_receipts_in_its_input(chat, monkeypatch):  # noqa: F811
+    """Fails if a foreground /chat turn that read a receipt leaves it pending, so the rerun would repeat it."""
+    from config import settings as config_settings
+    from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from framework.llm import litellm_service
+    from framework.utils import redis_pool
+
+    redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(litellm_service, "REDIS_URL", redis_url)
+    redis_pool.reset_shared_redis()
+    await close_funder_runtime()
+    await start_funder_runtime()
+    inputs: list[dict] = []
+
+    async def provider(**kwargs):
+        inputs.append(kwargs)
+
+        async def chunks():
+            response = SimpleNamespace(
+                id=f"resp_{uuid4().hex}",
+                status="completed",
+                output=[],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
+            )
+            yield SimpleNamespace(type="response.created", response=response)
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Done.")
+            yield SimpleNamespace(type="response.completed", response=response)
+
+        return chunks()
+
+    monkeypatch.setattr(litellm_service._litellm_any, "aresponses", provider)
+    client, agent_id, conversation_id = chat
+    try:
+        seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        receipt_part = await ConversationService.add_user_message_part(
+            conversation_id=conversation_id,
+            content="Undelivered child result: supported finding 41.",
+            seq=seq,
+            part_id=f"msg_bg_{uuid4().hex}",
+            root_call_id=f"agent_bg_follow_up_{uuid4().hex}",
+            extra_metadata={"ui_hidden": True, "child_notice_receipt": True},
+        )
+        conversation = await ConversationService.get_conversation(conversation_id)
+        assert unconsumed_receipt_seqs(conversation.metadata) == {receipt_part.seq}
+
+        response = await _post(client, agent_id, conversation_id, f"up_{uuid4().hex[:12]}", stream=False)
+
+        assert response.status_code == 200, response.text
+        assert receipt_part.content in provider_user_text(inputs[-1])
+        conversation = await ConversationService.get_conversation(conversation_id)
+        assert unconsumed_receipt_seqs(conversation.metadata) == frozenset()
+    finally:
+        await litellm_service.close_litellm_request_cache()
+        await close_funder_runtime()
+        await redis_pool.close_shared_redis()
+
+
+async def test_yielded_background_turn_settles_its_run_without_failure(completion_intent):
+    """Fails if a deliberate yield records a failed run or consumes the receipt it was delivering."""
+    state = completion_intent
+    await assign_calculator(state.agent_id)
+    state.calculator_calls = {1}
+    foreground: list[str] = []
+
+    async def admit_human() -> None:
+        foreground.append(await start_foreground_run(state, "yield_human"))
+
+    state.on_call[1] = admit_human
+    seed_id = f"msg_bg_yield_{uuid4().hex}"
+    with bound_scope_partition(state.partition):
+        background_run = await start_conversation_run(
+            conversation_id=state.cid,
+            message_id=seed_id,
+            root_call_id=f"agent_bg_follow_up_{uuid4().hex}",
+            user_id=state.owner,
+            agent_id=state.agent_id,
+            stream=False,
+            origin_type="background_sub_agent",
+            execution_kind="background",
+        )
+        run = await ConversationService.get_run(background_run)
+        with pytest.raises(BackgroundTurnDeferred):
+            await trigger_agent_follow_up(
+                conversation_id=state.cid,
+                prompt="A background result is ready.",
+                seed_part_id=seed_id,
+                trigger_type="background_sub_agent",
+                trigger_display="Background sub-agent completed",
+                call_id_prefix="agent_bg_follow_up",
+                root_call_id=run.root_call_id,
+                conversation_run_id=background_run,
+                background=True,
+                receipt=True,
+            )
+        settled = await ConversationService.get_run(background_run)
+        seed = await ConversationService.get_conversation_part(seed_id)
+
+    assert len(state.provider_calls) == 1
+    assert (settled.status, settled.error_info) == ("cancelled", None)
+    assert await unconsumed(state) == {seed.seq}

@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from framework.batch.background_follow_up import (
+    BACKGROUND_FOLLOW_UP_OPERATION,
     background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
@@ -40,7 +41,7 @@ from framework.utils.conversation_stream_notifications import notify_conversatio
 
 logger = get_logger()
 ASYNC_JOB_OPERATIONS = {
-    "background_completion_follow_up",
+    BACKGROUND_FOLLOW_UP_OPERATION,
     "child_message_wake",
     "sub_agent_async",
     "tool_async",
@@ -66,6 +67,8 @@ _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
     "sub_agent_async": "sub-agent",
     "tool_async": "tool",
 }
+# Internal root wakes heartbeat every 30s; a short lease recovers a dead worker's wake quickly.
+_INTERNAL_WAKE_OPERATIONS = frozenset({BACKGROUND_FOLLOW_UP_OPERATION, "child_message_wake"})
 
 
 def _sql_string_set(values: Iterable[str]) -> str:
@@ -991,6 +994,9 @@ async def _claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership 
                 claim_owner_id = :claim_owner_id,
                 lease_expires_at = :now + CASE
                     WHEN metadata->>'operation' IN """
+            + _sql_string_set(_INTERNAL_WAKE_OPERATIONS)
+            + """ THEN INTERVAL '90 seconds'
+                    WHEN metadata->>'operation' IN """
             + _ASYNC_JOB_OPERATIONS_SQL
             + """ THEN INTERVAL '900 seconds'
                     ELSE INTERVAL '1800 seconds'
@@ -1039,37 +1045,28 @@ async def refresh_processing_lease(ownership: BatchJobOwnership) -> BatchJobOwne
         return replace(ownership, lease_expires_at=lease_expires_at) if lease_expires_at is not None else None
 
 
-async def increment_child_message_wake_count(job_id: str) -> int:
-    """Atomically bump the child→parent wake counter and return the new total.
-
-    Used as the per-delegation loop budget so a child cannot wake its parent an
-    unbounded number of times (free-form child↔parent exchange can otherwise
-    ping-pong forever). Returns ``0`` when the job row is missing so a vanished
-    job reads as "no budget consumed" rather than crashing the child.
-    """
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET metadata = jsonb_set(
-                    COALESCE(metadata, '{}'::jsonb),
-                    '{child_message_wakes}',
-                    to_jsonb(COALESCE((metadata->>'child_message_wakes')::int, 0) + 1),
-                    true
-                )
-                WHERE id = :job_id
-                RETURNING (metadata->>'child_message_wakes')::int AS wakes
-                """
-            ),
-            {"job_id": job_id},
-        )
-        row = result.first()
-        await session.commit()
-        if row is None:
-            return 0
-        return int(row._mapping["wakes"])
+async def increment_child_message_wake_count_in_session(session: Any, job_id: str) -> int:
+    """Reserve one child-to-parent wake inside the caller's publication transaction."""
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET metadata = jsonb_set(
+                metadata,
+                '{child_message_wakes}',
+                to_jsonb(COALESCE((metadata->>'child_message_wakes')::int, 0) + 1),
+                true
+            )
+            WHERE id = :job_id
+            RETURNING (metadata->>'child_message_wakes')::int AS wakes
+            """
+        ),
+        {"job_id": job_id},
+    )
+    wakes = result.scalar_one_or_none()
+    if wakes is None:
+        raise ValueError(f"Child-message wake budget has no task: {job_id}")
+    return int(wakes)
 
 
 async def mark_completed(ownership: BatchJobOwnership) -> bool:
@@ -2769,6 +2766,7 @@ async def recover_stale_async_jobs(
                             execution_call[1]
                             for candidate in requeue_candidates
                             if candidate.job_id in requeued_job_ids
+                            and candidate.metadata.get("operation") in _BACKGROUND_COMPLETION_ROLES_BY_OPERATION
                             and (execution_call := candidate.execution_call()) is not None
                         }
                     )
@@ -2833,6 +2831,7 @@ async def recover_stale_async_jobs(
                     execution_call[1]
                     for candidate in terminal_candidates
                     if candidate.job_id in terminal_job_ids
+                    and candidate.metadata.get("operation") in _BACKGROUND_COMPLETION_ROLES_BY_OPERATION
                     and (execution_call := candidate.execution_call()) is not None
                 }
             )
@@ -2856,8 +2855,10 @@ async def recover_stale_async_jobs(
                 if candidate.job_id not in terminal_job_ids:
                     continue
                 recovered += 1
+                # Only background tool and sub-agent jobs own an execution part by tool_call_id.
+                role = _BACKGROUND_COMPLETION_ROLES_BY_OPERATION.get(candidate.metadata.get("operation"))
                 execution_call = candidate.execution_call()
-                if execution_call is None:
+                if role is None or execution_call is None:
                     continue
                 tool_call_id, part_id = execution_call
                 recorded_completion_instant = candidate.last_item_processed_at
@@ -2910,9 +2911,7 @@ async def recover_stale_async_jobs(
                             str(request_row.conversation_id),
                         )
                     )
-                    operation = candidate.metadata.get("operation")
-                    role = _BACKGROUND_COMPLETION_ROLES_BY_OPERATION.get(operation)
-                    if status in {"completed", "failed"} and role is not None:
+                    if status in {"completed", "failed"}:
                         display_name = candidate.config.get("display_name")
                         trigger_display = (
                             f"{display_name} completed"
@@ -3023,7 +3022,7 @@ __all__ = [
     "get_failed_items",
     "get_pending_items",
     "claim_submitted_provider_jobs",
-    "increment_child_message_wake_count",
+    "increment_child_message_wake_count_in_session",
     "mark_async_job_terminal_in_session",
     "mark_processing",
     "fail_queued_job_if_generation",
