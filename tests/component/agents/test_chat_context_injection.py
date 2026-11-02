@@ -610,7 +610,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         AsyncMock(return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure"]}}),
     )
     monkeypatch.setattr(
-        prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], None, "agent_chat", False))
+        prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], None, "agent_chat", False, None))
     )
     prepared = await prep_mod._prepare_agent_chat_run(
         request=exec_mod.BaseAgentRequest(

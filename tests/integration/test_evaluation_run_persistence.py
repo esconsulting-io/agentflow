@@ -1618,8 +1618,8 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             (0, 3, 1): ("completed", None, True, [("failed", "invalid_judge_verdict")]),
             (1, 0, 1): ("completed", None, True, [("completed", None)]),
             (1, 1, 1): ("unknown", "provider_unavailable", True, [("not_run", None)]),
-            (1, 2, 1): ("failed", "budget_unavailable", True, [("not_run", None)]),
-            (1, 3, 1): ("unknown", "network", False, [("not_run", None)]),
+            (1, 2, 1): ("failed", "budget_enforcement", True, [("not_run", None)]),
+            (1, 3, 1): ("unknown", "internal_error", False, [("not_run", None)]),
         }
         assert "Agent with ID 'agent-a' not found" in first_pass[(0, 1, 1)]["error"]
         assert "The monthly AI budget has been reached" in first_pass[(0, 2, 1)]["error"]
@@ -2748,9 +2748,9 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         (settled_model, "high"): ("completed", None),
         (settled_model, "xhigh"): ("completed", None),
         (receipt_missing_model, None): ("unknown", "charge_unknown"),
-        (refused_model, None): ("failed", "budget_unavailable"),
+        (refused_model, None): ("failed", "budget_enforcement"),
         (broken_stream_model, None): ("unknown", "internal_error"),
-        (settled_then_refused_model, None): ("failed", "budget_unavailable"),
+        (settled_then_refused_model, None): ("failed", "budget_enforcement"),
     }
     assert costs == {
         (settled_model, None): ("available", pytest.approx(float(receipt))),
@@ -2793,7 +2793,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
         )
     tenant_llm = get_tenant_llm_service()
     original_policy = await tenant_llm.get_model_policy(tenant)
-    candidate_model, judge_model, disabled_model = "openai/gpt-5.4", "openai/gpt-5.4-mini", "openai/gpt-5.4-nano"
+    candidate_model, judge_model, disabled_model = "openai/gpt-5.5", "openai/gpt-5.4-mini", "openai/gpt-5.4-nano"
     low, high = {"mode": "effort", "effort": "low"}, {"mode": "effort", "effort": "high"}
     owner_user_id = canonical_test_user_id(f"eval-reasoning-{uuid4().hex}")
     principal = authenticated_principal_fixture(user_id=owner_user_id, tenant_name=tenant)
@@ -2802,10 +2802,17 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
     dispatched_reasoning: list[tuple[str | None, dict[str, object]]] = []
 
     async def set_enabled(model_ids: set[str]) -> None:
+        # Model access an active agent selects cannot be removed; keep those models enabled.
+        async with database.async_session_factory() as session:
+            selected = {
+                config.get("model")
+                for (config,) in (await session.execute(select(Agent.llm_config).where(Agent.is_active.is_(True))))
+                if isinstance(config, dict) and isinstance(config.get("model"), str)
+            }
         await tenant_llm.set_model_availability(
             tenant,
             disabled_providers=sorted(original_policy.disabled_providers),
-            enabled_models=sorted(model_ids),
+            enabled_models=sorted(model_ids | (selected - {disabled_model})),
             updated_by=owner_user_id,
         )
 
@@ -2995,7 +3002,12 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             assert final is not None and final.status == "completed"
             assert len(final.questions[0].candidate_attempts) == 5
     finally:
-        await set_enabled(set(original_policy.enabled_models))
+        await tenant_llm.set_model_availability(
+            tenant,
+            disabled_providers=sorted(original_policy.disabled_providers),
+            enabled_models=sorted(original_policy.enabled_models),
+            updated_by=owner_user_id,
+        )
         async with database.async_session_factory() as session, session.begin():
             await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.execute(
@@ -3045,11 +3057,7 @@ class _SharingScriptedLLM(MockLLMService):
             ), None
         if any(message.get("role") == "tool" for message in messages):
             return "ready", None
-        tool, arguments = (
-            ("get_current_conversation_link", {"label": "Evaluation"})
-            if _LINK_QUESTION in user_text
-            else ("search_current_conversation", {"query": "ready"})
-        )
+        tool, arguments = ("search_current_conversation", {"query": "ready"})
         return None, [
             SimpleNamespace(
                 id=_REUSED_TOOL_CALL_ID, function=SimpleNamespace(name=tool, arguments=json.dumps(arguments))
@@ -3352,14 +3360,12 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
             conversation_id: (
                 tool_name,
                 status,
-                [output["conversation_id"]]
-                if tool_name == "get_current_conversation_link"
-                else re.findall(r' id="([^"]+)"', output["result"]),
+                re.findall(r' id="([^"]+)"', output["result"]),
             )
             for conversation_id, tool_name, status, output in tool_results
         }
         assert tool_reads == {
-            environment_id: ("get_current_conversation_link", "completed", [environment_id]),
+            environment_id: ("search_current_conversation", "completed", [environment_id]),
             **{
                 conversation_id: ("search_current_conversation", "completed", [conversation_id])
                 for conversation_id in plain_ids

@@ -282,7 +282,7 @@ def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> No
     response = client.post(
         "/api/v1/evals/agent-123/chat",
         json={
-            "message": "x" * 32_001,
+            "message": "x" * 32_000,
             "message_id": "message-123",
             "origin_type": "system_chat",
             "origin_id": "caller-controlled-origin",
@@ -296,7 +296,7 @@ def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> No
     kwargs = chat_mock.await_args.kwargs
     assert kwargs["current_user"] == principal
     assert kwargs["id"] == "agent-123"
-    assert len(kwargs["request"].message) == 32_001
+    assert len(kwargs["request"].message) == 32_000
     assert UUID(kwargs["experiment_id"]).version == 4
 
 
@@ -356,8 +356,8 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     created_at = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
-    large_question = "q" * 32_001
-    large_expected_answer = "a" * 32_001
+    large_question = "q" * 32_000
+    large_expected_answer = "a" * 32_000
     questions = [
         {"turns": [{"question": large_question, "expected_answer": large_expected_answer}]},
         *[{"turns": [{"question": f"Question {index}", "expected_answer": f"Answer {index}"}]} for index in range(10)],

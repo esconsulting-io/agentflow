@@ -56,3 +56,94 @@ rows) in the core generator, #2014 shorthand memory (`injected_core_memories` �
 #1829 retrieval_mode/kb_retrieval_options and KB-scope authorizer on Lab promotion, #2010 admission
 (`_admit_and_prepare_chat_turn` carries `eval_environment`), `NON_INTERACTIVE_ORIGIN_TYPES` + experiment for
 memory suppression and recall exclusion.
+| `b9953ec8e6` | fixup | Alembic: linear chain 0300–0307 onto `0291_funder_hold_expiry` (below) |
+| `4f0bf01bd0` | fixup | Reviewer blockers, HEAD tool catalog in eval content, regenerated environments |
+| (this commit) | fixup | Wave-4 gate: DB-backed eval tests fitted to HEAD contracts; processing-tenant model-policy restore |
+
+## Alembic
+
+#1843's 30 evaluation step revisions (0238…0272, four lineage-join merges 0257/0263/0267/0271 joining old main
+heads 0244/0251/0260) consolidated into a linear chain on `0291_funder_hold_expiry`:
+`0300_agent_lab_candidate_response_contract` (0238 verbatim + legacy target-id canonicalization) →
+`0301_experiment_origin` (0240+0241 collapsed onto HEAD's origin list incl. `agent_chat`) → `0302_evaluation_runs`
+(0242–0246) → `0303_evaluation_question_sets` (0247–0249) → `0304_evaluation_attempt_lifecycle` (0251–0255) →
+`0305_evaluation_run_spend_cap` (0258+0259, CONCURRENTLY index) → `0306_evaluation_judges` (0260, 0264–0266) →
+`0307_evaluation_lab_configurations` (0268–0270, 0272). Step bodies kept verbatim as `_upgrade_<step>()` /
+`_downgrade_<step>()`. Dropped: the four merges; backfills that only touch rows the evaluation stack itself creates
+(0250, 0256, 0261, 0262 — no database on this lineage has them); non-eval `0214_agent_run_conversation_origin` marker
+(HEAD has `0274_…`), `0239_remove_retired_detected_timezone`, `0245_budget_funding_provider`/`0246_funder_hold_expiry`
+(HEAD's 0290/0291), `0249_default_max_turns_20`. Proof on pg16: upgrade from empty → `0307` (153 tables); the
+`evaluation_*` schema is identical to the PR's own chain except `max_cost_usd` column order; downgrade runs to 0301
+and stops at 0300, which is irreversible by design (as #1843's 0238). Step tests repointed (`0300`, `0301`,
+`0303`, `0306`, `0307` step functions); tests of the dropped backfills and of 0239 removed. Head literal in
+`test_catalog_chat_migration_merge.py` → `0307_evaluation_lab_configurations`.
+
+## Reviewer blockers (plan D1)
+
+1. Judge `temperature: 0` on reasoning models — REAL. Removed from `EvaluationJudgeAgent`; OpenAI reasoning judges
+   pin 1.0 (every judge call logged/counted `llm.temperature_dropped`), Anthropic extended thinking rejects it.
+2. Legacy `conversation_id` continuation — REAL. `/internal/evals/{id}/chat` minted a new experiment id per call, so a
+   runner's follow-up turn naming its conversation was refused read-only; a follow-up now continues its
+   conversation's experiment (404 for non-experiment conversations; editor access still enforced).
+3. Legacy Lab sessions dropped (`approved_target_id`, Code Reviewer `agent_lab_recommendations.py:216`) — REAL.
+   0300 renames targets/target_id/approved_target_id/target in place before the collapse, so pre-candidate sessions
+   migrate instead of failing the upgrade; covered by a new PostgreSQL regression.
+4. Experiment owner / adoption ACL — FALSE POSITIVE. Adoption requires tenant admin; agents are tenant-scoped catalog
+   rows; experiment continuations check editor access before the experiment id (verified in `execution.py`).
+
+## Eval content
+
+Re-ran `uv run python scripts/eval/generate_core.py` and `uv run python scripts/eval/generate_misdirection.py`
+(#1843 renamed `generate_core_100` → `generate_core`): core 148 scenarios / 1230 interactions, misdirection 15 /
+306. No retired tool name remains in any environment or dataset.
+
+## Gate (HEAD before ledger commit)
+
+- `uv sync --locked` clean (no relock; #1843 adds no dependency); `ruff check .` clean; `ruff format --check .`
+  3078 files; `alembic heads` = `0307_evaluation_lab_configurations`; `python -c "import app.asgi"` OK.
+- `make test-quick`: **13,866 passed, 0 failed**.
+- Disposable `pgvector/pgvector:pg16` + `redis:7` ×3 (env per the Wave 3 DB gate): `alembic upgrade head` from an
+  empty DB → 0307 (153 tables); `scripts/sync_system_catalog.py`: 7 agents (incl. EvaluationJudgeAgent), 13 skills,
+  16 artifacts, no errors.
+  - Eval/Lab integration (30 files): 99 passed / 6 failed combined → every failing file passes alone
+    (`test_agent_lab_read_efficiency` 4, `test_agent_lab_origin_migration` 3, `test_evaluation_run_persistence` 15):
+    order-dependent leaks, same class as the Wave 3 gate notes.
+  - Budget/funder/run-budget + KB (12 files): 131 passed.
+  - Component/API (10 files): 407 passed / 1 failed — `test_conversations_endpoint::
+    test_title_generation_preserves_existing_title_until_forced` monkeypatches `ConversationTitleService.
+    _current_cache_tenant`, which does not exist on the base branch either (file and service unchanged): pre-existing.
+
+## DEFERRED / not ported
+
+- Goal-workflow eval boundary: #1843 deleted `framework/evals/graphql_bridge.py`, so HEAD's GraphQL fixture replay for
+  the workflow-event catalog / goal primitive compile+cancel (and its tests) is gone; eval goal-wait questions now
+  depend on the extension's workflow-event provider. `goal_workflow_boundary` data still generated but unused.
+- `load_wiki` `argument_validator` (mocked calls pre-validated by the live tool's checks) not ported: HEAD's load_wiki
+  validates at the parameter model, so mocks return the same `ToolValidationError` live calls do.
+- PR `AGENT_REQUEST_MESSAGE_MAX_CHARS` 32k → 256k (eval question/chat text) not taken: HEAD keeps 32k for every chat
+  request and the evals API enforces the same limit.
+- Classifier categories `budget_limit`/`budget_unavailable`/`network`/`request_timeout`/`model_output_contract` not
+  taken; evaluation attempt `error_category` uses HEAD's vocabulary plus the new `run_budget`.
+- Eval runtime error messages are sanitized by HEAD's public error shape (`internal_error` → generic text);
+  attempts keep the error type.
+
+## EXT / wire notes
+
+- EXT: internal eval header `X-AgentFlow-Eval-Fixture-Set` → `X-AgentFlow-Eval-Environment` (#1843); fixture-set
+  registry → `framework.extensions.eval_environments` (`EvalEnvironmentContribution`, `register_eval_environment`);
+  `eval_fixture_set` runtime/job payload keys → `eval_environment`; `eval_fixtures/` → `eval_environments/`
+  (`ENVIRONMENT.json`); `core_100` dataset → `core`.
+- EXT: `/internal/evals/{id}/chat` conversations are `experiment` origin owned by the evaluation service identity;
+  follow-up turns continue by `conversation_id`.
+- SPA#3487 contract: Agent Lab `lanes` → `responses` (26 endpoints, migration 0300; promote route is
+  `…/messages/{message_id}/responses/{candidate_id}/promote`); new routers `/api/v1/evals`, `/agent-lab` evaluations,
+  `/evaluation-configurations`; eval attempt `error_category` values follow HEAD's chat classifier (+`run_budget`);
+  question/answer text ≤ 32,000 chars; `max_cost_usd` per-run cap stays optional (`null` = no cap).
+- `#1735` (email eval content) is an ancestor of #1843 and rides inside it; `agentflow-extensions#151` (five-tool
+  email catalog) is still OPEN, so the core email questions need EXT#151 deployed to run.
+
+## Owner questions
+
+1. Ship the email questions (#1735, inside #1843) before EXT#151 merges, or gate them?
+2. Restore a goal-workflow eval boundary (HEAD's GraphQL replay) for goal-wait questions, now that #1843 removed it?
+3. Raise the chat message limit to 256k for long eval questions (the PR's choice), or keep 32k?

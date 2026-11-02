@@ -192,8 +192,8 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
             assert "messages" not in provider.await_args.kwargs
             assert "input" in provider.await_args.kwargs
         if continuation:
-            assert "previous_response_id" not in provider.await_args.kwargs
-            assert "ExampleHQ" in str(provider.await_args.kwargs["input"])
+            assert provider.await_args.kwargs["previous_response_id"] == "resp_previous"
+            assert "ExampleHQ" not in str(provider.await_args.kwargs["input"])
         assert captured["reservation_estimate"]["input_tokens"] == llm.litellm.token_counter(
             model=model,
             messages=[

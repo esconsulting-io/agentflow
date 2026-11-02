@@ -47,15 +47,15 @@ def _parent_agent(live_calls: list[str]) -> Agent:
         live_calls.append("update_contact_account")
         return f"live moved {contact_id} to {account_id}"
 
-    async def get_current_conversation_link(label: str) -> str:
-        live_calls.append("get_current_conversation_link")
+    async def search_current_conversation(label: str) -> str:
+        live_calls.append("search_current_conversation")
         return f"live link {label}"
 
     async def get_record(object_type: str, record_id: str) -> dict[str, Any]:
         raise AssertionError("a mocked tool must not execute live")
 
     parent = Agent(name="EvalParent", description="Parent agent for eval policy tests")
-    for func in (update_contact_account, get_current_conversation_link, get_record):
+    for func in (update_contact_account, search_current_conversation, get_record):
         parent.register_tool(
             Tool(name=func.__name__, description=func.__name__, func=func, strict_runtime_contract=True)
         )
@@ -131,7 +131,7 @@ async def test_core_refuses_unlisted_tools_and_sub_agents_and_names_the_environm
         [
             _call("update_contact_account", "update", update_arguments),
             _call("SnowflakeAgent", "snowflake", {"message": "List the account tables"}),
-            _call("get_current_conversation_link", "link", {"label": "Eval"}),
+            _call("search_current_conversation", "link", {"label": "Eval"}),
         ],
         eval_environment="core",
         context=context,
@@ -144,7 +144,7 @@ async def test_core_refuses_unlisted_tools_and_sub_agents_and_names_the_environm
     )
 
     results = _tool_results(context)
-    assert live_calls == ["get_current_conversation_link"]
+    assert live_calls == ["search_current_conversation"]
     assert results["link"] == "live link Eval"
     assert [results[call_id]["error_type"] for call_id in ("update", "snowflake")] == [
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",

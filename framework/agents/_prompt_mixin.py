@@ -662,7 +662,7 @@ class PromptMixin:
         # reorder registered and DB-only blocks. ToolExecutor strips a
         # parent's prepared state before dispatching a sub-agent, which then
         # builds its own scoped composition below.
-        if self.role != ExecutionType.SUB_AGENT and ctx.prepared_runtime_prompt_block_names:
+        if ctx.prepared_runtime_prompt_block_names:
             ctx.set_context_blocks_injected(list(ctx.runtime_prompt_blocks.keys()))
             return ctx
         try:

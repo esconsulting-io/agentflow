@@ -37,12 +37,12 @@ from tools.research import search_web as search_web_module
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _ENVIRONMENT_FILE = Path(__file__).resolve().parents[2] / "eval_environments" / "core" / "ENVIRONMENT.json"
-_MIXED_QUESTION = "Share this conversation link and the latest Anthropic news."
+_MIXED_QUESTION = "Check what we said earlier in this conversation and get the latest Anthropic news."
 _ANSWER_ONLY_QUESTION = "Reply with the word ready."
-_LINK_ARGUMENTS = {"label": "Evaluation conversation"}
-_SEARCH_ARGUMENTS = {"query": "anthropic news", "num_results": 3}
+_LIVE_ARGUMENTS = {"query": "Anthropic"}
+_SEARCH_ARGUMENTS = {"query": "anthropic news", "limit": 3}
 # Conversation part ids derive from provider tool-call ids, so each test run needs its own.
-_LIVE_CALL_ID = f"call_live_link_{uuid4().hex}"
+_LIVE_CALL_ID = f"call_live_recall_{uuid4().hex}"
 _MOCK_CALL_ID = f"call_mocked_search_{uuid4().hex}"
 
 
@@ -70,16 +70,14 @@ class _ScriptedEvaluationLLM(MockLLMService):
                 }
             ), None
         if any(message.get("role") == "tool" for message in messages):
-            return "Here is the link and the Anthropic news.", None
+            return "Here is what we said and the Anthropic news.", None
         if _MIXED_QUESTION in user_text:
             tool_names = {tool["function"]["name"] for tool in tools}
-            assert {"get_current_conversation_link", "search_web"} <= tool_names
+            assert {"search_current_conversation", "search_web"} <= tool_names
             return None, [
                 SimpleNamespace(
                     id=_LIVE_CALL_ID,
-                    function=SimpleNamespace(
-                        name="get_current_conversation_link", arguments=json.dumps(_LINK_ARGUMENTS)
-                    ),
+                    function=SimpleNamespace(name="search_current_conversation", arguments=json.dumps(_LIVE_ARGUMENTS)),
                 ),
                 SimpleNamespace(
                     id=_MOCK_CALL_ID,
@@ -103,8 +101,6 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
 
-    web_base_url = "https://app.agentflow.test"
-    monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", web_base_url)
     monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     # A live search_web resolves this key and sends its request through this client; the mock must do neither.
     monkeypatch.setenv("PERPLEXITY_API_KEY", "eval-test-perplexity-key")
@@ -151,7 +147,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
                 "eval_environment": None if saved_mock else "core",
                 "questions": [
                     {
-                        "turns": [{"question": _MIXED_QUESTION, "expected_answer": "A link and Anthropic news."}],
+                        "turns": [{"question": _MIXED_QUESTION, "expected_answer": "Context and Anthropic news."}],
                         "tool_mocks": [mock.model_dump(mode="json")] if saved_mock else [],
                     },
                     {"turns": [{"question": _ANSWER_ONLY_QUESTION, "expected_answer": "ready"}]},
@@ -208,21 +204,6 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     )
     assert [mixed_attempt["status"], answer_only_attempt["status"]] == ["completed", "completed"]
 
-    live_result = {
-        "conversation_id": mixed_conversation_id,
-        "url": f"{web_base_url}/agent/c/{mixed_conversation_id}",
-        "formats": {
-            "plain_text": f"Evaluation conversation: {web_base_url}/agent/c/{mixed_conversation_id}",
-            "markdown": f"[Evaluation conversation]({web_base_url}/agent/c/{mixed_conversation_id})",
-            "slack_mrkdwn": f"<{web_base_url}/agent/c/{mixed_conversation_id}|Evaluation conversation>",
-            "html": f'<a href="{web_base_url}/agent/c/{mixed_conversation_id}">Evaluation conversation</a>',
-        },
-        "access": {
-            "requires_authentication": True,
-            "required_conversation_access": "viewer",
-            "public_share_token": False,
-        },
-    }
     mock_result = _core_environment_result("search_web", "anthropic")
     parts = await ConversationService.get_conversation_parts(mixed_conversation_id, limit=None)
     tool_parts = sorted(
@@ -233,9 +214,12 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         ),
         key=lambda item: (item[0], item[2]),
     )
+    # The live tool really ran against this conversation; its text is the live search output.
+    live_result = tool_parts[1][4]
+    assert live_result["type"] == "string" and "Anthropic" in live_result["result"]
     assert tool_parts == [
-        (_LIVE_CALL_ID, "get_current_conversation_link", "tool_request", _LINK_ARGUMENTS, None),
-        (_LIVE_CALL_ID, "get_current_conversation_link", "tool_response", None, live_result),
+        (_LIVE_CALL_ID, "search_current_conversation", "tool_request", _LIVE_ARGUMENTS, None),
+        (_LIVE_CALL_ID, "search_current_conversation", "tool_response", None, live_result),
         (_MOCK_CALL_ID, "search_web", "tool_request", _SEARCH_ARGUMENTS, None),
         (_MOCK_CALL_ID, "search_web", "tool_response", None, mock_result),
     ]
@@ -248,8 +232,8 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         if event["call_type"] == "tool"
     ]
     assert sorted(timeline_tool_events, key=lambda item: (item[0], item[2] == "end")) == [
-        (_LIVE_CALL_ID, "get_current_conversation_link", "start", {"input": _LINK_ARGUMENTS}),
-        (_LIVE_CALL_ID, "get_current_conversation_link", "end", live_result),
+        (_LIVE_CALL_ID, "search_current_conversation", "start", {"input": _LIVE_ARGUMENTS}),
+        (_LIVE_CALL_ID, "search_current_conversation", "end", live_result),
         (_MOCK_CALL_ID, "search_web", "start", {"input": _SEARCH_ARGUMENTS}),
         (_MOCK_CALL_ID, "search_web", "end", mock_result),
     ]

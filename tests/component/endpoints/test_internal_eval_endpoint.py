@@ -73,7 +73,6 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
         "/internal/evals/agent-123/chat",
         json={
             "message": "Run this eval turn",
-            "conversation_id": "conv-123",
             "message_id": "msg-123",
             "stream": False,
             "verbose": True,
@@ -171,7 +170,6 @@ def test_internal_eval_chat_rejects_user_principal(monkeypatch):
         "/internal/evals/agent-123/chat",
         json={
             "message": "Run this eval turn",
-            "conversation_id": "conv-123",
             "message_id": "msg-123",
             "stream": False,
             "verbose": True,
@@ -220,12 +218,10 @@ def test_internal_eval_goal_turn_requires_machine_eval_context(
     [
         {
             "trigger": "start",
-            "conversation_id": "conv-123",
             "goal": {"objective": "Prepare the next useful step for the Acme renewal."},
         },
         {
             "trigger": "continuation",
-            "conversation_id": "conv-123",
             "continuation": {
                 "actor_id": "caller-selected-workflow-instance",
                 "idempotency_key": "wake-123",
