@@ -6040,6 +6040,7 @@ class PostgreSQLDatabase(
                             result_rows.append(duplicate)
                             continue
                         row = Memory(
+                            id=uuid.uuid4(),
                             owner_user_id=owner_user_id,
                             scope=operation.scope,
                             agent_id=operation.agent_id,
@@ -6051,7 +6052,6 @@ class PostgreSQLDatabase(
                             created_at=now,
                             updated_at=now,
                         )
-                        session.add(row)
                         result_rows.append(row)
                         new_rows[key] = row
                         if operation.content_embedding is not None:
@@ -6095,6 +6095,28 @@ class PostgreSQLDatabase(
                     else:
                         raise ValueError(f"unknown memory operation action {operation.action!r}")
 
+                if new_rows:
+                    # One INSERT for every new row, however many adds the batch carries.
+                    await session.execute(
+                        pg_insert(Memory).values(
+                            [
+                                {
+                                    "id": row.id,
+                                    "owner_user_id": row.owner_user_id,
+                                    "scope": row.scope,
+                                    "agent_id": row.agent_id,
+                                    "kind": row.kind,
+                                    "content": row.content,
+                                    "source_conversation_id": row.source_conversation_id,
+                                    "scope_partition_key": row.scope_partition_key,
+                                    "valid_until": row.valid_until,
+                                    "created_at": row.created_at,
+                                    "updated_at": row.updated_at,
+                                }
+                                for row in new_rows.values()
+                            ]
+                        )
+                    )
                 await session.flush()
                 core_scope_keys: set[tuple[str, str | None]] = set()
                 for operation in operations:

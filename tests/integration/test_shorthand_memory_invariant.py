@@ -195,7 +195,7 @@ async def test_maintainer_drops_only_the_conflicting_operation(user_id: str, mon
         processed_seq=1,
         outcome=lambda name, **fields: outcomes.append((name, fields)),
         prompt="review",
-        schema={},
+        current_memories=[],
         active_agent_id=None,
         partition=MemoryScopePartition(None),
     )
