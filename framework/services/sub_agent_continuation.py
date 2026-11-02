@@ -11,7 +11,11 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, build_execution_response_part_id
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_INCOMPLETE,
+    build_execution_part_id,
+    build_execution_response_part_id,
+)
 from framework.services.sub_agent_messaging_service import (
     TASK_NOT_RUNNING,
     SubAgentJob,
@@ -35,7 +39,9 @@ async def finished_attempt_is_incomplete(job: SubAgentJob) -> bool:
     if job.raw_status != "failed":
         return False
     db = await get_database()
-    response = await db.get_conversation_part(build_execution_response_part_id(job.tool_call_id))
+    response = await db.get_conversation_part(
+        build_execution_response_part_id(build_execution_part_id(job.conversation_id, job.tool_call_id))
+    )
     return response is not None and response.extra_metadata.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
 
 
@@ -62,7 +68,7 @@ async def continue_sub_agent(
     if not parent_call_id:
         raise ValueError("Continuing a sub-agent requires an executing parent agent")
     call_id = f"continue_{sha256(previous_task_id.encode()).hexdigest()[:32]}"
-    task_id = sub_agent_async_job_id(call_id)
+    task_id = sub_agent_async_job_id(conversation_id, call_id)
     # Keep only this attempt's scope, appended to the history it inherited. This
     # avoids borrowing another concurrent instance of the same sub-agent type.
     saved_history = config["scoped_history"]
@@ -70,7 +76,7 @@ async def continue_sub_agent(
         raise ValueError("Background sub-agent saved history must be a list")
     history = list(saved_history)
     history.extend(await rebuild(conversation_id, parent_call_id=previous_call_id))
-    previous_request = await db.get_conversation_part(previous_call_id)
+    previous_request = await db.get_conversation_part(build_execution_part_id(conversation_id, previous_call_id))
     if previous_request is None or not isinstance(previous_request.input_data, dict):
         raise ValueError("Background sub-agent execution request arguments are missing")
     tool_args = dict(previous_request.input_data)
@@ -120,7 +126,7 @@ async def continue_sub_agent(
             )
         await db.create_conversation_part(
             ConversationPartData(
-                id=call_id,
+                id=build_execution_part_id(conversation_id, call_id),
                 call_id=call_id,
                 conversation_id=conversation_id,
                 parent_call_id=parent_call_id,

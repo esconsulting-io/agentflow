@@ -3494,7 +3494,9 @@ async def _approved_sub_agent_runner(
     # approved handoff before running so a successor cannot restore rejected input.
     if conversation_id is not None:
         db = await get_database()
-        updated = await db.update_conversation_part(tool_call_id, {"input_data": tool_args})
+        updated = await db.update_conversation_part(
+            build_execution_part_id(conversation_id, tool_call_id), {"input_data": tool_args}
+        )
         if updated is None:
             raise RuntimeError(f"Sub-agent execution request {tool_call_id!r} is missing")
     approved_raw_args = json.dumps(tool_args, ensure_ascii=False)

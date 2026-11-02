@@ -28,8 +28,10 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
+from framework.services import executable_approval
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.sub_agent_continuation import continue_sub_agent
 from framework.services.sub_agent_messaging_service import SubAgentJob
@@ -69,7 +71,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
     )
     db = await get_database()
     call_id = f"child_{uuid4().hex}"
-    job_id = sub_agent_async_job_id(call_id)
+    job_id = sub_agent_async_job_id(conv.id, call_id)
     runtime = ToolRuntimeContext(
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
@@ -84,7 +86,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
         "scoped_history": [{"role": "user", "content": "Earlier round: 4"}],
         "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
     }
-    successor_id = sub_agent_async_job_id(f"continue_{sha256(job_id.encode()).hexdigest()[:32]}")
+    successor_id = sub_agent_async_job_id(conv.id, f"continue_{sha256(job_id.encode()).hexdigest()[:32]}")
     second_successor_id = None
     try:
         await create_job(job_id, user_id, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant))
@@ -114,11 +116,13 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
 
             async def execute_approved(*, message, **kwargs):
                 assert json.loads(message)["ticket_id"] == "approved-ticket"
-                persisted = await db.get_conversation_part(call_id)
+                persisted = await db.get_conversation_part(build_execution_part_id(conv.id, call_id))
                 assert persisted.input_data["ticket_id"] == "approved-ticket"
                 yield Event.end(call_id=call_id, result="Reached 5 of 6")
 
             monkeypatch.setattr(child, "execute_as_tool", execute_approved)
+            # The approval card reaches the chat owner; this harness has no live client or delegated principal.
+            monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
             async for event in _approved_sub_agent_runner(
                 sub_agent=child,
                 approval_config=ApprovalConfig(timeout_seconds=30),
@@ -131,6 +135,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
                 root_call_id="parent",
                 cancellation_token=asyncio.Event(),
                 runner_kwargs={},
+                unattended=False,
             ):
                 if event.type == EventType.APPROVAL_REQUIRED:
                     await get_approval_manager().respond_to_approval(
@@ -140,7 +145,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
                         modified_arguments={"ticket_id": "approved-ticket", "blocking": False},
                     )
         await ExecutionService.complete_execution_part(
-            call_id,
+            build_execution_part_id(conv.id, call_id),
             output_data={"result": "Reached 5 of 6"},
             status=terminal_status,
             extra_metadata={"terminal_outcome": terminal_outcome, "stop_reason": "max_turns", "truncated": True}
@@ -203,7 +208,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             "ticket_id": "approved-ticket" if terminal_status == "completed" else "ticket-6",
             "blocking": False,
         }
-        part = await db.get_conversation_part(successor_call_id)
+        part = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
         assert part is not None and part.status == "queued"
         assert part.extra_metadata["continued_from_task_id"] == job_id
         assert part.display_metadata == {"display_name": "Relay counter", "icon": "keyword-tag"}
@@ -243,9 +248,9 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
     conv = await ConversationService.create_conversation(title="Continuation rollback regression")
     db = await get_database()
     call_id = f"child_{uuid4().hex}"
-    job_id = sub_agent_async_job_id(call_id)
+    job_id = sub_agent_async_job_id(conv.id, call_id)
     successor_call_id = f"continue_{sha256(job_id.encode()).hexdigest()[:32]}"
-    successor_id = sub_agent_async_job_id(successor_call_id)
+    successor_id = sub_agent_async_job_id(conv.id, successor_call_id)
     config = {
         "conversation_id": conv.id,
         "tool_call_id": call_id,
@@ -293,7 +298,7 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
                 continue_after_reply=False,
             )
         assert await get_status(successor_id) is None
-        assert await db.get_conversation_part(successor_call_id) is None
+        assert await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id)) is None
     finally:
         await delete_job(successor_id)
         await ConversationService.delete_conversation(conv.id)

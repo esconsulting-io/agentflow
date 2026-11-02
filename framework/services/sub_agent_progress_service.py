@@ -21,6 +21,7 @@ from framework.services.execution_contract import (
     PENDING_EXECUTION_STATUSES,
     TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_INCOMPLETE,
+    build_execution_part_id,
     build_execution_response_part_id,
 )
 
@@ -128,7 +129,9 @@ async def build_progress_snapshot(
         if raw_status == "failed":
             error = job.get("error")
             snapshot["error"] = redact_text(error.strip()) if isinstance(error, str) and error.strip() else None
-            response = await ConversationService.get_conversation_part(build_execution_response_part_id(scope_call_id))
+            response = await ConversationService.get_conversation_part(
+                build_execution_response_part_id(build_execution_part_id(conversation_id, scope_call_id))
+            )
             metadata = response.extra_metadata if response is not None else {}
             if metadata.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE:
                 snapshot["terminal_outcome"] = TERMINAL_OUTCOME_INCOMPLETE
