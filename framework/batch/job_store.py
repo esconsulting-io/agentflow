@@ -1366,9 +1366,10 @@ async def checkpoint_provider_batch_submission_intent(
     model: str,
     item_count: int,
     request_digest: str,
-    execution_charge_plan: dict[str, Any] | None = None,
+    execution_charge_plan: dict[str, Any],
+    dispatch_attempt: dict[str, str],
 ) -> bool:
-    """Persist provider identity and exact charge plan before the external call."""
+    """Persist provider identity, exact charge plan and admitted attempt before the external call."""
 
     if not provider or provider != provider.strip():
         raise ValueError("Provider batch submission provider is required")
@@ -1378,8 +1379,14 @@ async def checkpoint_provider_batch_submission_intent(
         raise ValueError("Provider batch submission item_count must be positive")
     if len(request_digest) != 64 or any(character not in "0123456789abcdef" for character in request_digest):
         raise ValueError("Provider batch submission request_digest must be a lowercase SHA-256 digest")
-    if execution_charge_plan is not None and not isinstance(execution_charge_plan, dict):
+    if not isinstance(execution_charge_plan, dict):
         raise TypeError("Provider batch execution_charge_plan must be an object")
+    if (
+        not isinstance(dispatch_attempt, dict)
+        or set(dispatch_attempt) != {"attempt_id", "usage_event_key"}
+        or any(type(value) is not str or not value for value in dispatch_attempt.values())
+    ):
+        raise ValueError("Provider batch dispatch_attempt must name its attempt_id and usage_event_key")
     payload = json.dumps(
         {
             "schema_version": 2,
@@ -1389,7 +1396,8 @@ async def checkpoint_provider_batch_submission_intent(
             "item_count": item_count,
             "request_digest": request_digest,
             "started_at": datetime.now(timezone.utc).isoformat(),
-            **({"agentflow_execution_charge_plan": execution_charge_plan} if execution_charge_plan is not None else {}),
+            "agentflow_execution_charge_plan": execution_charge_plan,
+            "agentflow_dispatch_attempt": dispatch_attempt,
         },
         separators=(",", ":"),
     )
@@ -1414,45 +1422,6 @@ async def checkpoint_provider_batch_submission_intent(
         )
         await session.commit()
         return _owned_mutation_applied(result, ownership, "provider_submission_checkpoint")
-
-
-async def checkpoint_provider_batch_budget_attempts(
-    ownership: BatchJobOwnership,
-    attempt_references: list[dict[str, Any]],
-) -> bool:
-    """Persist admitted item attempts before the first provider network call."""
-
-    if not attempt_references:
-        raise ValueError("Provider batch budget attempt references are required")
-    db = await get_database()
-    payload = json.dumps(
-        {
-            "schema_version": 1,
-            "references": attempt_references,
-            "checkpointed_at": datetime.now(timezone.utc).isoformat(),
-        },
-        separators=(",", ":"),
-    )
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET metadata = jsonb_set(
-                        COALESCE(metadata, '{}'::jsonb),
-                        '{provider_batch_budget}',
-                        CAST(:budget_payload AS jsonb),
-                        true
-                    )
-                WHERE id = :job_id
-                  AND status = 'processing'
-                  AND claim_token = :claim_token
-                """
-            ),
-            {**_ownership_params(ownership), "budget_payload": payload},
-        )
-        await session.commit()
-        return _owned_mutation_applied(result, ownership, "provider_budget_checkpoint")
 
 
 def _provider_metadata_payload(provider_metadata: dict[str, Any]) -> str:
@@ -3121,7 +3090,6 @@ __all__ = [
     "mark_failed",
     "mark_provider_batch_submitted",
     "checkpoint_provider_batch_submission_intent",
-    "checkpoint_provider_batch_budget_attempts",
     "mark_cancelled",
     "complete_provider_batch_poll",
     "fail_provider_batch_poll",

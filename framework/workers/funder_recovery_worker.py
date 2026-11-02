@@ -32,8 +32,16 @@ async def _recover(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     from config import settings as config
 
     count = await recover_funder_reservations(get_async_session, tenant_id=tenant_id)
+    from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
+
     expired = await expire_unknown_holds(
-        get_async_session, tenant_id=tenant_id, hold_seconds=config.AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS * 3600
+        get_async_session,
+        tenant_id=tenant_id,
+        hold_seconds=config.AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS * 3600,
+        provider_batch_hold_seconds=(
+            PROVIDER_BATCH_COMPLETION_WINDOW_HOURS + config.AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS
+        )
+        * 3600,
     )
     resolved = await settle_unknown_from_openrouter(get_async_session, _authority.get().redis, tenant_id=tenant_id)
     policies = await deliver_due_policy_changes(get_async_session, _authority.get())

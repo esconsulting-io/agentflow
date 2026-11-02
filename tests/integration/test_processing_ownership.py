@@ -513,6 +513,12 @@ async def test_reset_failed_job_restores_retry_budget_without_resetting_attempt_
     assert await retry_processing_job(replay_claim, "fresh retry", max_attempts=2) is RetryProcessingOutcome.REQUEUED
 
 
+_CHARGE_PLAN = {"schema": "agentflow.provider_charge_plan.v1", "rate_card_id": "rate-card-1"}
+# The job store only persists the admitted attempt's reference; admission itself is
+# covered by test_provider_batch_admission.
+_DISPATCH_ATTEMPT = {"attempt_id": "00000000-0000-0000-0000-000000000001", "usage_event_key": "provider_batch_usage"}
+
+
 @pytest.mark.asyncio
 async def test_expired_provider_handoff_is_failed_as_ambiguous_not_resubmitted(batch_job_id: str) -> None:
     """Unknown external acceptance must never become an automatic second submission."""
@@ -527,6 +533,7 @@ async def test_expired_provider_handoff_is_failed_as_ambiguous_not_resubmitted(b
         item_count=1,
         request_digest="0" * 64,
         execution_charge_plan=charge_plan,
+        dispatch_attempt=_DISPATCH_ATTEMPT,
     )
     await _expire(batch_job_id)
 
@@ -535,6 +542,7 @@ async def test_expired_provider_handoff_is_failed_as_ambiguous_not_resubmitted(b
     assert row["status"] == "submission_unknown"
     assert row["abandonment_reason"] == "provider_submission_outcome_unknown"
     assert row["metadata"]["provider_batch_submission"]["agentflow_execution_charge_plan"] == charge_plan
+    assert row["metadata"]["provider_batch_submission"]["agentflow_dispatch_attempt"] == _DISPATCH_ATTEMPT
     assert await mark_processing(batch_job_id) is None
 
 
@@ -566,6 +574,8 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
         model="openai/gpt-5",
         item_count=1,
         request_digest="0" * 64,
+        execution_charge_plan=_CHARGE_PLAN,
+        dispatch_attempt=_DISPATCH_ATTEMPT,
     )
     await _expire(batch_job_id)
     assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
@@ -634,6 +644,8 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
         model="openai/gpt-5",
         item_count=1,
         request_digest="1" * 64,
+        execution_charge_plan=_CHARGE_PLAN,
+        dispatch_attempt=_DISPATCH_ATTEMPT,
     )
     await _expire(duplicate_job_id)
     assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1

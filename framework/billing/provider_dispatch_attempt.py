@@ -202,6 +202,41 @@ async def arm_provider_dispatch_attempt(
     return attempt
 
 
+async def load_provider_dispatch_attempt(
+    *, tenant_id: str, attempt_id: str, usage_event_key: str
+) -> ProviderDispatchAttempt:
+    """Rebuild an attempt armed by an earlier process from its immutable evidence.
+
+    Work that outlives the dispatching process (a native provider batch is
+    polled for hours) settles against the captured snapshot and funding, never
+    against prices or attribution resolved at settlement time.
+    """
+    if get_current_tenant() not in (None, tenant_id):
+        raise ValueError("Provider dispatch tenant differs from the active tenant context")
+    async with tenant_context(tenant_id):
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            evidence = (
+                await session.execute(
+                    sa.text(
+                        "SELECT evidence FROM provider_attempt_evidence "
+                        "WHERE attempt_id = :id AND tenant_name = :tenant AND usage_event_key = :key"
+                    ),
+                    {"id": uuid.UUID(attempt_id), "tenant": tenant_id, "key": usage_event_key},
+                )
+            ).scalar_one_or_none()
+    if evidence is None:
+        raise ValueError("Provider dispatch attempt has no durable evidence")
+    _, _, _, _, dispatch_evidence, snapshot = _decode_payload(evidence)
+    return ProviderDispatchAttempt(
+        attempt_id=attempt_id,
+        tenant_id=tenant_id,
+        usage_event_key=usage_event_key,
+        price_snapshot=snapshot,
+        funding=AttemptFundingEvidence.model_validate(dispatch_evidence["funding"]),
+    )
+
+
 async def mark_provider_dispatch_attempt_dispatchable(attempt: ProviderDispatchAttempt) -> None:
     """Commit the point after which the external provider may receive the request."""
 
@@ -336,6 +371,7 @@ __all__ = [
     "ProviderDispatchAttempt",
     "arm_provider_dispatch_attempt",
     "cancel_provider_dispatch_attempt",
+    "load_provider_dispatch_attempt",
     "mark_provider_dispatch_attempt_dispatchable",
     "observe_provider_dispatch_attempts",
     "provider_charge_outstanding",

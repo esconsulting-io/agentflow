@@ -308,9 +308,25 @@ conversation totals, and traces include only schema-v1 exact execution charges.
 Legacy usage rows remain available for operational request counts but their
 historical estimated dollar fields are never presented or enforced as spend.
 
-Provider Batch API submission has a separate crash boundary. A durable checkpoint containing provider, resolved model,
-item count, request digest, AgentFlow correlation ID, and the immutable execution charge plan is committed in one
-transaction before provider creation. A crash afterward moves
+Provider Batch API submission is one admitted paid exit. Before anything reaches the provider, the whole job is
+admitted as a single dispatch attempt (`operation=provider_batch`, priced as `chat_completion` at the `batch` service
+tier) under the funding context verified when the job was created and its owner. The attempt freezes the captured
+rate card as its price snapshot and holds the sum of every item's chat estimate (counted input tokens at the item's
+own input tier plus the batch's single output limit); funder admission re-derives that sum from the recorded
+`item_input_tokens` and `output_tokens`. The request is sent with the exact credential the attempt captured, never a
+re-resolved key. Validation resolves the same tenant credential (no environment-key fallback), and every later poll,
+cancel and recovery verification uses only the credential version recorded in the submission checkpoint; a rotated or
+revoked credential raises `ProviderBatchCredentialUnavailableError` instead of reaching the provider with another key
+(polling keeps the job and releases its lease; recovery attach returns 409). An authoritative provider rejection, a
+lost claim, or a failure before the send closes the attempt as no-spend and releases its hold; an ambiguous send keeps
+the hold until the batch is recovered and settled. Because the provider can still bill a batch until its completion
+window closes, an unknown provider-batch hold expires only after `PROVIDER_BATCH_COMPLETION_WINDOW_HOURS` (24, the
+window AgentFlow requests) plus `AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS` (default 48), not after the generic
+`AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS`.
+
+The submission also has a separate crash boundary. A durable checkpoint containing provider, resolved model,
+item count, request digest, AgentFlow correlation ID, the immutable execution charge plan and the admitted attempt
+reference is committed in one transaction before provider creation. A crash afterward moves
 the job to `submission_unknown`; that state cannot be cancelled, retried, reset, or deleted. Tenant admins use:
 
 - `GET /admin/provider-batch-recoveries`
@@ -318,7 +334,9 @@ the job to `submission_unknown`; that state cannot be cancelled, retried, reset,
 
 Attachment retrieves the external batch with the tenant credential, verifies its provider correlation and item count,
 then resumes normal polling. The same provider batch ID cannot be attached to two AgentFlow jobs. The poller durably
-records the stable `provider_batch_usage_{job_id}` event before completing the job, so retries cannot duplicate cost.
+settles the admitted attempt (its usage event key is `provider_batch_usage_{job_id}:{claim token}`) before completing
+the job, and every billed line must be one of the attempt's snapshot rates, so retries cannot duplicate or reprice
+cost.
 If local accounting fails after the provider is terminal, the polling lease is released for retry and the job is not
 misclassified as a provider failure. Exact provider receipts on failed or cancelled batches are persisted before the
 terminal job state.

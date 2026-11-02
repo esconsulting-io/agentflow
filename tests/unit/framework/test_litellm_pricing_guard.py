@@ -1,10 +1,196 @@
+import ast
 import asyncio
+from collections import Counter
 import contextlib
+from dataclasses import dataclass
+from pathlib import Path
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+
+
+@dataclass(frozen=True)
+class _PaidExit:
+    """One provider-spend boundary that must admit a dispatch attempt before its transport."""
+
+    surface: str
+    path: str
+    boundary: str
+    transport: str
+    admission: str
+    count: int = 1
+
+
+# A new paid surface must make an explicit admission decision instead of
+# silently widening a source-pattern allowlist.
+_PAID_EXITS = (
+    _PaidExit(
+        "Chat Completions (stream and non-stream)",
+        "framework/llm/litellm_service.py",
+        "create_chat_completion",
+        "litellm.acompletion",
+        "arm_provider_dispatch_accounting",
+        count=2,
+    ),
+    _PaidExit(
+        "Responses API (stream and non-stream)",
+        "framework/llm/litellm_service.py",
+        "create_response",
+        "_litellm_any.aresponses",
+        "arm_provider_dispatch_accounting",
+        count=2,
+    ),
+    _PaidExit(
+        "Guardrail model probe",
+        "framework/guardrails/model_probe.py",
+        "probe_guardrail_model",
+        "litellm.acompletion",
+        "arm_provider_dispatch_accounting",
+    ),
+    _PaidExit(
+        "Document embedding batch",
+        "framework/knowledge/embedders/litellm_embedder.py",
+        "_embed_batch",
+        "aembedding_with_exact_provider_receipt",
+        "arm_provider_dispatch_accounting",
+    ),
+    _PaidExit(
+        "Single query embedding",
+        "framework/knowledge/embedders/litellm_embedder.py",
+        "_embed_query_resolved",
+        "aembedding_with_exact_provider_receipt",
+        "arm_provider_dispatch_accounting",
+    ),
+    _PaidExit(
+        "Batched query embedding",
+        "framework/knowledge/embedders/litellm_embedder.py",
+        "embed_queries",
+        "aembedding_with_exact_provider_receipt",
+        "arm_provider_dispatch_accounting",
+    ),
+    _PaidExit(
+        "Rerank",
+        "framework/knowledge/rerankers/litellm_reranker.py",
+        "rerank",
+        "litellm.arerank",
+        "arm_provider_dispatch_accounting",
+    ),
+    _PaidExit(
+        "xAI TTS segment",
+        "framework/services/xai_tts_service.py",
+        "synthesize_xai_tts_segment",
+        "client.post",
+        "arm_provider_dispatch_accounting",
+    ),
+    _PaidExit(
+        "Native provider batch submission",
+        "framework/batch/processor.py",
+        "process_provider_batch_submission",
+        "submit_provider_batch",
+        "_admit_provider_batch_attempt",
+    ),
+)
+
+# Every raw paid transport call in these modules, keyed by its enclosing function
+# path. Adding one anywhere else fails until it gets an admission boundary above.
+_RAW_PAID_TRANSPORT_OWNERS = {
+    ("framework/llm/litellm_service.py", "litellm.acompletion"): Counter(
+        {"create_chat_completion/_open_chat_stream": 1, "create_chat_completion": 1}
+    ),
+    ("framework/llm/litellm_service.py", "_litellm_any.aresponses"): Counter(
+        {"create_response/_open_responses_stream": 1, "create_response": 1}
+    ),
+    ("framework/guardrails/model_probe.py", "litellm.acompletion"): Counter({"probe_guardrail_model": 1}),
+    ("framework/knowledge/embedders/litellm_embedder.py", "litellm.aembedding"): Counter(
+        {"_aembedding_single_attempt": 1, "aembedding_with_exact_provider_receipt": 2}
+    ),
+    ("framework/knowledge/embedders/litellm_embedder.py", "aembedding_with_exact_provider_receipt"): Counter(
+        {"_embed_batch": 1, "_embed_query_resolved": 1, "embed_queries": 1}
+    ),
+    ("framework/knowledge/rerankers/litellm_reranker.py", "litellm.arerank"): Counter({"rerank": 1}),
+    ("framework/services/xai_tts_service.py", "client.post"): Counter(
+        {"synthesize_xai_tts_segment/_dispatch_and_settle": 1}
+    ),
+    ("framework/batch/processor.py", "submit_provider_batch"): Counter({"process_provider_batch_submission": 1}),
+    ("framework/batch/processor.py", "arm_provider_dispatch_accounting"): Counter({"_admit_provider_batch_attempt": 1}),
+    ("framework/batch/provider_batches.py", "litellm.acreate_batch"): Counter({"_submit_litellm_batch": 1}),
+}
+
+
+def _qualified_call_name(call: ast.Call) -> str | None:
+    parts: list[str] = []
+    node: ast.expr = call.func
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _parsed(path: str) -> ast.Module:
+    source_path = _REPOSITORY_ROOT / path
+    return ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+
+
+def _call_lines(path: str, function_name: str) -> list[tuple[str, int]]:
+    functions = [
+        node
+        for node in ast.walk(_parsed(path))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name
+    ]
+    assert len(functions) == 1, f"paid exit boundary {path}:{function_name} must resolve exactly once"
+    return sorted(
+        (name, node.lineno)
+        for node in ast.walk(functions[0])
+        if isinstance(node, ast.Call) and (name := _qualified_call_name(node)) is not None
+    )
+
+
+def _call_owners(path: str, call_name: str) -> Counter[str]:
+    owners: Counter[str] = Counter()
+
+    class Visitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.functions: list[str] = []
+
+        def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+            self.functions.append(node.name)
+            self.generic_visit(node)
+            self.functions.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Call(self, node: ast.Call) -> None:
+            if _qualified_call_name(node) == call_name:
+                owners["/".join(self.functions) or "<module>"] += 1
+            self.generic_visit(node)
+
+    Visitor().visit(_parsed(path))
+    return owners
+
+
+def test_every_paid_provider_exit_admits_a_dispatch_attempt_before_its_transport() -> None:
+    """Fail when a paid transport can move ahead of the attempt that freezes its price and hold."""
+    for exit_ in _PAID_EXITS:
+        calls = _call_lines(exit_.path, exit_.boundary)
+        transports = [line for name, line in calls if name == exit_.transport]
+        admissions = [line for name, line in calls if name == exit_.admission]
+        assert len(transports) == exit_.count, f"{exit_.surface}: transport inventory changed"
+        assert len(admissions) == exit_.count, f"{exit_.surface}: needs one {exit_.admission} per transport"
+        assert all(admission < transport for admission, transport in zip(admissions, transports, strict=True)), (
+            f"{exit_.surface} can reach its provider before its dispatch attempt is admitted"
+        )
+
+    for (path, transport), expected in _RAW_PAID_TRANSPORT_OWNERS.items():
+        assert _call_owners(path, transport) == expected, (
+            f"Raw paid transport inventory changed for {path}:{transport}; give it an admission boundary"
+        )
 
 
 def _resolved_credentials():

@@ -10,7 +10,12 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from framework.batch.models import CompletionRequest
-from framework.batch.provider_batches import ANTHROPIC_JOB_CUSTOM_ID_SCHEMA, poll_provider_batch
+from framework.batch.provider_batches import (
+    ANTHROPIC_JOB_CUSTOM_ID_SCHEMA,
+    ProviderBatchError,
+    captured_provider_batch_credentials,
+    poll_provider_batch,
+)
 from framework.database.connection import get_database
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 
@@ -84,6 +89,12 @@ async def verify_provider_batch_attachment(
     if type(expected_item_count) is not int or expected_item_count <= 0:
         raise ProviderBatchRecoveryConflictError("Provider-submission checkpoint has no valid item count")
     try:
+        credential_params = await captured_provider_batch_credentials(
+            tenant_id=tenant_id, provider_metadata={"model": model, "submission": submission}
+        )
+    except ProviderBatchError as exc:
+        raise ProviderBatchRecoveryConflictError(str(exc)) from exc
+    try:
         recovery_metadata = {
             "provider": provider,
             "model": model,
@@ -100,7 +111,7 @@ async def verify_provider_batch_attachment(
         result = await poll_provider_batch(
             request=request,
             provider_metadata=recovery_metadata,
-            tenant_id=tenant_id,
+            credential_params=credential_params,
         )
     except Exception as exc:
         raise ProviderBatchRecoveryVerificationError(

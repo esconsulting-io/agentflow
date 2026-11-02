@@ -38,7 +38,11 @@ from framework.batch.models import (
     JobStatusResponse,
     OperationJobResponse,
 )
-from framework.batch.provider_batches import ProviderBatchError, cancel_provider_batch
+from framework.batch.provider_batches import (
+    ProviderBatchError,
+    cancel_provider_batch,
+    captured_provider_batch_credentials,
+)
 from framework.cancellation import cancel_call
 from framework.database.connection import set_current_tenant
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -698,7 +702,12 @@ async def cancel_batch(
     provider_metadata = metadata_dict.get("provider_batch") if isinstance(metadata_dict, dict) else None
     if current_status == "submitted" and isinstance(provider_metadata, dict):
         try:
-            await cancel_provider_batch(provider_metadata=provider_metadata, tenant_id=current_user.tenant_name)
+            await cancel_provider_batch(
+                provider_metadata=provider_metadata,
+                credential_params=await captured_provider_batch_credentials(
+                    tenant_id=current_user.tenant_name, provider_metadata=provider_metadata
+                ),
+            )
         except ProviderBatchError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except Exception as exc:

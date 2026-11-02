@@ -4370,9 +4370,12 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
     product of two retry layers."""
 
     calls = {"n": 0}
+    arm_dispatch = AsyncMock(return_value=None)
 
     async def _side_effect(**_kwargs):
         calls["n"] += 1
+        # Each provider attempt is admitted before it is sent.
+        assert arm_dispatch.await_count == calls["n"]
         if calls["n"] < 3:
             raise _rate_limit_error()
         return _empty_stream()
@@ -4381,6 +4384,7 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
         patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.25),
+        patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
         _optb_boundary(_side_effect) as mock_litellm,
     ):
         response_metadata: dict[str, object] = {}
@@ -4396,6 +4400,10 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
     # Retried by the single layer: 2 transient failures + 1 success == 3.
     assert calls["n"] == 3
     assert mock_litellm.acompletion.await_count == 3
+    # Every retry is a separate paid attempt with its own durable identity.
+    armed_keys = [call.kwargs["usage_event_key"] for call in arm_dispatch.await_args_list]
+    assert armed_keys[1:] == [f"{armed_keys[0]}:retry:2", f"{armed_keys[0]}:retry:3"]
+    assert len({call.kwargs["provider_request_id"] for call in arm_dispatch.await_args_list}) == 3
 
     # Proof (2): EVERY provider call disabled litellm's internal retry. If
     # litellm retried internally too, the same RateLimitError would be retried
