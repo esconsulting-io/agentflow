@@ -30,7 +30,7 @@ from pydantic import ValidationError
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tests.load.campaign_api import CampaignAPI, campaign_lock  # noqa: E402
+from tests.load.campaign_api import CREDENTIAL_REQUEST_WINDOW_SECONDS, CampaignAPI, campaign_lock  # noqa: E402
 from tests.load.campaign_config import Campaign, stages  # noqa: E402
 from tests.load.campaign_results import assess, save_report  # noqa: E402
 from tests.load.infrastructure import InfrastructureWatch  # noqa: E402
@@ -42,7 +42,8 @@ def utc_now() -> str:
 
 def stage_plan(api: CampaignAPI, prepared: list[dict], stage: dict) -> dict:
     config = api.config
-    api.refresh_credentials(stage["tenants"], config.duration_seconds + config.drain_seconds + 260)
+    # Fixture requests renew independently; only measured work needs a stage-long session.
+    api.refresh_credentials(stage["tenants"], CREDENTIAL_REQUEST_WINDOW_SECONDS)
     tenants = []
     for tenant in prepared:
         if tenant["name"] in stage["tenants"]:
@@ -64,7 +65,9 @@ def stage_plan(api: CampaignAPI, prepared: list[dict], stage: dict) -> dict:
             resource = api.create(tenant["name"], actor["name"])
             conversations.append(resource["conversation_id"])
     # Fixture preparation may have taken minutes; refresh again before copying credentials to k6.
-    api.refresh_credentials(stage["tenants"], config.duration_seconds + config.drain_seconds + 150)
+    api.refresh_credentials(
+        stage["tenants"], config.duration_seconds + config.drain_seconds + CREDENTIAL_REQUEST_WINDOW_SECONDS
+    )
     for tenant in tenants:
         for actor in tenant["actors"]:
             actor["token"] = api.credentials[(tenant["name"], actor["name"])].token

@@ -65,7 +65,6 @@ async def _active_reindex_job(session: Any, *, tenant_id: str) -> tuple[str, str
             FROM batch_jobs
             WHERE metadata->>'tenant_id' = :tenant_id
               AND metadata->>'operation' = :operation
-              AND metadata->>'idempotency_key' = :idempotency_key
               AND status IN ('queued', 'processing')
             ORDER BY created_at, id
             LIMIT 1
@@ -74,7 +73,6 @@ async def _active_reindex_job(session: Any, *, tenant_id: str) -> tuple[str, str
         {
             "tenant_id": tenant_id,
             "operation": SYSTEM_KB_REINDEX_OPERATION,
-            "idempotency_key": SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY,
         },
     )
     row = result.first()
@@ -99,7 +97,10 @@ async def enqueue_system_kb_reindex(
             "stale_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY,
         },
         tenant_id=tenant_id,
-        idempotency_key=SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY,
+        # The unique index retains terminal jobs too. Each scheduled generation
+        # needs its own key; the tenant lock and active-job query deduplicate
+        # concurrent submissions, including jobs from older workers.
+        idempotency_key=f"{SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY}:{job_id}",
     )
 
     db = await get_database()

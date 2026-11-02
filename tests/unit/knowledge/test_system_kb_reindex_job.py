@@ -53,7 +53,6 @@ async def test_enqueue_system_kb_reindex_creates_one_durable_batch_job(monkeypat
     assert kwargs["items"] == [{"force_rebuild": True}]
     assert kwargs["metadata"].operation == reindex_job.SYSTEM_KB_REINDEX_OPERATION
     assert kwargs["metadata"].tenant_id == TENANT_ID
-    assert kwargs["metadata"].idempotency_key == reindex_job.SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY
     assert kwargs["metadata"].config == {
         "force_rebuild": True,
         "stale_recovery_policy": reindex_job.FAIL_ON_STALE_RECOVERY_POLICY,
