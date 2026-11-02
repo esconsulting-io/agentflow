@@ -691,6 +691,8 @@ async def _run_child_message_wake_and_capture_prompt(
         "get_effective_tools_for_agent",
         AsyncMock(return_value=[SimpleNamespace(name=name) for name in effective_tool_names]),
     )
+    # Wakes run inside their batch job's tenant context.
+    monkeypatch.setattr(processor, "get_current_tenant", lambda: "tenant_1")
 
     await processor.wake_parent_with_child_message(
         job_id="child_job_1",
@@ -757,6 +759,7 @@ async def test_child_message_wake_restores_child_kb_scope_without_an_active_goal
     monkeypatch.setattr(processor, "trigger_agent_follow_up", trigger)
     monkeypatch.setattr(processor, "_conversation_root_agent_has_tool", AsyncMock(return_value=True))
     monkeypatch.setattr(goal_follow_up_context, "load_goal_follow_up_context", load_goal_context)
+    monkeypatch.setattr(processor, "get_current_tenant", lambda: "tenant_1")
 
     await processor.wake_parent_with_child_message(
         job_id="child_job_1",

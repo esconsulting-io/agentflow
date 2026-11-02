@@ -76,7 +76,7 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
     validate_provider_batch_model,
 )
-from framework.batch.wake_throttle import interim_wake_slot
+from framework.batch.wake_throttle import interim_wake_conversation_slot, interim_wake_slot
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
 from framework.billing.provider_receipts import (
@@ -3006,10 +3006,14 @@ async def wake_parent_with_child_message(
 
     # Acquire the interim-wake semaphore HERE, inside the detached wake task, so
     # it caps how many parent-wake turns run at once without ever blocking the
-    # child's calling path (the child fired this task and returned). Sub-agent
-    # completion follow-ups never pass through here, so they stay bounded only by
-    # the batch worker pool.
-    async with interim_wake_slot():
+    # child's calling path (the child fired this task and returned). The
+    # same-conversation lock comes first, so one chat's queued wakes hold at most
+    # one global permit. Sub-agent completion follow-ups never pass through here,
+    # so they stay bounded only by the batch worker pool.
+    async with (
+        interim_wake_conversation_slot(tenant_id=get_current_tenant(), conversation_id=conversation_id),
+        interim_wake_slot(),
+    ):
         goal_context = None
         try:
             from framework.services.goal_follow_up_context import load_goal_follow_up_context
