@@ -13,10 +13,9 @@ PROVIDER_UNAVAILABLE_FAILURE = "provider_unavailable"
 EXCLUDED_VERDICT = "excluded"
 
 _RESEARCH_TOOL_ALTERNATIVES: dict[str, frozenset[str]] = {
-    "search_web": frozenset({"search_web", "company_news", "get_company_news_newsapi", "deep_research"}),
-    "company_news": frozenset({"search_web", "company_news", "get_company_news_newsapi", "deep_research"}),
-    "get_company_news_newsapi": frozenset({"search_web", "company_news", "get_company_news_newsapi", "deep_research"}),
-    "deep_research": frozenset({"search_web", "company_news", "get_company_news_newsapi", "deep_research"}),
+    "search_web": frozenset({"search_web", "company_news", "get_company_news_newsapi"}),
+    "company_news": frozenset({"search_web", "company_news", "get_company_news_newsapi"}),
+    "get_company_news_newsapi": frozenset({"search_web", "company_news", "get_company_news_newsapi"}),
     "get_company_filings_sec": frozenset({"get_company_filings_sec", "search_web", "get_url_context"}),
     "get_url_context": frozenset({"get_url_context", "search_web"}),
 }

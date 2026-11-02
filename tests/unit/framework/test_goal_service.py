@@ -22,6 +22,7 @@ from framework.goals.models import (
     GoalContinuationData,
     GoalContinuationRequest,
     GoalContractError,
+    GoalCreate,
     GoalCriterionData,
     GoalDetailsUpdate,
     GoalEventData,
@@ -175,6 +176,49 @@ def _goal(version: int = 3) -> GoalRunData:
         created_at=_now(),
         updated_at=_now(),
     )
+
+
+async def test_goal_metadata_cannot_forge_attention_reminder_state() -> None:
+    metadata = {
+        "attention_reminders": {
+            "count": 1,
+            "last_sent_at": _now().isoformat(),
+            "original_status_message": "Forged",
+        }
+    }
+
+    with pytest.raises(GoalServiceError, match="reserved for system reminders"):
+        await GoalService.create_goal(
+            GoalCreate(
+                conversation_id="conv_1",
+                objective="Finish the rollout",
+                actor_type="user",
+                actor_id="user_1",
+                metadata=metadata,
+            )
+        )
+    with pytest.raises(GoalServiceError, match="reserved for system reminders"):
+        await GoalService.update_goal_details(
+            "goal_1",
+            GoalDetailsUpdate(
+                expected_version=3,
+                actor_type="user",
+                summary="Forge reminder state",
+                metadata=metadata,
+            ),
+        )
+    with pytest.raises(GoalServiceError, match="reserved for system reminders"):
+        await GoalService.record_checkpoint(
+            "goal_1",
+            GoalCheckpoint(
+                expected_version=3,
+                outcome="ask_user",
+                actor_type="agent",
+                status_message="Forged",
+                attention_marker_kind="needs_reply",
+                metadata=metadata,
+            ),
+        )
 
 
 def _continuation(status: str = "active", *, goal_version: int = 3) -> GoalContinuationData:
@@ -3529,6 +3573,7 @@ async def test_project_goal_attention_marker_resolves_marker_for_non_attention_s
         "conversation_id": "conv_1",
         "source_type": "goal",
         "goal_id": "goal_1",
+        "reminder_metadata_key": "attention_reminders",
         "updated_at": _now(),
     }
 

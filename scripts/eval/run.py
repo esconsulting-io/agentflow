@@ -845,7 +845,7 @@ def _tsv_cell(value: str) -> str:
 def _write_tsv_header(path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(
-            "eval_id\trun_index\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\t"
+            "eval_id\trun_index\tagent_id\tagent_name\tquality_score\tttft_ms\tlatency_ms\tcost_usd\tstatus\tdescription\t"
             "root_agent_name\tturn_target_agent_name\tsub_agents_invoked\ttasks_invoked\n"
         )
 
@@ -898,12 +898,14 @@ def _prepare_output_files(
 
 def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
     with open(path, "a", encoding="utf-8") as f:
+        ttft_ms = f"{result.ttft_ms:.0f}" if result.ttft_ms is not None else ""
         f.write(
             f"{result.eval_id}_t{result.turn_index}\t"
             f"{result.run_index}\t"
             f"{result.agent_id}\t"
             f"{_tsv_cell(result.agent_name or '')}\t"
             f"0.000\t"
+            f"{ttft_ms}\t"
             f"{result.latency_ms:.0f}\t"
             f"{result.cost_usd:.6f}\t"
             f"{result.status}\t"
@@ -924,6 +926,7 @@ def _append_run_log(path: str, result: EvalRunResult) -> None:
         f.write(f"model: {result.model}\n")
         f.write(f"tag: {result.tag}\n")
         f.write(f"user: {result.user_message}\n")
+        f.write(f"ttft_ms: {result.ttft_ms if result.ttft_ms is not None else 'n/a'}\n")
         f.write(f"tools_called: {', '.join(result.tool_calls) or 'none'}\n")
         f.write(f"direct_tool_calls: {', '.join(result.direct_tool_calls) or 'none'}\n")
         f.write(f"sub_agent_calls: {', '.join(result.sub_agent_calls) or 'none'}\n")
@@ -974,6 +977,7 @@ def _trace_record(result: EvalRunResult) -> dict:
         "tag": result.tag,
         "model": result.model,
         "metrics": {
+            "ttft_ms": result.ttft_ms,
             "latency_ms": result.latency_ms,
             "cost_usd": result.cost_usd,
             "tokens_in": result.tokens_in,
@@ -1024,7 +1028,13 @@ def _enforce_conversation_continuity(result: EvalRunResult, *, has_followup_turn
 def _artifact_content_is_usable(artifact_type: str, content: dict) -> bool:
     """Return True when fetched artifact content has enough fields to summarize."""
     if artifact_type == "draft_email":
-        return bool(content.get("body") or content.get("to") or content.get("subject"))
+        # A recipient or subject by itself is an in-flight fragment, not a
+        # usable draft. In particular, treating ``to`` as usable causes the
+        # preview fallback to invent ``Subject: Untitled email`` after a
+        # failed stream. Keep body-only snapshots usable for diagnostics and
+        # existing streamed-body scoring; metadata can be absent in a valid
+        # partial snapshot while the body is still informative.
+        return isinstance(content.get("body"), str) and bool(content["body"].strip())
     if artifact_type == "draft_task":
         return bool(content.get("title") or content.get("description"))
     if artifact_type == "draft_meeting_invite":
@@ -1056,8 +1066,14 @@ def _merge_draft_email_content(
     if preferred_body:
         merged["body"] = preferred_body
     if isinstance(preview, dict):
-        if not merged.get("subject") and isinstance(preview.get("title"), str) and preview["title"].strip():
-            merged["subject"] = preview["title"].strip()
+        preview_title = preview.get("title")
+        if (
+            not merged.get("subject")
+            and isinstance(preview_title, str)
+            and preview_title.strip()
+            and preview_title.strip() != "Untitled email"
+        ):
+            merged["subject"] = preview_title.strip()
         preview_to = preview.get("to")
         if not merged.get("to") and isinstance(preview_to, str) and preview_to.strip() and preview_to != "?":
             merged["to"] = preview_to.strip()
@@ -1134,6 +1150,10 @@ def _artifact_preview_summary(artifact_type: str, preview: dict) -> str | None:
         content = _merge_draft_email_content(fetched=None, streamed=None, preview=preview)
         if content is not None:
             return _summarize_artifact_content(artifact_type, content, preview=preview)
+        # A preview title is not enough to represent a draft. Returning the
+        # generic title here turns an invalid empty stream into a usable
+        # looking "Untitled email" summary.
+        return None
     title = preview.get("title")
     subtitle = preview.get("subtitle")
     parts: list[str] = []
@@ -1213,11 +1233,11 @@ async def _fetch_artifact_summaries(
 
         if content is not None:
             summaries.append(_summarize_artifact_content(artifact_type, content, preview=artifact_preview))
+        elif isinstance(artifact_state, dict) and artifact_state.get("stream_status") == "error":
+            summaries.append(_artifact_stream_error_summary(artifact_type, artifact_state))
         elif artifact_preview is not None:
             preview_summary = _artifact_preview_summary(artifact_type, artifact_preview)
             summaries.append(preview_summary or _summarize_artifact_content(artifact_type, {}))
-        elif isinstance(artifact_state, dict) and artifact_state.get("stream_status") == "error":
-            summaries.append(_artifact_stream_error_summary(artifact_type, artifact_state))
         elif fetch_failed:
             summaries.append(f"[{artifact_type}] (fetch failed)")
         else:
@@ -1285,6 +1305,7 @@ async def _replay_turn(
     sub_agent_calls: list[str] = []
     task_calls: list[str] = []
     root_delta_chunks: list[str] = []
+    ttft_ms: float | None = None
     tokens_in = 0
     tokens_out = 0
     total_cost = 0.0
@@ -1336,7 +1357,7 @@ async def _replay_turn(
                             if isinstance(content, dict):
                                 name = content.get("name", "")
                                 role = str(content.get("role", "")).strip().lower()
-                            if name:
+                            if name and role in {"sub_agent", "tool", "task"}:
                                 tool_calls.append(name)
                                 if role == "sub_agent":
                                     sub_agent_calls.append(name)
@@ -1348,6 +1369,8 @@ async def _replay_turn(
                         elif etype == "delta" and not parent:
                             if isinstance(content, str) and content:
                                 root_delta_chunks.append(content)
+                                if ttft_ms is None and content.strip():
+                                    ttft_ms = (time.perf_counter() - start) * 1000
 
                         elif etype == "end" and not parent:
                             content = content or {}
@@ -1411,6 +1434,7 @@ async def _replay_turn(
         direct_tool_calls=direct_tool_calls,
         sub_agent_calls=sub_agent_calls,
         task_calls=task_calls,
+        ttft_ms=ttft_ms,
         latency_ms=elapsed_ms,
         cost_usd=total_cost,
         tokens_in=tokens_in,

@@ -2712,9 +2712,54 @@ class TestArtifactWorkflowHardeningRegression:
         # generic render-meta would falsely report it renderable without the guard.
         renderable, count = middleware._compute_artifact_render_meta(
             {"raw_xml": "<report>", "parse_error": "boom"},
+            artifact_type="report",
         )
         assert renderable is False
         assert count == 0
+
+    def test_draft_email_render_meta_requires_subject_and_body(self, middleware):
+        for partial in (
+            {"to": "rebecca@example.com"},
+            {"subject": "Re: SSO rollout"},
+            {"body": "Confirmed — I will send the guide today."},
+            {
+                "to": "rebecca@example.com",
+                "subject": "Re: SSO rollout",
+            },
+            {
+                "to": "rebecca@example.com",
+                "body": "Confirmed — I will send the guide today.",
+            },
+        ):
+            renderable, count = middleware._compute_artifact_render_meta(
+                partial,
+                artifact_type="draft_email",
+            )
+            assert renderable is False
+            assert count == 0
+
+        renderable, count = middleware._compute_artifact_render_meta(
+            {
+                "to": "rebecca@example.com",
+                "subject": "Re: SSO rollout",
+                "body": "Confirmed — I will send the guide today.",
+            },
+            artifact_type="draft_email",
+        )
+        assert renderable is True
+        assert count == 1
+
+        # The canonical draft parser permits a blank recipient while the
+        # user is still editing; that is distinct from an empty/Untitled draft.
+        renderable, count = middleware._compute_artifact_render_meta(
+            {
+                "subject": "Re: SSO rollout",
+                "body": "Confirmed — I will send the guide today.",
+            },
+            artifact_type="draft_email",
+        )
+        assert renderable is True
+        assert count == 1
 
     def test_raise_if_parse_error_raises_on_parse_error_marker(self, middleware):
         with pytest.raises(ValueError, match="Failed to parse"):

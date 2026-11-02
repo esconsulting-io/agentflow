@@ -268,6 +268,7 @@ class GoalOverviewAttentionResponse(BaseModel):
 
     id: str
     kind: ConversationMarkerKind
+    created_at: str
     updated_at: str
 
 
@@ -420,6 +421,7 @@ def _attention_response(marker: ConversationMarkerData) -> GoalOverviewAttention
     return GoalOverviewAttentionResponse(
         id=marker.id,
         kind=marker.kind,
+        created_at=as_utc_aware(marker.created_at).isoformat(),
         updated_at=as_utc_aware(marker.updated_at).isoformat(),
     )
 

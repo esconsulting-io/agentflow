@@ -30,7 +30,12 @@ from typing import Any
 
 import aiohttp
 
-from framework.knowledge.sources.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
+from framework.knowledge.sources.url_safety import (
+    PublicNetworkResolver,
+    UnsafeUrlError,
+    UrlHostResolutionError,
+    assert_url_fetch_allowed,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.outbox_service import register_outbox_handler
@@ -113,9 +118,10 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
     """Outbox handler: POST a run's terminal outcome to its registered callback.
 
     Raises to let the outbox worker retry on a transient delivery failure.
-    Returns without delivering when the destination is not safe to reach — an
-    unreachable host is worth retrying, but a URL that resolves somewhere it
-    should not is not going to become safe on the next attempt.
+    Returns without delivering when the destination is not safe to reach — a
+    URL that resolves somewhere it should not is not going to become safe on
+    the next attempt. A host DNS simply failed to answer for is the opposite
+    case and is re-raised, so the outbox retries it.
     """
     url = require_non_empty_str(payload.get("callback_url"), "callback_url")
     secret = require_non_empty_str(payload.get("callback_secret"), "callback_secret")
@@ -125,6 +131,15 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
 
     try:
         safe_url = await assert_url_fetch_allowed(url)
+    except UrlHostResolutionError:
+        # Deliberately not swallowed with its sibling below. DNS not answering
+        # says nothing about whether the destination is allowed — it is the one
+        # rejection here that is usually gone by the next attempt. Dropping the
+        # delivery for it would mean a momentary resolver blip silently costs a
+        # parked caller its entire deadline, which is the worst failure this
+        # feature has. Let the outbox retry it.
+        safe_increment("run_callback.url_unresolved")
+        raise
     except UnsafeUrlError as exc:
         # Counted, not just logged. This is a total, permanent, silent failure
         # of the feature — the row is deleted rather than retried, and the
@@ -154,6 +169,12 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
         )
         safe_increment("run_callback.permanently_rejected")
         return
+    except UrlHostResolutionError:
+        # Same split as above, for the connect-time resolver: the destination
+        # is re-resolved through PublicNetworkResolver when the socket opens,
+        # so a blip can land here rather than at the pre-flight check.
+        safe_increment("run_callback.url_unresolved")
+        raise
     except UnsafeUrlError as exc:
         logger.error(
             "Run callback delivery rejected",
@@ -208,6 +229,16 @@ async def enqueue_run_completion_callback(
     if callback is None:
         return False
 
+    # Validated only once a callback is known to be registered, not on the way
+    # in. ``conversation_runs.message_id`` is legitimately null for runs the
+    # framework starts itself (goal follow-ups and the like), and those never
+    # register a callback — checking earlier would reject a perfectly normal
+    # run. Once we are about to deliver, though, it is load-bearing: receivers
+    # correlate the callback back to whatever they parked using this value, so
+    # a null here breaks correlation at the receiver rather than here. Raise
+    # instead of shipping ``"message_id": null`` and letting them discover it.
+    delivered_message_id = require_non_empty_str(message_id, "message_id")
+
     await enqueue_outbox(
         RUN_CALLBACK_HANDLER,
         {
@@ -216,7 +247,7 @@ async def enqueue_run_completion_callback(
             "body": {
                 "run_id": run_id,
                 "conversation_id": conversation_id,
-                "message_id": message_id,
+                "message_id": delivered_message_id,
                 "run_status": run_status,
             },
         },

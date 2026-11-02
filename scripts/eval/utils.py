@@ -15,6 +15,8 @@ from dotenv import load_dotenv
 import httpx
 from pydantic import ValidationError
 
+from framework.security.redaction import redact_text, redact_value
+from framework.tools.result_bounding import MAX_RESULT_DEPTH
 from scripts.eval.models import EvalDataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -810,15 +812,26 @@ def _format_search_web_output_for_judge(result: object, *, max_chars: int) -> st
 
 
 def _serialize_tool_output(value: object, *, max_chars: int) -> str:
+    """Serialize tool evidence for the judge: secrets redacted, then bounded to ``max_chars``."""
     if value is None:
         return ""
     if isinstance(value, str):
-        text = value.strip()
-    else:
         try:
-            text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        except (TypeError, ValueError):
-            text = str(value).strip()
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            parsed = None
+        if not isinstance(parsed, (dict, list)):
+            return _truncate_for_judge(redact_text(value.strip(), max_chars=max_chars), max_chars=max_chars)
+        value = parsed
+    # Every item and string that could fit in ``max_chars`` survives redaction; the
+    # serialized text is then cut to the same bound.
+    safe_value = redact_value(value, max_depth=MAX_RESULT_DEPTH, max_items=max_chars, max_string=max_chars)
+    if isinstance(safe_value, str):
+        return _truncate_for_judge(safe_value.strip(), max_chars=max_chars)
+    try:
+        text = json.dumps(safe_value, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        text = redact_text(str(safe_value).strip(), max_chars=max_chars)
     return _truncate_for_judge(text, max_chars=max_chars)
 
 
@@ -868,7 +881,7 @@ def format_tool_log_for_judge(
     *,
     max_output_chars: int = 4000,
 ) -> str:
-    """Format executed tools plus trace outputs for the LLM judge."""
+    """Format executed tools plus trace outputs and tool errors for the LLM judge, secrets redacted."""
     outputs: list[tuple[str, str]] = []
     if isinstance(trace_entry, dict):
         events = trace_entry.get("events")
@@ -891,7 +904,7 @@ def format_tool_log_for_judge(
                         call_id_to_args[call_id] = args
 
             for event in events:
-                if not isinstance(event, dict) or event.get("type") != "end":
+                if not isinstance(event, dict) or event.get("type") not in {"end", "error"}:
                     continue
                 if _event_call_type(event) != "tool":
                     continue

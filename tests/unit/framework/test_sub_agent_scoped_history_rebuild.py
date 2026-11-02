@@ -1312,8 +1312,8 @@ def test_root_rebuild_admits_tool_response_by_same_anchor_as_request():
 
 _CACHED_SUMMARY = {
     "summary": "s" * 6000,
-    "cache_id": "cr_deepresearch42",
-    "result_type": "deep_research_report",
+    "cache_id": "cr_transcript42",
+    "result_type": "youtube_transcript",
 }
 
 
@@ -1321,12 +1321,12 @@ def test_scoped_rebuild_renders_cached_summary_and_attaches_marker():
     parts = [
         _user_part(1, "research the market"),
         _agent_text_part(2, "Researching..."),
-        _tool_request_part(3, call_id="tc_1", tool_name="deep_research", args={"topic": "market"}),
+        _tool_request_part(3, call_id="tc_1", tool_name="get_youtube_transcript", args={"video_id": "market"}),
         _tool_response_part(
             4,
             call_id="tc_1",
-            tool_name="deep_research",
-            output={"full_report": "f" * 40000},
+            tool_name="get_youtube_transcript",
+            output={"transcript": "f" * 40000},
             extra_metadata={CACHED_TOOL_RESULT_KEY: _CACHED_SUMMARY},
         ),
         _agent_text_part(5, "Done.", final=True),
@@ -1345,12 +1345,12 @@ def test_scoped_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
     parts = [
         _user_part(1, "research the market"),
         _agent_text_part(2, "Researching..."),
-        _tool_request_part(3, call_id="tc_1", tool_name="deep_research", args={"topic": "market"}),
+        _tool_request_part(3, call_id="tc_1", tool_name="get_youtube_transcript", args={"video_id": "market"}),
         _tool_response_part(
             4,
             call_id="tc_1",
-            tool_name="deep_research",
-            output={"full_report": "f" * 40000},
+            tool_name="get_youtube_transcript",
+            output={"transcript": "f" * 40000},
             extra_metadata={CACHED_TOOL_RESULT_KEY: _CACHED_SUMMARY},
         ),
         _agent_text_part(5, "Done.", final=True),
@@ -1371,7 +1371,7 @@ def test_scoped_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
 
     surviving = next(m for m in history if m["role"] == "tool")
     assert surviving["content"] == original_content
-    assert "cr_deepresearch42" in surviving["content"]
+    assert "cr_transcript42" in surviving["content"]
 
 
 def test_scoped_rebuild_without_cached_metadata_renders_output_data_and_no_marker():

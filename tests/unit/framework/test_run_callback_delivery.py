@@ -8,15 +8,23 @@ notification never damages the run it describes.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
 
-from framework.knowledge.sources.url_safety import UnsafeUrlError
+from framework.database.base import ConversationRunData
+from framework.knowledge.sources.url_safety import (
+    UnsafeUrlError,
+    UrlHostResolutionError,
+    UrlHostResolutionTimeoutError,
+)
 from framework.services import run_callback_delivery as delivery_mod
 from framework.services.run_callback_delivery import (
     CALLBACK_SIGNATURE_HEADER,
@@ -25,6 +33,7 @@ from framework.services.run_callback_delivery import (
     enqueue_run_completion_callback,
     sign_callback_body,
 )
+from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = pytest.mark.unit
 
@@ -40,6 +49,22 @@ def _payload(**overrides: Any) -> dict[str, Any]:
     }
     payload.update(overrides)
     return payload
+
+
+def _run(**overrides: Any) -> ConversationRunData:
+    now = utc_now_naive()
+    fields: dict[str, Any] = {
+        "id": "run-1",
+        "conversation_id": "conv-1",
+        "message_id": "msg-1",
+        "root_call_id": "root-1",
+        "user_id": "user-1",
+        "status": "completed",
+        "started_at": now,
+        "updated_at": now,
+    }
+    fields.update(overrides)
+    return ConversationRunData(**fields)
 
 
 def test_handler_is_registered_with_the_default_set() -> None:
@@ -130,6 +155,173 @@ async def test_delivery_swallows_a_redirect_instead_of_retrying(monkeypatch: pyt
     await deliver_run_callback(_payload())
 
 
+async def test_an_unresolvable_host_is_retried_rather_than_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DNS failing to answer is transient; dropping the delivery for it is not.
+
+    This is the one rejection in the SSRF gate that says nothing about whether
+    the destination is allowed. Swallowing it — as every other UnsafeUrlError
+    is swallowed — means a momentary resolver blip silently costs a parked
+    caller its entire deadline.
+    """
+    transport = AsyncMock()
+    monkeypatch.setattr(
+        delivery_mod,
+        "assert_url_fetch_allowed",
+        AsyncMock(side_effect=UrlHostResolutionError("URL host could not be resolved")),
+    )
+    monkeypatch.setattr(delivery_mod, "_deliver", transport)
+
+    with pytest.raises(UrlHostResolutionError):
+        await deliver_run_callback(_payload())
+
+    transport.assert_not_awaited()
+
+
+async def test_a_resolver_blip_at_connect_time_is_also_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The destination is re-resolved when the socket opens, so it can fail there too."""
+    monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
+    monkeypatch.setattr(
+        delivery_mod,
+        "_deliver",
+        AsyncMock(side_effect=UrlHostResolutionTimeoutError("URL host resolution timed out")),
+    )
+
+    with pytest.raises(UrlHostResolutionError):
+        await deliver_run_callback(_payload())
+
+
+# --- _deliver's own response handling -----------------------------------
+#
+# Exercised against the real function rather than a stubbed ``_deliver``.
+# Stubbing it only ever tested the handler's except clauses; the status
+# classification itself — which is what decides retry vs. drop vs. success —
+# was never executed.
+
+
+class _FakeResponse:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    def raise_for_status(self) -> None:
+        if self.status >= 400:
+            raise aiohttp.ClientResponseError(request_info=None, history=(), status=self.status)
+
+    async def __aenter__(self) -> _FakeResponse:
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> bool:
+        return False
+
+
+class _FakeSession:
+    def __init__(self, response: _FakeResponse, calls: list[dict[str, Any]]) -> None:
+        self._response = response
+        self._calls = calls
+
+    async def __aenter__(self) -> _FakeSession:
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> bool:
+        return False
+
+    def post(self, url: str, *, data: bytes, headers: dict[str, str], allow_redirects: bool) -> _FakeResponse:
+        self._calls.append({"url": url, "data": data, "headers": headers, "allow_redirects": allow_redirects})
+        return self._response
+
+
+def _fake_transport(monkeypatch: pytest.MonkeyPatch, status: int) -> tuple[list[dict[str, Any]], list[str]]:
+    """Point ``_deliver`` at a fake aiohttp that answers with *status*."""
+    calls: list[dict[str, Any]] = []
+    closed: list[str] = []
+
+    class _FakeResolver:
+        async def close(self) -> None:
+            closed.append("resolver")
+
+    monkeypatch.setattr(delivery_mod, "PublicNetworkResolver", _FakeResolver)
+    monkeypatch.setattr(
+        delivery_mod,
+        "aiohttp",
+        SimpleNamespace(
+            TCPConnector=lambda **_kwargs: object(),
+            ClientTimeout=lambda **_kwargs: object(),
+            ClientSession=lambda **_kwargs: _FakeSession(_FakeResponse(status), calls),
+        ),
+    )
+    return calls, closed
+
+
+async def test_deliver_posts_the_signed_bytes_without_following_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls, closed = _fake_transport(monkeypatch, 200)
+    body = canonical_callback_body(dict(_BODY))
+
+    await delivery_mod._deliver("https://example.com/hook", _SECRET, body)
+
+    assert len(calls) == 1
+    assert calls[0]["data"] is body
+    assert calls[0]["headers"][CALLBACK_SIGNATURE_HEADER] == sign_callback_body(_SECRET, body)
+    # Following one would leave the SSRF guard behind and deliver somewhere the
+    # caller never registered.
+    assert calls[0]["allow_redirects"] is False
+    assert closed == ["resolver"]
+
+
+@pytest.mark.parametrize("redirect_status", [301, 302, 303, 307, 308])
+async def test_deliver_treats_a_redirect_as_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    redirect_status: int,
+) -> None:
+    _fake_transport(monkeypatch, redirect_status)
+
+    with pytest.raises(UnsafeUrlError):
+        await delivery_mod._deliver("https://example.com/hook", _SECRET, b"{}")
+
+
+@pytest.mark.parametrize("client_error", [400, 401, 403, 404, 410, 422])
+async def test_deliver_treats_a_permanent_client_error_as_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    client_error: int,
+) -> None:
+    """These never become 2xx by waiting, and the outbox has no attempt ceiling.
+
+    Retrying one means an immortal row holding this run's signing secret.
+    """
+    _fake_transport(monkeypatch, client_error)
+
+    with pytest.raises(delivery_mod.PermanentCallbackRejection):
+        await delivery_mod._deliver("https://example.com/hook", _SECRET, b"{}")
+
+
+@pytest.mark.parametrize("retryable_status", [408, 429, 500, 502, 503])
+async def test_deliver_lets_a_retryable_status_propagate(
+    monkeypatch: pytest.MonkeyPatch,
+    retryable_status: int,
+) -> None:
+    """408 and 429 are explicitly 'try again', and 5xx may well succeed next time."""
+    _fake_transport(monkeypatch, retryable_status)
+
+    with pytest.raises(Exception) as excinfo:
+        await delivery_mod._deliver("https://example.com/hook", _SECRET, b"{}")
+
+    assert not isinstance(excinfo.value, delivery_mod.PermanentCallbackRejection)
+
+
+async def test_deliver_does_not_count_a_304_as_delivered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``raise_for_status`` passes 304, so it would have been treated as success."""
+    _fake_transport(monkeypatch, 304)
+
+    with pytest.raises(RuntimeError, match="Unexpected callback response status 304"):
+        await delivery_mod._deliver("https://example.com/hook", _SECRET, b"{}")
+
+
+async def test_deliver_accepts_any_2xx(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_transport(monkeypatch, 204)
+
+    await delivery_mod._deliver("https://example.com/hook", _SECRET, b"{}")
+
+
 async def test_enqueue_is_a_no_op_when_no_callback_was_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue = AsyncMock()
     monkeypatch.setattr(delivery_mod, "register_outbox_handler", lambda *_a, **_k: None)
@@ -177,6 +369,46 @@ async def test_enqueue_sends_identifiers_and_status_but_not_the_answer(monkeypat
     # Cleared only after the row is durable, so a failed enqueue leaves the
     # registration intact for a later attempt.
     cleared.assert_awaited_once_with("run-1")
+
+
+async def test_enqueue_refuses_to_deliver_a_null_message_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Receivers correlate on message_id, so a null breaks correlation at the receiver.
+
+    Failing here names the problem at its source instead of shipping
+    ``"message_id": null`` and leaving the consumer to work out why nothing
+    matches the instance it parked.
+    """
+    enqueue = AsyncMock()
+    monkeypatch.setattr(
+        "framework.utils.run_callback_registry.read_run_callback",
+        AsyncMock(return_value={"url": "https://example.com/hook", "secret": _SECRET}),
+    )
+    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+
+    with pytest.raises(ValueError, match="message_id"):
+        await enqueue_run_completion_callback(
+            run_id="run-1", conversation_id="conv-1", message_id=None, run_status="completed"
+        )
+
+    enqueue.assert_not_awaited()
+
+
+async def test_enqueue_ignores_a_null_message_id_when_no_callback_is_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs the framework starts itself have no message_id and never register one.
+
+    The contract applies to what gets delivered, so checking it before the
+    registry lookup would reject a perfectly normal goal follow-up run.
+    """
+    monkeypatch.setattr("framework.utils.run_callback_registry.read_run_callback", AsyncMock(return_value=None))
+
+    assert (
+        await enqueue_run_completion_callback(
+            run_id="run-1", conversation_id="conv-1", message_id=None, run_status="completed"
+        )
+        is False
+    )
 
 
 # --- Request validation -------------------------------------------------
@@ -242,6 +474,39 @@ def test_a_complete_callback_pair_is_accepted() -> None:
 # --- Terminal hook ------------------------------------------------------
 
 
+@pytest.mark.parametrize("terminal_status", ["completed", "failed", "cancelled"])
+async def test_a_terminal_run_enqueues_its_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+    terminal_status: str,
+) -> None:
+    """The positive path: reaching a terminal status must queue the callback.
+
+    Every other test around ``_notify_run_terminal`` asserts that it stays
+    *silent* — a lost compare-and-set, a still-running run, an enqueue that
+    raised. All of those keep passing if the enqueue call is deleted outright,
+    which is the one mutation that breaks the whole feature. This is the test
+    that fails for it.
+
+    Parametrised over all three terminal statuses because a receiver parks on
+    the run finishing, not on it succeeding: silently skipping ``failed`` or
+    ``cancelled`` would leave it parked forever on exactly the runs it most
+    needs to hear about.
+    """
+    from framework.services import conversation_service as service_mod
+
+    enqueue = AsyncMock(return_value=True)
+    monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
+
+    await service_mod._notify_run_terminal(_run(status=terminal_status))
+
+    enqueue.assert_awaited_once_with(
+        run_id="run-1",
+        conversation_id="conv-1",
+        message_id="msg-1",
+        run_status=terminal_status,
+    )
+
+
 async def test_notify_is_silent_when_the_compare_and_set_lost(monkeypatch: pytest.MonkeyPatch) -> None:
     """A caller that did not win the transition must not deliver.
 
@@ -251,7 +516,6 @@ async def test_notify_is_silent_when_the_compare_and_set_lost(monkeypatch: pytes
     from framework.services import conversation_service as service_mod
 
     enqueue = AsyncMock()
-    monkeypatch.setattr(service_mod, "_notify_run_terminal", service_mod._notify_run_terminal)
     monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
 
     await service_mod._notify_run_terminal(None)
@@ -260,49 +524,284 @@ async def test_notify_is_silent_when_the_compare_and_set_lost(monkeypatch: pytes
 
 
 async def test_notify_is_silent_for_a_run_that_is_not_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.database.base import ConversationRunData
     from framework.services import conversation_service as service_mod
-    from framework.utils.datetime_utils import utc_now_naive
 
     enqueue = AsyncMock()
     monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
-    now = utc_now_naive()
-    running = ConversationRunData(
-        id="run-1",
-        conversation_id="conv-1",
-        message_id="msg-1",
-        root_call_id="root-1",
-        user_id="user-1",
-        status="running",
-        started_at=now,
-        updated_at=now,
-    )
 
-    await service_mod._notify_run_terminal(running)
+    await service_mod._notify_run_terminal(_run(status="running"))
 
     enqueue.assert_not_awaited()
 
 
 async def test_a_failed_notification_does_not_fail_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run's outcome is already committed; losing the wake is the lesser harm."""
-    from framework.database.base import ConversationRunData
     from framework.services import conversation_service as service_mod
-    from framework.utils.datetime_utils import utc_now_naive
 
-    monkeypatch.setattr(
-        "framework.services.run_callback_delivery.enqueue_run_completion_callback",
-        AsyncMock(side_effect=RuntimeError("outbox unavailable")),
+    enqueue = AsyncMock(side_effect=RuntimeError("outbox unavailable"))
+    monkeypatch.setattr(delivery_mod, "enqueue_run_completion_callback", enqueue)
+
+    await service_mod._notify_run_terminal(_run())
+
+    # Assert the attempt happened, not merely that nothing propagated. Without
+    # this the test passes just as happily when no enqueue is ever attempted,
+    # which is the failure it is supposed to rule out.
+    enqueue.assert_awaited_once()
+
+
+# --- Endpoint wiring ----------------------------------------------------
+#
+# The request model and the registry were both covered; the step that connects
+# them was not. That gap is why the direct sub-agent surface accepted the
+# fields and registered nothing for as long as it did.
+
+
+def _callback_request(**overrides: Any):
+    from app.endpoints.shared import BaseAgentRequest
+
+    payload: dict[str, Any] = {
+        "message": "hello",
+        "message_id": "msg-1",
+        "stream": False,
+        "callback_url": "https://example.com/hook",
+        "callback_secret": _SECRET,
+    }
+    payload.update(overrides)
+    return BaseAgentRequest(**payload)
+
+
+async def test_a_chat_turn_registers_its_callback_against_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.endpoints import execution as execution_mod
+
+    register = AsyncMock(return_value=True)
+    monkeypatch.setattr(execution_mod, "register_run_callback", register)
+
+    registered = await execution_mod._register_completion_callback(_callback_request(), "run-1")
+
+    assert registered is True
+    register.assert_awaited_once_with("run-1", url="https://example.com/hook", secret=_SECRET)
+
+
+async def test_a_turn_without_a_callback_registers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.endpoints import execution as execution_mod
+    from app.endpoints.shared import BaseAgentRequest
+
+    register = AsyncMock()
+    monkeypatch.setattr(execution_mod, "register_run_callback", register)
+
+    plain = BaseAgentRequest(message="hello", message_id="msg-1", stream=False)
+    registered = await execution_mod._register_completion_callback(plain, "run-1")
+
+    assert registered is False
+    register.assert_not_awaited()
+
+
+async def test_a_turn_with_no_run_row_refuses_the_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing to register against, so the caller must hear it now, not at its deadline."""
+    from fastapi import HTTPException
+
+    from app.endpoints import execution as execution_mod
+
+    register = AsyncMock()
+    monkeypatch.setattr(execution_mod, "register_run_callback", register)
+
+    with pytest.raises(HTTPException) as raised:
+        await execution_mod._register_completion_callback(_callback_request(), None)
+
+    assert raised.value.status_code == 503
+    assert "run could not be recorded" in raised.value.detail
+    register.assert_not_awaited()
+
+
+async def test_a_failed_registration_refuses_the_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A requested callback never degrades to a blocking answer."""
+    from fastapi import HTTPException
+
+    from app.endpoints import execution as execution_mod
+
+    monkeypatch.setattr(execution_mod, "register_run_callback", AsyncMock(return_value=False))
+
+    with pytest.raises(HTTPException) as raised:
+        await execution_mod._register_completion_callback(_callback_request(), "run-1")
+
+    assert raised.value.status_code == 503
+    assert "could not be registered" in raised.value.detail
+
+
+def test_sub_agent_calls_reject_the_callback_fields() -> None:
+    """This surface starts a run but never registers a callback for it.
+
+    Inheriting the fields from BaseAgentRequest meant it accepted the pair,
+    validated it, ran the turn, and delivered nothing — a caller parked on that
+    callback would wait out its whole deadline. Rejecting is the honest answer
+    until the surface actually registers one.
+    """
+    from app.endpoints.shared import SubAgentCallRequest
+
+    for field, value in (("callback_url", "https://example.com/hook"), ("callback_secret", _SECRET)):
+        with pytest.raises(ValueError, match="not supported for sub-agent calls"):
+            SubAgentCallRequest(message="hello", message_id="msg-1", stream=False, **{field: value})
+
+    # The surface itself still works without them.
+    assert SubAgentCallRequest(message="hello", message_id="msg-1", stream=False).callback_url is None
+
+
+# --- Accepted (202) response --------------------------------------------
+
+
+def test_no_accepted_builder_when_nothing_was_registered() -> None:
+    """No callback means the caller is still reading this response for the answer."""
+    from app.endpoints import execution as execution_mod
+
+    assert (
+        execution_mod._accepted_chat_response_builder(registered=False, conversation_id="conv-1", run_id="run-1")
+        is None
     )
-    now = utc_now_naive()
-    settled = ConversationRunData(
-        id="run-1",
+
+
+async def test_accepted_response_carries_the_ids_the_caller_needs() -> None:
+    from app.endpoints import execution as execution_mod
+
+    builder = execution_mod._accepted_chat_response_builder(registered=True, conversation_id="conv-1", run_id="run-1")
+    assert builder is not None
+
+    response = await builder()
+
+    assert response.status_code == 202
+    assert json.loads(response.body) == {
+        "conversation_id": "conv-1",
+        "run_id": "run-1",
+        "run_status": "running",
+    }
+
+
+async def test_a_registered_callback_returns_202_without_waiting_for_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Supplying a callback is the caller saying it will not hold the request open.
+
+    The run must still complete detached: the shielded execution task owns run
+    finalization, dedup-lock release, and error persistence, so returning early
+    must hand off rather than abandon.
+    """
+    from app.endpoints import execution as execution_mod
+
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def _fake_execution(**_kwargs: Any) -> dict[str, Any]:
+        started.set()
+        await asyncio.sleep(0)
+        finished.set()
+        return {"status": "completed"}
+
+    monkeypatch.setattr(execution_mod, "_execute_non_stream_run", _fake_execution)
+
+    lifecycle = execution_mod._ExecutionLifecycle(tenant_name="tenant-1")
+    lifecycle.run_id = "run-1"
+    lifecycle.runtime_call_id = "root-1"
+
+    response = await execution_mod._execute_prepared_run(
+        lifecycle=lifecycle,
         conversation_id="conv-1",
         message_id="msg-1",
-        root_call_id="root-1",
         user_id="user-1",
-        status="completed",
-        started_at=now,
-        updated_at=now,
+        tenant_name="tenant-1",
+        agent_id="agent-1",
+        stream=False,
+        surface="chat",
+        event_generator=None,
+        schedule_memory=False,
+        persist_error_on_failure=True,
+        cancelled_message="cancelled",
+        build_non_stream_response=AsyncMock(),
+        detached_description="test detached chat",
+        build_accepted_response=execution_mod._accepted_chat_response_builder(
+            registered=True, conversation_id="conv-1", run_id="run-1"
+        ),
     )
 
-    await service_mod._notify_run_terminal(settled)
+    assert response.status_code == 202
+    assert json.loads(response.body)["run_id"] == "run-1"
+    # Handed off, so the request's own except ladder will not finalize the run
+    # or free the dedup lease out from under the still-running turn.
+    assert lifecycle.handed_off is True
+
+    # The response came back before the execution task had even been scheduled
+    # — that is the whole point — and the run still completes afterwards.
+    assert not started.is_set()
+    await asyncio.wait_for(finished.wait(), timeout=1)
+
+
+async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An automated caller that also registered a callback is not reading this response."""
+    from app.endpoints import execution as execution_mod
+
+    monkeypatch.setattr(execution_mod, "_execute_non_stream_run", AsyncMock(return_value={}))
+    in_progress = AsyncMock(return_value={"run_status": "running", "from": "in_progress"})
+
+    lifecycle = execution_mod._ExecutionLifecycle(tenant_name="tenant-1")
+    lifecycle.run_id = "run-1"
+    lifecycle.runtime_call_id = "root-1"
+
+    response = await execution_mod._execute_prepared_run(
+        lifecycle=lifecycle,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        user_id="user-1",
+        tenant_name="tenant-1",
+        agent_id="agent-1",
+        stream=False,
+        surface="chat",
+        event_generator=None,
+        schedule_memory=False,
+        persist_error_on_failure=True,
+        cancelled_message="cancelled",
+        build_non_stream_response=AsyncMock(),
+        detached_description="test detached chat",
+        build_in_progress_response=in_progress,
+        build_accepted_response=execution_mod._accepted_chat_response_builder(
+            registered=True, conversation_id="conv-1", run_id="run-1"
+        ),
+    )
+
+    assert response.status_code == 202
+    in_progress.assert_not_awaited()
+
+
+async def test_a_turn_without_a_callback_still_blocks_for_its_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Today's behaviour must be untouched for every caller that did not opt in."""
+    from app.endpoints import execution as execution_mod
+
+    monkeypatch.setattr(
+        execution_mod,
+        "_execute_non_stream_run",
+        AsyncMock(return_value={"run_status": "completed", "message": "the answer"}),
+    )
+
+    lifecycle = execution_mod._ExecutionLifecycle(tenant_name="tenant-1")
+    lifecycle.run_id = "run-1"
+    lifecycle.runtime_call_id = "root-1"
+
+    response = await execution_mod._execute_prepared_run(
+        lifecycle=lifecycle,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        user_id="user-1",
+        tenant_name="tenant-1",
+        agent_id="agent-1",
+        stream=False,
+        surface="chat",
+        event_generator=None,
+        schedule_memory=False,
+        persist_error_on_failure=True,
+        cancelled_message="cancelled",
+        build_non_stream_response=AsyncMock(),
+        detached_description="test detached chat",
+    )
+
+    assert response == {"run_status": "completed", "message": "the answer"}

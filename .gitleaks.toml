@@ -1,0 +1,29 @@
+# Gitleaks configuration: the built-in ruleset plus repository allowlists.
+# Secrets were committed to this repository four times before 2026-03
+# (.env.backup, .env.dev-next, credentials/service_account.json, .env.sample),
+# so CI (`security` job) and the pre-commit hook both run gitleaks.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated trees"
+paths = [
+  '''(^|/)\.venv/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)__pycache__/''',
+  '''(^|/)\.git/''',
+  '''(^|/)uv\.lock$''',
+]
+
+[[allowlists]]
+description = "Lines a human confirmed are fake fixtures"
+# detect-secrets' marker, already used in this repo for redaction-test fixtures.
+# Per-line and visible in review, so suppressions stay auditable.
+regexTarget = "line"
+regexes = ['''pragma: allowlist secret''']
+
+[[allowlists]]
+description = "Keyword arguments bound to an attribute path (code, not a literal value)"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^\w+_key=[A-Za-z_]\w*(\.\w+)+$''']

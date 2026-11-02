@@ -12,6 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
 
+from framework.artifacts.a2mdx_bindings import iter_bindings, match_binding
 from framework.artifacts.a2mdx_components import (
     FormInput,
     form_input_definition,
@@ -30,9 +31,10 @@ _SURFACE_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 _COMPONENT_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
 _DIRECTIVE_RE = re.compile(r"^@([A-Za-z][A-Za-z0-9_-]*)([^\n]*)$", re.MULTILINE)
 _SURFACE_ARGS_RE = re.compile(r"^\s+([a-z][a-z0-9-]{0,63})(?:\s+catalog=(?:\"([^\"]+)\"|'([^']+)'|([^\s]+)))?\s*$")
-_TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z][A-Za-z0-9]*)\b([^<>]*?)(/?)\s*>")
-_ATTR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*([\"'])(.*?)\2", re.DOTALL)
-_INTERPOLATION_RE = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+# Keep trailing whitespace separate from attributes so malformed tags cannot
+# repeatedly repartition a long whitespace run. Preserve the four capture groups.
+_TAG_RE = re.compile(r"<\s*+(/?)\s*+([A-Za-z][A-Za-z0-9]*+)\b((?:[^<>]*[^<>\s/])?)\s*+(/?)\s*+>")
+_ATTR_RE = re.compile(r"(?<![A-Za-z0-9_:-])([A-Za-z_][A-Za-z0-9_:-]*+)\s*+=\s*+([\"'])(.*?)\2", re.DOTALL)
 _WHOLE_INTERPOLATION_RE = re.compile(r"\{\{\s*/([^}/\s]+)\s*\}\}")
 _KNOWN_COMPONENTS = frozenset(
     {
@@ -349,7 +351,7 @@ def validate_custom_artifact_mdx_definition(
             continue
         closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
         if document.root[match.end() : closing.start()].strip():
-            binding = _INTERPOLATION_RE.fullmatch(_parse_attributes(match[3])["markers"])
+            binding = match_binding(_parse_attributes(match[3])["markers"])
             if binding and not example_data.get(binding[1].strip()[1:]):
                 raise ValueError("Map detail layout requires at least one representative example marker")
     _validate_component_values(document.root, example_data, content=example_data)
@@ -369,7 +371,7 @@ def _component_contexts(
     for match in _TAG_RE.finditer(root):
         text = root[cursor : match.start()]
         for scope, _paths, _scope_path in contexts:
-            for binding in _INTERPOLATION_RE.finditer(text):
+            for binding in iter_bindings(text):
                 if _lookup_data_path(scope, binding[1].strip()) is _MISSING:
                     raise ValueError(f"A2MDX interpolation paths are missing example data: {binding[1].strip()}")
         cursor = match.end()
@@ -384,7 +386,7 @@ def _component_contexts(
             continue
         stack.append(contexts)
         if component == "Map":
-            binding = _INTERPOLATION_RE.fullmatch(attributes["markers"])
+            binding = match_binding(attributes["markers"])
             # A template with no children retains the existing inline-marker contract.
             closing_map = next(tag for tag in _TAG_RE.finditer(root, match.end()) if tag[1] and tag[2] == "Map")
             tail = root[match.end() : closing_map.start()]
@@ -410,14 +412,14 @@ def _validate_component_values(root: str, data: dict[str, JsonValue], *, content
         validate_component_values(component, attributes, scope)
         if component == "Button" and "call" in attributes:
             for attribute in ("input", "result"):
-                binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+                binding = match_binding(attributes[attribute])
                 if binding is None or binding[1].strip()[1:] not in paths:
                     raise ValueError(f"Button.{attribute} must bind data from example_data and runtime content")
         if component in {"Audio", "Video", "Image", "Document", "File"}:
             for attribute in ("file", "captions"):
                 if attribute not in attributes:
                     continue
-                binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+                binding = match_binding(attributes[attribute])
                 if binding is None or binding[1].strip()[1:] not in paths:
                     raise ValueError(f"{component}.{attribute} must bind data from example_data and runtime content")
 
@@ -445,7 +447,7 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
         for attribute in ("file", "captions"):
             if attribute not in attributes:
                 continue
-            binding = _INTERPOLATION_RE.fullmatch(attributes[attribute])
+            binding = match_binding(attributes[attribute])
             assert binding is not None  # Component validation owns the binding contract.
             key = binding[1].strip()[1:]
             if attribute == "file":
@@ -483,7 +485,7 @@ def custom_artifact_maps(
                 list[dict[str, JsonValue]],
                 (
                     _lookup_data_path(scope, attributes["markers"][2:-2].strip())
-                    if _INTERPOLATION_RE.fullmatch(attributes["markers"])
+                    if match_binding(attributes["markers"])
                     else json.loads(attributes["markers"])
                 ),
             ),
@@ -523,7 +525,7 @@ def custom_artifact_component(
             resolved = {name: resolve_component_value(value, scope) for name, value in attributes.items()}
             bindings = {}
             for name, value in attributes.items():
-                binding = _INTERPOLATION_RE.fullmatch(value)
+                binding = match_binding(value)
                 if binding and binding[1].strip()[1:] in paths:
                     bindings[name] = paths[binding[1].strip()[1:]]
             return resolved, bindings
@@ -641,7 +643,7 @@ def component_data_contracts(mdx_source: str) -> dict[str, set[str]]:
             continue
         attributes = _parse_attributes(raw_attributes)
         for attribute_name in ("markers", "regions") if component == "Map" else (attribute,):
-            binding = _INTERPOLATION_RE.fullmatch(attributes.get(attribute_name, ""))
+            binding = match_binding(attributes.get(attribute_name, ""))
             if binding and binding[1].strip().startswith("/"):
                 owner = "Map.regions" if component == "Map" and attribute_name == "regions" else component
                 contracts.setdefault(owner, set()).add(binding[1].strip()[1:])

@@ -162,6 +162,7 @@ def _make_conversation(
     last_message_at: datetime | None = None,
     has_active_generation: bool = False,
     attention_status: str | None = None,
+    active_goal_attention_since: datetime | None = None,
     replay_version: int = 0,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
@@ -181,6 +182,7 @@ def _make_conversation(
         last_message_at=last_message_at,
         has_active_generation=has_active_generation,
         attention_status=attention_status,
+        active_goal_attention_since=active_goal_attention_since,
         replay_version=replay_version,
     )
 
@@ -433,12 +435,14 @@ def test_streaming_text_signature_detects_same_length_content_replacements():
 
 
 def test_conversation_summary_payload_exposes_open_goal_summary():
+    attention_since = datetime(2026, 7, 1, 12, 0, tzinfo=timezone.utc)
     conversation = _make_conversation(
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
             GOAL_METADATA_ACTIVE_STATUS_KEY: "waiting",
             GOAL_METADATA_ACTIVE_VERSION_KEY: 3,
-        }
+        },
+        active_goal_attention_since=attention_since,
     )
 
     payload = conversations._conversation_summary_payload(conversation)
@@ -447,6 +451,7 @@ def test_conversation_summary_payload_exposes_open_goal_summary():
     assert payload["active_goal_id"] == "goal_1"
     assert payload["active_goal_status"] == "waiting"
     assert payload["active_goal_version"] == 3
+    assert payload["active_goal_attention_since"] == attention_since.isoformat()
 
 
 def test_conversation_summary_payload_treats_paused_goal_as_open():

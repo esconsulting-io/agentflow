@@ -12,6 +12,8 @@ from framework.database.base import (
 from framework.goals.models import GoalCheckpoint, GoalRunData
 
 GOAL_MARKER_SOURCE_TYPE = "goal"
+ATTENTION_REMINDERS_METADATA_KEY = "attention_reminders"
+ATTENTION_REMINDER_ACTOR_ID = "attention_reminder"
 
 
 def goal_attention_marker_id(goal_id: str) -> str:

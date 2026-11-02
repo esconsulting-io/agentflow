@@ -342,6 +342,41 @@ def resolve_sub_agent_tool_overrides(
 
 
 @dataclasses.dataclass
+class _PlanStalenessTracker:
+    """Tracks plan-tool cadence for the server-side staleness nudge.
+
+    A plan whose steps sit ``in_progress``/``pending`` while the agent keeps
+    calling OTHER tools is a stale plan: progress discipline is prompt-only
+    (tool_guidance rule 9) and decays over long sessions. The turn loop counts
+    non-plan tool iterations since the last ``planning``/``update_plan`` call and
+    nudges once per stale stretch. All flags reset when a plan tool runs, so a
+    plan that goes stale AGAIN after an update can be nudged again.
+    """
+
+    # Consecutive tool iterations that called other tools but no plan tool.
+    iterations_since_plan_tool: int = 0
+    # The top-of-turn stretch has already been evaluated (nudge fired or the
+    # plan had nothing actionable). Suppresses re-querying every turn.
+    stale_checked_since_plan_tool: bool = False
+    # The completion seam has already been evaluated this stretch. One nudge,
+    # then complete regardless — no completion loop.
+    completion_checked_since_plan_tool: bool = False
+    # Sticky: any tool (plan or otherwise) ran at some point this run. Gates the
+    # completion-seam plan read so a pure-chat turn issues no query at all.
+    tool_activity_seen: bool = False
+
+    def record_tool_batch(self, *, ran_plan_tool: bool, ran_other_tool: bool) -> None:
+        if ran_plan_tool or ran_other_tool:
+            self.tool_activity_seen = True
+        if ran_plan_tool:
+            self.iterations_since_plan_tool = 0
+            self.stale_checked_since_plan_tool = False
+            self.completion_checked_since_plan_tool = False
+        elif ran_other_tool:
+            self.iterations_since_plan_tool += 1
+
+
+@dataclasses.dataclass
 class _RunState:
     """Aggregate state assembled by ``Agent._prepare_run`` and consumed by
     ``_run_turn_loop`` / ``_run_forced_final_turn``.
@@ -395,6 +430,8 @@ class _RunState:
     # silent, so the summary metadata surfaces it as
     # ``reflection_event_persist_failed``.
     reflection_event_persist_failed: bool = False
+    # Plan-staleness cadence for the server-side nudge (root scope only).
+    plan_staleness: _PlanStalenessTracker = dataclasses.field(default_factory=_PlanStalenessTracker)
     turn_budget: TurnBudget = dataclasses.field(init=False)
 
     def __post_init__(self, max_turns: int) -> None:

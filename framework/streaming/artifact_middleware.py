@@ -991,7 +991,10 @@ class ArtifactMiddleware:
             raw_status if isinstance(raw_status, str) and raw_status in VALID_STREAM_STATUSES else "complete"
         )
         content = artifact.content if isinstance(artifact.content, dict) else {}
-        has_renderable_payload, _ = self._compute_artifact_render_meta(content)
+        has_renderable_payload, _ = self._compute_artifact_render_meta(
+            content,
+            artifact_type=artifact.artifact_type,
+        )
         return self._build_artifact_marker(
             artifact_type=artifact.artifact_type,
             artifact_id=artifact.id,
@@ -1946,14 +1949,15 @@ class ArtifactMiddleware:
         if not artifact_type or not isinstance(content, dict) or content.get("parse_error"):
             return False
         if artifact_type == "draft_email":
-            body = content.get("body")
-            if not isinstance(body, str) or not body.strip():
-                return False
-            to_value = content.get("to")
-            has_to = bool(str(to_value).strip()) if to_value not in (None, "") else False
             subject = content.get("subject")
             has_subject = isinstance(subject, str) and bool(subject.strip())
-            return has_to or has_subject
+            body = content.get("body")
+            has_body = isinstance(body, str) and bool(body.strip())
+            # ``to`` is required by the schema but may intentionally be blank:
+            # coalesce_draft_email_content() supplies ``to=""`` for drafts
+            # that are still being edited. Subject and body are the fields
+            # needed to avoid exposing an empty/Untitled composer.
+            return has_subject and has_body
         if artifact_type == "draft_task":
             title = content.get("title")
             return isinstance(title, str) and bool(title.strip())
@@ -1972,9 +1976,14 @@ class ArtifactMiddleware:
     def _compute_artifact_render_meta(
         self,
         content: dict[str, Any],
+        *,
+        artifact_type: str | None,
     ) -> tuple[bool, int]:
         if isinstance(content, dict) and content.get("parse_error"):
             return (False, 0)
+        if artifact_type == "draft_email":
+            is_deliverable = self._streaming_artifact_is_deliverable(artifact_type, content)
+            return (is_deliverable, 1 if is_deliverable else 0)
         return self._compute_generic_render_meta(content)
 
     def _raise_if_parse_error(self, artifact_type: str, content: dict[str, Any]) -> None:
@@ -2078,6 +2087,18 @@ class ArtifactMiddleware:
         ):
             return ""
 
+        partial_content = self._parse_partial_streaming_artifact_content(
+            artifact_type,
+            self.buffer,
+        )
+        self.last_partial_parsed_body_size = body_size
+        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(
+            partial_content,
+            artifact_type=artifact_type,
+        )
+        if not has_renderable_payload:
+            return ""
+
         if not self.artifact_execution_marked:
             try:
                 self._assert_stream_status_transition("executing")
@@ -2088,14 +2109,6 @@ class ArtifactMiddleware:
                 self.artifact_execution_marked = True
             except (TypeError, RuntimeError, SQLAlchemyError) as e:
                 logger.warning(f"Failed to mark streaming artifact as executing: {e}")
-        partial_content = self._parse_partial_streaming_artifact_content(
-            artifact_type,
-            self.buffer,
-        )
-        self.last_partial_parsed_body_size = body_size
-        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(partial_content)
-        if not has_renderable_payload:
-            return ""
 
         if renderable_unit_count < self.last_partial_renderable_unit_count:
             return ""
@@ -2366,7 +2379,10 @@ class ArtifactMiddleware:
                 state=state_update,
             )
             if self._is_artifact_revision and artifact is not None:
-                has_renderable_payload, _ = self._compute_artifact_render_meta(artifact.content)
+                has_renderable_payload, _ = self._compute_artifact_render_meta(
+                    artifact.content,
+                    artifact_type=artifact_type,
+                )
                 if publish_result and self._artifact_streams_result(artifact_type):
                     self._queue_artifact_result_delta(artifact, content=artifact.content, state=artifact.state)
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
@@ -2711,7 +2727,10 @@ class ArtifactMiddleware:
             self._queue_artifact_progress(artifact_default=artifact_default, index=0)
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
-        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(artifact_content)
+        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(
+            artifact_content,
+            artifact_type=artifact_type,
+        )
         self._revision_has_saved_content = self._is_artifact_revision and has_renderable_payload
         if self._artifact_streams_result(artifact_type):
             self._queue_artifact_result_delta(
@@ -2760,7 +2779,10 @@ class ArtifactMiddleware:
             if artifact:
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
                 persisted_state = artifact.state if isinstance(artifact.state, dict) else terminal_state
-                has_renderable_payload, _ = self._compute_artifact_render_meta(persisted_content)
+                has_renderable_payload, _ = self._compute_artifact_render_meta(
+                    persisted_content,
+                    artifact_type=artifact_type,
+                )
                 if self._artifact_streams_result(artifact_type):
                     self._queue_artifact_result_delta(
                         artifact,
@@ -2849,7 +2871,10 @@ class ArtifactMiddleware:
                 self._track_streamed_artifact(artifact.id)
                 context_state = artifact.state
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
-                has_renderable_payload, _ = self._compute_artifact_render_meta(persisted_content)
+                has_renderable_payload, _ = self._compute_artifact_render_meta(
+                    persisted_content,
+                    artifact_type=self.tag_type,
+                )
                 # Buffered renderers still need the saved snapshot pushed to
                 # already-open panels; supports_streaming only gates partials.
                 if self._artifact_streams_result(self.tag_type):
@@ -2886,7 +2911,10 @@ class ArtifactMiddleware:
         self._track_streamed_artifact(artifact.id)
 
         persisted_content = artifact.content if isinstance(artifact.content, dict) else content
-        has_renderable_payload, _ = self._compute_artifact_render_meta(persisted_content)
+        has_renderable_payload, _ = self._compute_artifact_render_meta(
+            persisted_content,
+            artifact_type=self.tag_type,
+        )
         if self._artifact_streams_result(self.tag_type):
             self._queue_artifact_result_delta(
                 artifact,

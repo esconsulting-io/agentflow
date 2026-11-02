@@ -207,6 +207,31 @@ def test_goal_overview_cancelled_timestamp_identifies_utc() -> None:
     assert response.goal.cancelled_at == "2026-06-18T12:00:00+00:00"
 
 
+def test_goal_overview_attention_exposes_episode_start_and_freshness_timestamps() -> None:
+    episode_started_at = _now() - timedelta(days=3)
+    refreshed_at = _now()
+    marker = ConversationMarkerData(
+        id="cm_goal_1",
+        conversation_id="conv_1",
+        kind="needs_review",
+        source_type="goal",
+        source_id="goal_1",
+        created_at=episode_started_at,
+        updated_at=refreshed_at,
+    )
+
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=_snapshot().model_copy(update={"goal": _snapshot().goal.model_copy(update={"status": "waiting"})}),
+        timeline_total=0,
+        attention_marker=marker,
+    )
+
+    assert response.attention is not None
+    assert response.attention.created_at == "2026-06-15T12:00:00+00:00"
+    assert response.attention.updated_at == "2026-06-18T12:00:00+00:00"
+
+
 def test_goal_start_request_rejects_past_deadline() -> None:
     with pytest.raises(ValidationError, match="deadline_at must be in the future"):
         GoalStartRequest(objective="Follow up after the meeting", deadline_at=datetime(2020, 1, 1, 12, 0, 0))

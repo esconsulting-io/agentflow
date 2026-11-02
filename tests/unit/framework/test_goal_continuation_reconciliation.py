@@ -16,6 +16,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 @pytest.fixture(autouse=True)
 def _no_overdue_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reconciliation, "_list_overdue_goal_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconciliation, "_list_attention_reminder_goal_ids", AsyncMock(return_value=[]))
 
 
 def _now() -> datetime:

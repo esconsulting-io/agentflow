@@ -381,6 +381,7 @@ class ConversationData(BaseModel):
     has_positive_feedback: bool = False
     has_negative_feedback: bool = False
     attention_status: ConversationAttentionStatus | None = None
+    active_goal_attention_since: datetime | None = None
     access_level: ConversationGrantAccessLevel | None = None
     access_grants: list["ConversationGrantData"] = Field(default_factory=list)
     context_refs: list["ConversationContextRefData"] = Field(default_factory=list)

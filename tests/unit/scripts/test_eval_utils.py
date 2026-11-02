@@ -145,6 +145,42 @@ def test_format_tool_log_for_judge_includes_trace_outputs():
     assert "(names only, no output captured): MeetingsAgent" in formatted
 
 
+def test_format_tool_log_for_judge_includes_redacted_tool_errors():
+    trace_entry = {
+        "events": [
+            {
+                "type": "start",
+                "call_id": "call-1",
+                "parent_call_id": "agent-1",
+                "content": {
+                    "name": "save_memory",
+                    "role": "tool",
+                    "input": '{"content":"Juniper","kind":"archival"}',
+                },
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "error",
+                "call_id": "call-1",
+                "parent_call_id": "agent-1",
+                "content": {
+                    "error_type": "TypeError",
+                    "error_message": "cannot pickle mappingproxy; api_key=secret-value",
+                },
+                "metadata": {"call_type": "tool"},
+            },
+        ]
+    }
+
+    formatted = format_tool_log_for_judge(["save_memory"], trace_entry)
+
+    assert "save_memory" in formatted
+    assert "TypeError" in formatted
+    assert "cannot pickle mappingproxy" in formatted
+    assert "api_key=[REDACTED]" in formatted
+    assert "secret-value" not in formatted
+
+
 def test_format_tool_log_for_judge_includes_email_query_args():
     trace_entry = {
         "events": [
@@ -282,6 +318,51 @@ def test_format_tool_log_for_judge_keeps_full_adams_email_search():
     assert "em-adams-timeline-001" in formatted
     assert "Renewal decision timeline and finance review" in formatted
     assert "..." not in formatted
+
+
+def test_format_tool_log_for_judge_redacts_secrets_and_bounds_each_output():
+    api_token = "sk-" + "A" * 30
+    response_tail = "response-tail-" + "s" * 5000
+    trace_entry = {
+        "events": [
+            {
+                "type": "start",
+                "call_id": "lookup-1",
+                "content": {
+                    "name": "lookup",
+                    "role": "tool",
+                    "input": json.dumps({"query": "renewals", "nested": {"a": {"b": {"c": {"api_key": api_token}}}}}),
+                },
+                "metadata": {"call_type": "tool"},
+            },
+            {
+                "type": "end",
+                "call_id": "lookup-1",
+                "content": {
+                    "result": json.dumps(
+                        {
+                            "value": 120,
+                            "api_key": "private-lookup-key",
+                            "deep": {"one": {"two": {"three": {"four": {"five": {"token": "deep-secret"}}}}}},
+                            "tail": response_tail,
+                        }
+                    )
+                },
+                "metadata": {"call_type": "tool"},
+            },
+        ]
+    }
+
+    formatted = format_tool_log_for_judge(["lookup"], trace_entry, max_output_chars=1000)
+
+    assert '"query":"renewals"' in formatted
+    assert '"value":120,"api_key":"[REDACTED]"' in formatted
+    assert '"five":{"token":"[REDACTED]"}' in formatted
+    assert api_token not in formatted
+    assert "private-lookup-key" not in formatted
+    assert "deep-secret" not in formatted
+    assert response_tail not in formatted
+    assert len(formatted) < 1000 + 600
 
 
 def test_format_tool_log_for_judge_falls_back_to_tool_names_without_trace():

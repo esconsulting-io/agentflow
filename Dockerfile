@@ -17,28 +17,44 @@ ENV PYTHONUNBUFFERED=1 \
     VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
+# Runtime system packages only: curl serves the container/ECS health checks,
+# ffmpeg the audio tooling, LibreOffice + fonts + tesseract the slide-deck
+# render/OCR path. `upgrade` pulls the Debian security updates the upstream
+# python image has not been rebuilt with yet.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     ffmpeg \
-    git \
-    libffi-dev \
     libreoffice-impress \
     fonts-liberation \
     fonts-crosextra-carlito \
     tesseract-ocr-eng \
-    libssl-dev \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419+deb13u1 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
+# uv stays in the runtime: the composed extensions image runs `uv sync` on top
+# of the production target.
 COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /bin/
 
 # Bootstrap pip through the patched verifier, including the system Python.
 RUN uv pip install --python /usr/local/bin/python "pip==26.2.2"
 
 WORKDIR /app
+
+# Compilers and headers exist only in the dependency-build stages, so the
+# production and development images carry no toolchain or linux-libc-dev.
+FROM base AS build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libffi-dev \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+COPY pyproject.toml uv.lock .python-version ./
 
 FROM denoland/deno:2.8.3 AS sandbox-builder
 
@@ -52,14 +68,12 @@ RUN deno cache main.ts \
     && deno bundle -o main.bundle.js main.ts \
     && deno compile --allow-read --deny-net --output /build/agentflow-sandbox-smoke main.ts
 
-FROM base AS production-dependencies
+FROM build AS production-dependencies
 
-COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-default-groups --no-install-project
 
-FROM base AS development-dependencies
+FROM build AS development-dependencies
 
-COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-install-project
 
 FROM base AS production

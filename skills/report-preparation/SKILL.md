@@ -130,6 +130,44 @@ No preamble or meta-commentary ("Here's your report:") — emit the tag directly
 
 ---
 
+## Research Reports
+
+When the report answers an open research question (a market, technology, trend, comparison, or literature review) rather than reporting on the tenant's own accounts or metrics, use this structure instead of the business structure above. The output format, revision rules, and hallucination rules still apply.
+
+### Structure
+
+1. **Opening paragraph (no heading)** — Answer the user's primary question in the first sentence, then give significance, impact, and essential context. One dense paragraph. A reader who stops here should walk away informed.
+2. **Three to five sections** — Each heading is a signpost that states the section's specific finding, so a reader skimming only headings understands the report. Use sentence case and specific numbers or claims. Sub-headings follow the same rule.
+3. **Conclusion** — One or two paragraphs of implications and novel takeaways: how understanding changes and what it means going forward. Do not summarize earlier sections.
+
+| Good heading | Weak heading |
+|---|---|
+| Migratory geese forage 370 extra hours annually | Effects of climate on geese |
+| Nocturnal feeding extends the foraging day | Feeding behavior changes |
+| Arctic summer removes circadian limits | Environmental factors |
+
+### Writing
+
+- Write dense narrative prose that advances an argument; avoid bullet lists in the body. Use tables or charts only where they communicate a comparison better than prose.
+- Bold the most critical facts and figures so the report scans quickly.
+- Interpret data rather than listing it: show how findings connect, and pair figures with what they mean.
+- Use direct, active language. Do not hedge findings the evidence supports.
+- Tailor length to the question: a decision-ready technical answer is short and precise; a broad scientific or market question can run longer. A focused report beats an exhaustive one.
+
+### Epistemic honesty
+
+- State explicitly what is uncertain, contested, or unknown, and why.
+- Steelman credible alternative positions before rejecting them.
+- Take positions the evidence supports; conclude what is true instead of only surveying views.
+
+### Citations
+
+The report renderer supports Markdown only. Convert every source from research notes or tool output into an inline Markdown link after the claim it supports — `([Source Title](url))` — and never copy `<cite>` tags into report content. Cite major findings, figures, and references to specific publications; not every sentence needs a citation.
+
+Drop any major finding, figure, or publication reference that has no source URL in the notes. Five well-sourced claims beat twenty claims of which half are unsourced. Never refer the reader to research notes; the report must stand on its own.
+
+---
+
 ## Revising a Report
 
 Read the relevant saved report content with `read_artifact`, then use `update_artifact` with its existing ID

@@ -213,7 +213,7 @@ parameter schemas, return types. These are core implementation, not configuratio
 | MeetingsAgent | `tools/meetings/meetings_tools.py` | search_meetings, check_availability, update_meeting, delete_meeting, get_transcript, get_transcript_summary |
 | RecordsAgent | `tools/records/records_tools.py` | search_records, list_records, get_record, get_record_fields, update_record_field, create_record, update_record, delete_record |
 | TasksAgent | `tools/tasks/tasks_tools.py` | get_task, update_task, delete_task, toggle_task, list_tasks |
-| ResearchAgent | `tools/research/search_web.py`, `tools/research/deep_research.py` | search_web, deep_research |
+| ResearchAgent | `tools/research/search_web.py`, `tools/research/url_context.py` | search_web, get_url_context, retrieval |
 | SlackAgent | Native Slack runtime in `framework/slack/` and `app/slack_runtime.py`; customer tools are extension-owned | tenant Slack HTTP/events/socket execution; installed extensions may contribute Slack search and action tools |
 | SnowflakeAgent | `tools/snowflake/snowflake_tools.py` | list_schemas, search_tables, describe_table, validate_sql, execute_sql |
 | Multi-agent | `tools/records/entity_information_tools.py` | get_contact_information, get_account_information, get_opportunity_information (shared: Records, Emails, Meetings) |

@@ -490,16 +490,16 @@ class _ConversationSearchMixin:
                 counts[key] = int(row[3])
         return counts, feedback
 
-    async def _conversation_attention_statuses(
+    async def _conversation_attention_projection(
         self,
         session: AsyncSession,
         conversation_ids: list[str],
         *,
         user_id: str | None = None,
-    ) -> dict[str, str]:
-        """Priority active attention marker per conversation for a page of conversations."""
+    ) -> tuple[dict[str, str], dict[str, datetime]]:
+        """Priority attention status and matching goal episode start per conversation."""
         if not conversation_ids:
-            return {}
+            return {}, {}
         clauses: list[Any] = [
             ConversationMarker.conversation_id.in_(conversation_ids),
             ConversationMarker.state == "active",
@@ -511,15 +511,40 @@ class _ConversationSearchMixin:
             clauses.append(or_(ConversationMarker.user_id == user_id, ConversationMarker.user_id.is_(None)))
 
         result = await session.execute(
-            select(ConversationMarker.conversation_id, ConversationMarker.kind).where(and_(*clauses))
+            select(
+                ConversationMarker.conversation_id,
+                ConversationMarker.kind,
+                ConversationMarker.source_type,
+                ConversationMarker.created_at,
+            ).where(and_(*clauses))
         )
         priority = {kind: index for index, kind in enumerate(CONVERSATION_ATTENTION_PRIORITIES)}
         statuses: dict[str, str] = {}
-        for conversation_id, kind in result.all():
+        goal_attention_since: dict[str, datetime] = {}
+        for conversation_id, kind, source_type, created_at in result.all():
             conversation_key = str(conversation_id)
             existing = statuses.get(conversation_key)
+            if existing is not None and priority[kind] > priority[existing]:
+                continue
             if existing is None or priority[kind] < priority[existing]:
                 statuses[conversation_key] = str(kind)
+                goal_attention_since.pop(conversation_key, None)
+            if source_type == "goal":
+                goal_attention_since[conversation_key] = created_at
+        return statuses, goal_attention_since
+
+    async def _conversation_attention_statuses(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, str]:
+        statuses, _goal_attention_since = await self._conversation_attention_projection(
+            session,
+            conversation_ids,
+            user_id=user_id,
+        )
         return statuses
 
     async def _conversation_read_states(
@@ -558,7 +583,7 @@ class _ConversationSearchMixin:
         )
         read_states = await self._conversation_read_states(session, conv_ids, user_id=attention_user_id)
         access_levels = await self._conversation_access_levels(session, conv_ids, user_id=attention_user_id)
-        attention_statuses = await self._conversation_attention_statuses(
+        attention_statuses, goal_attention_since = await self._conversation_attention_projection(
             session,
             conv_ids,
             user_id=attention_user_id,
@@ -569,6 +594,7 @@ class _ConversationSearchMixin:
                 has_active_generation=(conv.id in busy_ids),
                 message_count=message_counts.get(conv.id, 0) if include_message_counts else None,
                 attention_status=attention_statuses.get(conv.id),
+                active_goal_attention_since=goal_attention_since.get(conv.id),
                 last_read_at=read_states.get(conv.id),
                 access_level=access_levels.get(conv.id),
                 has_positive_feedback=feedback_summary.get(conv.id, (False, False))[0],

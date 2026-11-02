@@ -19,6 +19,7 @@ from typing import Any, NamedTuple, Protocol
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
@@ -232,6 +233,10 @@ router = APIRouter(
 _ROOT_TURN_WAIT_STATUS_PHASE = "conversation_follow_up_wait"
 _ROOT_TURN_WAIT_STATUS = "Waiting for a background update on this conversation to finish..."
 _ROOT_TURN_BUSY_RETRY_AFTER_SECONDS = 30
+# Spelled out rather than taken from ``fastapi.status``: ``status`` is already a
+# local name in several nested helpers here, and shadowing it would read as a
+# bug at every one of them.
+CHAT_ACCEPTED_STATUS_CODE = 202
 internal_router = APIRouter(
     prefix="/internal/evals",
     tags=["agent-execution"],
@@ -2110,6 +2115,7 @@ class _ChatTurnState:
 
     input_persisted: bool = False
     run_id: str | None = None
+    completion_callback_registered: bool = False
 
 
 async def _reload_chat_conversation_for_turn(
@@ -2175,7 +2181,7 @@ async def _admit_and_prepare_chat_turn(
     )
     lifecycle.run_id = state.run_id
     if not request.stream:
-        await _register_completion_callback(request, state.run_id)
+        state.completion_callback_registered = await _register_completion_callback(request, state.run_id)
     # The run row now gates further submits; free the conversation-turn lock.
     await lifecycle.release_conversation_turn_lock()
     try:
@@ -2494,6 +2500,7 @@ async def _execute_prepared_run(
     build_non_stream_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     detached_description: str,
     build_in_progress_response: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    build_accepted_response: Callable[[], Awaitable[Any]] | None = None,
     include_trace_phases: bool = False,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
@@ -2512,6 +2519,11 @@ async def _execute_prepared_run(
     * **Non-stream success** — the shielded run task owns the lease release
       (eagerly, in its ``finally``) and ``hand_off()`` is flipped before the
       shield await so a client disconnect does not strand the lease.
+    * **Non-stream with a registered completion callback** — return the
+      accepted (202) acknowledgement immediately after hand-off while the
+      adopted execution task continues. Takes precedence over the automated
+      in-progress payload below: a caller that registered a callback has said
+      it is not reading this response for the answer.
     * **Automated non-stream chat** — return its persisted in-progress payload
       immediately after hand-off while the adopted execution task continues.
     * **Non-stream client disconnect** — the shielded task keeps running and
@@ -2590,6 +2602,9 @@ async def _execute_prepared_run(
         fire_and_forget(_await_execution(), description=description)
 
     try:
+        if build_accepted_response is not None:
+            _adopt_execution(f"accepted non-stream {surface} execution {conversation_id}")
+            return await build_accepted_response()
         if build_in_progress_response is not None:
             _adopt_execution(f"in-progress non-stream {surface} execution {conversation_id}")
             return await build_in_progress_response()
@@ -2866,7 +2881,7 @@ async def _prewarm_agent_cache_impl(
     return {"status": "scheduled", "model": target_model}
 
 
-async def _register_completion_callback(request: BaseAgentRequest, run_id: str | None) -> None:
+async def _register_completion_callback(request: BaseAgentRequest, run_id: str | None) -> bool:
     """Record where this turn's terminal outcome should be delivered.
 
     Registered against the run id, and only once the run row exists, so the
@@ -2874,18 +2889,71 @@ async def _register_completion_callback(request: BaseAgentRequest, run_id: str |
     execution because a run can finish — and try to deliver — before the caller
     regains control.
 
+    Returns whether a callback was requested, which is what decides between
+    the 202 and the blocking response. A requested callback that cannot be
+    registered fails the turn with 503 instead of degrading to a blocking
+    response: a missing run id (run tracking is down, so there is nothing to
+    register against) or a registry write that failed means the delivery the
+    caller relies on does not exist, and it must hear that now rather than
+    wait out its own deadline.
+
     Extracted from ``_chat_with_agent_impl`` rather than inlined: that function
     already sits at the analyser's complexity ceiling, and three more branches
     tipped it over. Keeping this out of it also keeps the callback feature
     reviewable as one unit.
     """
-    if not request.callback_url or not run_id:
-        return
-    await register_run_callback(
-        run_id,
-        url=request.callback_url,
-        secret=request.callback_secret,
-    )
+    if request.callback_url is None or request.callback_secret is None:
+        return False
+    if not run_id:
+        raise HTTPException(
+            status_code=503,
+            detail="Completion callback unavailable: the run could not be recorded; retry the request",
+        )
+    if not await register_run_callback(run_id, url=request.callback_url, secret=request.callback_secret):
+        raise HTTPException(
+            status_code=503,
+            detail="Completion callback unavailable: the callback could not be registered; retry the request",
+        )
+    return True
+
+
+def _accepted_chat_response_builder(
+    *,
+    registered: bool,
+    conversation_id: str,
+    run_id: str | None,
+) -> Callable[[], Awaitable[JSONResponse]] | None:
+    """Build the 202 responder for a turn whose callback is registered.
+
+    Returns ``None`` when no callback will be delivered, which is how the
+    caller stays on the blocking path — the two are the same decision, so they
+    live in one place rather than as a conditional at the call site.
+
+    A module-level factory rather than a closure inside
+    ``_chat_with_agent_impl``: that function is already at the type analyser's
+    complexity ceiling, and a nested definition plus its guard pushed it over.
+    """
+    if not registered:
+        return None
+
+    async def _build() -> JSONResponse:
+        # Supplying a callback IS the caller stating it will not wait, so
+        # holding the request open anyway forces it to abandon a live one — and
+        # an abandoned request is indistinguishable from a failure at the
+        # client, which is what produces timeout → retry → 409
+        # duplicate_in_flight → orphaned run. It also stops pinning a
+        # connection open for the length of an agent run, which matters at
+        # tenant scale.
+        return JSONResponse(
+            status_code=CHAT_ACCEPTED_STATUS_CODE,
+            content={
+                "conversation_id": conversation_id,
+                "run_id": run_id,
+                "run_status": "running",
+            },
+        )
+
+    return _build
 
 
 async def _chat_with_agent_impl(
@@ -3679,6 +3747,11 @@ async def _chat_with_agent_impl(
             detached_description=f"detached chat execution {conversation_id}",
             build_in_progress_response=(
                 _build_in_progress_response if prepared_run.request_context.automated else None
+            ),
+            build_accepted_response=_accepted_chat_response_builder(
+                registered=turn_state.completion_callback_registered,
+                conversation_id=conversation_id,
+                run_id=lifecycle.run_id,
             ),
             include_trace_phases=request.debug,
             active_goal_id=prepared_run.active_goal_id,

@@ -248,13 +248,15 @@ def test_parse_declared_content_attributes_preserves_only_the_artifact_contract(
     assert "ref" not in parsed
 
 
-def test_parse_xml_fields_with_attributes_preserves_raw_nested_text() -> None:
+@pytest.mark.parametrize("transport", ["raw", "escaped", "cdata"])
+def test_parse_xml_fields_with_attributes_preserves_raw_nested_text(transport: str) -> None:
     """Field extraction should support attributed tags and preserve nested XML-like text."""
     body = '    print("Café, Québec — 東京")  \n\nSummary with <cite>Source A</cite> and <mention>@team</mention>\n'
+    wire = escape(body) if transport == "escaped" else f"<![CDATA[{body}]]>" if transport == "cdata" else body
     xml_content = (
         '<report id="art_report_123">'
         '<title lang="en">Weekly Update</title>'
-        f'<content format="markdown">{body}</content>'
+        f'<content format="markdown">{wire}</content>'
         "</report>"
     )
 

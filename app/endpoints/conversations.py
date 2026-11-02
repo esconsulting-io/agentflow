@@ -444,6 +444,7 @@ class ConversationMetadataResponse(BaseModel):
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
+    active_goal_attention_since: str | None
     has_active_goal: bool = False
     active_goal_id: str | None = None
     active_goal_status: GoalRunStatus | None = None
@@ -894,6 +895,7 @@ class ConversationSummary(BaseModel):
     message_count: int | None = None
     feedback_summary: dict[str, bool] = Field(default_factory=lambda: {"positive": False, "negative": False})
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
+    active_goal_attention_since: str | None
     has_active_goal: bool = False
     active_goal_id: str | None = None
     active_goal_status: GoalRunStatus | None = None
@@ -1085,6 +1087,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
         "message_count": getattr(conversation, "message_count", None),
         "attention_status": getattr(conversation, "attention_status", None),
+        "active_goal_attention_since": _to_iso(getattr(conversation, "active_goal_attention_since", None)),
         **_goal_summary(metadata),
         "access_level": getattr(conversation, "access_level", None),
     }

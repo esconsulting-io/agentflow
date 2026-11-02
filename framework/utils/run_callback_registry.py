@@ -62,31 +62,53 @@ def _key(run_id: str) -> str:
     return f"{_KEY_PREFIX}{run_id}"
 
 
+class RedisUnavailableError(RuntimeError):
+    """Raised when there is no shared Redis client to hold a registration.
+
+    ``get_shared_redis()`` returns ``None`` for a deployment with Redis
+    unconfigured or unreachable, and reaching for an attribute on that ``None``
+    raised an ``AttributeError`` that the handlers below caught alongside
+    genuine Redis faults. That reported the single most likely
+    misconfiguration — Redis not wired up at all — as an anonymous registration
+    failure with a ``NoneType`` traceback. Naming it makes the log line say
+    what an operator actually has to fix.
+    """
+
+
 async def _get_redis():
     from framework.utils.redis_pool import get_shared_redis
 
-    return await get_shared_redis()
+    redis = await get_shared_redis()
+    if redis is None:
+        raise RedisUnavailableError("No shared Redis client is configured; run callbacks cannot be registered")
+    return redis
 
 
-async def register_run_callback(run_id: str, *, url: str, secret: str) -> None:
-    """Record where this run's terminal outcome should be delivered."""
+async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
+    """Record where this run's terminal outcome should be delivered.
+
+    Returns whether the registration is durable. The caller needs that answer
+    rather than a silent best-effort: a request that asked for a callback is
+    told either "accepted, stop waiting" or that the callback is unavailable,
+    and it can only be told the former once the destination is actually
+    recorded.
+    """
     if not run_id:
         raise ValueError("run_id is required to register a completion callback")
     payload = json.dumps({"url": url, "secret": secret}, separators=(",", ":"))
     try:
         redis = await _get_redis()
         await redis.set(_key(run_id), payload, ex=_TTL_SECONDS)
-    except Exception:  # noqa: BLE001 — registry loss degrades to no delivery, never a wrong one
-        # Swallowed rather than raised: the turn itself is valid and should run.
-        # Logged at error, not warning, because the caller has already been told
-        # its callback was accepted and will now wait out its deadline instead.
+    except Exception:  # noqa: BLE001 — reported to the caller as False, which fails the turn with 503
         logger.error(
-            f"Failed to register completion callback for run {run_id}; this turn will not be delivered",
+            f"Failed to register completion callback for run {run_id}; the turn is refused",
             event="run_callback.register_failed",
             data={"run_id": run_id},
             exc_info=True,
         )
         safe_increment("run_callback.register_failed")
+        return False
+    return True
 
 
 async def read_run_callback(run_id: str) -> dict[str, str] | None:

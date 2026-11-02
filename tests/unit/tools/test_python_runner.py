@@ -84,7 +84,7 @@ def test_python_runner_rejects_injected_file_escape(tmp_path):
 
 def test_python_runner_redacts_and_bounds_output(tmp_path):
     resp = python_runner(
-        code="print('api_key=sk-testsecret1234567890')\nprint('x' * 50)",
+        code="print('api_key=sk-testsecret1234567890')\nprint('x' * 50)",  # pragma: allowlist secret
         workspace_dir=str(tmp_path),
         max_output_chars=20,
     )
