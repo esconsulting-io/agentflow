@@ -35,14 +35,11 @@ def test_domain_agent_defaults_exclude_web_and_wiki_maintenance_without_changing
 
 
 def test_every_bundled_agent_can_read_a_result_it_is_told_to_read() -> None:
-    """An over-budget result reaches any agent as an envelope that names ``get_cached_result``."""
-    without_reader = sorted(
-        agent_name
-        for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items()
-        if tool_names and "get_cached_result" not in tool_names
-    )
+    """An over-budget result names ``get_cached_result``; the dependency graph grants it to every agent."""
+    from framework.tools.catalog import BASELINE_TOOL_LABELS
 
-    assert without_reader == []
+    assert BASELINE_TOOL_LABELS["get_cached_result"] == ("Conversation history",)
+    assert not any("get_cached_result" in tool_names for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
 
 
 def test_artifact_validation_tool_is_scoped_to_the_author_agent() -> None:

@@ -24,6 +24,7 @@ propagates so the caller knows the row may still exist.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from botocore.exceptions import NoCredentialsError
 import sqlalchemy as sa
@@ -35,6 +36,8 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
+from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.utils.file_utils import cleanup_kb_data, cleanup_legacy_kb_source_paths
 
 logger = get_logger()
@@ -56,28 +59,29 @@ class KBCleanupResult:
         return all(outcome.status in {"deleted", "absent"} for outcome in self.outcomes)
 
 
-async def delete_kb_resources_by_identity(
-    *,
-    kb_id: str,
-    kb_name: str,
-    include_legacy_uploads: bool = True,
-) -> KBCleanupResult:
-    """Tear down a persisted or provisional KB resource by stable identity.
-
-    Provisional ingestions are intentionally inactive and therefore cannot be
-    hydrated through the normal KB lookup path. Identity-based cleanup keeps
-    those unpublished rows on the same canonical teardown path as published
-    knowledge bases.
-    """
-    outcomes: list[ResourceCleanupOutcome] = []
-    kb_registry.unregister(kb_id=kb_id, kb_name=kb_name)
-    outcomes.append(ResourceCleanupOutcome("registry", "absent"))
-
+async def _delete_kb_database_state(kb_id: str, kb_name: str) -> tuple[dict[str, Any] | None, ResourceCleanupOutcome]:
+    """Remove KB ownership and its managed capabilities in one transaction."""
     db = await get_database()
     async with db.async_session_factory() as session:
+        await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
         persisted_config = (
-            await session.execute(sa.select(KnowledgeBaseModel.config).where(KnowledgeBaseModel.id == kb_id))
+            await session.execute(
+                sa.select(KnowledgeBaseModel.config).where(KnowledgeBaseModel.id == kb_id).with_for_update()
+            )
         ).scalar_one_or_none()
+        agent_ids = list(
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT r.agent_id FROM agent_knowledge_bases r JOIN agents a ON a.id = r.agent_id "
+                        "WHERE r.knowledge_base_id = CAST(:id AS uuid) "
+                        "AND r.is_active = true ORDER BY r.agent_id"
+                    ),
+                    {"id": kb_id},
+                )
+            ).scalars()
+        )
+        await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
         binding_rows = (
             await session.execute(
                 sa.delete(ScopedResourceBindingModel)
@@ -116,6 +120,7 @@ async def delete_kb_resources_by_identity(
             {"kb_id": kb_id},
         )
         await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
+        await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=session)
         await session.commit()
         remaining = int(
             (
@@ -125,8 +130,31 @@ async def delete_kb_resources_by_identity(
                 )
             ).scalar_one()
         )
-        outcomes.append(ResourceCleanupOutcome("database", "absent" if remaining == 0 else "failed"))
+        outcome = ResourceCleanupOutcome("database", "absent" if remaining == 0 else "failed")
     logger.info(f"Deleted KB '{kb_name}' (ID: {kb_id}) from database")
+
+    return persisted_config, outcome
+
+
+async def delete_kb_resources_by_identity(
+    *,
+    kb_id: str,
+    kb_name: str,
+    include_legacy_uploads: bool = True,
+) -> KBCleanupResult:
+    """Tear down a persisted or provisional KB resource by stable identity.
+
+    Provisional ingestions are intentionally inactive and therefore cannot be
+    hydrated through the normal KB lookup path. Identity-based cleanup keeps
+    those unpublished rows on the same canonical teardown path as published
+    knowledge bases.
+    """
+    outcomes: list[ResourceCleanupOutcome] = []
+    kb_registry.unregister(kb_id=kb_id, kb_name=kb_name)
+    outcomes.append(ResourceCleanupOutcome("registry", "absent"))
+
+    persisted_config, database_outcome = await _delete_kb_database_state(kb_id, kb_name)
+    outcomes.append(database_outcome)
 
     tenant = get_current_tenant()
     if tenant:

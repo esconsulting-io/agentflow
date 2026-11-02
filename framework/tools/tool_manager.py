@@ -55,6 +55,18 @@ class ToolManager:
         # Per-agent sandbox execution timeout overrides from agent_tools.config.
         self._execution_timeout_overrides: dict[str, float] = {}
 
+    def fork(self) -> ToolManager:
+        """Copy registry and policy maps without copying executable objects."""
+        manager = copy.copy(self)
+        manager._tools_by_id = dict(self._tools_by_id)
+        manager._tools_by_name = dict(self._tools_by_name)
+        manager._approval_overrides = dict(self._approval_overrides)
+        manager._execution_timeout_overrides = dict(self._execution_timeout_overrides)
+        manager._tools_cache = None
+        manager._llm_tool_name_map = None
+        manager._llm_tool_name_aliases = None
+        return manager
+
     def apply_catalog_policies(self, agent_id: str, rows) -> None:
         from framework.models.approval_models import ApprovalConfig
 

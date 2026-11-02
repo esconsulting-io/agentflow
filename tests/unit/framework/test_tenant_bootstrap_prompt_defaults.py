@@ -688,6 +688,8 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         return skills, artifacts
 
     monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
+    # Requirement convergence runs real PostgreSQL in the integration suite.
+    monkeypatch.setattr("framework.services.agent_tool_requirements.sync_agent_tool_requirements", AsyncMock())
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     skill_default = SimpleNamespace(
@@ -750,6 +752,8 @@ async def test_sync_resource_catalog_applies_extension_agent_artifact_default(mo
         return skills, artifacts
 
     monkeypatch.setattr("framework.bootstrap.resource_catalog.sync_resource_defaults", accepted_defaults)
+    # Requirement convergence runs real PostgreSQL in the integration suite.
+    monkeypatch.setattr("framework.services.agent_tool_requirements.sync_agent_tool_requirements", AsyncMock())
     fake_session = _FakeResourceCatalogSession()
     fake_db = _FakeResourceCatalogDb(fake_session)
     artifact_default = SimpleNamespace(

@@ -693,7 +693,9 @@ async def test_serial_head_and_tail_of_the_dispatch_are_attributed(monkeypatch):
     async def _fake_session_scope(_db: Any, _session: Any) -> AsyncIterator[None]:
         yield None
 
-    async def _fake_require_active_agent_tools(_db, agent_id, names, _fingerprints, *, session=None) -> None:
+    async def _fake_require_active_agent_tools(
+        _db, agent_id, names, _fingerprints, *, session=None, runtime_fingerprints=None
+    ) -> None:
         recheck_calls.append((agent_id, sorted(names)))
 
     monkeypatch.setattr(tool_executor_module, "get_database", _fake_get_database)

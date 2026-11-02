@@ -401,7 +401,6 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
 ) -> None:
     kb_id = str(uuid.uuid4())
     monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(prompts_endpoint, "expand_required_tool_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         prompts_endpoint,
@@ -441,7 +440,6 @@ async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decisio
 ) -> None:
     kb_id = str(uuid.uuid4())
     monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(prompts_endpoint, "expand_required_tool_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         prompts_endpoint,

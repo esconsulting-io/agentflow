@@ -930,7 +930,7 @@ async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypa
 
         monkeypatch.setattr(
             system_kbs_module,
-            "sync_knowledge_base_capability_assignments",
+            "sync_agent_tool_requirements",
             pause_before_commit,
         )
         contender: asyncio.Task[dict[str, int]] | None = None

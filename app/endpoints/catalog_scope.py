@@ -14,6 +14,7 @@ from app.middleware.auth0_middleware import (
 )
 from framework.context.tool_context import set_auth_principal
 from framework.plugins.contracts import ScopePath
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.catalog_ownership_activation import CatalogOwnershipError
 
 
@@ -57,3 +58,5 @@ async def catalog_write_error_boundary() -> AsyncIterator[None]:
         yield
     except CatalogOwnershipError as exc:
         raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
+    except RequiredToolError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

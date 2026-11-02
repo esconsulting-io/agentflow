@@ -1,19 +1,15 @@
-"""Per-agent artifact assignment drives disclosure and enforcement end to end.
+"""The resource dependency graph drives artifact disclosure and enforcement end to end.
 
-An agent learns about and emits only the artifact types assigned to it for the
-current run. These tests run the real tenant catalog against PostgreSQL:
+An agent learns about and emits only the artifact types its run composes. These
+tests run the real tenant catalog against PostgreSQL:
 
-- a skill that teaches an artifact type is listed in ``<available_skills>`` and
-  loadable through ``load_skill`` only while that type is assigned, and
-  attaching the skill converges the type it teaches;
-- the HTML template registry needs only the static canvas, so turning the
-  motion canvas off leaves it listed;
-- a tool that produces an artifact type is offered only while that type is
-  assigned;
-- the stream middleware removes an unassigned artifact tag (whole tag, cache
-  ref, or unclosed at stream end) and leaves a short note instead of passing raw
-  tag text to the user;
-- a run without a database agent id has no artifact types at all.
+- a skill includes the artifact type it teaches without persisting it, and an
+  explicit run scope that excludes that type fails before the run;
+- the HTML template registry includes only the static canvas;
+- a tool that produces an artifact type includes that type and its playbook;
+- the stream middleware removes an artifact tag the run does not compose (whole
+  tag, cache ref, or unclosed at stream end) and leaves a short note instead of
+  passing raw tag text to the user.
 
 Requires a migrated tenant database (``DATABASE_URL`` + ``TENANT``).
 """
@@ -26,15 +22,13 @@ import pytest
 from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
-from framework.artifacts import invalidate_agent_artifact_names, resolve_runtime_artifact_types
 from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import set_agent_id, set_tools
-from framework.database.connection import get_current_tenant, get_database
-from framework.exceptions import ToolError
+from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.agent_models import AgentConfig
-from framework.prompts.block_registry import PromptBlockEmpty, invalidate_tenant_prompt_block_cache
+from framework.prompts.block_registry import PromptBlockEmpty
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.skills.defaults import skill_id_for
 from framework.streaming.artifact_middleware import UNASSIGNED_ARTIFACT_NOTE, ArtifactMiddleware
@@ -79,22 +73,6 @@ async def _delete(db, *, agent_id: str, skill_id: str | None = None) -> None:
         await session.commit()
 
 
-async def _set_artifact_assignment(db, agent_id: str, artifact_id: str, *, active: bool) -> None:
-    async with db.async_session_factory() as session:
-        await session.execute(
-            text(
-                "UPDATE agent_artifacts SET is_active = :active "
-                "WHERE agent_id = :agent_id AND artifact_id = CAST(:artifact_id AS uuid)"
-            ),
-            {"active": active, "agent_id": agent_id, "artifact_id": artifact_id},
-        )
-        await session.commit()
-    tenant = get_current_tenant()
-    assert tenant is not None
-    invalidate_agent_artifact_names(tenant)
-    invalidate_tenant_prompt_block_cache(tenant)
-
-
 async def _assigned_artifact_ids(db, agent_id: str) -> set[str]:
     async with db.async_session_factory() as session:
         rows = await session.execute(
@@ -124,7 +102,7 @@ async def _rendered_skill_catalog() -> str:
         return ""
 
 
-async def test_skill_teaching_an_unassigned_artifact_is_hidden_and_refused(tenant_db) -> None:
+async def test_skill_includes_the_artifact_it_teaches_without_persisting_it(tenant_db) -> None:
     db = tenant_db
     skill = await db.create_db_skill(
         name=f"report-teacher-{uuid.uuid4().hex[:12]}",
@@ -137,73 +115,55 @@ async def test_skill_teaching_an_unassigned_artifact_is_hidden_and_refused(tenan
     agent_id = await _create_agent(db)
     try:
         await attach_agent_resource_with_required_tools(db, agent_id, resource_type="skill", resource_id=skill_id)
-        # Attaching the skill converges the artifact type it teaches.
-        assert _REPORT_ID in await _assigned_artifact_ids(db, agent_id)
+        # Derived outputs are composed per run, never persisted as assignments.
+        assert _REPORT_ID not in await _assigned_artifact_ids(db, agent_id)
 
-        await _bind_runtime(agent_id)
+        _agent, allowed = await _bind_runtime(agent_id)
+        assert "report" in allowed
         assert skill["name"] in await _rendered_skill_catalog()
         assert "<report>" in await load_skill_module.load_skill(skill["name"])
 
-        # The user turns the artifact off; the skill stays assigned but goes dormant.
-        await _set_artifact_assignment(db, agent_id, _REPORT_ID, active=False)
-        _agent, allowed = await _bind_runtime(agent_id)
-        assert "report" not in allowed
-        rendered = await _rendered_skill_catalog()
-        assert skill["name"] not in rendered
-        assert "<report>" not in rendered
-        with pytest.raises(ToolError, match="artifacts it teaches are not assigned"):
-            await load_skill_module.load_skill(skill["name"])
-
-        # A request scope that excludes the artifact hides the skill the same way.
-        await _set_artifact_assignment(db, agent_id, _REPORT_ID, active=True)
+        # An explicit run scope that excludes the taught type is incomplete and fails before the run.
         agent = await AgentFactory.create_from_db(agent_id)
         set_agent_id(agent_id)
-        await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=[]))
-        set_tools(agent.resolve_selected_tool_names(None))
-        assert skill["name"] not in await _rendered_skill_catalog()
+        with pytest.raises(ValueError, match="scope excludes"):
+            await agent.bind_runtime_artifact_types(RuntimeContext(artifacts=[]))
     finally:
         await _delete(db, agent_id=agent_id, skill_id=skill_id)
 
 
-async def test_template_registry_needs_only_the_static_canvas(tenant_db) -> None:
+async def test_template_registry_includes_only_the_static_canvas(tenant_db) -> None:
     db = tenant_db
     agent_id = await _create_agent(db)
     try:
         await attach_agent_resource_with_required_tools(
             db, agent_id, resource_type="skill", resource_id=skill_id_for("html-template-registry")
         )
-        assigned = await _assigned_artifact_ids(db, agent_id)
-        assert _HTML_CANVAS_ID in assigned
-        assert _MOTION_HTML_CANVAS_ID not in assigned
+        assert await _assigned_artifact_ids(db, agent_id) == set()
 
-        _agent, _allowed = await _bind_runtime(agent_id)
+        _agent, allowed = await _bind_runtime(agent_id)
+        assert "html_canvas" in allowed
+        assert "motion_html_canvas" not in allowed
         assert "html-template-registry" in await _rendered_skill_catalog()
-
-        await _set_artifact_assignment(db, agent_id, _HTML_CANVAS_ID, active=False)
-        _agent, _allowed = await _bind_runtime(agent_id)
-        assert "html-template-registry" not in await _rendered_skill_catalog()
     finally:
         await _delete(db, agent_id=agent_id)
 
 
-async def test_artifact_producing_tool_requires_its_artifact_assignment(tenant_db) -> None:
+async def test_artifact_producing_tool_includes_its_output_and_playbook(tenant_db) -> None:
     db = tenant_db
     agent_id = await _create_agent(db)
     async with db.async_session_factory() as session:
         tool_id = (
             await session.execute(text("SELECT id::text FROM tools WHERE name = 'create_html_canvas'"))
         ).scalar_one()
-        await db.replace_agent_assignments_in_session(
-            session, agent_id, tool_ids=[tool_id], artifact_ids=[_HTML_CANVAS_ID]
-        )
+        await db.replace_agent_assignments_in_session(session, agent_id, tool_ids=[tool_id])
         await session.commit()
     try:
-        agent, _allowed = await _bind_runtime(agent_id)
+        agent, allowed = await _bind_runtime(agent_id)
         assert "create_html_canvas" in agent.resolve_selected_tool_names(None)
-
-        await _set_artifact_assignment(db, agent_id, _HTML_CANVAS_ID, active=False)
-        agent, _allowed = await _bind_runtime(agent_id)
-        assert "create_html_canvas" not in agent.resolve_selected_tool_names(None)
+        assert "html_canvas" in allowed
+        assert "html-canvas" in await _rendered_skill_catalog()
+        assert await _assigned_artifact_ids(db, agent_id) == set()
     finally:
         await _delete(db, agent_id=agent_id)
 
@@ -248,7 +208,3 @@ async def test_unassigned_artifact_tags_never_reach_the_user(tenant_db) -> None:
         assert streamed.count(note) == 1
     finally:
         await _delete(db, agent_id=agent_id)
-
-
-async def test_run_without_database_agent_id_has_no_artifact_types(tenant_db) -> None:  # noqa: ARG001
-    assert await resolve_runtime_artifact_types(agent_id=None, scope=None) == frozenset()

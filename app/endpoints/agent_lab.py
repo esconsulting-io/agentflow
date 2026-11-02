@@ -1620,6 +1620,22 @@ async def _resolve_agent_lab_effective_config(
     selected_skills = resolve_values(config.skills, "skills", context.skill_ids)
     selected_artifacts = resolve_values(config.artifacts, "artifacts", context.artifact_ids)
 
+    # Derived playbooks/outputs and run scopes must compose under the same
+    # dependency graph the run uses; an incomplete selection fails here.
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+
+    selected_tool_ids = context.tool_ids if selected_tools is None else set(selected_tools)
+    try:
+        await runtime_resource_catalog(
+            db=db,
+            agent_id=agent_id,
+            skill_scope=selected_skills,
+            artifact_scope=selected_artifacts,
+            tool_names=frozenset(tool.name for tool in await ToolService.list_tools_by_ids(sorted(selected_tool_ids))),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
     source_llm_config = dict(
         runtime_defaults if runtime_defaults is not None else context.source_agent.llm_config or {}
     )

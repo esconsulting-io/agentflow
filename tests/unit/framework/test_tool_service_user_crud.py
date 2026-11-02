@@ -337,6 +337,7 @@ async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.asyncio
 async def test_set_tool_active_marks_reversible_global_disabled_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool_service, "get_agent_tool_requirements", AsyncMock(return_value={}))
     fake_session = _FakeSession()
 
     monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))

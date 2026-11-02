@@ -18,7 +18,7 @@ from app.endpoints import (
 )
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
-from framework.agents import _prompt_mixin as prompt_mixin_module, agent as agent_module
+from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
@@ -31,6 +31,7 @@ from framework.llm.model_registry import ReasoningConfig
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -193,6 +194,9 @@ def test_registry(monkeypatch):
         return None
 
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
+    monkeypatch.setattr(
+        "framework.services.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[])
+    )
     monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "_fetch_user_profile", _mock_fetch_user_profile)
@@ -202,10 +206,13 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(chat_preparation_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     monkeypatch.setattr(execution_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     monkeypatch.setattr(prompt_mixin_module, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
-    # Direct sub-agent runs bind the run's artifact types from the agent_artifacts
-    # catalog while preparing prompt blocks; the in-memory sub-agents here carry
-    # fake DB ids and no catalog, so they have no artifact assignments.
-    monkeypatch.setattr(agent_module, "resolve_runtime_artifact_types", AsyncMock(return_value=frozenset()))
+    # Direct sub-agent runs bind the run's resource composition while preparing
+    # prompt blocks; the in-memory sub-agents here carry fake DB ids and no
+    # catalog, so they compose no skills or artifacts.
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
     monkeypatch.setattr(
         Agent,
         "_rebuild_llm_history_from_parts",

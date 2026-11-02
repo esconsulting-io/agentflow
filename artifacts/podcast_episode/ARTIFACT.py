@@ -32,6 +32,7 @@ class PodcastEpisodeContent(BaseModel):
 
 
 @artifact(
+    required_skills=("podcast-production",),
     artifact_type="podcast_episode",
     label="Podcast Episode",
     icon="waveform-lines",
@@ -63,7 +64,6 @@ class PodcastEpisodeContent(BaseModel):
         "size_bytes",
     ),
     llm_authored=False,
-    new_agent_order=130,
     export_formats=("mp3",),
     default_export_format="mp3",
     description="An inline-generated podcast episode with audio playback and a transcript. Produced by the podcast tool; the model never authors its XML.",

@@ -7,23 +7,39 @@ contract (required fields, attributes, examples) is the Level-2 teaching body,
 loaded on demand with the ``load_artifact_spec`` tool — it is not baked into the
 cached system prefix.
 
-Reads ``artifacts`` JOIN ``agent_artifacts`` for the calling agent_id, narrowed
-by the per-call ``get_artifacts()`` scope contextvar.
+Lists the run's resource-graph composition: the agent's independently selected
+artifact types plus the outputs its tools and skills include, narrowed by the
+per-call ``get_artifacts()`` scope contextvar.
 """
 
 from __future__ import annotations
 
-from framework.artifacts import list_artifacts
-from framework.context.tool_context import get_artifacts
+from framework.artifacts.runtime import list_runtime_artifacts
+from framework.context.tool_context import (
+    get_artifacts,
+    get_runtime_artifact_types,
+    get_skills,
+    get_tools,
+    is_goal_mode_active,
+)
 from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_scope_key, render_catalog_block
 from framework.prompts.resource_catalogs import render_artifact_catalog
+
+_artifact_scope_key = make_scope_key(get_artifacts, get_tools)
+_skill_scope_key = make_scope_key(get_skills)
+
+
+def _scope_key() -> str:
+    bound = get_runtime_artifact_types()
+    bound_key = "unbound" if bound is None else ",".join(sorted(bound))
+    return f"{_artifact_scope_key()}|{_skill_scope_key()}|goal={is_goal_mode_active()}|bound={bound_key}"
 
 
 @prompt_block(
     name="available_artifacts",
     category="capabilities",
-    scope_key=make_scope_key(get_artifacts),
+    scope_key=_scope_key,
     configurable=True,
     cache_scope="tenant",
     supports_evaluation=True,
@@ -31,7 +47,7 @@ from framework.prompts.resource_catalogs import render_artifact_catalog
 async def render() -> str:
     return await render_catalog_block(
         resource_label="artifact",
-        list_func=list_artifacts,
+        list_func=list_runtime_artifacts,
         scope_getter=get_artifacts,
         render_xml=render_artifact_catalog,
         runtime_resource_type="artifact_type",

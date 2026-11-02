@@ -95,20 +95,27 @@ Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modul
 
 Tool definitions never declare consuming agents. `agents/tool_defaults.py` owns bundled initial assignments, and
 tenant convergence owns only `agent_tools.assignment_source = 'system_default'`. User choices are durable per tool,
-so later seed/sync runs preserve those rows while adding new defaults that have no user decision. Runtime tool
-availability is read from active `agent_tools` rows. The catalog `source` contract is exactly `system`, `mcp_server`,
-`toolkit`, or `custom`; the UI labels `system` as **Default**. `framework/tools/catalog.py` separately lists the
+so later seed/sync runs preserve those rows while adding new defaults that have no user decision. Persistent tool
+availability is read from active `agent_tools` rows; authorized run-only Standard tools are resolved
+from the run capability/resource context in an isolated catalog and revalidated at dispatch.
+The catalog `source` contract is exactly `system`, `mcp_server`, `toolkit`, or `custom`; the UI labels `system` as **Standard**. `framework/tools/catalog.py` separately lists the
 small recommended set preselected by new-agent and new-sub-agent creation UIs. That recommendation is not a tool type
-or eligibility rule, and the submitted user selection remains authoritative. Flag-only internal capabilities such as
-reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
+or eligibility rule. The submitted user selection owns optional tools; required tools are derived from agent capabilities.
+Flag-only internal capabilities such as reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
 their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
 capabilities and related sub-agents. Resources converge their required tools: KBs require `read_kb_document` and
 `retrieval`, skills require `load_skill` plus declared skill tool requirements, artifacts require
 `load_artifact_spec`, and any assigned MCP-server tool requires `list_mcp_resources` and `read_mcp_resource`.
-Artifact assignment is the only artifact gate: skills (`required_artifacts:` frontmatter) and
-tools (`@tool(required_artifacts=...)`) that teach or produce a type are hidden unless that type is assigned and
-runtime-enabled for the run, and unassigned artifact tags are removed from the stream. See "Artifact assignment is the
-only gate" in `.cursor/rules/02-agents-and-tools.mdc`.
+Tool, skill, artifact and KB selections are roots of one dependency graph (`framework/services/resource_dependencies.py`):
+tools include the artifact types they produce (`@tool(required_artifacts=...)`) and their playbooks, skills include
+their `required_tools` and `required_artifacts:` frontmatter, and artifacts include their `@artifact(required_tools=...,
+required_skills=...)`. The same graph drives assignment convergence, runtime tool/skill/artifact catalogs, loaders,
+Prompt Builder and Agent Lab (see `docs/agent-resource-dependencies.md`). `framework/services/agent_tool_requirements.py`
+also manages baseline conversation/attachment/mention tools for every agent, parent controls for agents with active
+children, and `message_parent` for agents with active parents. Required grants carry `_managed_by_tool_requirement`
+and `_required_by` in assignment config; derived skills/artifacts are never persisted. Removing the final requirement
+cleans up only managed grants and restores any earlier opt-out. Individual and global tool disable operations reject
+active requirements with HTTP 409.
 
 ## Extension Layout (Content Primitives)
 | Kind | Folder | Canonical file | Discovery |

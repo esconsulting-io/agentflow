@@ -1589,6 +1589,7 @@ async def test_tool_batch_rechecks_database_authority_before_dispatch(monkeypatc
         {"disabled_during_turn"},
         {"disabled_during_turn": "policy-v1"},
         session=ANY,
+        runtime_fingerprints=None,
     )
     assert ctx.conversation_history == []
 

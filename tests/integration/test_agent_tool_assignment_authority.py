@@ -11,13 +11,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, ArtifactModel, ToolModel
+from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.registry import TenantToolState, tool_registry
-from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.customer_toolkit_service import _deactivate_tool, _reactivate_tool
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from framework.tools.catalog import BASELINE_TOOL_LABELS
 from framework.tools.tool import Tool
 
 pytestmark = [
@@ -37,13 +37,19 @@ async def _restore_bundled_tool_catalog_after_test(monkeypatch: pytest.MonkeyPat
     snapshot after monkeypatch teardown instead of leaking that mutation into
     later KB/artifact/sub-agent contract tests.
     """
+
+    async def restore_catalog() -> None:
+        database = await _make_database()
+        try:
+            await TenantToolState().sync_system_tools_to_db(database)
+        finally:
+            await database.close()
+
+    # Required infrastructure is a fixture prerequisite, including standalone runs.
+    await restore_catalog()
     yield
     monkeypatch.undo()
-    database = await _make_database()
-    try:
-        await TenantToolState().sync_system_tools_to_db(database)
-    finally:
-        await database.close()
+    await restore_catalog()
 
 
 async def test_canonical_reader_counts_only_active_direct_catalog_assignments() -> None:
@@ -93,8 +99,17 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
         snapshots = await get_active_agent_tool_assignments(database, [agent_id])
 
         assert snapshots[agent_id].agent_name == agent_name
-        assert snapshots[agent_id].tool_names == (active_catalog_tool_name,)
-        assert snapshots[agent_id].tool_count == 1
+        assert set(snapshots[agent_id].tool_names) == {
+            active_catalog_tool_name,
+            "get_cached_result",
+            "search_current_conversation",
+            "search_past_conversations",
+            "read_conversation",
+            "read_file",
+            "search_attachments",
+            "get_mention_context",
+        }
+        assert snapshots[agent_id].tool_count == 8
     finally:
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
@@ -171,8 +186,11 @@ async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        tool_registry._tools_by_name = {tool_name: runtime_tool}
-        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+        tool_registry._tools_by_name = {
+            name: tool for name, tool in original_tools.items() if name in BASELINE_TOOL_LABELS
+        }
+        tool_registry._tools_by_name[tool_name] = runtime_tool
+        tool_registry._tools_by_id = {tool.id: tool for tool in tool_registry._tools_by_name.values()}
 
     try:
         await state.sync_system_tools_to_db(database)
@@ -274,8 +292,11 @@ async def test_user_choices_override_extension_default_through_later_convergence
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        tool_registry._tools_by_name = {tool_name: runtime_tool}
-        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+        tool_registry._tools_by_name = {
+            name: tool for name, tool in original_tools.items() if name in BASELINE_TOOL_LABELS
+        }
+        tool_registry._tools_by_name[tool_name] = runtime_tool
+        tool_registry._tools_by_id = {tool.id: tool for tool in tool_registry._tools_by_name.values()}
 
     try:
         await state.sync_system_tools_to_db(database)
@@ -339,8 +360,11 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        tool_registry._tools_by_name = {tool_name: runtime_tool}
-        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+        tool_registry._tools_by_name = {
+            name: tool for name, tool in original_tools.items() if name in BASELINE_TOOL_LABELS
+        }
+        tool_registry._tools_by_name[tool_name] = runtime_tool
+        tool_registry._tools_by_id = {tool.id: tool for tool in tool_registry._tools_by_name.values()}
 
     try:
         await state.sync_system_tools_to_db(database)
@@ -661,13 +685,13 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
         await database.close()
 
 
-async def test_full_agent_configuration_failure_rolls_back_every_assignment() -> None:
+async def test_agent_configuration_rolls_back_scalar_and_tools_when_approval_override_is_missing() -> None:
     database = await _make_database()
     suffix = uuid4().hex
     agent_id = f"configuration-update-atomic-{suffix}"
     tool_id = uuid4()
     tool_name = f"configuration_update_tool_{suffix}"
-    missing_artifact_id = uuid4()
+    missing_tool_id = uuid4()
 
     try:
         async with database.async_session_factory() as session:
@@ -685,12 +709,12 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
 
         await database.replace_agent_tool_assignments(agent_id, [str(tool_id)])
 
-        with pytest.raises(IntegrityError):
+        with pytest.raises(ValueError, match="Active tool assignment"):
             await database.update_agent_configuration(
                 agent_id,
                 {"description": "Must roll back"},
                 tool_ids=[],
-                artifact_ids=[str(missing_artifact_id)],
+                tool_approval_overrides={str(missing_tool_id): True},
             )
 
         persisted_agent = await database.get_agent(agent_id)
@@ -701,85 +725,6 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
             await session.execute(text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
-            await session.commit()
-        await database.close()
-
-
-async def test_artifact_attach_snapshot_preserves_existing_assignment_provenance() -> None:
-    database = await _make_database()
-    suffix = uuid4().hex
-    agent_id = f"artifact-preserve-source-{suffix}"
-    existing_artifact_id = uuid4()
-    new_artifact_id = uuid4()
-
-    try:
-        async with database.async_session_factory() as session:
-            session.add(Agent(id=agent_id, name=f"ArtifactPreserveSource{suffix}"))
-            session.add_all(
-                [
-                    ArtifactModel(
-                        id=existing_artifact_id,
-                        name=f"artifact_preserve_existing_{suffix}",
-                        description="Existing system artifact",
-                        label="Existing artifact",
-                        available=True,
-                        is_active=True,
-                    ),
-                    ArtifactModel(
-                        id=new_artifact_id,
-                        name=f"artifact_preserve_new_{suffix}",
-                        description="New user artifact",
-                        label="New artifact",
-                        available=True,
-                        is_active=True,
-                    ),
-                ]
-            )
-            await session.flush()
-            await session.execute(
-                text("""
-                    INSERT INTO agent_artifacts (
-                        agent_id, artifact_id, is_active, assignment_source
-                    )
-                    VALUES (
-                        :agent_id, CAST(:artifact_id AS uuid), true, :assignment_source
-                    ), (
-                        :agent_id, CAST(:reactivated_artifact_id AS uuid), false, :assignment_source
-                    )
-                """),
-                {
-                    "agent_id": agent_id,
-                    "artifact_id": str(existing_artifact_id),
-                    "reactivated_artifact_id": str(new_artifact_id),
-                    "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-                },
-            )
-            await session.commit()
-
-        async with database.async_session_factory() as session:
-            await database.replace_agent_assignments_in_session(
-                session,
-                agent_id,
-                artifact_ids=[str(new_artifact_id)],
-                add_artifact_ids=True,
-            )
-            await session.commit()
-
-        assert await _artifact_assignment(database, agent_id, existing_artifact_id) == (
-            True,
-            SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-        )
-        assert await _artifact_assignment(database, agent_id, new_artifact_id) == (
-            True,
-            USER_ASSIGNMENT_SOURCE,
-        )
-    finally:
-        async with database.async_session_factory() as session:
-            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
-            await session.execute(
-                text("DELETE FROM artifacts WHERE id = ANY(CAST(:artifact_ids AS uuid[]))"),
-                {"artifact_ids": [str(existing_artifact_id), str(new_artifact_id)]},
-            )
             await session.commit()
         await database.close()
 
@@ -825,8 +770,7 @@ async def _seed_assignment(
 async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A resource-only (preserve) snapshot keeps provenance, grants required tools,
-    creates no off-rows, and leaves later system convergence able to grant defaults."""
+    """Omitting tool_ids preserves explicit/system ownership without disabling catalog tools."""
     database = await _make_database()
     suffix = uuid4().hex
     agent_id = f"preserve-provenance-{suffix}"
@@ -834,11 +778,9 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
     user_tool_id = uuid4()
     system_tool_id = uuid4()
     unrelated_tool_id = uuid4()
-    required_tool_id = uuid4()
     user_tool_name = f"preserve_user_{suffix}"
     system_tool_name = f"preserve_system_{suffix}"
     unrelated_tool_name = f"preserve_unrelated_{suffix}"
-    required_tool_name = f"preserve_required_{suffix}"
     future_tool_name = f"preserve_future_{suffix}"
     future_tool = Tool(name=future_tool_name, description="Future default probe", func=lambda: {"ok": True})
     state = TenantToolState()
@@ -849,24 +791,17 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
     await _seed_active_tool(database, user_tool_id, user_tool_name)
     await _seed_active_tool(database, system_tool_id, system_tool_name)
     await _seed_active_tool(database, unrelated_tool_id, unrelated_tool_name)
-    await _seed_active_tool(database, required_tool_id, required_tool_name)
     await _seed_assignment(database, agent_id, user_tool_id, USER_ASSIGNMENT_SOURCE)
     await _seed_assignment(database, agent_id, system_tool_id, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
 
     try:
-        # Resource-only update: the desired set is the current active tools plus a
-        # newly-required tool (as the service computes after expanding a resource).
         await database.update_agent_configuration(
             agent_id,
             {},
-            tool_ids=[str(user_tool_id), str(system_tool_id), str(required_tool_id)],
-            preserve_existing_tool_sources=True,
         )
 
         assert await _assignment(database, agent_id, system_tool_name) == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
         assert await _assignment(database, agent_id, user_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
-        # Newly-required rows are stamped user-owned so default reassignment pruning cannot flap them.
-        assert await _assignment(database, agent_id, required_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
         # No off-row is written for an unrelated catalog tool.
         assert await _assignment(database, agent_id, unrelated_tool_name) is None
 
@@ -901,7 +836,6 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
                         user_tool_name,
                         system_tool_name,
                         unrelated_tool_name,
-                        required_tool_name,
                         future_tool_name,
                     ]
                 },
@@ -935,7 +869,6 @@ async def test_explicit_tool_update_flips_snapshot_to_user_owned() -> None:
             agent_id,
             {},
             tool_ids=[str(user_tool_id)],
-            preserve_existing_tool_sources=False,
         )
 
         assert await _assignment(database, agent_id, user_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
@@ -1016,53 +949,5 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
                 text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
                 {"tool_names": [active_tool_name, disabled_tool_name, never_assigned_inactive_name]},
             )
-            await session.commit()
-        await database.close()
-
-
-async def test_resolve_agent_tool_snapshot_merges_current_and_reports_preserve() -> None:
-    """The shared resolver reads the current snapshot under the agent lock and reports
-    preserve=True only when tools were not explicitly requested."""
-    database = await _make_database()
-    suffix = uuid4().hex
-    agent_id = f"resolve-snapshot-{suffix}"
-    agent_name = f"ResolveSnapshot{suffix}"
-    tool_id = uuid4()
-    tool_name = f"resolve_current_{suffix}"
-
-    async with database.async_session_factory() as session:
-        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
-        await session.commit()
-    await _seed_active_tool(database, tool_id, tool_name)
-    await _seed_assignment(database, agent_id, tool_id, USER_ASSIGNMENT_SOURCE)
-
-    try:
-        async with database.async_session_factory() as session:
-            expanded, preserve = await resolve_agent_tool_snapshot(
-                session,
-                agent_id,
-                requested_tool_ids=None,
-                requested_kb_ids=None,
-                requested_skill_ids=None,
-                requested_artifact_ids=[],
-            )
-        assert preserve is True
-        assert expanded == [str(tool_id)]
-
-        async with database.async_session_factory() as session:
-            expanded_explicit, preserve_explicit = await resolve_agent_tool_snapshot(
-                session,
-                agent_id,
-                requested_tool_ids=[],
-                requested_kb_ids=None,
-                requested_skill_ids=None,
-                requested_artifact_ids=None,
-            )
-        assert preserve_explicit is False
-        assert expanded_explicit == []
-    finally:
-        async with database.async_session_factory() as session:
-            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
-            await session.execute(text("DELETE FROM tools WHERE name = :tool_name"), {"tool_name": tool_name})
             await session.commit()
         await database.close()

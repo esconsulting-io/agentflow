@@ -80,31 +80,13 @@ async def get_agent_lab_available_resource_ids(
     include_skills: bool,
     include_artifacts: bool,
 ) -> tuple[set[str], set[str]]:
-    skill_ids: set[str] = set()
-    artifact_ids: set[str] = set()
+    """Skill and artifact IDs the source agent is entitled to, including graph-derived ones."""
     if not include_skills and not include_artifacts:
-        return skill_ids, artifact_ids
-    async with db.async_session_factory() as session:
-        if include_skills:
-            skill_ids = set(
-                (
-                    await session.execute(
-                        text("SELECT s.id::text " + _SKILL_SCOPE + " AND s.id IS NOT NULL"),
-                        {"agent_id": agent_id},
-                    )
-                )
-                .scalars()
-                .all()
-            )
-        if include_artifacts:
-            artifact_ids = set(
-                (
-                    await session.execute(
-                        text("SELECT r.id::text " + _ARTIFACT_SCOPE + " AND r.id IS NOT NULL"),
-                        {"agent_id": agent_id},
-                    )
-                )
-                .scalars()
-                .all()
-            )
-    return skill_ids, artifact_ids
+        return set(), set()
+    from framework.services.runtime_resource_catalog import runtime_resource_catalog
+
+    resources = await runtime_resource_catalog(db=db, agent_id=agent_id, omit_unavailable_producers=True)
+    return (
+        {skill.id for skill in resources.skills} if include_skills else set(),
+        {artifact.id for artifact in resources.artifacts} if include_artifacts else set(),
+    )

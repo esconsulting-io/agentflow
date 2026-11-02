@@ -13,6 +13,8 @@ def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> st
 
 
 @artifact(
+    required_tools=("planning", "update_plan"),
+    required_skills=("planning",),
     artifact_type="draft_plan",
     label="Plan",
     icon="checklist",
@@ -23,7 +25,6 @@ def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> st
     auto_open="on_complete",
     supports_streaming=False,
     llm_authored=False,
-    new_agent_order=30,
     progress_update_interval_bytes=24,
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

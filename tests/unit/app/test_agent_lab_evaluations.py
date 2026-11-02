@@ -351,6 +351,12 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     monkeypatch.setattr(improvements.lab, "get_active_agent_tool_assignments", assignments)
     resource_ids = AsyncMock(return_value=(set(), set()))
     monkeypatch.setattr(improvements.lab, "get_agent_lab_available_resource_ids", resource_ids)
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
     monkeypatch.setattr(
         improvements.lab,
         "resolve_tenant_model",

@@ -1,7 +1,7 @@
 {
   "default_max_checkouts": 1,
   "allowed": {
-    "chat.turn": 53.0
+    "chat.turn": 54.0
   },
   "uncovered": []
 }

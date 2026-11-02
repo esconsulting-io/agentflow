@@ -134,21 +134,20 @@ def validate_skill_required_tools(value: object) -> list[str]:
     legitimately outlive tool activation (every framework-seeded skill already
     references tools inactive in some tenants). Existence is enforced at the
     boundary that needs it: runtime ``Skill.is_available_for_runtime`` hides the
-    skill when a required tool is absent, and attach/convergence
-    (``_expand_required_tool_ids_in_session``) raises loudly when an agent must
+    skill when a required tool is absent, and dependency convergence
+    (``sync_agent_tool_requirements``) raises loudly when an agent must
     actually receive the tool.
     """
     return _validate_skill_tool_requirements(value, field_name="required_tools")
 
 
 def validate_skill_required_artifacts(value: object) -> list[str]:
-    """Validate exact artifact type names a skill teaches, all of which must be available.
+    """Validate exact artifact type names a skill teaches; the dependency graph includes them with the skill.
 
     Format-only, like ``validate_skill_required_tools``: artifact types are
-    per-tenant rows, so existence is enforced where it matters. Runtime
-    ``Skill.is_available_for_runtime`` hides the skill unless every type is
-    assigned and runtime-enabled for the run, and attach convergence raises when
-    an agent must receive a type the tenant does not have.
+    per-tenant rows, so existence is enforced where it matters. The runtime
+    resource graph omits the skill for a run in which one of its artifact types
+    is missing, paused or policy-disabled.
     """
     validated = validate_required_artifact_types(value, owner_label="Skill")
     if len(validated) > MAX_REQUIRED_ARTIFACTS_PER_SKILL:

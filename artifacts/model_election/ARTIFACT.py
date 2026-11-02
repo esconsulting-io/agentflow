@@ -4,6 +4,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
+    required_tools=("model_election",),
     artifact_type="model_election",
     label="Model Election",
     icon="check_circle",
@@ -12,7 +13,6 @@ from framework.artifacts import artifact
     auto_open="on_complete",
     supports_streaming=False,
     llm_authored=False,
-    new_agent_order=100,
     description="A deliberated multi-LLM vote with a final tally, produced by the Model Election tool. Written imperatively by the tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

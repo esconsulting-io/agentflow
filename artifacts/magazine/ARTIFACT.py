@@ -40,7 +40,6 @@ MAGAZINE_PROGRESS_UPDATES = (
     progress_update_interval_bytes=1600,
     export_formats=("html",),
     default_export_format="html",
-    new_agent_order=80,
     description="A rich, self-contained HTML magazine rendered inline as a durable artifact. Emit <magazine> for editorial layouts and visual presentations; not for short answers or simple tables.",
     agent=["MainAgent"],
 )

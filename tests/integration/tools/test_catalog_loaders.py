@@ -17,8 +17,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text as sa_text
 
-from framework.artifacts.catalog import resolve_runtime_artifact_types
-from framework.context.tool_context import current_agent_id, current_tools, set_runtime_artifact_types
+from framework.context.tool_context import current_agent_id, current_tools, set_runtime_resources
 from framework.database.connection import get_database
 from framework.skills import get_skill
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
@@ -372,9 +371,8 @@ async def _as(
             auth_principal=principal,
         )
         current_tools.set(tools)
-        set_runtime_artifact_types(
-            await resolve_runtime_artifact_types(agent_id=harness.agent_ids["MainAgent"], scope=None)
-        )
+        # Unbound: the loaders compose the run's skills and artifacts from the graph under this principal.
+        set_runtime_resources(None)
         return await run()
 
     return await asyncio.create_task(bound())

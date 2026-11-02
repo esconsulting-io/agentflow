@@ -555,16 +555,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         list_sub_agents=lambda: [],
     )
     monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=runtime_agent))
-    monkeypatch.setattr(
-        management,
-        "resolve_agent_tool_snapshot",
-        AsyncMock(
-            side_effect=lambda _session, _agent_id, *, requested_tool_ids, **_kwargs: (
-                list(requested_tool_ids) if requested_tool_ids is not None else [],
-                requested_tool_ids is None,
-            )
-        ),
-    )
+    monkeypatch.setattr(management, "lock_catalog_resource_assignments", AsyncMock())
     monkeypatch.setattr(
         management,
         "get_active_agent_tool_assignments",
@@ -620,7 +611,6 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         "artifact_ids": [artifact_id],
         "guardrail_ids": None,
         "tool_approval_overrides": None,
-        "preserve_existing_tool_sources": False,
     }
     assert validate_kbs.await_count == 2
     assert validate_kbs.await_args_list[1].args[1] == [kb_id]

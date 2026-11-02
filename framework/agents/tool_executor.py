@@ -42,14 +42,14 @@ from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
     get_auth_principal,
-    get_runtime_artifact_types,
+    get_runtime_resources,
     get_tenant_id,
     get_tool_approval_policy,
     get_tools,
     get_user_id,
     set_agent_id,
     set_agent_name,
-    set_runtime_artifact_types,
+    set_runtime_resources,
     set_tools,
 )
 from framework.database.connection import get_database
@@ -332,7 +332,7 @@ def _runner_agent_context(executable: Any) -> Iterator[None]:
     previous_agent_id = get_agent_id()
     previous_agent_name = get_agent_name()
     previous_tools = get_tools()
-    previous_artifact_types = get_runtime_artifact_types()
+    previous_runtime_resources = get_runtime_resources()
     bind_agent_context()
     try:
         yield
@@ -340,7 +340,7 @@ def _runner_agent_context(executable: Any) -> Iterator[None]:
         set_agent_id(previous_agent_id)
         set_agent_name(previous_agent_name)
         set_tools(previous_tools)
-        set_runtime_artifact_types(previous_artifact_types)
+        set_runtime_resources(previous_runtime_resources)
 
 
 def _should_persist_interaction_event(
@@ -1520,6 +1520,7 @@ class ToolExecutor:
         own_assignment_agent_id: str | None = None,
         own_assignment_tool_names: frozenset[str] = frozenset(),
         own_tool_fingerprints: dict[str, str] | None = None,
+        runtime_tool_fingerprints: dict[str, str] | None = None,
     ):
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
@@ -1543,6 +1544,7 @@ class ToolExecutor:
         self.own_assignment_agent_id = own_assignment_agent_id
         self.own_assignment_tool_names = own_assignment_tool_names
         self.own_tool_fingerprints = own_tool_fingerprints
+        self.runtime_tool_fingerprints = runtime_tool_fingerprints
         # Agent._prepare_run creates one ToolExecutor for one _do() run. Keep
         # failed-call memory across execute() calls in that run so the model's
         # next loop iteration cannot pay for the same failed call again.
@@ -1600,7 +1602,13 @@ class ToolExecutor:
 
         async def _recheck() -> None:
             db = await get_database()
-            await require_active_agent_tools(db, agent_id, {authorization_name}, expected)
+            await require_active_agent_tools(
+                db,
+                agent_id,
+                {authorization_name},
+                expected,
+                runtime_fingerprints=self.runtime_tool_fingerprints,
+            )
 
         return _recheck
 
@@ -1627,6 +1635,7 @@ class ToolExecutor:
             agent_id=agent_id,
             tool_names={authorization_name},
             expected_tool_fingerprints=expected,
+            runtime_tool_fingerprints=self.runtime_tool_fingerprints,
         )
 
     def _build_sub_agent_execution_guard(self, child_id: str) -> Any | None:
@@ -1799,6 +1808,7 @@ class ToolExecutor:
                             owner_tool_names,
                             owner_fingerprints,
                             session=recheck_session,
+                            runtime_fingerprints=self.runtime_tool_fingerprints,
                         )
                     if recheck_relationships:
                         try:

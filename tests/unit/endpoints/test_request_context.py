@@ -92,6 +92,7 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
         tenant_name="syncly",
     )
     expected_agent = SimpleNamespace(name="MainAgent", role="agent", _db_agent_id="main-agent-id")
+    expected_agent.with_runtime_tool_catalog = AsyncMock(return_value=expected_agent)
 
     async def fake_load_user_settings(user_id: str):
         assert user_id == principal.user_id
@@ -142,7 +143,9 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
 
     async def load_agent(_agent_id: str):
         await availability.get_integration_availability("perplexity", tenant_id="syncly")
-        return SimpleNamespace(name="MainAgent", _db_agent_id="agent-id")
+        agent = SimpleNamespace(name="MainAgent", _db_agent_id="agent-id")
+        agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
+        return agent
 
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
     for request_number in (1, 2):

@@ -37,11 +37,11 @@ from sqlalchemy.exc import DBAPIError
 from framework.content_layout import validate_agent_names
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import KnowledgeBaseError
-from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
 from framework.llm.litellm_errors import litellm_exception_types
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 
 logger = get_logger()
 
@@ -392,7 +392,7 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
             )
         kbs_deactivated += result.rowcount or 0
 
-        await sync_knowledge_base_capability_assignments(db, session=session)
+        await sync_agent_tool_requirements(db, session=session)
         await session.commit()
 
     if name_collisions:

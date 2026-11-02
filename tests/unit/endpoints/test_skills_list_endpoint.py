@@ -16,6 +16,7 @@ from framework.skills import Skill
 from framework.skills.defaults import (
     DEFAULT_NEW_AGENT_SKILL_NAMES,
     default_skill_ids_for_new_agents,
+    load_skill_defaults,
     skill_id_for,
 )
 
@@ -53,6 +54,7 @@ def _expected_skill_fields(
     )
     return {
         "required_tools": sorted(skill.required_tools),
+        "required_skills": [],
         "required_artifacts": sorted(skill.required_artifacts),
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
@@ -174,20 +176,11 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
 
 @pytest.mark.asyncio
 async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    expected = (
-        "brand",
-        "goal-management",
-        "html-canvas",
-        "html-template-registry",
-        "motion-html-canvas",
-        "podcast-production",
-        "report-preparation",
-        "rich-ui",
-    )
+    expected = ("brand", "rich-ui")
     assert expected == DEFAULT_NEW_AGENT_SKILL_NAMES
     assert default_skill_ids_for_new_agents() == [skill_id_for(name) for name in expected]
 
-    skills = [_skill(id=skill_id_for(name), name=name) for name in (*expected, "meeting-recap")]
+    skills = [_skill(id=skill.id, name=skill.name) for skill in load_skill_defaults()]
 
     async def _list_skills(*, db, include_disabled: bool = False, session=None) -> list[Skill]:
         return skills
@@ -776,204 +769,6 @@ async def test_create_skill_forwards_required_tools(monkeypatch: pytest.MonkeyPa
     )
 
     assert create_calls[0]["required_tools"] == ["a_tool"]
-
-
-def _stub_update_convergence(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    skill: Skill,
-    agent_ids: list[str],
-    attach: object,
-) -> list[dict]:
-    """Wire ``update_skill`` deps for convergence tests; return captured update kwargs."""
-    update_calls: list[dict] = []
-
-    class _FakeDB:
-        async_session_factory = staticmethod(_catalog_session)
-
-        async def update_db_skill(self, skill_id: str, **kwargs):
-            update_calls.append({"skill_id": skill_id, **kwargs})
-            return {"id": skill_id}
-
-        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
-            return {sid: [] for sid in skill_ids}
-
-        async def get_agent_ids_by_skill(self, skill_ids: list[str]) -> list[str]:
-            return list(agent_ids)
-
-    async def _require_skill_mutation(_skill, _current_user) -> bool:
-        return True
-
-    async def _get_database():
-        return _FakeDB()
-
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
-        return skill
-
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:
-        return []
-
-    async def _record_audit_event(**_kwargs) -> None:
-        return None
-
-    async def _invalidate_runtime(**_kwargs) -> None:
-        return None
-
-    monkeypatch.setattr(skills_endpoint, "_require_skill_mutation", _require_skill_mutation)
-    monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
-    monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-    monkeypatch.setattr(skills_endpoint, "invalidate_tenant_runtime_caches", _invalidate_runtime)
-    monkeypatch.setattr(skills_endpoint, "record_audit_event", _record_audit_event)
-    monkeypatch.setattr(skills_endpoint, "attach_agent_resource_with_required_tools", attach)
-    monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
-    _patch_admin_lookup(monkeypatch, is_admin=True)
-    return update_calls
-
-
-@pytest.mark.asyncio
-async def test_update_required_tools_reconverges_attached_agents(monkeypatch: pytest.MonkeyPatch) -> None:
-    skill = _skill_with_required_tools(
-        id="dddddddd-eeee-ffff-0000-111111111111",
-        name="custom-skill",
-        required_tools=frozenset(),
-    )
-    attach_calls: list[dict] = []
-
-    async def _attach(_db, agent_db_id: str, **kwargs) -> None:
-        attach_calls.append({"agent_db_id": agent_db_id, **kwargs})
-
-    update_calls = _stub_update_convergence(monkeypatch, skill=skill, agent_ids=["agent-1", "agent-2"], attach=_attach)
-
-    await skills_endpoint.update_skill(
-        skills_endpoint.SkillUpdateRequest(required_tools=["search_web"]),
-        id_or_name="custom-skill",
-        current_user=_current_user(),
-    )
-
-    assert update_calls[0]["required_tools"] == ["search_web"]
-    assert [call["agent_db_id"] for call in attach_calls] == ["agent-1", "agent-2"]
-    assert all(call["resource_type"] == "skill" and call["resource_id"] == skill.id for call in attach_calls)
-
-
-@pytest.mark.asyncio
-async def test_update_required_tools_noop_still_reconverges(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A same-value ``required_tools`` update still re-runs convergence (idempotent),
-    # so the activate-then-retry flow converges holding agents even when the stored
-    # value is unchanged. Convergence is a safe no-op when agents already hold the tools.
-    skill = _skill_with_required_tools(
-        id="eeeeeeee-ffff-0000-1111-222222222222",
-        name="custom-skill",
-        required_tools=frozenset({"search_web"}),
-    )
-    attach_calls: list[dict] = []
-
-    async def _attach(_db, agent_db_id: str, **kwargs) -> None:
-        attach_calls.append({"agent_db_id": agent_db_id, **kwargs})
-
-    _stub_update_convergence(monkeypatch, skill=skill, agent_ids=["agent-1", "agent-2"], attach=_attach)
-
-    # Same set (order-insensitive) as stored → convergence still runs for holding agents.
-    await skills_endpoint.update_skill(
-        skills_endpoint.SkillUpdateRequest(required_tools=["search_web"]),
-        id_or_name="custom-skill",
-        current_user=_current_user(),
-    )
-
-    assert [call["agent_db_id"] for call in attach_calls] == ["agent-1", "agent-2"]
-    assert all(call["resource_type"] == "skill" and call["resource_id"] == skill.id for call in attach_calls)
-
-
-@pytest.mark.asyncio
-async def test_update_without_required_tools_skips_reconvergence(monkeypatch: pytest.MonkeyPatch) -> None:
-    # ``required_tools`` absent from the request body (``None``) asserts nothing about
-    # the tool set, so convergence must not run.
-    skill = _skill_with_required_tools(
-        id="eeeeeeee-ffff-0000-1111-333333333333",
-        name="custom-skill",
-        required_tools=frozenset({"search_web"}),
-    )
-
-    async def _attach(_db, _agent_db_id: str, **_kwargs) -> None:
-        raise AssertionError("convergence must not run when required_tools is absent from the request")
-
-    _stub_update_convergence(monkeypatch, skill=skill, agent_ids=["agent-1"], attach=_attach)
-
-    await skills_endpoint.update_skill(
-        skills_endpoint.SkillUpdateRequest(description="new description"),
-        id_or_name="custom-skill",
-        current_user=_current_user(),
-    )
-
-
-@pytest.mark.asyncio
-async def test_update_required_tools_propagates_missing_tool_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
-    skill = _skill_with_required_tools(
-        id="ffffffff-0000-1111-2222-333333333333",
-        name="custom-skill",
-        required_tools=frozenset(),
-    )
-
-    async def _attach(_db, _agent_db_id: str, **_kwargs) -> None:
-        raise HTTPException(status_code=409, detail="Required tools are missing or inactive: search_web")
-
-    _stub_update_convergence(monkeypatch, skill=skill, agent_ids=["agent-1"], attach=_attach)
-
-    with pytest.raises(HTTPException) as exc:
-        await skills_endpoint.update_skill(
-            skills_endpoint.SkillUpdateRequest(required_tools=["search_web"]),
-            id_or_name="custom-skill",
-            current_user=_current_user(),
-        )
-
-    assert exc.value.status_code == 409
-    assert "missing or inactive" in exc.value.detail
-
-
-@pytest.mark.asyncio
-async def test_update_required_tools_invalidates_caches_when_convergence_conflicts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The skill row is persisted before convergence runs, so even when convergence
-    # raises a 409 (a holding agent is missing an inactive required tool) the
-    # tenant-scoped prompt-block cache and runtime tool cache MUST still be
-    # invalidated — otherwise the stale ``available_skills`` catalog keeps serving
-    # the pre-update state. The 409 must still propagate to the caller.
-    skill = _skill_with_required_tools(
-        id="ffffffff-0000-1111-2222-444444444444",
-        name="custom-skill",
-        required_tools=frozenset(),
-    )
-
-    async def _attach(_db, _agent_db_id: str, **_kwargs) -> None:
-        raise HTTPException(status_code=409, detail="Required tools are missing or inactive: search_web")
-
-    _stub_update_convergence(monkeypatch, skill=skill, agent_ids=["agent-1"], attach=_attach)
-
-    prompt_cache_calls: list[str] = []
-    runtime_cache_calls: list[dict] = []
-
-    def _invalidate_prompt(tenant: str) -> None:
-        prompt_cache_calls.append(tenant)
-
-    async def _invalidate_runtime(**kwargs) -> None:
-        runtime_cache_calls.append(kwargs)
-
-    monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", _invalidate_prompt)
-    monkeypatch.setattr(skills_endpoint, "invalidate_tenant_runtime_caches", _invalidate_runtime)
-
-    with pytest.raises(HTTPException) as exc:
-        await skills_endpoint.update_skill(
-            skills_endpoint.SkillUpdateRequest(required_tools=["search_web"]),
-            id_or_name="custom-skill",
-            current_user=_current_user(),
-        )
-
-    assert exc.value.status_code == 409
-    assert prompt_cache_calls, "prompt-block cache must be invalidated even when convergence 409s"
-    assert runtime_cache_calls and runtime_cache_calls[0].get("tools") is True, (
-        "runtime tool cache must be invalidated even when convergence 409s"
-    )
 
 
 @pytest.mark.asyncio

@@ -11,23 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
-from framework.context.tool_context import set_runtime_artifact_types
 from framework.models.agent_models import PlanOperation
 from framework.services.artifact_service import ArtifactService
-from framework.tools.catalog import PLANNING_TOOL_NAMES
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tools.internal import plan_update, planning
 
 pytestmark = [pytest.mark.unit]
-
-
-def test_planning_and_update_plan_share_agent_scope():
-    """The plan artifact tools belong only to MainAgent."""
-    for tool_name in PLANNING_TOOL_NAMES:
-        targets = {name for name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if tool_name in tools}
-        assert targets == {MAIN_AGENT_NAME}, tool_name
 
 
 def test_planning_is_a_normal_assignable_tool_and_reflection_is_not_catalogued():
@@ -43,14 +34,14 @@ def test_selected_planning_tool_includes_update_plan_tool():
     agent = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
     agent.register_tool(planning.planning._tool)
     agent.register_tool(plan_update.update_plan._tool)
-    set_runtime_artifact_types(frozenset({"draft_plan"}))
+    bind_runtime_artifact_types_fixture(frozenset({"draft_plan"}))
 
     try:
         tool_names = {
             definition["function"]["name"] for definition in agent._resolve_selected_tool_definitions(["planning"])
         }
     finally:
-        set_runtime_artifact_types(None)
+        bind_runtime_artifact_types_fixture(None)
 
     assert {"planning", "update_plan"} <= tool_names
 
