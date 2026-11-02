@@ -133,7 +133,7 @@ from framework.llm.response_formats import (
 )
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig, ReflectionResult
+from framework.models.agent_models import AgentConfig, ReflectionResult, StepStatus
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
@@ -154,6 +154,7 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.prompts.context_aggregation import defer_next_attached_document
+from framework.prompts.system_context import wrap_system_reminders
 from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
@@ -192,6 +193,7 @@ from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
 )
+from tools.internal.plan_contract import PLAN_TOOL_NAMES, DraftPlanStep
 
 logger = get_logger()
 
@@ -236,6 +238,42 @@ _TURN_BUDGET_WARNING_CONTENT = (
     "Prioritize completing the user's core ask; batch any remaining independent "
     "tool calls into this turn, then deliver the answer."
 )
+# Consecutive non-plan tool iterations tolerated before the turn loop reminds
+# the agent to advance its plan's step statuses.
+_PLAN_STALENESS_TURN_THRESHOLD = 3
+
+
+def _format_step_ids(step_ids: list[str]) -> str:
+    if len(step_ids) == 1:
+        return step_ids[0]
+    return "steps " + ", ".join(step_ids)
+
+
+def _plan_staleness_reminder(steps: list[DraftPlanStep], *, iterations: int) -> str | None:
+    """Top-of-turn nudge text, or ``None`` when the plan has nothing to advance."""
+    in_progress = [step.id for step in steps if step.status == StepStatus.IN_PROGRESS]
+    pending = [step.id for step in steps if step.status == StepStatus.PENDING]
+    if not in_progress and not pending:
+        return None
+    clauses = []
+    if in_progress:
+        clauses.append(f"{_format_step_ids(in_progress)} in_progress")
+    if pending:
+        clauses.append(f"{_format_step_ids(pending)} pending")
+    return (
+        f"The plan has {' and '.join(clauses)}, but no plan update across {iterations} turns of other tool work. "
+        "Advance the statuses with update_plan (batch complete_step/start_step in one call), "
+        "or revise the plan if the approach has changed. A frozen plan reads to the user as a hung task."
+    )
+
+
+def _plan_completion_reminder(step_ids: list[str]) -> str:
+    """Completion-seam nudge text for steps still ``in_progress`` at the final answer."""
+    return (
+        f"You are about to finish, but {_format_step_ids(step_ids)} still marked in_progress. "
+        "Close it with update_plan (complete_step, and start_step for whatever comes next) before finishing, "
+        "or revise the plan if the approach has changed."
+    )
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -4523,6 +4561,16 @@ class Agent(PromptMixin, Executable):
                 if can_recheck_completion and pending_completion_continuation:
                     run_state.turn_budget.record_completion_continuation_recheck(ts.turn)
                     continue
+                # A final answer while a plan step is still in_progress gets one
+                # nudge and one more turn to close it; if the model still does not
+                # update, complete anyway (no completion loop). Shares the bounded
+                # completion-recheck budget with the continuation recheck above.
+                if run_state.turn_budget.can_recheck_completion_continuation() and await self._nudge_incomplete_plan(
+                    context=context,
+                    run_state=run_state,
+                ):
+                    run_state.turn_budget.record_completion_continuation_recheck(ts.turn)
+                    continue
                 ts.completed = True
                 break
             if outcome == TurnOutcome.FAIL:
@@ -4611,6 +4659,94 @@ class Agent(PromptMixin, Executable):
             )
             return False, exc
         return bool(pending_injection_parts), None
+
+    def _append_plan_staleness_reminder(self, context: ExecutionContext, reminder: str) -> None:
+        """Append a plan-staleness reminder to the in-memory history.
+
+        Stamped exactly like the sub-agent parent-injection and mid-turn
+        artifact-edit continuations (``INJECTED_CONTINUATION_KEY`` so the
+        hydration sweep does not treat it as a fresh user turn); wrapped in the
+        established ``<system_reminders>`` envelope. Ephemeral — no backing
+        conversation part, so no ``_seq``.
+        """
+        context.conversation_history.append(
+            {
+                "role": "user",
+                "content": wrap_system_reminders(reminder),
+                INJECTED_CONTINUATION_KEY: True,
+            }
+        )
+
+    async def _maybe_nudge_stale_plan(self, *, context: ExecutionContext, run_state: _RunState) -> None:
+        """Top-of-turn: remind the agent when non-plan work has outpaced plan updates.
+
+        Fires at most once per stale stretch (all flags reset when a plan tool
+        runs). Reads the authoritative plan only when the stale counter first
+        crosses the threshold, so a disciplined or plan-free run issues no query
+        at all and a stale run issues one query per stretch — never per turn.
+        """
+        if context.parent_call_id is not None or context.conversation_id is None:
+            return
+        tracker = run_state.plan_staleness
+        if tracker.stale_checked_since_plan_tool:
+            return
+        if tracker.iterations_since_plan_tool < _PLAN_STALENESS_TURN_THRESHOLD:
+            return
+        from tools.internal.planning import latest_plan_steps
+
+        steps = await latest_plan_steps(context.conversation_id)
+        # One evaluation per stretch: whether or not there is anything to nudge,
+        # do not re-query until a plan tool resets the stretch.
+        tracker.stale_checked_since_plan_tool = True
+        if not steps:
+            return
+        reminder = _plan_staleness_reminder(steps, iterations=tracker.iterations_since_plan_tool)
+        if reminder is None:
+            return
+        self._append_plan_staleness_reminder(context, reminder)
+        logger.info(
+            "Nudged stale plan",
+            event="agent.plan_staleness_nudge.fired",
+            data={
+                "conversation_id": context.conversation_id,
+                "call_id": context.call_id,
+                "iterations_since_plan_tool": tracker.iterations_since_plan_tool,
+            },
+        )
+
+    async def _nudge_incomplete_plan(self, *, context: ExecutionContext, run_state: _RunState) -> bool:
+        """Completion seam: nudge (and grant one more turn) when a step is left in_progress.
+
+        Returns ``True`` when a reminder was injected so the loop takes one more
+        turn. Evaluated at most once per stale stretch — if the model still does
+        not close the step, the run completes regardless (no completion loop).
+        """
+        if context.parent_call_id is not None or context.conversation_id is None:
+            return False
+        tracker = run_state.plan_staleness
+        if tracker.completion_checked_since_plan_tool:
+            return False
+        # No tool ran this run — a pure-chat answer cannot have left a plan step
+        # mid-flight, so skip the plan read entirely.
+        if not tracker.tool_activity_seen:
+            return False
+        from tools.internal.planning import latest_plan_steps
+
+        steps = await latest_plan_steps(context.conversation_id)
+        # One evaluation per stretch regardless of outcome — no completion loop.
+        tracker.completion_checked_since_plan_tool = True
+        if not steps:
+            return False
+        in_progress = [step.id for step in steps if step.status == StepStatus.IN_PROGRESS]
+        if not in_progress:
+            return False
+        self._append_plan_staleness_reminder(context, _plan_completion_reminder(in_progress))
+        logger.info(
+            "Nudged in_progress plan at completion",
+            event="agent.plan_completion_nudge.fired",
+            data={"conversation_id": context.conversation_id, "call_id": context.call_id, "in_progress": in_progress},
+        )
+        return True
 
     async def _emit_turn_retry_backoff(
         self,
@@ -4820,6 +4956,12 @@ class Agent(PromptMixin, Executable):
             )
             if isinstance(turn_continuation_error, asyncio.CancelledError):
                 raise turn_continuation_error
+
+        # Root scope: nudge if the plan has gone stale (non-plan tool work has
+        # outpaced status updates). Runs after mid-turn artifact actions are
+        # delivered so a sidebar plan edit counts first; reads the plan at most
+        # once per stale stretch, never per turn.
+        await self._maybe_nudge_stale_plan(context=context, run_state=run_state)
 
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
@@ -5464,6 +5606,15 @@ class Agent(PromptMixin, Executable):
             function = call.get("function")
             if isinstance(function, dict) and isinstance(function.get("name"), str):
                 tool_names.append(function["name"])
+
+        # Feed the plan-staleness watcher: a plan tool resets the stale counter,
+        # any other tool advances it. The nudge (top of the next turn) fires once
+        # the counter crosses ``_PLAN_STALENESS_TURN_THRESHOLD``.
+        ran_plan_tool = any(name in PLAN_TOOL_NAMES for name in tool_names)
+        run_state.plan_staleness.record_tool_batch(
+            ran_plan_tool=ran_plan_tool,
+            ran_other_tool=bool(tool_names) and not ran_plan_tool,
+        )
 
         dispatch_phase = TracePhase.start(
             context,
