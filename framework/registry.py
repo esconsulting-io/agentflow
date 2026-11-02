@@ -740,6 +740,14 @@ class GlobalToolRegistry:
 
         return await state.sync_system_tools_to_db(db, raise_on_error=raise_on_error)
 
+    async def reload_tenant_assignments(self, db: Any) -> None:
+        """Re-read the current tenant's active assignments after a convergence outside the tool sync wrote grants."""
+        tenant_key = get_current_tenant() or "_default"
+        with self._tenant_lock:
+            state = self._tenant_states.get(tenant_key)
+        if state is not None:
+            await state._load_tool_assignments_from_db(db)
+
     async def ensure_system_tools_synced_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
         """Converge system tools once for the current tenant state."""
         tenant_key = get_current_tenant() or "_default"

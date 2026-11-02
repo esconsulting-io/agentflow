@@ -772,6 +772,10 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 
     await sync_agent_tool_requirements(db)
+    # The tool sync snapshotted assignments before these requirement grants were written.
+    from framework.registry import tool_registry
+
+    await tool_registry.reload_tenant_assignments(db)
     invalidate_tenant_prompt_block_cache(get_current_tenant())
 
     return len(synced_skill_defaults), len(synced_artifact_defaults)
