@@ -15,7 +15,6 @@ from framework.database.connection import get_database
 from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.catalog import (
@@ -1034,14 +1033,14 @@ class ToolService:
             params["runtime_names"] = catalog_runtime_names
             projection = """
                 id, name, description, source, created_by_user_id, created_at, updated_at, is_active,
-                CASE WHEN name = ANY(:runtime_names) THEN NULL ELSE function_code END AS function_code,
-                CASE WHEN name = ANY(:runtime_names) AND jsonb_typeof(configuration::jsonb) = 'object'
+                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) THEN NULL ELSE function_code END AS function_code,
+                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) AND jsonb_typeof(configuration::jsonb) = 'object'
                     THEN (SELECT COALESCE(jsonb_object_agg(key, CASE WHEN key = 'mcp'
                               THEN jsonb_build_object('server_id', value->'server_id') ELSE value END), '{}'::jsonb)
                           FROM jsonb_each(configuration::jsonb)
                           WHERE key IN ('require_approval', 'approval_timeout', 'mcp'))
                     ELSE configuration::jsonb END AS configuration,
-                CASE WHEN name = ANY(:runtime_names) AND jsonb_typeof(extra_metadata::jsonb) = 'object'
+                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) AND jsonb_typeof(extra_metadata::jsonb) = 'object'
                     THEN (SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb)
                           FROM jsonb_each(extra_metadata::jsonb)
                           WHERE key IN ('version', 'inactive_reason'))
