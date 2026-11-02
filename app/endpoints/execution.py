@@ -1560,7 +1560,9 @@ def _compare_group_id(turn_root_call_id: str) -> str:
     return group_id
 
 
-def _variant_runtime_kwargs(base_kwargs: dict[str, Any], variant: ChatResponseVariant) -> dict[str, Any]:
+def _variant_runtime_kwargs(
+    base_kwargs: dict[str, Any], variant: ChatResponseVariant, *, agent_default_model: str
+) -> dict[str, Any]:
     """Layer one variant's LLM overrides over the turn's own overrides.
 
     Only fields the variant actually set are applied, so an empty variant runs
@@ -1570,10 +1572,12 @@ def _variant_runtime_kwargs(base_kwargs: dict[str, Any], variant: ChatResponseVa
     The turn's reasoning was chosen for the turn's model, so a variant that
     states its own reasoning or runs a different model does not carry it; a
     different-model variant with no reasoning of its own runs on the agent
-    default.
+    default. "Different" is measured against the model the turn actually runs:
+    its own override, or the agent default when the request names none.
     """
     variant_kwargs = dict(base_kwargs)
-    if variant.reasoning is not None or (variant.model is not None and variant.model != base_kwargs.get("model")):
+    turn_model = base_kwargs.get("model", agent_default_model)
+    if variant.reasoning is not None or (variant.model is not None and variant.model != turn_model):
         variant_kwargs.pop("reasoning", None)
         variant_kwargs.pop("reasoning_effort", None)
     if variant.model is not None:
@@ -1835,6 +1839,7 @@ def _build_compare_variant_streams(
     *,
     slots: list[_CompareVariantSlot],
     base_kwargs: dict[str, Any],
+    agent_default_model: str,
     build_run: Callable[..., AsyncIterator[Any]],
     turn_cancellation_token: asyncio.Event,
 ) -> list[tuple[int, str, AsyncIterator[Any]]]:
@@ -1855,7 +1860,9 @@ def _build_compare_variant_streams(
                 variant_root_call_id=slot.root_call_id,
                 variant_initial_seq=slot.initial_seq,
                 variant_request_context=slot.request_context,
-                variant_kwargs=_variant_runtime_kwargs(base_kwargs, slot.variant),
+                variant_kwargs=_variant_runtime_kwargs(
+                    base_kwargs, slot.variant, agent_default_model=agent_default_model
+                ),
                 variant_cancellation_token=turn_cancellation_token if slot.variant_index == 0 else None,
             ),
         )
@@ -1896,6 +1903,7 @@ async def _compare_variant_fan_out(
     slots: list[_CompareVariantSlot],
     turn_root_call_id: str,
     base_kwargs: dict[str, Any],
+    agent_default_model: str,
     build_run: Callable[..., AsyncIterator[Any]],
 ) -> AsyncIterator[Any]:
     """Run the compare fan-out under the turn's single cancellation handle.
@@ -1919,6 +1927,7 @@ async def _compare_variant_fan_out(
             variant_streams=_build_compare_variant_streams(
                 slots=slots,
                 base_kwargs=base_kwargs,
+                agent_default_model=agent_default_model,
                 build_run=build_run,
                 turn_cancellation_token=turn_cancellation_token,
             ),
@@ -1941,6 +1950,7 @@ def _build_turn_event_generator(
     base_initial_seq: int,
     base_request_context: RuntimeContext,
     base_kwargs: dict[str, Any],
+    agent_default_model: str,
     build_run: Callable[..., AsyncIterator[Any]],
 ) -> AsyncIterator[Any]:
     """Build the turn's event stream: one completion, or a merged compare fan-out."""
@@ -1955,6 +1965,7 @@ def _build_turn_event_generator(
         slots=slots,
         turn_root_call_id=turn_root_call_id,
         base_kwargs=base_kwargs,
+        agent_default_model=agent_default_model,
         build_run=build_run,
     )
 
@@ -3180,6 +3191,7 @@ async def _chat_with_agent_impl(
                         base_initial_seq=prepared_run.initial_seq,
                         base_request_context=prepared_run.request_context,
                         base_kwargs=kwargs,
+                        agent_default_model=agent.config.llm_config["model"],
                         build_run=_build_variant_run,
                     )
                     consume_started = True

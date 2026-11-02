@@ -48,6 +48,7 @@ from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.agent_chat_runtime import derive_run_status_from_events, is_root_error_event
 from framework.utils.sse import event_to_public_dict
 
+AGENT_DEFAULT_MODEL = "openai/gpt-5.5"
 TURN_ROOT_CALL_ID = "call_root"
 GROUP_ID = _compare_group_id(TURN_ROOT_CALL_ID)
 
@@ -360,6 +361,7 @@ async def test_cancelling_the_turn_cancels_every_variant():
         slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1"), _slot(2, "call_root__v2")],
         turn_root_call_id=TURN_ROOT_CALL_ID,
         base_kwargs={},
+        agent_default_model=AGENT_DEFAULT_MODEL,
         build_run=runs.build,
     )
 
@@ -383,6 +385,7 @@ async def test_the_turn_stays_cancellable_after_variant_zero_finishes():
         slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")],
         turn_root_call_id=TURN_ROOT_CALL_ID,
         base_kwargs={},
+        agent_default_model=AGENT_DEFAULT_MODEL,
         build_run=runs.build,
     )
 
@@ -406,6 +409,7 @@ async def test_variant_zero_shares_the_turn_handle_while_siblings_keep_their_own
         slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")],
         turn_root_call_id=TURN_ROOT_CALL_ID,
         base_kwargs={},
+        agent_default_model=AGENT_DEFAULT_MODEL,
         build_run=runs.build,
     )
 
@@ -433,6 +437,7 @@ async def test_the_turn_handle_is_released_when_the_fan_out_ends():
         slots=[_slot(0, TURN_ROOT_CALL_ID), _slot(1, "call_root__v1")],
         turn_root_call_id=TURN_ROOT_CALL_ID,
         base_kwargs={},
+        agent_default_model=AGENT_DEFAULT_MODEL,
         build_run=runs.build,
     )
 
@@ -450,7 +455,11 @@ def test_variant_zero_reuses_the_turn_cancellation_handle():
 def test_variant_overrides_win_over_the_turn_settings():
     base = {"model": "openai/gpt-5.5", "temperature": 0.2, "user_id": "u1"}
 
-    overridden = _variant_runtime_kwargs(base, ChatResponseVariant(model="anthropic/claude-opus-4-8", temperature=1.1))
+    overridden = _variant_runtime_kwargs(
+        base,
+        ChatResponseVariant(model="anthropic/claude-opus-4-8", temperature=1.1),
+        agent_default_model=AGENT_DEFAULT_MODEL,
+    )
 
     assert overridden["model"] == "anthropic/claude-opus-4-8"
     assert overridden["temperature"] == 1.1
@@ -460,21 +469,28 @@ def test_variant_overrides_win_over_the_turn_settings():
 def test_unset_variant_fields_fall_back_to_the_turn_settings():
     base = {"model": "openai/gpt-5.5", "temperature": 0.2}
 
-    only_model = _variant_runtime_kwargs(base, ChatResponseVariant(model="xai/grok-4"))
+    only_model = _variant_runtime_kwargs(
+        base, ChatResponseVariant(model="xai/grok-4"), agent_default_model=AGENT_DEFAULT_MODEL
+    )
     assert only_model == {"model": "xai/grok-4", "temperature": 0.2}
 
-    empty = _variant_runtime_kwargs(base, ChatResponseVariant())
+    empty = _variant_runtime_kwargs(base, ChatResponseVariant(), agent_default_model=AGENT_DEFAULT_MODEL)
     assert empty == base
 
 
-def _compare_turn_variant_kwargs(**turn_overrides: Any) -> list[dict[str, Any]]:
+def _compare_turn_variant_kwargs(
+    *, agent_default_model: str = AGENT_DEFAULT_MODEL, **turn_overrides: Any
+) -> list[dict[str, Any]]:
     """Validate one compare request and build each variant's kwargs the way the chat endpoint does."""
     request = BaseAgentRequest.model_validate(
         {"message": "Compare these", "message_id": "msg-1", "stream": True, **turn_overrides}
     )
     base = _build_runtime_kwargs(request, user_id="u1", include_capability_overrides=True, include_llm_overrides=True)
     assert request.response_variants is not None
-    return [_variant_runtime_kwargs(base, variant) for variant in request.response_variants]
+    return [
+        _variant_runtime_kwargs(base, variant, agent_default_model=agent_default_model)
+        for variant in request.response_variants
+    ]
 
 
 def test_a_variant_carries_its_own_reasoning_not_the_turns():
@@ -507,6 +523,20 @@ def test_a_different_model_variant_does_not_inherit_the_turns_reasoning():
     assert "reasoning_effort" not in other
 
 
+def test_a_variant_naming_the_agent_default_model_inherits_the_turns_reasoning():
+    """With no turn-level model the turn runs the agent default; naming that model is not a different model."""
+    same_model, other = _compare_turn_variant_kwargs(
+        agent_default_model="openai/gpt-5.5",
+        reasoning={"mode": "effort", "effort": "high"},
+        response_variants=[{"model": "openai/gpt-5.5"}, {"model": "anthropic/claude-opus-4-8"}],
+    )
+
+    assert same_model["model"] == "openai/gpt-5.5"
+    assert same_model["reasoning"] == ReasoningConfig(mode="effort", effort="high")
+    assert other["model"] == "anthropic/claude-opus-4-8"
+    assert "reasoning" not in other
+
+
 def test_a_variant_rejects_an_invalid_reasoning_payload():
     with pytest.raises(ValidationError, match="reasoning effort mode requires an effort"):
         ChatResponseVariant.model_validate({"model": "anthropic/claude-opus-4-8", "reasoning": {"mode": "effort"}})
@@ -515,7 +545,9 @@ def test_a_variant_rejects_an_invalid_reasoning_payload():
 def test_building_variant_kwargs_does_not_mutate_the_shared_base():
     base = {"model": "openai/gpt-5.5", "temperature": 0.2}
 
-    _variant_runtime_kwargs(base, ChatResponseVariant(model="xai/grok-4", temperature=1.9))
+    _variant_runtime_kwargs(
+        base, ChatResponseVariant(model="xai/grok-4", temperature=1.9), agent_default_model=AGENT_DEFAULT_MODEL
+    )
 
     assert base == {"model": "openai/gpt-5.5", "temperature": 0.2}
 
