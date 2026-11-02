@@ -17,6 +17,10 @@ from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, BASELINE_TOOL_LAB
 from framework.utils.db_session import session_scope
 
 
+class ResourceCompositionError(ValueError):
+    """A run's resource selection cannot compose; the caller must change it, so retrying cannot help."""
+
+
 @dataclass(frozen=True)
 class RuntimeResourceCatalog:
     skills: list[Skill]
@@ -149,7 +153,7 @@ async def runtime_resource_catalog(
                 return f"Required {kind} is missing or disabled: {name}"
             scope = skill_scope if kind == "skill" else artifact_scope
             if scope is not None and resource.id not in scope:
-                raise ValueError(f"Run {kind} scope excludes required {kind} dependencies")
+                raise ResourceCompositionError(f"Run {kind} scope excludes required {kind} dependencies")
         required_tools = {name for kind, name in refs if kind == "tool"}
         effective_tools = tool_names - {name for _, name in omitted_producers} if tool_names is not None else None
         if effective_tools is not None and (missing_tools := required_tools - effective_tools):
@@ -161,7 +165,7 @@ async def runtime_resource_catalog(
         for producer in sorted(callable_producers - omitted_producers):
             if error := unavailable(resource_closure({producer}, graph)):
                 if not omit_unavailable_producers:
-                    raise ValueError(error)
+                    raise ResourceCompositionError(error)
                 newly_omitted.add(producer)
         if not newly_omitted:
             break
@@ -183,7 +187,7 @@ async def runtime_resource_catalog(
                     GOAL_SKILL_NAME,
                 )
             ):
-                raise ValueError(error)
+                raise ResourceCompositionError(error)
             omitted_roots.add(root)
             if root[0] == "tool":
                 omitted_producers.add(root)
@@ -193,7 +197,7 @@ async def runtime_resource_catalog(
     for producer in sorted(callable_producers - omitted_producers):
         if any(kind != "tool" and (kind, name) not in required for kind, name in resource_closure({producer}, graph)):
             if not omit_unavailable_producers:
-                raise ValueError(f"Callable tool has unavailable resource dependencies: {producer[1]}")
+                raise ResourceCompositionError(f"Callable tool has unavailable resource dependencies: {producer[1]}")
             omitted_producers.add(producer)
     required_tools = frozenset(name for kind, name in required if kind == "tool")
 

@@ -329,7 +329,7 @@ def _category_from_error(
         return "request_cancelled"
     if error_type in _APPROVAL_ERROR_TYPES:
         return "tool_approval"
-    if error_type in {"VALIDATION_ERROR", "ToolValidationError"}:
+    if error_type in {"VALIDATION_ERROR", "ToolValidationError", "ResourceCompositionError"}:
         return "validation_error"
     if error_type == "ResponseFormatValidationError":
         return "response_format"
