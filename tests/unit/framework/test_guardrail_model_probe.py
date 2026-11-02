@@ -226,7 +226,8 @@ async def test_bedrock_probe_uses_canonical_litellm_params(
         "service_tier": "default",
         "source_region": "us-west-2",
     }
-    assert _budgeted_probe_boundary["capture"].await_args.kwargs["requested_cache_write_ttl"] == "5m"
+    # The probe places no cache_control marker, so no TTL is attributed.
+    assert _budgeted_probe_boundary["capture"].await_args.kwargs["requested_cache_write_ttl"] is None
 
 
 @pytest.mark.asyncio

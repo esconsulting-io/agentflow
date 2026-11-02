@@ -22,6 +22,7 @@ from framework.llm._prompt_cache import (
     _cache_write_quantities_for_pricing,
     _effective_anthropic_cache_ttl,
     _mark_content_parts_for_cache,
+    emitted_cache_write_ttl,
     resolve_anthropic_cache_ttls,
 )
 
@@ -134,18 +135,73 @@ def test_cache_write_quantities_without_a_breakdown_use_the_requested_ttl(model,
     ) == {requested_ttl: 1024}
 
 
+_MIXED_TTLS = AnthropicCacheTtls(static="1h", history="5m")
+_CLAUDE_SONNET = "anthropic/claude-sonnet-4-5-20250929"
+
+
+def _marked_request(messages, tools=None):
+    """Place markers exactly as the chat dispatch does and return the wire messages and tools."""
+    tagged = _apply_anthropic_prompt_cache(messages, _CLAUDE_SONNET, ttls=_MIXED_TTLS)
+    tagged = _apply_anthropic_history_cache(tagged, _CLAUDE_SONNET, ttls=_MIXED_TTLS)
+    return tagged, _apply_anthropic_tool_cache(tools, _CLAUDE_SONNET, ttls=_MIXED_TTLS)
+
+
+def test_a_request_that_placed_only_static_markers_prices_an_unsplit_write_at_that_ttl():
+    """Mixed configured TTLs are not ambiguous when the request only emitted one breakpoint class."""
+    messages, tools = _marked_request(
+        [{"role": "system", "content": "You are a careful assistant."}, {"role": "user", "content": "hi"}],
+        tools=[{"type": "function", "function": {"name": "lookup", "parameters": {}}}],
+    )
+
+    requested_ttl = emitted_cache_write_ttl(messages, tools)
+
+    assert requested_ttl == "1h"
+    assert _cache_write_quantities_for_pricing(
+        _CLAUDE_SONNET,
+        cache_write_tokens=1024,
+        cache_write_5m_tokens=0,
+        cache_write_1h_tokens=0,
+        ttl_breakdown_present=False,
+        requested_ttl=requested_ttl,
+    ) == {"1h": 1024}
+
+
+def test_emitted_cache_write_ttl_reads_only_the_markers_on_the_wire():
+    one_hour = {"type": "ephemeral", "ttl": "1h"}
+    five_minutes = {"type": "ephemeral"}
+
+    def message(marker):
+        return {"role": "user", "content": [{"type": "text", "text": "x", "cache_control": marker}]}
+
+    assert emitted_cache_write_ttl([{"role": "user", "content": "plain"}]) is None
+    assert emitted_cache_write_ttl("bare responses input") is None
+    assert emitted_cache_write_ttl([message(five_minutes)], [{"name": "t"}]) == "5m"
+    assert emitted_cache_write_ttl([message(five_minutes)], [{"name": "t", "cache_control": five_minutes}]) == "5m"
+    assert emitted_cache_write_ttl([message(five_minutes)], [{"name": "t", "cache_control": one_hour}]) is None
+    with pytest.raises(ValueError, match="not a supported Anthropic prompt-cache TTL"):
+        emitted_cache_write_ttl([message({"type": "ephemeral", "ttl": "24h"})])
+
+
 def test_mixed_ttl_request_without_a_provider_split_has_no_exact_cache_write_price():
     """B1: guessing the pricier TTL recorded an overcharge as an exact rate-card charge; it must stay unknown."""
-    ttls = AnthropicCacheTtls(static="1h", history="5m")
+    one_hour = {"type": "ephemeral", "ttl": "1h"}
+    five_minutes = {"type": "ephemeral"}
+    requested_ttl = emitted_cache_write_ttl(
+        [
+            {"role": "system", "content": [{"type": "text", "text": "s", "cache_control": one_hour}]},
+            {"role": "user", "content": [{"type": "text", "text": "u", "cache_control": five_minutes}]},
+        ]
+    )
 
+    assert requested_ttl is None
     with pytest.raises(ValueError, match="without a per-TTL split"):
         _cache_write_quantities_for_pricing(
-            "anthropic/claude-sonnet-4-5-20250929",
+            _CLAUDE_SONNET,
             cache_write_tokens=1024,
             cache_write_5m_tokens=0,
             cache_write_1h_tokens=0,
             ttl_breakdown_present=False,
-            requested_ttl=ttls.unsplit_write_ttl,
+            requested_ttl=requested_ttl,
         )
 
 

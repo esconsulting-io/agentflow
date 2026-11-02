@@ -171,6 +171,7 @@ from framework.llm._prompt_cache import (
     _supports_anthropic_prompt_cache,
     _validate_anthropic_ordered_system_messages,
     _xai_prompt_cache_key,
+    emitted_cache_write_ttl,
     resolve_anthropic_cache_ttls,
 )
 from framework.llm.http_client import (
@@ -1737,7 +1738,7 @@ class ProviderChargePlan:
     request_dimensions: Mapping[str, str]
     rate_card: ProviderRateCard | None = None
     # The single prompt-cache TTL this request's cache_control markers asked
-    # for, resolved once at the dispatch boundary. Settlement prices an
+    # for, read from the markers placed at the dispatch boundary. Settlement prices an
     # aggregate cache-write with no provider TTL split at this TTL. ``None``
     # (mixed markers, or a path that emits none) leaves such a charge unknown.
     requested_cache_write_ttl: str | None = None
@@ -8110,7 +8111,9 @@ class LiteLLMService:
                 credentials=credential_params,
                 effective_at=datetime.now(timezone.utc),
                 request_dimensions=provider_request_rate_dimensions,
-                requested_cache_write_ttl=cache_ttls.unsplit_write_ttl,
+                requested_cache_write_ttl=emitted_cache_write_ttl(
+                    litellm_params["messages"], litellm_params.get("tools")
+                ),
                 tenant_id=tenant_id,
             )
             if self.enable_cost_tracking
@@ -10308,7 +10311,7 @@ class LiteLLMService:
                 credentials=credential_params,
                 effective_at=datetime.now(timezone.utc),
                 request_dimensions=provider_request_rate_dimensions,
-                requested_cache_write_ttl=cache_ttls.unsplit_write_ttl,
+                requested_cache_write_ttl=emitted_cache_write_ttl(params["input"], params.get("tools")),
                 tenant_id=tenant_id,
             )
             if self.enable_cost_tracking

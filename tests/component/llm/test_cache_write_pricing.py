@@ -21,7 +21,6 @@ from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
 from framework.billing.bedrock_exact_usage_adapter import install_bedrock_exact_usage_adapter
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.billing.request_price_ceiling import estimate_chat_reservation
-from framework.llm._prompt_cache import resolve_anthropic_cache_ttls
 from framework.llm.litellm_service import (
     ProviderChargePlan,
     _code_catalog_rate_card,
@@ -110,7 +109,8 @@ async def test_streamed_anthropic_cache_writes_are_priced_at_each_recorded_ttl()
         _CLAUDE,
         "anthropic",
         rate_card=_code_catalog_rate_card(model=_CLAUDE, provider="anthropic"),
-        cache_ttl=resolve_anthropic_cache_ttls(_CLAUDE).unsplit_write_ttl,
+        # The recorded request marked both TTLs, so only the provider split prices it.
+        cache_ttl=None,
     )
 
     breakdown = _settle(_CLAUDE, plan, usage)

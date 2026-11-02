@@ -228,23 +228,13 @@ class AnthropicCacheTtls:
     refresh or an env rotation land between two parts of the same request, so
     one request could emit 5m markers on some blocks and 1h on others while
     settlement priced a single TTL. Resolving once and threading the result
-    explicitly makes the marker and the charge agree by construction; the
-    resolved pair is recorded on the charge plan so settlement prices the same
-    TTL the marker asked for.
+    explicitly makes the marker and the charge agree by construction;
+    settlement prices the TTL read back from the markers actually placed
+    (:func:`emitted_cache_write_ttl`).
     """
 
     static: str
     history: str
-
-    @property
-    def unsplit_write_ttl(self) -> str | None:
-        """The TTL an unsplit cache-write aggregate was written at, if knowable.
-
-        With one TTL for both classes the aggregate is unambiguous. With two,
-        only the provider's per-TTL split can say what was written, so there is
-        no TTL to price an unsplit aggregate at.
-        """
-        return self.static if self.static == self.history else None
 
 
 def resolve_anthropic_cache_ttls(model_name: str | None) -> AnthropicCacheTtls:
@@ -288,6 +278,43 @@ def _cache_control_marker(ttl: str) -> dict[str, Any]:
     return {"type": "ephemeral", "ttl": "1h"}
 
 
+def _marker_ttl(marker: Any) -> str:
+    if not isinstance(marker, Mapping) or marker.get("type") != "ephemeral":
+        raise ValueError(f"cache_control={marker!r} is not an Anthropic ephemeral cache marker")
+    ttl = marker.get("ttl", "5m")
+    if ttl not in _VALID_ANTHROPIC_CACHE_TTLS:
+        raise ValueError(f"cache_control ttl={ttl!r} is not a supported Anthropic prompt-cache TTL")
+    return ttl
+
+
+def emitted_cache_write_ttl(
+    messages: Sequence[Mapping[str, Any]] | str, tools: Sequence[Mapping[str, Any]] | None = None
+) -> str | None:
+    """The single TTL the ``cache_control`` markers placed on this request ask for.
+
+    Settlement prices an unsplit cache-write aggregate at this TTL, so it is
+    read from the breakpoints actually on the wire, not from the configured
+    (static, history) pair: a request that placed only static-class markers
+    wrote only at the static TTL however the history class is configured.
+    ``messages`` are chat messages or Responses input (items, or a bare string
+    that carries no marker); ``tools`` are the marked tool definitions. Markers
+    of both TTLs, or none, leave no single TTL.
+    """
+    ttls: set[str] = set()
+    for message in () if isinstance(messages, str) else messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            ttls.update(
+                _marker_ttl(part["cache_control"])
+                for part in content
+                if isinstance(part, Mapping) and "cache_control" in part
+            )
+    for tool in tools or ():
+        if "cache_control" in tool:
+            ttls.add(_marker_ttl(tool["cache_control"]))
+    return next(iter(ttls)) if len(ttls) == 1 else None
+
+
 def _cache_write_quantities_for_pricing(
     model_name: str,
     *,
@@ -300,10 +327,11 @@ def _cache_write_quantities_for_pricing(
     """Return exact cache-write quantities keyed by provider billing TTL.
 
     When Anthropic reports cache-write tokens with no 5m/1h split and the
-    request marked a single TTL, AgentFlow chose that marker, so
-    ``requested_ttl`` is what those tokens were written at. A request that
-    marked both TTLs (``requested_ttl=None``) has no exact price without the
-    split: raising keeps the charge unknown instead of recording a guess.
+    request's markers asked for a single TTL (:func:`emitted_cache_write_ttl`),
+    AgentFlow chose that marker, so ``requested_ttl`` is what those tokens were
+    written at. A request with markers of both TTLs, or none
+    (``requested_ttl=None``), has no exact price without the split: raising
+    keeps the charge unknown instead of recording a guess.
     """
     provider = get_model_provider(model_name, default=None)
     if provider in {"anthropic", "bedrock"}:

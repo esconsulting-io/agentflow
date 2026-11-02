@@ -215,7 +215,8 @@ async def test_extension_priced_probe_keeps_funding_and_prices_through_settlemen
             accounting = success
             probe_boundary.failure.assert_not_awaited()
     assert capture.await_args.kwargs["tenant_id"] == TENANT
-    assert capture.await_args.kwargs["requested_cache_write_ttl"] == "5m"
+    # The probe places no cache_control marker, so no TTL is attributed.
+    assert capture.await_args.kwargs["requested_cache_write_ttl"] is None
     assert "reservation_amount" not in probe_boundary.capacity.await_args.kwargs
     assert arm.await_args.kwargs["charge_plan"] is charge_plan
     assert probe_boundary.capacity.await_args.kwargs["context"].budget_context is expected

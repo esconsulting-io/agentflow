@@ -21,7 +21,7 @@ from framework.guardrails.parsing import (
     build_policy_native_messages,
 )
 from framework.guardrails.prompt_guardrails import _parse_verdict
-from framework.llm._prompt_cache import resolve_anthropic_cache_ttls
+from framework.llm._prompt_cache import emitted_cache_write_ttl
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
     _provider_request_rate_dimensions,
@@ -123,7 +123,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 params=provider_kwargs,
                 service_tier=None,
             ),
-            requested_cache_write_ttl=resolve_anthropic_cache_ttls(model).unsplit_write_ttl,
+            requested_cache_write_ttl=emitted_cache_write_ttl(messages),
             tenant_id=tenant,
         )
         budget_reservations = await check_and_reserve_tenant_capacity(
