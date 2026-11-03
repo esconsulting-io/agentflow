@@ -167,12 +167,20 @@ async def test_malformed_completion_intent_is_rejected_at_enqueue(completion_int
     row_id = await enqueue_outbox(
         HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, {**state.payload, **corruption}, apply_inline=False
     )
-    assert await cold_poll(state) == 0
-    row = await outbox_row(row_id)
-    assert row is not None and row["attempts"] == 1 and row["last_error"]
-    job_id = background_follow_up_jobs.background_follow_up_job_id(state.source_id)
-    assert await job_store.get_status(job_id) is None
-    assert state.provider_calls == []
+    try:
+        assert await cold_poll(state) == 0
+        row = await outbox_row(row_id)
+        assert row is not None and row["attempts"] == 1 and row["last_error"]
+        job_id = background_follow_up_jobs.background_follow_up_job_id(state.source_id)
+        assert await job_store.get_status(job_id) is None
+        assert state.provider_calls == []
+    finally:
+        # The parked row may no longer carry this conversation's id, so the fixture's
+        # per-conversation cleanup cannot find it; the shared processing database outlives the test.
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("DELETE FROM persistence_outbox WHERE id=CAST(:id AS uuid)"), {"id": row_id})
+            await session.commit()
 
 
 async def test_source_that_lost_its_owner_never_reaches_the_model(completion_intent):
