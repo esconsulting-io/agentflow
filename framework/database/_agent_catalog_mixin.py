@@ -5,14 +5,13 @@ import json
 from typing import Any
 import uuid
 
-from sqlalchemy import desc, event, func, select, text
+from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent, AgentSubagents
-from framework.guardrails.plan_cache import current_guardrail_cache_tenant, invalidate_agent_guardrail_cache
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import is_reserved_usage_agent_name
@@ -38,11 +37,6 @@ from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
-
-# Parked on the SQLAlchemy sync session by
-# ``_AgentCatalogMixin._invalidate_guardrail_plan_cache_after_commit``.
-_GUARDRAIL_BUST_LISTENING_ATTR = "_guardrail_cache_bust_listening"
-_GUARDRAIL_BUST_TENANT_ATTR = "_guardrail_cache_bust_tenant"
 
 _AGENT_GUARDRAIL_INSTANCE_COLUMNS = """
 instance_id, guardrail_id, guardrail_slug, label, description,
@@ -1152,57 +1146,6 @@ class _AgentCatalogMixin:
                 "Guardrail ids unavailable in the catalog and not already assigned: " + ", ".join(unavailable)
             )
 
-    @staticmethod
-    def _invalidate_guardrail_plan_cache_after_commit(session: AsyncSession) -> None:
-        """Bust the guardrail plan cache when ``session``'s transaction commits.
-
-        Every ``agent_guardrails`` writer routes through here, and none of them
-        invalidates at write time: a concurrent turn would repopulate the cache
-        from pre-commit state and then hold that stale entry for the full TTL.
-        Deferring to ``after_commit`` keeps the bust exact, and a rollback
-        correctly leaves the cache alone.
-
-        Two attributes are parked on the sync session, and they are separate on
-        purpose:
-
-        - ``_guardrail_cache_bust_listening`` records that the listener pair is
-          attached. It is never cleared, because the listeners are never
-          removed — that is what keeps a loop of per-guardrail writes (the bulk
-          replace) from stacking one listener per iteration.
-        - ``_guardrail_cache_bust_tenant`` is the pending write's tenant, and
-          both listeners clear it. A rollback therefore disarms the pending
-          bust instead of leaving it to fire on this session's *next*
-          transaction against a tenant it never wrote.
-
-        The tenant is captured at arm time because the events run on the sync
-        greenlet, where the ContextVar is not guaranteed to still hold it.
-        """
-        tenant = current_guardrail_cache_tenant()
-        if not tenant:
-            # Reads without a tenant in context bypass the cache entirely, so
-            # this write cannot have left a stale entry behind.
-            return
-        sync_session = session.sync_session
-        setattr(sync_session, _GUARDRAIL_BUST_TENANT_ATTR, tenant)
-        if getattr(sync_session, _GUARDRAIL_BUST_LISTENING_ATTR, False):
-            return
-        setattr(sync_session, _GUARDRAIL_BUST_LISTENING_ATTR, True)
-
-        def _take_pending_tenant() -> str | None:
-            pending = getattr(sync_session, _GUARDRAIL_BUST_TENANT_ATTR, None)
-            setattr(sync_session, _GUARDRAIL_BUST_TENANT_ATTR, None)
-            return pending
-
-        @event.listens_for(sync_session, "after_commit")
-        def _bust(_session: Any) -> None:
-            pending = _take_pending_tenant()
-            if pending is not None:
-                invalidate_agent_guardrail_cache(pending)
-
-        @event.listens_for(sync_session, "after_soft_rollback")
-        def _disarm(_session: Any, _previous_transaction: Any) -> None:
-            _take_pending_tenant()
-
     async def _replace_agent_guardrail_assignments_in_session(
         self,
         session: AsyncSession,
@@ -1210,7 +1153,6 @@ class _AgentCatalogMixin:
         guardrail_ids: list[str],
     ) -> None:
         await self.validate_guardrail_assignments_in_session(session, agent_id, guardrail_ids)
-        self._invalidate_guardrail_plan_cache_after_commit(session)
         for guardrail_id in guardrail_ids:
             await self.assign_guardrail_if_absent_in_session(
                 session,
@@ -1277,7 +1219,6 @@ class _AgentCatalogMixin:
         """Snapshot a bounded batch of default bindings without changing opt-outs."""
         if not agent_ids or not guardrail_ids:
             return
-        self._invalidate_guardrail_plan_cache_after_commit(session)
         await session.execute(
             text(
                 """
@@ -1315,7 +1256,6 @@ class _AgentCatalogMixin:
         """Activate a guardrail assignment, snapshotting only on first insert."""
         try:
             async with self.async_session_factory() as session:
-                self._invalidate_guardrail_plan_cache_after_commit(session)
                 result = await session.execute(
                     text(
                         """
@@ -1375,7 +1315,6 @@ class _AgentCatalogMixin:
         """
         try:
             async with self.async_session_factory() as session:
-                self._invalidate_guardrail_plan_cache_after_commit(session)
                 result = await session.execute(
                     text(
                         "UPDATE agent_guardrails "
@@ -1495,7 +1434,6 @@ class _AgentCatalogMixin:
         """Update editable fields on an agent-owned guardrail instance."""
         try:
             async with self.async_session_factory() as session:
-                self._invalidate_guardrail_plan_cache_after_commit(session)
                 result = await session.execute(
                     text(
                         f"""

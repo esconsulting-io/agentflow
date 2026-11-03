@@ -23,7 +23,7 @@ members, which keeps ``V`` intact on the hit branch.
 underlying ``OrderedDict`` operations are individually atomic under CPython, so
 a lock would buy nothing but contention. Values are stored and handed back by
 reference; a caller that shares a mutable value across tenants owns making that
-value read-only (see ``framework/guardrails/plan_cache.py``), which is cheaper
+value read-only, which is cheaper
 and louder than copying on every read.
 
 **Not the distributed cache.** ``framework/utils/shared_cache.py`` layers Redis

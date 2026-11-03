@@ -25,7 +25,6 @@ from framework.context.tool_context import current_auth_principal, set_auth_prin
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSkills, AgentSubagents, PromptBlock, SkillModel
 from framework.decorators import agent
-from framework.prompts.db_blocks import invalidate_db_prompt_block_rows_cache
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -131,7 +130,6 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
         session.add(AgentSubagents(parent_id=public_id, child_id=private_id))
         session.add(PromptBlock(name=block_name, owner_agent_id=private_id, body="Protected child instructions"))
         await session.commit()
-    await invalidate_db_prompt_block_rows_cache(processing_tenant)
     principal = authenticated_principal_fixture(
         user_id="child-metadata-reader",
         tenant_name=processing_tenant,
@@ -200,5 +198,4 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                 assert block_name not in {block["id"] for block in parent.json()["blocks"]}
     finally:
         current_auth_principal.reset(token)
-        await invalidate_db_prompt_block_rows_cache(processing_tenant)
     assert db.engine.sync_engine.pool.checkedout() == 0

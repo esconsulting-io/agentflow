@@ -108,7 +108,6 @@ from framework.prompts.context_aggregation import build_llm_input_with_context_t
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     build_registered_prompt_blocks,
-    invalidate_db_prompt_block_rows_cache,
     load_db_prompt_blocks,
     prompt_block_data_to_dict,
     registered_prompt_block_overrides,
@@ -531,8 +530,6 @@ async def _save_and_persist(
     *,
     role: Any = None,
 ) -> PromptConfigurationResponse:
-    # Catalog revisions fence writes, so a worker-local read cache is not authority.
-    await invalidate_db_prompt_block_rows_cache(current_user.tenant_name)
     catalog = await _prompt_catalog(agent_name, config_key, role=role)
     catalog_revision = prompt_catalog_revision(catalog)
     if request.expected_catalog_revision != catalog_revision:

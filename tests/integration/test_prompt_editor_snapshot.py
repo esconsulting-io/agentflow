@@ -14,7 +14,6 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
-    invalidate_db_prompt_block_rows_cache,
     load_db_prompt_blocks,
 )
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -185,7 +184,7 @@ async def test_subagent_prompt_reads_resolve_an_assigned_child_by_name(processin
 
 
 async def test_editor_rejects_a_malformed_block_row_like_the_legacy_reads(processing_tenant):
-    """A row the cached loader refuses must not be served by the editor."""
+    """A row the runtime loader refuses must not be served by the editor."""
     db = await get_database()
     ids, names = await _seed_family(db)
     bad = f"bad_{ids[0][:8]}"
@@ -193,7 +192,6 @@ async def test_editor_rejects_a_malformed_block_row_like_the_legacy_reads(proces
         # Whitespace-only body passes every CHECK constraint but not the row contract.
         session.add(PromptBlock(name=bad, owner_agent_id=ids[0], body="   "))
         await session.commit()
-    await invalidate_db_prompt_block_rows_cache(processing_tenant)
     try:
         with pytest.raises(PromptBlockRowsLoadError):
             await prompts.get_prompt_blocks(id=ids[0])
@@ -204,10 +202,9 @@ async def test_editor_rejects_a_malformed_block_row_like_the_legacy_reads(proces
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM prompt_blocks WHERE name=:n"), {"n": bad})
             await session.commit()
-        await invalidate_db_prompt_block_rows_cache(processing_tenant)
 
 
-async def test_editor_revision_saves_on_a_worker_whose_row_cache_missed_a_publish(processing_tenant):
+async def test_editor_save_conflicts_after_another_worker_publishes(processing_tenant):
     """The editor reports the durable catalog revision; the save guard must accept it."""
     db = await get_database()
     ids, names = await _seed_family(db)
@@ -227,38 +224,33 @@ async def test_editor_revision_saves_on_a_worker_whose_row_cache_missed_a_publis
         )
         return await prompts._save_and_persist(ids[0], names[0], request, user)
 
-    await invalidate_db_prompt_block_rows_cache(processing_tenant)
-    try:
-        # This worker's row cache is warm, then another worker publishes without telling it.
-        await load_db_prompt_blocks(None, include_disabled=True)
-        stale_revision = prompts.prompt_catalog_revision(await prompts._prompt_catalog(names[0], ids[0]))
-        async with db.async_session_factory() as writer:
-            await writer.execute(
-                update(PromptBlock).where(PromptBlock.name == block).values(body="After publish", revision=2)
-            )
-            await writer.commit()
-        assert prompts.prompt_catalog_revision(await prompts._prompt_catalog(names[0], ids[0])) == stale_revision
+    # This worker reads the catalog, then another worker publishes without telling it.
+    await load_db_prompt_blocks(None, include_disabled=True)
+    stale_revision = prompts.prompt_catalog_revision(await prompts._prompt_catalog(names[0], ids[0]))
+    async with db.async_session_factory() as writer:
+        await writer.execute(
+            update(PromptBlock).where(PromptBlock.name == block).values(body="After publish", revision=2)
+        )
+        await writer.commit()
+    # Catalog reads see the committed publish immediately; no worker-local row cache hides it.
+    assert prompts.prompt_catalog_revision(await prompts._prompt_catalog(names[0], ids[0])) != stale_revision
 
-        # An old revision must fail even when it still matches this worker's stale cache.
-        with pytest.raises(HTTPException) as stale:
-            await save(1, stale_revision)
-        assert stale.value.status_code == 409
-        assert stale.value.detail["code"] == "prompt_catalog_revision_conflict"
-        assert (await db.get_prompt_config(ids[0], None)).revision == 1
+    with pytest.raises(HTTPException) as stale:
+        await save(1, stale_revision)
+    assert stale.value.status_code == 409
+    assert stale.value.detail["code"] == "prompt_catalog_revision_conflict"
+    assert (await db.get_prompt_config(ids[0], None)).revision == 1
 
-        editor = await prompts.get_prompt_editor_state(id=ids[0])
-        assert editor.catalog.catalog_revision != stale_revision
-        saved = await save(editor.configuration.revision, editor.catalog.catalog_revision)
-        assert saved.catalog_revision == editor.catalog.catalog_revision
+    editor = await prompts.get_prompt_editor_state(id=ids[0])
+    assert editor.catalog.catalog_revision != stale_revision
+    saved = await save(editor.configuration.revision, editor.catalog.catalog_revision)
+    assert saved.catalog_revision == editor.catalog.catalog_revision
 
-        # A revision that matches neither the cache nor the durable rows is still a conflict.
-        with pytest.raises(HTTPException) as exc:
-            await save(saved.revision, stale_revision)
-        assert exc.value.status_code == 409
-        assert exc.value.detail["code"] == "prompt_catalog_revision_conflict"
-        assert exc.value.detail["catalog_revision"] == editor.catalog.catalog_revision
-    finally:
-        await invalidate_db_prompt_block_rows_cache(processing_tenant)
+    with pytest.raises(HTTPException) as exc:
+        await save(saved.revision, stale_revision)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "prompt_catalog_revision_conflict"
+    assert exc.value.detail["catalog_revision"] == editor.catalog.catalog_revision
 
 
 @pytest.mark.parametrize("subagent", [False, True])

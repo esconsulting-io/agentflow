@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from framework.database.base import PromptBlockData
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.agent_targets import validate_prompt_block_agents
 from framework.prompts.block_registry import (
@@ -22,17 +22,9 @@ from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
 from framework.prompts.runtime_blocks import configured_dynamic_block_names
 from framework.prompts.scope_policy import can_read_prompt_block
-from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
-_DB_PROMPT_BLOCK_ROWS_CACHE_TTL_SEC = 120
-_DB_PROMPT_BLOCK_ROWS_CACHE_MAX_ENTRIES = 200
-_db_prompt_block_rows_cache = SharedCache(
-    cache_name="db_prompt_block_rows",
-    ttl_sec=_DB_PROMPT_BLOCK_ROWS_CACHE_TTL_SEC,
-    max_local_entries=_DB_PROMPT_BLOCK_ROWS_CACHE_MAX_ENTRIES,
-)
 _PROMPT_BLOCK_ROW_REQUIRED_KEYS = {
     "id",
     "name",
@@ -59,19 +51,6 @@ _PROMPT_BLOCK_ROW_OPTIONAL_KEYS = {"content", "previous"}
 
 class PromptBlockRowsLoadError(RuntimeError):
     """Raised when DB-backed prompt block rows could not be loaded."""
-
-
-def _prompt_block_rows_cache_key(tenant_id: str | None = None) -> str | None:
-    resolved_tenant = tenant_id if isinstance(tenant_id, str) and tenant_id else get_current_tenant()
-    if not isinstance(resolved_tenant, str) or not resolved_tenant:
-        return None
-    return f"{resolved_tenant}:active"
-
-
-async def invalidate_db_prompt_block_rows_cache(tenant_id: str) -> None:
-    cache_key = _prompt_block_rows_cache_key(tenant_id)
-    if cache_key is not None:
-        await _db_prompt_block_rows_cache.delete(cache_key)
 
 
 def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = True) -> dict[str, Any]:
@@ -160,23 +139,6 @@ def _prompt_block_row_error(block: dict[str, Any]) -> str | None:
     return None
 
 
-def _prompt_block_rows_from_cache(payload: Any) -> list[dict[str, Any]] | None:
-    if not isinstance(payload, list):
-        return None
-
-    rows: list[dict[str, Any]] = []
-    for index, block in enumerate(payload):
-        if not isinstance(block, dict):
-            logger.warning(f"Ignoring malformed cached prompt block row at index {index}: row must be an object")
-            return None
-        error = _prompt_block_row_error(block)
-        if error is not None:
-            logger.warning(f"Ignoring malformed cached prompt block row at index {index}: {error}")
-            return None
-        rows.append(dict(block))
-    return rows
-
-
 def _validate_prompt_block_rows(rows: list[dict[str, Any]]) -> None:
     for index, block in enumerate(rows):
         error = _prompt_block_row_error(block)
@@ -252,26 +214,18 @@ async def load_db_prompt_blocks(
     include_disabled: bool = False,
     include_all_dynamic_overrides: bool = True,
 ) -> list[dict[str, Any]]:
-    """Load active DB-backed prompt blocks.
+    """Load DB-backed prompt blocks from the tenant database on every call.
 
     A DB load failure is not equivalent to "no tenant overrides." If a tenant
     disabled a code block, silently returning ``[]`` would fail open and bring
     it back. Raise so the caller can fail the turn instead of inventing an
     empty override set.
     """
-    cache_key = _prompt_block_rows_cache_key()
     try:
-        cached = await _db_prompt_block_rows_cache.get(cache_key) if cache_key is not None else None
-        cached_blocks = _prompt_block_rows_from_cache(cached)
-        if cached_blocks is not None:
-            blocks = cached_blocks
-        else:
-            db = await get_database()
-            rows = await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
-            blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
-            _validate_prompt_block_rows(blocks)
-            if cache_key is not None:
-                await _db_prompt_block_rows_cache.set(cache_key, blocks)
+        db = await get_database()
+        rows = await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
+        blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
+        _validate_prompt_block_rows(blocks)
         return filter_db_prompt_blocks_for_agent(
             blocks,
             agent_name,
@@ -421,7 +375,6 @@ __all__ = [
     "build_registered_prompt_blocks",
     "dynamic_prompt_block_overrides",
     "filter_db_prompt_blocks_for_agent",
-    "invalidate_db_prompt_block_rows_cache",
     "load_db_prompt_blocks",
     "prompt_block_data_to_dict",
     "registered_prompt_block_overrides",

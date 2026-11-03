@@ -24,7 +24,7 @@ from framework.prompts.configuration import (
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
 )
-from framework.prompts.db_blocks import invalidate_db_prompt_block_rows_cache, prompt_block_data_to_dict
+from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.scope_policy import can_read_prompt_block, selected_block_owner
 from framework.prompts.user_templates import validate_user_prompt_template
 
@@ -46,7 +46,6 @@ def require_prompt_cache_tenant_name() -> str:
 async def invalidate_prompt_block_caches(block_ids: set[str], *, tenant_name: str) -> None:
     if not block_ids:
         return
-    await invalidate_db_prompt_block_rows_cache(tenant_name)
     for block_id in block_ids:
         invalidate_prompt_block_cache(block_id, tenant_id=tenant_name)
 

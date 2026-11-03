@@ -289,100 +289,6 @@ async def test_load_db_prompt_blocks_queries_globally_and_filters_unregistered_r
 
 
 @pytest.mark.asyncio
-async def test_load_db_prompt_blocks_caches_canonical_tenant_rows(monkeypatch):
-    queried_agent_names: list[str | None] = []
-
-    class _FakeDB:
-        async def list_prompt_blocks(
-            self, agent_name: str | None = None, *, include_all_owned: bool = False, include_previous: bool = True
-        ) -> list[PromptBlockData]:
-            assert include_all_owned is True
-            queried_agent_names.append(agent_name)
-            return [
-                _db_prompt_block("global_context", agents=[]),
-                _db_prompt_block("agent_context", agents=["Agent"]),
-                _db_prompt_block("other_context", agents=["OtherAgent"]),
-            ]
-
-    async def _get_database() -> _FakeDB:
-        return _FakeDB()
-
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
-    monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(
-        db_blocks,
-        "_db_prompt_block_rows_cache",
-        db_blocks.SharedCache(cache_name="db_prompt_block_rows_test", ttl_sec=60),
-    )
-    monkeypatch.setattr(db_blocks, "get_database", _get_database)
-
-    first = await db_blocks.load_db_prompt_blocks(
-        "Agent",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
-    second = await db_blocks.load_db_prompt_blocks(
-        "Agent",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
-    await db_blocks.invalidate_db_prompt_block_rows_cache("tenant-a")
-    third = await db_blocks.load_db_prompt_blocks(
-        "Agent",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
-
-    assert queried_agent_names == [None, None]
-    assert [row["name"] for row in first] == ["global_context", "agent_context"]
-    assert [row["name"] for row in second] == ["global_context", "agent_context"]
-    assert [row["name"] for row in third] == ["global_context", "agent_context"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "malformed_rows",
-    [
-        [{"name": "malformed"}],
-        [
-            {
-                **db_blocks.prompt_block_data_to_dict(_db_prompt_block("global_context")),
-                "unexpected_extra": True,
-            }
-        ],
-    ],
-)
-async def test_load_db_prompt_blocks_treats_malformed_cached_rows_as_miss(
-    monkeypatch: pytest.MonkeyPatch,
-    malformed_rows: list[dict[str, Any]],
-) -> None:
-    queried_agent_names: list[str | None] = []
-    cache = db_blocks.SharedCache(cache_name="db_prompt_block_rows_malformed_test", ttl_sec=60)
-
-    class _FakeDB:
-        async def list_prompt_blocks(
-            self, agent_name: str | None = None, *, include_all_owned: bool = False, include_previous: bool = True
-        ) -> list[PromptBlockData]:
-            assert include_all_owned is True
-            queried_agent_names.append(agent_name)
-            return [_db_prompt_block("global_context", agents=[])]
-
-    async def _get_database() -> _FakeDB:
-        return _FakeDB()
-
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
-    monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(db_blocks, "_db_prompt_block_rows_cache", cache)
-    monkeypatch.setattr(db_blocks, "get_database", _get_database)
-
-    await cache.set("tenant-a:active", malformed_rows)
-    rows = await db_blocks.load_db_prompt_blocks("Agent", include_disabled=True)
-
-    assert queried_agent_names == [None]
-    assert [row["name"] for row in rows] == ["global_context"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "malformed_row",
     [
@@ -409,13 +315,6 @@ async def test_load_db_prompt_blocks_rejects_malformed_db_rows(
     async def _get_database() -> _FakeDB:
         return _FakeDB()
 
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
-    monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(
-        db_blocks,
-        "_db_prompt_block_rows_cache",
-        db_blocks.SharedCache(cache_name="bad_rows", ttl_sec=60),
-    )
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
 
     with pytest.raises(db_blocks.PromptBlockRowsLoadError):
@@ -424,14 +323,9 @@ async def test_load_db_prompt_blocks_rejects_malformed_db_rows(
 
 @pytest.mark.asyncio
 async def test_load_db_prompt_blocks_raises_when_db_rows_cannot_load(monkeypatch):
-    cache = db_blocks.SharedCache(cache_name="db_prompt_block_rows_failure_test", ttl_sec=60)
-
     async def _get_database():
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
-    monkeypatch.setattr(db_blocks, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(db_blocks, "_db_prompt_block_rows_cache", cache)
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
 
     with pytest.raises(db_blocks.PromptBlockRowsLoadError):

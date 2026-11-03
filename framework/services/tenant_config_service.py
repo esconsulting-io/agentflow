@@ -42,7 +42,6 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import GUARDRAIL_CADENCES, GuardrailCadence, GuardrailDefinition
 from framework.guardrails.model_probe import probe_guardrail_model
-from framework.guardrails.plan_cache import invalidate_agent_guardrail_cache
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -850,7 +849,6 @@ async def set_guardrail_setting(
 
     is_custom = bool(payload_row["is_custom"])
     invalidate_tenant_cache()
-    invalidate_agent_guardrail_cache(tenant)
     logger.info(
         f"Tenant guardrail setting updated: guardrail_id={key} custom={is_custom} by={updated_by}",
         event="tenant_config.guardrails.updated",

@@ -29,7 +29,6 @@ from framework.guardrails.definition import (
     GuardrailStage,
 )
 from framework.guardrails.definitions import load_guardrail_definitions
-from framework.guardrails.plan_cache import list_active_agent_guardrails_cached
 from framework.guardrails.types import GuardrailRuntimeSettings
 
 if TYPE_CHECKING:
@@ -78,8 +77,7 @@ class GuardrailExecutionPlan:
 
         Cadence is the only per-turn dimension: ``once_per_conversation``
         guardrails run on the first message and are dropped afterwards. It is
-        a pure post-filter over an already-resolved plan, which is why the
-        resolve is cacheable per agent and this is not.
+        a pure post-filter over an already-resolved plan.
         """
         if is_first_message:
             return self
@@ -135,9 +133,7 @@ def _runtime_from_row(
     model = row.get("model")
     if model is not None and not isinstance(model, str):
         raise ValueError(f"Guardrail {slug!r} model must be a string or null")
-    # ``row`` is the plan cache's own row, shared across every caller in the
-    # tenant rather than deep-copied per read. Park a read-only view on the
-    # runtime so an evaluator cannot rewrite the entry everyone else reads.
+    # Evaluators receive a read-only view of the assignment's config.
     config = MappingProxyType(validate_guardrail_config(definition, row.get("config")))
     tenant_enabled = row.get("tenant_enabled")
     if not isinstance(tenant_enabled, bool):
@@ -165,8 +161,8 @@ async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExe
 
     Turn-scoped narrowing is not done here: cadence is a pure post-filter, so
     it lives in ``GuardrailExecutionPlan.for_turn``. Keeping it out means this
-    result depends only on the agent and the caller's resource decisions,
-    which is what makes the row read behind it cacheable.
+    result depends only on the agent's committed assignments and the caller's
+    resource decisions.
     """
     if agent_id is None:
         return GuardrailExecutionPlan()
@@ -175,7 +171,7 @@ async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExe
     resource_decisions = runtime_resource_decisions(get_auth_principal())
     guardrails = [
         guardrail
-        for row in await list_active_agent_guardrails_cached(db, agent_id)
+        for row in await db.list_active_agent_guardrails(agent_id)
         if (guardrail := _runtime_from_row(row, definitions)).mandatory
         or guardrail.tenant_enabled
         and resource_is_enabled_by_runtime_decisions(

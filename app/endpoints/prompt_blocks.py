@@ -35,10 +35,7 @@ from framework.prompts.block_registry import (
     validate_prompt_tags,
     wrap_prompt_block,
 )
-from framework.prompts.db_blocks import (
-    invalidate_db_prompt_block_rows_cache,
-    prompt_block_data_to_dict,
-)
+from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.scope_policy import can_manage_prompt_block, can_read_prompt_block, selected_block_owner
 from framework.prompts.user_templates import validate_user_prompt_template
@@ -512,17 +509,12 @@ async def _require_scoped_prompt_block_admin(
     return await bind_prompt_block_scope(request, current_user)
 
 
-async def _invalidate_prompt_block_row_state(block_name: str, current_user: AuthenticatedPrincipal) -> None:
-    await invalidate_db_prompt_block_rows_cache(current_user.tenant_name)
-    invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
-
-
 @asynccontextmanager
 async def _prompt_block_row_mutation(block_name: str, current_user: AuthenticatedPrincipal) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await _invalidate_prompt_block_row_state(block_name, current_user)
+        invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
 
 
 def _require_block_management(row: Any, principal: AuthenticatedPrincipal) -> None:

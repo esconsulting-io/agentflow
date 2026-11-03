@@ -41,7 +41,7 @@ async def test_prompt_block_revision_query_accepts_sdk_integer_text_and_rejects_
     app = FastAPI()
     app.include_router(prompt_blocks_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[prompt_blocks_endpoint._require_scoped_prompt_block_admin] = _user
-    monkeypatch.setattr(prompt_blocks_endpoint, "_invalidate_prompt_block_row_state", AsyncMock())
+    monkeypatch.setattr(prompt_blocks_endpoint, "invalidate_prompt_block_cache", lambda *_args, **_kwargs: 0)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.request(method, f"/api/v1/prompt-blocks/qa_unused{suffix}?expected_revision={revision}")
     assert response.status_code == (status if revision == "1" else 422), response.text
@@ -212,18 +212,13 @@ async def test_create_static_prompt_block_uses_body(fake_db):
 
 
 @pytest.mark.asyncio
-async def test_prompt_block_mutation_invalidates_row_and_output_caches(fake_db, monkeypatch):
+async def test_prompt_block_mutation_invalidates_output_cache(fake_db, monkeypatch):
     calls: list[tuple[Any, ...]] = []
-
-    async def invalidate_rows(tenant_id: str) -> None:
-        assert "account_guidance" in fake_db.rows
-        calls.append(("rows", tenant_id))
 
     def invalidate_output(block_name: str, *, tenant_id: str | None = None) -> int:
         calls.append(("output", block_name, tenant_id))
         return 0
 
-    monkeypatch.setattr(prompt_blocks_endpoint, "invalidate_db_prompt_block_rows_cache", invalidate_rows)
     monkeypatch.setattr(prompt_blocks_endpoint, "invalidate_prompt_block_cache", invalidate_output)
 
     result = await create_prompt_block(
@@ -232,10 +227,7 @@ async def test_prompt_block_mutation_invalidates_row_and_output_caches(fake_db, 
     )
 
     assert result["name"] == "account_guidance"
-    assert calls == [
-        ("rows", "tenant-a"),
-        ("output", "account_guidance", "tenant-a"),
-    ]
+    assert calls == [("output", "account_guidance", "tenant-a")]
 
 
 @pytest.mark.asyncio
