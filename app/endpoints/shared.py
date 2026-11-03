@@ -1285,6 +1285,12 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # turn. Active-view readers filter out replaced rows so the UI shows
     # only the newest attempt; cost / metric data is unaffected.
     regenerate_after_user_part_id: str | None = None
+    # Failed-turn retry (ES-443). Re-runs the caller's latest failed root turn
+    # under its original ``conversation_id``/``message_id``: the persisted user
+    # message is reused, the failed run stays failed, and a new run answers it.
+    # Every execution field must equal the snapshot accepted with the original
+    # turn (``FAILED_TURN_RETRY_TRANSPORT_FIELDS`` may differ).
+    retry_failed_turn: StrictBool = False
 
     @field_validator("message")
     @classmethod
@@ -1432,6 +1438,18 @@ class BaseAgentRequest(AgentRuntimeOverrides):
         if not isinstance(name, str) or not name or name != name.strip():
             raise ValueError("'tool_choice.function.name' must be a non-empty exact string")
         return value
+
+    @model_validator(mode="after")
+    def validate_failed_turn_retry(self) -> "BaseAgentRequest":
+        if not self.retry_failed_turn:
+            return self
+        if self.conversation_id is None:
+            raise ValueError("'retry_failed_turn' requires the failed turn's 'conversation_id'")
+        if self.regenerate_after_user_part_id is not None:
+            raise ValueError("'retry_failed_turn' cannot be combined with 'regenerate_after_user_part_id'")
+        if self.response_variants is not None:
+            raise ValueError("'retry_failed_turn' cannot be combined with 'response_variants'")
+        return self
 
     @model_validator(mode="after")
     def validate_message_or_context_present(self) -> "BaseAgentRequest":

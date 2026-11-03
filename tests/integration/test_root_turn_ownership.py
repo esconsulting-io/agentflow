@@ -280,6 +280,7 @@ async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
         should_auto_title=True,
         capability_query="Quarterly pipeline review for Acme",
         initial_seq=1,
+        user_seq=0,
         request_context=SimpleNamespace(budget_context=None, automated=False),
     )
     # An ordinary rename is manual; an untitled conversation is the automatic-title case.

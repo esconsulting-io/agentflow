@@ -458,6 +458,10 @@ def _require_conversation_run_user_id(user_id: str) -> None:
         raise ValueError("user_id must be a non-empty canonical string")
 
 
+ACCEPTED_REQUEST_METADATA_KEY = "accepted_request"
+RETRY_OF_RUN_ID_METADATA_KEY = "retry_of_run_id"
+
+
 async def start_conversation_run(
     *,
     conversation_id: str,
@@ -469,16 +473,22 @@ async def start_conversation_run(
     origin_type: str,
     execution_kind: ExecutionKind,
     client_call_id: str | None = None,
+    accepted_request: dict[str, Any] | None = None,
+    retry_of_run_id: str | None = None,
     session: AsyncSession | None = None,
 ) -> str:
     """Persist the root conversation run and fail if lifecycle tracking cannot start.
 
     ``session`` creates the run inside the caller's transaction. ``execution_kind`` "foreground" marks a
-    human-requested turn; background turns yield to it.
+    human-requested turn; background turns yield to it. ``accepted_request`` is a chat turn's sanitized
+    request snapshot (``ACCEPTED_REQUEST_METADATA_KEY``), the identity a failed-turn retry must match;
+    ``retry_of_run_id`` names the failed run a retry answers.
     """
     _require_conversation_run_user_id(user_id)
     if execution_kind not in EXECUTION_KINDS:
         raise ValueError(f"execution_kind must be one of {sorted(EXECUTION_KINDS)}")
+    if retry_of_run_id is not None and accepted_request is None:
+        raise ValueError("A failed-turn retry run requires the accepted request it repeats")
     run = await ConversationService.create_run(
         conversation_id=conversation_id,
         message_id=message_id,
@@ -491,6 +501,8 @@ async def start_conversation_run(
             "origin_type": origin_type,
             EXECUTION_KIND_KEY: execution_kind,
             **({"client_call_id": client_call_id} if client_call_id else {}),
+            **({ACCEPTED_REQUEST_METADATA_KEY: accepted_request} if accepted_request is not None else {}),
+            **({RETRY_OF_RUN_ID_METADATA_KEY: retry_of_run_id} if retry_of_run_id is not None else {}),
         },
         session=session,
     )

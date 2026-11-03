@@ -3545,9 +3545,9 @@ class ToolExecutor:
                         ),
                         name=f"start_execution_part_{tool_call_id}",
                     )
-                except Exception as e:  # noqa: BLE001 — persistence projection must not suppress execution
+                except Exception as e:  # noqa: BLE001 — recorded, then dispatch fails closed
                     _record_context_error(context, "ExecutionService.start_execution_part", e)
-                    _start_part_coro = None
+                    raise
 
             if prior_result is not None:
                 final_result, terminal_part_seq = await _record_repeated_failed_tool_call(
@@ -3575,7 +3575,10 @@ class ToolExecutor:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(tool_call_id, cancellation_token=context.cancellation_token)
 
-            if tool_blocking:
+            # The durable request row is the dispatch boundary (a failed-turn
+            # retry reads it to know an action may have run), so no tool or
+            # sub-agent, blocking or background, starts until it is written.
+            if context.conversation_id:
                 if _start_part_coro is not None and batch.trace_parent_call_id is not None:
                     async with _dispatch_child_phase(
                         context=context,

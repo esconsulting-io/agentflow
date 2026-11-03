@@ -4180,6 +4180,8 @@ class Agent(PromptMixin, Executable):
         trace_recorder = TracePhaseRecorder(context)
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        # Read before prompt preparation copies the context: request-scoped, root-only.
+        recovered_user_seq = request_context.recovered_user_message_seq if context.parent_call_id is None else None
         request_context.retrieval_mode = resolve_retrieval_mode(
             self.config.retrieval_mode, request_context.retrieval_mode
         )
@@ -4455,7 +4457,18 @@ class Agent(PromptMixin, Executable):
             user_turn_started_at,
             eval_environment_now(request_context.eval_environment),
         )
-        if not any(part.part_type == "user" and not part.extra_metadata.get("injected") for part in resumed_parts):
+        if recovered_user_seq is not None:
+            # A failed-turn retry answers its persisted message where it stands,
+            # ahead of the failed attempt's retained tool results.
+            positions = [
+                index
+                for index, message in enumerate(context.conversation_history)
+                if message.get("role") == MessageRole.USER and message.get(SEQ_KEY) == recovered_user_seq
+            ]
+            if len(positions) != 1:
+                raise ValueError("A retried turn requires exactly one accepted user message in canonical history")
+            context.conversation_history[positions[0]] = {**user_message, SEQ_KEY: recovered_user_seq}
+        elif not any(part.part_type == "user" and not part.extra_metadata.get("injected") for part in resumed_parts):
             context.conversation_history.append(user_message)
         resumed_history = build_sub_agent_scoped_history(resumed_parts)
         context.conversation_history.extend(resumed_history)

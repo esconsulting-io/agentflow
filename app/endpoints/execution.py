@@ -36,6 +36,7 @@ from app.endpoints.chat_preparation import (
     _prepare_agent_chat_run,
     _PreparedActiveGoal,
     admit_agent_chat_input,
+    admit_failed_chat_turn_retry,
     refresh_goal_mode_for_turn,
     validate_regenerate_target,
 )
@@ -51,6 +52,7 @@ from app.endpoints.detached_stream import (
     _start_detached_sse_response,
 )
 from app.endpoints.execution_principal import get_execution_principal
+from app.endpoints.failed_turn_retry import accepted_chat_request, failed_turn_retry_http_error
 from app.endpoints.knowledge_base_scope import (
     bind_knowledge_base_scope_authority,
     resolve_requested_agent_knowledge_base_scope,
@@ -197,6 +199,7 @@ from framework.services.conversation_service import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     ConversationService,
 )
+from framework.services.failed_turn_retry import FailedTurnRetryRefused, check_failed_turn_retry
 from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import resolve_tenant_model
@@ -759,7 +762,7 @@ def _schedule_auto_title_if_needed(
                 _generate_title_background(
                     conversation.id,
                     prepared_run.capability_query,
-                    user_seq=prepared_run.initial_seq - 1,
+                    user_seq=prepared_run.user_seq,
                     budget_context=prepared_run.request_context.budget_context,
                 ),
                 description="generate conversation title",
@@ -773,7 +776,7 @@ def _schedule_auto_title_if_needed(
             fire_and_forget(
                 refresh_title_background(
                     conversation.id,
-                    user_seq=prepared_run.initial_seq - 1,
+                    user_seq=prepared_run.user_seq,
                     interval=user_settings["general"]["titleRegenerationInterval"],
                     budget_context=prepared_run.request_context.budget_context,
                 ),
@@ -2172,6 +2175,7 @@ async def _admit_and_prepare_chat_turn(
     root_call_id: str,
     origin_type: str,
     eval_environment: str | None,
+    accepted_request: dict[str, Any],
     prepare: Callable[[ConversationData, AdmittedChatInput], Awaitable[ChatRunPreparation]],
     on_wait: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[ChatRunPreparation, RootTurnLease, asyncio.Event]:
@@ -2184,27 +2188,45 @@ async def _admit_and_prepare_chat_turn(
     """
     turn_token = await register_call(root_call_id, tenant=current_user.tenant_name, user_id=current_user.user_id)
     resources.push_async_callback(deregister_call, root_call_id)
-    admitted_input = await admit_agent_chat_input(
-        request=request,
-        current_user=current_user,
-        agent=agent,
-        conversation_id=conversation.id,
-        message_id=message_id,
-        root_call_id=root_call_id,
-        eval_environment=eval_environment,
-    )
-    state.input_persisted = True
-    state.run_id = await agent_chat_runtime.start_conversation_run(
-        conversation_id=conversation.id,
-        message_id=message_id,
-        root_call_id=root_call_id,
-        user_id=current_user.user_id,
-        agent_id=agent_db_id,
-        stream=request.stream,
-        origin_type=origin_type,
-        execution_kind="foreground",
-        client_call_id=request.call_id,
-    )
+    if request.retry_failed_turn:
+        try:
+            admitted_input, state.run_id = await admit_failed_chat_turn_retry(
+                request=request,
+                current_user=current_user,
+                agent=agent,
+                agent_db_id=agent_db_id,
+                conversation_id=conversation.id,
+                message_id=message_id,
+                root_call_id=root_call_id,
+                origin_type=origin_type,
+                accepted_request=accepted_request,
+            )
+        except FailedTurnRetryRefused as exc:
+            raise failed_turn_retry_http_error(exc, conversation_id=conversation.id, message_id=message_id) from exc
+        state.input_persisted = True
+    else:
+        admitted_input = await admit_agent_chat_input(
+            request=request,
+            current_user=current_user,
+            agent=agent,
+            conversation_id=conversation.id,
+            message_id=message_id,
+            root_call_id=root_call_id,
+            eval_environment=eval_environment,
+        )
+        state.input_persisted = True
+        state.run_id = await agent_chat_runtime.start_conversation_run(
+            conversation_id=conversation.id,
+            message_id=message_id,
+            root_call_id=root_call_id,
+            user_id=current_user.user_id,
+            agent_id=agent_db_id,
+            stream=request.stream,
+            origin_type=origin_type,
+            execution_kind="foreground",
+            client_call_id=request.call_id,
+            accepted_request=accepted_request,
+        )
     lifecycle.run_id = state.run_id
     if not request.stream:
         state.completion_callback_registered = await _register_completion_callback(request, state.run_id)
@@ -3081,6 +3103,8 @@ async def _chat_with_agent_impl(
     from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
 
     await validate_saved_tool_mocks(eval_tool_mocks)
+    # Snapshot before any server-side enrichment mutates the request.
+    accepted_request = accepted_chat_request(request)
     request_started_at = _request_start_stamp(request_started_at)
     from framework.evals.actor import principal_for_eval_environment
 
@@ -3291,7 +3315,12 @@ async def _chat_with_agent_impl(
         # a direct replay/recovery response via _existing_chat_turn_response,
         # whose shape differs from the background _recover_duplicate_detached_stream
         # relay path — deferring it would change the duplicate-response contract.
-        if not is_new_conversation and not request.regenerate_after_user_part_id and not root_agent_switch_requested:
+        if (
+            not is_new_conversation
+            and not request.regenerate_after_user_part_id
+            and not root_agent_switch_requested
+            and not request.retry_failed_turn
+        ):
             step_at = time.perf_counter()
             existing_response = await _existing_chat_response_payload(
                 conversation_id,
@@ -3325,6 +3354,20 @@ async def _chat_with_agent_impl(
                 lock_ttl_sec=request_lock_ttl_sec,
             )
             stamp_preflight("turn_serialization_guard", step_at)
+        if request.retry_failed_turn:
+            # A retry answers the persisted message again instead of replaying
+            # it; orphaned runs were reaped by the serialization guard above.
+            step_at = time.perf_counter()
+            try:
+                await check_failed_turn_retry(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    user_id=current_user.user_id,
+                    accepted_request=accepted_request,
+                )
+            except FailedTurnRetryRefused as exc:
+                raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
+            stamp_preflight("failed_turn_retry_check", step_at)
 
         # Only tool-control requests need goal visibility before stream acceptance.
         # Ordinary turns keep the goal read on the detached preparation path.
@@ -3459,6 +3502,7 @@ async def _chat_with_agent_impl(
                         root_call_id=runtime_call_id,
                         origin_type=origin_type,
                         eval_environment=eval_environment,
+                        accepted_request=accepted_request,
                         prepare=_prepare_turn,
                         on_wait=_publish_wait_status,
                     )
@@ -3485,7 +3529,7 @@ async def _chat_with_agent_impl(
                         prepared_run,
                         conversation=conversation,
                         user_settings=user_settings,
-                        is_regeneration=request.regenerate_after_user_part_id is not None,
+                        is_regeneration=request.regenerate_after_user_part_id is not None or request.retry_failed_turn,
                     )
                     kwargs = _build_runtime_kwargs(
                         request,
@@ -3527,7 +3571,7 @@ async def _chat_with_agent_impl(
                         root_call_id=runtime_call_id,
                         run_id=conversation_run_id,
                         user_text=request.message,
-                        target_user_seq=prepared_run.initial_seq - 1,
+                        target_user_seq=prepared_run.user_seq,
                         target_assistant_seq=prepared_run.initial_seq,
                         model_policy_overlay=runtime_model_policy_overlay(current_user),
                         variant_targets=(
@@ -3702,6 +3746,7 @@ async def _chat_with_agent_impl(
                 root_call_id=lifecycle.runtime_call_id,
                 origin_type=origin_type,
                 eval_environment=eval_environment,
+                accepted_request=accepted_request,
                 prepare=_prepare_turn,
             )
             budget_warning_preflight = await capture_preflight(
@@ -3767,7 +3812,7 @@ async def _chat_with_agent_impl(
             root_call_id=lifecycle.runtime_call_id,
             run_id=lifecycle.run_id,
             user_text=request.message,
-            target_user_seq=prepared_run.initial_seq - 1,
+            target_user_seq=prepared_run.user_seq,
             target_assistant_seq=prepared_run.initial_seq,
             model_policy_overlay=runtime_model_policy_overlay(current_user),
             eval_guardrails_enabled=eval_guardrails_enabled,
@@ -3813,7 +3858,7 @@ async def _chat_with_agent_impl(
             prepared_run,
             conversation=conversation,
             user_settings=user_settings,
-            is_regeneration=request.regenerate_after_user_part_id is not None,
+            is_regeneration=request.regenerate_after_user_part_id is not None or request.retry_failed_turn,
         )
 
         async def _build_chat_response(

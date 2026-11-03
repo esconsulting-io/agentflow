@@ -125,6 +125,7 @@ async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat
         should_auto_title=True,
         schedule_memory=False,
         initial_seq=51,
+        user_seq=50,
     )
     execution._schedule_auto_title_if_needed(
         prepared,

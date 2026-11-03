@@ -5668,6 +5668,7 @@ def _patch_direct_subagent_execution_deps(
             should_auto_title=False,
             schedule_memory=False,
             initial_seq=0,
+            user_seq=-1,
             active_goal_id=active_goal_id,
             active_goal_version=active_goal_version,
         )

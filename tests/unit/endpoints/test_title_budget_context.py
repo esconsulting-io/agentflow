@@ -87,6 +87,7 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
         should_auto_title=True,
         schedule_memory=False,
         initial_seq=0,
+        user_seq=-1,
     )
     now = datetime.now(timezone.utc)
     conversation = ConversationData(
