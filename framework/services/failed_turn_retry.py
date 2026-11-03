@@ -19,7 +19,11 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
+from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
+    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
+)
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ConversationPart, ConversationRun
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
@@ -27,7 +31,6 @@ from framework.services.conversation_service import ConversationService
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
-_IN_FLIGHT_RUN_STATUSES = ("queued", "running", "waiting_for_user")
 _REQUEST_PART_TYPES = ("tool_request", "sub_agent_request")
 _RESPONSE_PART_TYPES = ("tool_response", "sub_agent_response")
 _PARTIAL_ROOT_OUTPUT_PART_TYPES = (AGENT_TEXT_PART_TYPE, AGENT_REASONING_PART_TYPE)
@@ -195,7 +198,7 @@ async def _require_retryable(
             sa.select(ConversationRun.id, ConversationRun.root_call_id)
             .where(
                 ConversationRun.conversation_id == conversation_id,
-                ConversationRun.status.in_(_IN_FLIGHT_RUN_STATUSES),
+                ConversationRun.status.in_(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
             )
             .order_by(ConversationRun.started_at.desc())
             .limit(1)
