@@ -1208,3 +1208,55 @@ Start: `4e7a2d211af891e1cb6cc1343be2f6d763553790` (= `origin/integration/syncly-
 1. The graph track's 46 deferred DB tests fail on the track tip (above). Dispatch a graph follow-up agent (fit stale tests, fix the real ones: prompt preview 500, reflection draft artifacts, catalog-loader error codes, Slack relink) before cutting the next alpha?
 2. Chat checkout budget 54 is graph's unmeasured estimate (no `k6` here). Measure with `tests/load/run_local.sh` on a host with k6 before enforcing.
 3. Carried from the tracks: runtime2 Q1–Q3 (#1931 superseded, `stop_sub_agent` contract, #1750/#1767 scheduling), billing margin default (48 h), graph (a)–(e).
+
+### Wave 5 — DB fixes
+
+Branch `integration/syncly-2026-11`, on top of `e3ce0561b7` (Wave 5 join ledger). Answers join owner question 1: all 46 graph-track DB failures and the 8 order-dependent runtime2 cases are resolved. Disposable `pgvector/pgvector:pg16` (127.0.0.1:55977) + `redis:7` ×3 (56977/56978/56979, one per concurrent group); env as in `### Wave 3 wave-end DB gate`.
+
+| Commit | Kind | What |
+|---|---|---|
+| `e2db1cf643` | fix | **Real defect**: `_list_stale_active_continuations` interpolated `{_active_status_sql()}` without an `f` prefix, so every batch-worker sweep raised a Postgres syntax error near `{`. This was runtime2's "Stale goal continuation reconciliation failed". New DB test `test_goal_attention_reminder_lifecycle::test_stale_continuation_sweep_lists_only_overdue_active_waits` runs the real query. |
+| `f6fd7b36a4` | test | prompt preview harness stub fitted to #1998's saved-preview resource binding |
+| `8218f004f7` | test | reflection draft test agent fitted to `bind_runtime_artifact_types(..., tool_names=, omit_unavailable_producers=)` |
+| `c9b49fdd5b` | test | prompt preparation checkouts compose from DB roots; `filter_skills_for_runtime(skills, tools)` |
+| `bda68d0e5e` | test | catalog loaders: `goal-management` exists only in goal-mode runs; loaders run on a coherent empty selection; HQ runs drop producers that a decision removed |
+| `a30d54a390` | test | planning ↔ draft_plan ↔ planning-skill cycle (a single removal is a 409); `edit_settings` follows the #1773 `RequiredToolError(ValueError)` → `INVALID_SETTING_VALUE` |
+| `83fed3849e` | test | `read_file` → `read_attachment`; KB set includes `view_slides`; `get_cached_result` is a baseline requirement, not a persisted default |
+| `052231d399` | test | Agent Lab recommendations compose under the run graph |
+| `96f8cd7369` | test | image availability edits keep the model that the active agents use (guard `34557d8ad6`) |
+| `204559d419` | test | Slack relink deactivates the old link first (#1066) and uses one workspace per case |
+| `4cc02acde8` | fix | **Real defect**: when an explicit run selection could not compose, it raised a bare `ValueError`, which the classifier reported as a retryable `internal_error` ("please try again"). It is now `ResourceCompositionError` (still a `ValueError`, so 422 mappings are unchanged), classified as a non-retryable `validation_error`. |
+| `5305741f53` | test | standard tool flows fitted to the merged graph contracts (see commit body) |
+| `771b49fe0a` | fix | **Real defect**: #1998 moved requirement sync to the end of `_sync_resource_catalog`, after the tool-state snapshot. The snapshot never saw requirement-managed grants (MainAgent's sub-agent controls), so a child's `send_and_wait` woke the root with "no sub-agent messaging tool". Bootstrap now reloads the snapshot after requirement sync. |
+| `adb96c91e1` | test | **Isolation root cause 1** (5 of the 8 runtime2 cases): the malformed-intent case corrupts `conversation_id`, so the fixture's per-conversation outbox cleanup missed its parked row. `test_background_follow_up_jobs` counts `persistence_outbox` globally. The case now deletes its own row. |
+| `842fce207d` | test | **Isolation root cause 2** (the other 3: `test_root_child_question_continuation` ×2, `test_root_follow_up_lifecycle_db_contract` ×1): `test_provider_poll_ownership` arms dispatchable attempts without funder admission. 0225's `funder_legacy_attempt_fence` correctly marks the shared processing tenant's enrolled authority `legacy_dirty`/`rebuilding`, which an earlier first-use had opened. Every later provider call then failed with "Budget authority is awaiting cutover or recovery". Found by snapshotting `funder_authorities` after each test. The module now binds `owned_tenant`. |
+| `b93a4c642f` | test | Flake surfaced by this gate: `test_background_child_follow_ups::test_a_stray_terminal_outcome…` set `run_after = now()` (DB clock) and then claimed with `run_after <= :now` (host clock). It now uses `run_after = NULL`. |
+
+#### Per-failure resolution (46 graph-tip + 8 runtime2)
+
+- `test_standard_tool_flows` 13: stale tests (retired `read_file`, memory-off `MEMORY_DISABLED` kept per graph Q a, `brand`/`rich-ui` kept per Q c, the playbook edges, no core admin gate per #1884, unbind before reading outside the run catalog, seq collision in the dispatch helper), plus one real defect: composition errors were classified as retryable (`4cc02acde8`).
+- `test_kb_capability_lifecycle` 4, `test_agent_tool_assignment_authority` 2, `test_mcp_resource_tools` 1: stale tests. `view_slides` is in the KB set, `read_attachment` replaces `read_file`, and `get_cached_result` is a baseline requirement.
+- `test_agent_tool_requirements` 3: stale tests. The graph deliberately made `planning` required (draft_plan + planning skill). `edit_settings` now surfaces `INVALID_SETTING_VALUE` naming `search_web` (non-retryable) instead of the generic `SETTINGS_UPDATE_FAILED`. That follows #1773's `RequiredToolError(ValueError)` hierarchy: a deterministic caller error should not be reported as retryable.
+- `test_prompt_preparation_checkouts` 3, `api/test_skill_update_endpoint_retry` 1: stale tests. A bound run catalog is now the listing itself, and `filter_skills_for_runtime` takes two arguments.
+- `test_slack_bots` 3: stale test. #1066 refuses to re-point an active link to another principal by design; the relink path deactivates the old link first.
+- `test_agent_lab_resource_reads` 2, `test_image_generation_accounting` 1: stale tests (graph-composed recommendations; the model-access removal guard).
+- `tests/api/test_prompts_api` 5: stale harness. The preview 500 was the test stub's `TypeError` (it required `selected`), not the endpoint. These are **not pre-existing**: base `4e7a2d211` runs the file 75/75 green, so they came in with the graph merge.
+- `test_reflection_reject_artifact_orphan` 4: stale test agent. Its one-argument `bind_runtime_artifact_types` override raised inside the run, so no draft was streamed. Production persistence is unchanged and the assertions are unchanged.
+- `tools/test_catalog_loaders` 3: stale tests. `SKILL_NOT_FOUND` is right for a skill that is not in the run's catalog, and the artifact-spec case needed a coherent selection.
+- `tools/test_message_parent::test_send_and_wait_receives_the_parent_reply_exactly_once`: **real defect** (`771b49fe0a`).
+- runtime2 order-dependent 8: the hypothesis that "graph failures leave rows" was wrong; the cases still failed with the graph green. The cause was two test-isolation leaks (`adb96c91e1`, `842fce207d`), now fixed.
+
+#### Gate (HEAD `b93a4c642f`)
+
+- `uv sync --locked` clean; `uv run ruff check .` clean; `ruff format --check .` 3125 files; `alembic heads` = `0314_image_model_settings` (one head).
+- Fresh empty `syncly` DB: `alembic upgrade head` → `0314_image_model_settings`, 154 tables. `scripts/sync_system_catalog.py` (TENANT=syncly): 7 agents, 5 relationships, 176 tool sync changes, 14 skills, 17 artifacts, 7 guardrails, 0 errors. MainAgent has 51 tools / 12 skills; DefaultSubAgent 24, ResearchAgent 25, SlackAgent 23, ArtifactAuthorAgent 15/1, ModelCouncilAgent 9, EvaluationJudgeAgent 7. These match the join.
+- `make test-quick`: **13,905 passed, 0 failed**.
+- Top-level group (61 files = the join's 60 + `test_goal_attention_reminder_lifecycle`): **612 passed, 0 failed** (7m43s), including all 8 runtime2 cases in the combined run.
+- `tests/integration/tools` (`-m "not real_api and not live"`, 5 deselected): **504 passed, 1 failed** (35 min). The one failure was the clock-skew flake fixed in `b93a4c642f`; after the fix the case passes, and the file passed 5/5 three times alone.
+- `tests/integration/agents`: **37 passed**. `test_chat_budget_enforcement_switch.py -n 8`: **17 passed**.
+- Component/API (18 files): **714 passed, 3 failed**. All 3 are pre-existing on base `4e7a2d211` and still red: `test_conversations_endpoint::test_title_generation_preserves_existing_title_until_forced` (the patch target was renamed to `_current_tenant`, and after fixing that the forced path still 500s, so it is not trivial) and `test_llm_config_endpoint::test_validate_generation_configs_*` ×2 (catalog reasoning-capability data). `test_batch_worker_capacity::test_background_capacity_rejects_invalid_setting` ×3 is not in these groups and was not run.
+
+#### Deferred / owner
+
+- None needs a contract decision. Judgement call, flagged for the owner: `edit_settings` now reports a missing required tool as non-retryable `INVALID_SETTING_VALUE` naming the tool (#1773 hierarchy) rather than the old generic retryable message.
+- Join owner questions 2 (chat budget 54 not measured with k6) and 3 (carried track questions) remain open.
