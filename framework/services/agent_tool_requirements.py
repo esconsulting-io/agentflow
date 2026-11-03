@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
+from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.resource_dependencies import ResourceGraph, ResourceKind, ResourceRef
 from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
@@ -25,6 +26,8 @@ PARENT_AGENT_TOOL_NAME = "message_parent"
 
 REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"
+
+logger = get_logger()
 
 
 class RequiredResourceError(ValueError):
@@ -253,6 +256,42 @@ async def get_agent_tool_requirements(
     return result
 
 
+async def _reenable_required_tool_opt_outs(session: AsyncSession, names: list[str]) -> None:
+    """Let a required capability override a tenant-wide tool opt-out, as it overrides an agent-level one.
+
+    Write paths refuse to create this conflict (disabling a required tool and
+    selecting a resource whose tool is disabled are both 409s), so it reaches a
+    tenant only through a release that adds a requirement edge to a tool the
+    tenant had switched off. Deleted and removed-from-code tools stay missing.
+    """
+    from framework.services.tool_service import TOOL_INACTIVE_REASON_GLOBAL_DISABLED, TOOL_INACTIVE_REASON_KEY
+
+    reenabled = sorted(
+        (
+            await session.execute(
+                text("""
+                    UPDATE tools SET is_active = true, extra_metadata = extra_metadata - :reason_key,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE name = ANY(CAST(:names AS text[])) AND is_active = false
+                      AND extra_metadata->>:reason_key = :opt_out
+                    RETURNING name
+                """),
+                {
+                    "names": names,
+                    "reason_key": TOOL_INACTIVE_REASON_KEY,
+                    "opt_out": TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
+                },
+            )
+        ).scalars()
+    )
+    if reenabled:
+        logger.warning(
+            f"Re-enabled tenant-disabled tools that agent capabilities require: {', '.join(reenabled)}",
+            event="required_tool_opt_out_overridden",
+            data={"tools": reenabled},
+        )
+
+
 async def sync_agent_tool_requirements(
     db: Any, *, agent_ids: Collection[str] | None = None, session: AsyncSession | None = None
 ) -> int:
@@ -262,12 +301,16 @@ async def sync_agent_tool_requirements(
     That opt-out is restored when its final requirement disappears. Existing
     explicit active grants are never adopted, so removing a resource cannot
     delete a tool the user independently selected.
+
+    Tenant convergence (``agent_ids=None``) also re-enables tools the tenant
+    disabled before a capability required them; targeted writes reject them.
     """
     if session is None:
         async with db.async_session_factory() as owned:
             changed = await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=owned)
             await owned.commit()
             return changed
+    tenant_convergence = agent_ids is None
     if agent_ids is None:
         agent_ids = list((await session.execute(text("SELECT id FROM agents WHERE is_active = true"))).scalars())
     if not agent_ids:
@@ -276,6 +319,8 @@ async def sync_agent_tool_requirements(
     requirements = await get_agent_tool_requirements(session, agent_ids)
     names = sorted({name for tools in requirements.values() for name in tools})
     await acquire_locks(session, [tool_lock_key(name) for name in names])
+    if tenant_convergence:
+        await _reenable_required_tool_opt_outs(session, names)
     available = set(
         (
             await session.execute(
