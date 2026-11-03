@@ -1694,6 +1694,38 @@ def get_slack_integration_service(bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID) -> S
     return SlackIntegrationService(bot_id=bot_id)
 
 
+async def resolve_workspace_slack_bot_id(*, tenant_id: str, slack_team_id: str) -> uuid.UUID:
+    """The active bot whose enabled installation serves a workspace for human self-linking.
+
+    User links are keyed by workspace, not bot, so every app installed in the
+    workspace verifies the same Slack identity. The earliest installation is
+    chosen so repeated link attempts present one app consistently.
+    """
+    tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+    team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+    async with tenant_context(tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            bot_id = (
+                await session.execute(
+                    sa.select(SlackInstallation.bot_id)
+                    .join(SlackBot, SlackBot.id == SlackInstallation.bot_id)
+                    .where(
+                        SlackInstallation.slack_team_id == team_id,
+                        SlackInstallation.is_enabled,
+                        SlackBot.is_active,
+                    )
+                    .order_by(SlackInstallation.created_at, SlackInstallation.bot_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+    if bot_id is None:
+        raise SlackInstallationNotFoundError(
+            f"Slack workspace {team_id!r} has no enabled installation of an active Slack bot."
+        )
+    return bot_id
+
+
 def _shared_slack_grant_for_capability(
     grants: tuple[SharedIntegrationGrant, ...],
     capability: str,

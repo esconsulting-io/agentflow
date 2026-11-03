@@ -98,6 +98,7 @@ async def isolated_authorization(processing_tenant, monkeypatch):
 
 async def test_refresh_persists_before_create_and_configuration_resumes_same_app(processing_tenant, monkeypatch):
     monkeypatch.setattr(settings, "SLACK_USER_SCOPES", "users:read.email,users:read")
+    monkeypatch.setattr(settings, "SLACK_USER_LINK_REDIRECT_URIS", "https://app.example.com/slack/user-callback")
     bot_id = await create_bot()
     methods = Counter()
     manifests = []
@@ -127,6 +128,11 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
                 "bot": ["commands", "chat:write"],
                 "user": ["users:read.email", "users:read"],
             }
+            # Any bot installed in a workspace serves its members' self-link, so its app accepts that callback.
+            assert body["manifest"]["oauth_config"]["redirect_urls"] == [
+                "http://localhost:8081/slack/oauth/callback",
+                "https://app.example.com/slack/user-callback",
+            ]
         elif method == "apps.manifest.create":
             if methods[method] == 1:
                 return httpx.Response(429, json={"ok": False, "error": "ratelimited"})

@@ -11,6 +11,7 @@ import hmac
 import secrets
 from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
+import uuid
 
 import httpx
 import jwt
@@ -24,7 +25,11 @@ from framework.database.migration_models import (
     SlackUserLinkOAuthState,
 )
 from framework.identity.principal import parse_canonical_principal_id
-from framework.services.slack_integration_service import get_slack_integration_service
+from framework.services.slack_integration_service import (
+    SlackInstallationNotFoundError,
+    get_slack_integration_service,
+    resolve_workspace_slack_bot_id,
+)
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from framework.utils.timeout_utils import run_with_timeout
@@ -84,6 +89,7 @@ class VerifiedSlackIdentity:
 
 @dataclass(frozen=True, slots=True)
 class _ConsumedSlackUserLinkState:
+    bot_id: uuid.UUID
     expected_slack_team_id: str
     redirect_uri: str
     nonce_hash: str
@@ -125,16 +131,27 @@ def _openid_access_token_hash(access_token: str) -> str:
     return urlsafe_b64encode(digest[: len(digest) // 2]).decode("ascii").rstrip("=")
 
 
-def _configured_redirect_uris() -> tuple[str, ...]:
+def slack_user_link_redirect_uris() -> tuple[str, ...]:
+    """The deployment's self-link callback allowlist; empty when self-linking is not configured.
+
+    Every Slack app that can serve a workspace's self-link must register these as OAuth redirect URLs.
+    """
     configured = settings.SLACK_USER_LINK_REDIRECT_URIS
     if configured is None or not configured:
-        raise SlackUserLinkConfigurationError("Slack user linking redirect URIs are not configured.")
+        return ()
     values = configured.split(",")
     if any(not value or value != value.strip() for value in values):
         raise SlackUserLinkConfigurationError("Slack user linking redirect URIs must be exact comma-separated URLs.")
     if len(values) != len(set(values)):
         raise SlackUserLinkConfigurationError("Slack user linking redirect URIs must not contain duplicates.")
     return tuple(values)
+
+
+def _configured_redirect_uris() -> tuple[str, ...]:
+    values = slack_user_link_redirect_uris()
+    if not values:
+        raise SlackUserLinkConfigurationError("Slack user linking redirect URIs are not configured.")
+    return values
 
 
 def validate_slack_user_link_redirect_uri(redirect_uri: str) -> str:
@@ -175,15 +192,13 @@ class SlackUserLinkService:
         exact_team_id = _require_exact_text(slack_team_id, field_name="slack_team_id", max_length=64)
         exact_redirect_uri = validate_slack_user_link_redirect_uri(redirect_uri)
 
-        integration_service = get_slack_integration_service()
-        installation = await integration_service.get_installation(
-            tenant_id=tenant_id,
-            slack_team_id=exact_team_id,
-            include_disabled=False,
-        )
-        if installation is None:
-            raise SlackUserLinkConfigurationError("The requested Slack workspace is not enabled for this tenant.")
-        app_credentials = await integration_service.get_app_credentials(tenant_id=tenant_id)
+        try:
+            bot_id = await resolve_workspace_slack_bot_id(tenant_id=tenant_id, slack_team_id=exact_team_id)
+        except SlackInstallationNotFoundError as exc:
+            raise SlackUserLinkConfigurationError(
+                "The requested Slack workspace is not enabled for this tenant."
+            ) from exc
+        app_credentials = await get_slack_integration_service(bot_id).get_app_credentials(tenant_id=tenant_id)
 
         state = secrets.token_urlsafe(48)
         nonce = secrets.token_urlsafe(32)
@@ -202,6 +217,7 @@ class SlackUserLinkService:
                     state_hash=_sha256_hex(state),
                     tenant_id=tenant_id,
                     principal_id=exact_principal_id,
+                    bot_id=bot_id,
                     expected_slack_team_id=exact_team_id,
                     redirect_uri=exact_redirect_uri,
                     nonce_hash=_sha256_hex(nonce),
@@ -250,7 +266,7 @@ class SlackUserLinkService:
             state=exact_state,
             redirect_uri=exact_redirect_uri,
         )
-        app_credentials = await get_slack_integration_service().get_app_credentials(tenant_id=tenant_id)
+        app_credentials = await get_slack_integration_service(consumed.bot_id).get_app_credentials(tenant_id=tenant_id)
         verified_identity = await self._exchange_and_verify_identity(
             client_id=app_credentials.client_id,
             client_secret=app_credentials.client_secret,
@@ -328,6 +344,7 @@ class SlackUserLinkService:
                     SlackUserLinkOAuthState.expires_at > now,
                 )
                 .returning(
+                    SlackUserLinkOAuthState.bot_id,
                     SlackUserLinkOAuthState.expected_slack_team_id,
                     SlackUserLinkOAuthState.redirect_uri,
                     SlackUserLinkOAuthState.nonce_hash,
@@ -343,6 +360,7 @@ class SlackUserLinkService:
         except ValueError as exc:
             raise SlackUserLinkConfigurationError("Slack user linking state could not be decrypted.") from exc
         return _ConsumedSlackUserLinkState(
+            bot_id=row.bot_id,
             expected_slack_team_id=row.expected_slack_team_id,
             redirect_uri=row.redirect_uri,
             nonce_hash=row.nonce_hash,
@@ -557,5 +575,6 @@ __all__ = [
     "SlackUserLinkVerificationError",
     "VerifiedSlackIdentity",
     "get_slack_user_link_service",
+    "slack_user_link_redirect_uris",
     "validate_slack_user_link_redirect_uri",
 ]

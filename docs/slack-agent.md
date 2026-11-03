@@ -33,12 +33,15 @@ Image generation uses a Slack loading card for any agent calling `generate_image
 ## Human User Self-Linking
 
 Configure every permitted application callback as an exact comma-separated value in
-`SLACK_USER_LINK_REDIRECT_URIS`, and add the same URLs to the Slack app. The self-linking API is authenticated and
+`SLACK_USER_LINK_REDIRECT_URIS`, and add the same URLs to every Slack bot's app (automatic provisioning adds them to
+the manifest's redirect URLs). The self-linking API is authenticated and
 derives the target tenant and canonical human principal only from the verified request principal:
 
 1. `GET /api/v1/slack/user-link` returns only the current principal's active workspace links.
-2. `POST /api/v1/slack/user-link/oauth/start` accepts `slack_team_id` and `redirect_uri`. The workspace must be an
-   enabled tenant installation and the callback must exactly match the deployment allowlist.
+2. `POST /api/v1/slack/user-link/oauth/start` accepts `slack_team_id` and `redirect_uri`. The workspace must have an
+   enabled installation of an active bot, and the callback must exactly match the deployment allowlist. The flow uses
+   that bot's Slack app (the earliest such installation when several bots serve the workspace) and binds the state to
+   it (migration `0315_slack_user_link_state_bot`); there is no default-bot fallback.
 3. Redirect the browser to the returned `authorization_url`. This URL uses Slack's OpenID endpoint with the exact
    `openid profile email` scopes, `team`, nonce, state, and PKCE S256 challenge.
 4. `POST /api/v1/slack/user-link/oauth/complete` accepts only the callback `code`, `state`, and the same
@@ -92,7 +95,7 @@ The same control plane is available under `/api/v1/admin/slack`:
 - `GET /provisioning` reads safe tenant creation-authority status. `PUT /provisioning` verifies and encrypts an administrator-supplied configuration refresh token. `POST /bots/{bot_id}/provision` creates/configures the saved binding with server-generated callbacks, an explicit Slack `bot_username`, and an OAuth `redirect_uri`.
 - `GET /oauth/install-url?bot_id=...` starts OAuth; `POST /oauth/exchange?bot_id=...` exchanges its code and bot-scoped state. Pass the same bot ID throughout the flow.
 - `PUT /installations/{team_id}?bot_id=...` supports an existing development app's bot token. OAuth is preferred for production installation.
-- `GET /user-links?slack_team_id=...&bot_id=...` lists workspace mappings. `POST /user-links?bot_id=...` links a Slack member ID to a selected user's Auth0 subject, with optional email/display name. `POST /user-links/me?bot_id=...` derives the current human's subject from their verified identity. Both writes require an enabled installation for the selected bot.
+- `GET /user-links?slack_team_id=...&bot_id=...` lists workspace mappings. `POST /user-links?bot_id=...` links a Slack member ID to a selected user's Auth0 subject, with optional email/display name. `POST /user-links/me` derives the current human's subject from their verified identity and requires an enabled installation of an active bot in that workspace (it takes no `bot_id`). `POST /user-links` requires an enabled installation for the selected bot.
 - `DELETE /user-links/{link_id}?bot_id=...` deactivates a mapping only within a workspace installed for that bot, including disabled installations for cleanup. All linking operations require tenant-admin permission; arbitrary Slack IDs cannot authenticate AgentFlow users.
 - `GET /health?bot_id=...` and `POST /installations/{team_id}/test?bot_id=...` inspect the selected binding and test its installation.
 
@@ -109,7 +112,7 @@ Configure Slack with the URLs returned by the API:
 `SLACK_USER_SCOPES` is reserved for non-OIDC user-token scopes on the admin install rail. AgentFlow rejects
 `openid`, `profile`, and `email` there; those scopes belong only to the self-linking flow.
 
-Slack runtime turns run as the bot's bound agent, so Slack-started threads appear and continue as normal AgentFlow conversations of that agent. Human Slack users are linked by canonical `principal_id` per workspace; links are shared by every bot installed in that workspace. Self-linking uses the default bot's Slack app.
+Slack runtime turns run as the bot's bound agent, so Slack-started threads appear and continue as normal AgentFlow conversations of that agent. Human Slack users are linked by canonical `principal_id` per workspace; links are shared by every bot installed in that workspace. Self-linking uses the app of a bot installed in the user's workspace.
 Command names must exactly match the binding. Slash commands require `commands` and `chat:write`. Generated file delivery additionally requires `files:read` and `files:write`. Mentions, DMs, assistant surfaces, and reading workspace context require their corresponding Slack scopes/events. Request only the capabilities the bot uses.
 
 Invite the bot to the test channel and create the Slack user link before testing. The actor's AgentFlow permissions still govern execution.

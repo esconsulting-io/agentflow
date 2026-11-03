@@ -1165,6 +1165,11 @@ class SlackUserLinkOAuthState(Base):
     state_hash = Column(String(64), nullable=False)
     tenant_id = Column(String(255), nullable=False)
     principal_id = Column(String(255), nullable=False)
+    bot_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("slack_bots.id", ondelete="CASCADE", name="fk_slack_user_link_state_bot"),
+        nullable=False,
+    )
     expected_slack_team_id = Column(String(64), nullable=False)
     redirect_uri = Column(String(2048), nullable=False)
     nonce_hash = Column(String(64), nullable=False)

@@ -427,13 +427,12 @@ async def test_oauth_exchange_rejects_invalid_state(monkeypatch: pytest.MonkeyPa
     assert exc_info.value.status_code == 400
 
 
-@pytest.mark.parametrize("target", ["me", "other"])
 @pytest.mark.parametrize("installation_error,status", [(None, 200), ("missing", 404), ("disabled", 409)])
-def test_account_link_requires_selected_installation_and_preserves_identity(
-    monkeypatch, installation_error, status, target
+def test_admin_account_link_requires_selected_installation_and_preserves_identity(
+    monkeypatch, installation_error, status
 ):
     bot_id, link_id = uuid4(), uuid4()
-    principal_id = _ADMIN_ID if target == "me" else canonical_test_user_id("colleague")
+    principal_id = canonical_test_user_id("colleague")
     failure = {
         "missing": slack_admin.SlackInstallationNotFoundError("Not installed"),
         "disabled": slack_admin.SlackInstallationDisabledError("Disabled"),
@@ -458,11 +457,14 @@ def test_account_link_requires_selected_installation_and_preserves_identity(
         return service
 
     monkeypatch.setattr(slack_admin, "get_slack_integration_service", selected_service)
-    body = {"slack_team_id": "T123", "slack_user_id": "U123"}
-    if target == "other":
-        body.update(principal_id=principal_id, email="admin@example.com", display_name="Admin User")
-    route = "/me" if target == "me" else ""
-    response = _api_client(_admin_user()).post(f"/api/v1/admin/slack/user-links{route}?bot_id={bot_id}", json=body)
+    body = {
+        "slack_team_id": "T123",
+        "slack_user_id": "U123",
+        "principal_id": principal_id,
+        "email": "admin@example.com",
+        "display_name": "Admin User",
+    }
+    response = _api_client(_admin_user()).post(f"/api/v1/admin/slack/user-links?bot_id={bot_id}", json=body)
     assert response.status_code == status
     service.require_enabled_installation.assert_awaited_once_with(tenant_id="tenant-a", slack_team_id="T123")
     if installation_error is None:

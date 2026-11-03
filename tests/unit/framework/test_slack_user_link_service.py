@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+import uuid
 
 import pytest
 
@@ -26,6 +27,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 PRINCIPAL_ID = canonical_test_user_id("auth0|alice")
 REDIRECT_URI = "https://app.example.com/settings/slack/user-callback"
+WORKSPACE_BOT_ID = uuid.uuid4()
 
 
 class _Result:
@@ -126,13 +128,18 @@ async def test_start_uses_separate_openid_scopes_pkce_and_hashed_state(monkeypat
     )
 
     class FakeIntegrationService:
-        async def get_installation(self, **_kwargs):
-            return SimpleNamespace(is_enabled=True)
-
         async def get_app_credentials(self, **_kwargs):
             return SimpleNamespace(client_id="123.client", client_secret="secret")
 
-    monkeypatch.setattr(service_module, "get_slack_integration_service", lambda: FakeIntegrationService())
+    async def resolve_bot(**_kwargs):
+        return WORKSPACE_BOT_ID
+
+    def integration_service(bot_id):
+        assert bot_id == WORKSPACE_BOT_ID
+        return FakeIntegrationService()
+
+    monkeypatch.setattr(service_module, "resolve_workspace_slack_bot_id", resolve_bot)
+    monkeypatch.setattr(service_module, "get_slack_integration_service", integration_service)
     session = _Session()
     service = SlackUserLinkService()
     _bind_database(service, session)
@@ -152,6 +159,7 @@ async def test_start_uses_separate_openid_scopes_pkce_and_hashed_state(monkeypat
     assert session.commits == 1
     assert len(session.added) == 1
     persisted = session.added[0]
+    assert persisted.bot_id == WORKSPACE_BOT_ID
     assert persisted.state_hash == _sha256_hex(result.state)
     assert persisted.state_hash != result.state
 
@@ -159,6 +167,7 @@ async def test_start_uses_separate_openid_scopes_pkce_and_hashed_state(monkeypat
 @pytest.mark.asyncio
 async def test_consume_state_is_atomic_and_bound_to_every_identity_dimension(monkeypatch: pytest.MonkeyPatch) -> None:
     row = SimpleNamespace(
+        bot_id=WORKSPACE_BOT_ID,
         expected_slack_team_id="T123",
         redirect_uri=REDIRECT_URI,
         nonce_hash="n" * 64,
@@ -275,11 +284,12 @@ async def test_complete_rejects_workspace_mismatch_before_persistence(monkeypatc
         async def get_app_credentials(self, **_kwargs):
             return SimpleNamespace(client_id="123.client", client_secret="secret")
 
-    monkeypatch.setattr(service_module, "get_slack_integration_service", lambda: FakeIntegrationService())
+    monkeypatch.setattr(service_module, "get_slack_integration_service", lambda _bot_id: FakeIntegrationService())
     service = SlackUserLinkService()
 
     async def consume(**_kwargs):
         return _ConsumedSlackUserLinkState(
+            bot_id=WORKSPACE_BOT_ID,
             expected_slack_team_id="T123",
             redirect_uri=REDIRECT_URI,
             nonce_hash="n" * 64,

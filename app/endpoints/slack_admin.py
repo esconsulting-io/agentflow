@@ -31,6 +31,7 @@ from framework.services.slack_integration_service import (
     SlackOAuthRedirectUriError,
     SlackUserLinkAssignmentConflictError,
     get_slack_integration_service,
+    resolve_workspace_slack_bot_id,
 )
 from framework.slack.provisioning_models import SlackBotUsername, SlackProvisioningStatus
 
@@ -683,13 +684,17 @@ async def upsert_slack_user_link(
 async def link_current_slack_user(
     request: SlackCurrentUserLinkRequest,
     current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
-    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackUserLinkResponse:
+    """Link the caller in a workspace through the bot installed there; user links are workspace-scoped."""
     principal_id = _current_slack_user_principal_id(current_user)
-    service = get_slack_integration_service(bot_id)
-    await _require_link_installation(service, current_user.tenant_name, request.slack_team_id)
     try:
-        link = await service.upsert_user_link(
+        bot_id = await resolve_workspace_slack_bot_id(
+            tenant_id=current_user.tenant_name, slack_team_id=request.slack_team_id
+        )
+    except SlackInstallationNotFoundError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    try:
+        link = await get_slack_integration_service(bot_id).upsert_user_link(
             tenant_id=current_user.tenant_name,
             slack_team_id=request.slack_team_id,
             slack_user_id=request.slack_user_id,
