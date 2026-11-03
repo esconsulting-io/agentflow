@@ -1121,6 +1121,10 @@ def _db_artifact(
         updated_by_part_id=None,
         created_at=now,
         updated_at=now,
+        draft_owner_call_id=None,
+        draft_publisher_call_id=None,
+        draft_of_artifact_id=None,
+        draft_base_content_hash=None,
     )
 
 

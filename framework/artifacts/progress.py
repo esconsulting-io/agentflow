@@ -19,6 +19,8 @@ _TRUNCATION_MARKER = "\n\n[truncated]"
 MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT = len(_TRUNCATION_MARKER)
 ARTIFACT_PROGRESS_CONTENT_TYPE = "artifact_progress"
 ARTIFACT_RESULT_DELTA_CONTENT_TYPE = "artifact_result_delta"
+# Stands in for a sub-agent's unpublished draft on every user-visible channel.
+ARTIFACT_DRAFT_CONTENT_TYPE = "artifact_draft"
 
 
 class _ArtifactLivePayload(BaseModel):

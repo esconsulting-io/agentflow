@@ -72,6 +72,7 @@ async def get_conversation_info(conversation_id: str) -> ConversationInfo | None
                 SELECT COUNT(*)
                 FROM artifact_instances artifact
                 WHERE artifact.conversation_id = conversation.id
+                  AND artifact.draft_owner_call_id IS NULL
             ) AS artifact_count,
             GREATEST(
                 FLOOR(EXTRACT(EPOCH FROM (part_counts.ended_at - part_counts.started_at))),

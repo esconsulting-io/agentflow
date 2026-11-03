@@ -67,6 +67,7 @@ from framework.agents.trace_phases import (
     trace_phase_events_from_exception,
 )
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
+from framework.artifacts.child_drafts import ArtifactAuthoringScope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.artifacts.runtime import list_runtime_artifacts
 from framework.cancellation import OperationCancelled
@@ -2583,6 +2584,11 @@ class Agent(PromptMixin, Executable):
                     msg_id_for_artifacts,
                     expand_cache_refs=(context.depth == 0),
                     allowed_artifact_types=allowed_artifact_types,
+                    authoring_scope=ArtifactAuthoringScope(
+                        conversation_id=context.conversation_id,
+                        agent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                    ),
                 )
                 artifact_middleware_ref = artifact_middleware
 
@@ -4070,7 +4076,7 @@ class Agent(PromptMixin, Executable):
                             stage="prompt",
                             tenant=get_tenant_id(),
                             conversation_id=context.conversation_id or context.call_id,
-                            root_call_id=context.root_call_id or context.call_id,
+                            root_call_id=context.root_call_id,
                         )
                         for evaluation_content, guardrails in prompt_blocking_groups
                     )

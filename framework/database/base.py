@@ -1027,6 +1027,19 @@ WikiTreeEntryData = Annotated[
 ]
 
 
+class ArtifactDraftData(BaseModel):
+    """A delegated execution's unpublished artifact; user-facing reads never return it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    owner_call_id: str
+    # The agent call that may present (publish) the draft; None when that is the conversation root.
+    publisher_call_id: str | None
+    # Presenting a draft revision updates this published artifact in place.
+    of_artifact_id: str | None = None
+    base_content_hash: str | None = None
+
+
 class ArtifactData(BaseModel):
     """Data structure for artifact records.
 
@@ -1044,6 +1057,7 @@ class ArtifactData(BaseModel):
     updated_by_part_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    draft: ArtifactDraftData | None = None
 
 
 ArtifactReviewMarkerProjector: TypeAlias = Callable[

@@ -152,6 +152,10 @@ async def test_catalog_reprojection_honors_only_current_resolving_action_events(
         updated_by_part_id=None,
         created_at=now,
         updated_at=now,
+        draft_owner_call_id=None,
+        draft_publisher_call_id=None,
+        draft_of_artifact_id=None,
+        draft_base_content_hash=None,
     )
     artifacts_result = SimpleNamespace(
         scalars=lambda: SimpleNamespace(all=lambda: [db_artifact]),
