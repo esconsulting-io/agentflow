@@ -40,7 +40,6 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.regression,
-    pytest.mark.usefixtures("processing_tenant"),
 ]
 
 _OWNER_USER_ID = PrincipalRef(
@@ -92,27 +91,21 @@ def _provider_batch_charge_plan() -> ProviderChargePlan:
     )
 
 
+@pytest.fixture(autouse=True)
+async def poll_tenant(owned_tenant: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A database this module owns: its attempts are armed without funder admission.
+
+    Unadmitted dispatchable evidence is legacy exposure, so the database's fence marks any
+    enrolled authority for the same subject dirty and awaiting recovery. In the shared
+    processing database that stalls every later test whose provider calls admit through it.
+    """
+    monkeypatch.setenv("TENANT", owned_tenant)
+    return owned_tenant
+
+
 @pytest.fixture
-async def provider_job_ids():
-    job_ids = [RealTestDataFactory.create_unique_id("provider-poll") for _ in range(4)]
-    yield job_ids
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
-            sa.text("DELETE FROM batch_jobs WHERE id = ANY(CAST(:job_ids AS VARCHAR(255)[]))"),
-            {"job_ids": job_ids},
-        )
-        await session.execute(
-            sa.text(
-                """
-                DELETE FROM persistence_outbox
-                WHERE handler = 'record_llm_usage'
-                  AND usage_event_key = ANY(CAST(:usage_keys AS TEXT[]))
-                """
-            ),
-            {"usage_keys": [f"provider_batch_usage_{job_id}" for job_id in job_ids]},
-        )
-        await session.commit()
+def provider_job_ids() -> list[str]:
+    return [RealTestDataFactory.create_unique_id("provider-poll") for _ in range(4)]
 
 
 async def _admitted_batch_attempt(job_id: str) -> dict[str, str]:
