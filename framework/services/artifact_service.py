@@ -14,8 +14,11 @@ import json
 from typing import Any, Sequence
 import uuid
 
+import sqlalchemy as sa
+
 from framework.artifacts import Artifact, get_artifact
 from framework.artifacts.assets import validate_a2mdx_assets
+from framework.artifacts.child_drafts import ArtifactAuthoringScope, current_artifact_authoring_scope
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
@@ -33,7 +36,7 @@ from framework.artifacts.defaults import (
     is_llm_authored_artifact_type,
 )
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
-from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -50,7 +53,9 @@ from framework.artifacts.summarizers import artifact_title
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactCatalogChangedError,
+    ArtifactContentConflict,
     ArtifactData,
+    ArtifactDraftData,
     ArtifactPersistenceProjection,
     ConversationMarkerData,
     InternalArtifactPersistenceProjection,
@@ -491,6 +496,10 @@ def _build_artifact_action_event_builder(spec: Any | None, summarizer: Any | Non
     return _build_locked_action_events
 
 
+def _new_artifact_id() -> str:
+    return f"art_{uuid.uuid4().hex[:12]}"
+
+
 def _new_artifact_data(
     *,
     conversation_id: str,
@@ -499,10 +508,11 @@ def _new_artifact_data(
     created_by_part_id: str,
     artifact_id: str | None,
     state: dict[str, Any],
+    draft: ArtifactDraftData | None = None,
 ) -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
-        id=artifact_id or f"art_{uuid.uuid4().hex[:12]}",
+        id=artifact_id or _new_artifact_id(),
         conversation_id=conversation_id,
         artifact_type=artifact_type,
         content=content,
@@ -511,7 +521,83 @@ def _new_artifact_data(
         updated_by_part_id=None,
         created_at=now,
         updated_at=now,
+        draft=draft,
     )
+
+
+class ArtifactDraftConflictError(ArtifactPresentationContractError):
+    """A child draft cannot be presented without overwriting a newer published version."""
+
+
+def _delegated_scope(conversation_id: str) -> ArtifactAuthoringScope | None:
+    scope = current_artifact_authoring_scope()
+    if scope is None or not scope.delegated:
+        return None
+    if scope.conversation_id != conversation_id:
+        raise ValueError(
+            f"Delegated execution {scope.agent_call_id!r} cannot write artifacts in conversation {conversation_id!r}"
+        )
+    return scope
+
+
+async def _delegated_publisher_call_id(scope: ArtifactAuthoringScope) -> str | None:
+    """The call that may present this execution's drafts: its parent agent, or None for the conversation root."""
+    async with get_async_session() as session:
+        request = (
+            await session.execute(
+                sa.text(
+                    "SELECT parent_call_id, root_call_id FROM conversation_parts "
+                    "WHERE conversation_id = :conversation_id AND call_id = :call_id "
+                    "AND part_type = 'sub_agent_request'"
+                ),
+                {"conversation_id": scope.conversation_id, "call_id": scope.agent_call_id},
+            )
+        ).one_or_none()
+    if request is None or request.parent_call_id is None:
+        raise RuntimeError(f"Delegated execution {scope.agent_call_id!r} has no persisted sub-agent request")
+    return None if request.parent_call_id == request.root_call_id else request.parent_call_id
+
+
+async def _new_artifact_draft(conversation_id: str, artifact_type: str) -> ArtifactDraftData | None:
+    if artifact_type in INTERNAL_ARTIFACT_TYPES:
+        return None
+    scope = _delegated_scope(conversation_id)
+    if scope is None:
+        return None
+    return ArtifactDraftData(
+        owner_call_id=scope.agent_call_id,
+        publisher_call_id=await _delegated_publisher_call_id(scope),
+    )
+
+
+async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | None:
+    """The row a content write lands on: a delegated execution edits its own draft, never a published row."""
+    current = await db.get_artifact(artifact_id)
+    if current is None or current.artifact_type in INTERNAL_ARTIFACT_TYPES:
+        return current
+    scope = _delegated_scope(current.conversation_id)
+    if scope is None:
+        return current
+    if current.draft is not None:
+        if current.draft.owner_call_id != scope.agent_call_id:
+            raise ArtifactDraftAccessError(artifact_id)
+        return current
+    revision = await db.get_artifact_draft_revision(artifact_id, scope.agent_call_id)
+    if revision is not None:
+        return revision
+    return await db.fork_artifact_draft_revision(
+        artifact_id,
+        draft_id=_new_artifact_id(),
+        owner_call_id=scope.agent_call_id,
+        publisher_call_id=await _delegated_publisher_call_id(scope),
+    )
+
+
+class ArtifactDraftAccessError(ValueError):
+    """Another execution's unpublished draft is not writable from this execution."""
+
+    def __init__(self, artifact_id: str) -> None:
+        super().__init__(f"Artifact {artifact_id!r} is another execution's unpublished draft")
 
 
 def artifact_creator_part_id(call_id: str) -> str:
@@ -626,6 +712,7 @@ class ArtifactService:
             created_by_part_id=created_by_part_id,
             artifact_id=artifact_id,
             state=normalized_state,
+            draft=await _new_artifact_draft(conversation_id, artifact_type),
         )
         return await db.create_artifact(
             artifact,
@@ -665,11 +752,12 @@ class ArtifactService:
             created_by_part_id=created_by_part_id,
             artifact_id=artifact_id,
             state=normalized_state,
+            draft=await _new_artifact_draft(conversation_id, artifact_type),
         )
         review_marker_projection = await ArtifactService._build_review_marker_projection(
             db, artifact_type, allow_missing_resolved=True
         )
-        if write_context:
+        if write_context and artifact.draft is None:
             system_events = await _build_artifact_summary_events(db, artifact, normalized_content, normalized_state)
             return await db.create_artifact_with_system_events(
                 artifact,
@@ -685,9 +773,98 @@ class ArtifactService:
 
     @staticmethod
     async def get_artifact(artifact_id: str) -> ArtifactData | None:
-        """Get an artifact by ID."""
+        """Get an artifact as the current execution sees it.
+
+        A draft is visible only to the execution that owns it; that execution reads its own draft revision in
+        place of the published artifact it revises. Every other reader sees published artifacts only.
+        """
         db = await get_database()
-        return await db.get_artifact(artifact_id)
+        artifact = await db.get_artifact(artifact_id)
+        if artifact is None:
+            return None
+        scope = current_artifact_authoring_scope()
+        if artifact.draft is not None:
+            owned = scope is not None and scope.agent_call_id == artifact.draft.owner_call_id
+            return artifact if owned else None
+        if scope is not None and scope.delegated and scope.conversation_id == artifact.conversation_id:
+            revision = await db.get_artifact_draft_revision(artifact_id, scope.agent_call_id)
+            if revision is not None:
+                return revision
+        return artifact
+
+    @staticmethod
+    async def get_artifact_for_write(artifact_id: str) -> ArtifactData | None:
+        """The artifact a content write by the current execution lands on (a delegated execution's own draft)."""
+        target = await _content_write_target(await get_database(), artifact_id)
+        if target is None or target.draft is None:
+            return target
+        scope = current_artifact_authoring_scope()
+        return target if scope is not None and scope.agent_call_id == target.draft.owner_call_id else None
+
+    @staticmethod
+    async def present_artifact(artifact_id: str, *, presenter: ArtifactAuthoringScope) -> str:
+        """Publish what an agent's reply presents and return the id its presentation renders.
+
+        Presenting a direct child's draft publishes its current revision: the root makes it visible to the user
+        (a draft revision updates its published artifact in place, guarded by the content hash it was based on),
+        while a nested manager takes it over so its own parent can present it next. Any other id is returned as is.
+        """
+        db = await get_database()
+        artifact = await db.get_artifact(artifact_id)
+        if artifact is None or artifact.draft is None or artifact.conversation_id != presenter.conversation_id:
+            return artifact_id
+        draft = artifact.draft
+        if draft.owner_call_id == presenter.agent_call_id:
+            return artifact_id
+        expected_publisher = presenter.agent_call_id if presenter.delegated else None
+        if draft.publisher_call_id != expected_publisher:
+            raise ArtifactPresentationContractError(
+                f"Artifact {artifact_id!r} is a draft of a sub-agent you did not delegate to; "
+                "only that sub-agent's caller can present it."
+            )
+        try:
+            if presenter.delegated:
+                await db.promote_artifact_draft(
+                    artifact_id,
+                    owner_call_id=draft.owner_call_id,
+                    presenter_call_id=presenter.agent_call_id,
+                    publisher_call_id=await _delegated_publisher_call_id(presenter),
+                )
+                return artifact_id
+            if draft.of_artifact_id is None:
+                spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
+
+                async def _summary_events(published: ArtifactData) -> list[dict[str, Any]]:
+                    return _build_artifact_summary_events_from_spec(
+                        spec, summarizer, published, published.content, published.state
+                    )
+
+                await db.publish_artifact_draft(
+                    artifact_id,
+                    owner_call_id=draft.owner_call_id,
+                    system_event_builder=_summary_events,
+                    review_marker_projection=await ArtifactService._build_review_marker_projection(
+                        db, artifact.artifact_type
+                    ),
+                )
+                return artifact_id
+            if canonical_json_hash(artifact.content) != draft.base_content_hash:
+                await ArtifactService.update_artifact_content_state_with_context(
+                    draft.of_artifact_id,
+                    artifact.content,
+                    artifact.state,
+                    artifact.updated_by_part_id or artifact.created_by_part_id or draft.owner_call_id,
+                    validate_content=False,
+                    expected_content_hash=draft.base_content_hash,
+                    published_draft_revision_id=artifact_id,
+                )
+            return draft.of_artifact_id
+        except ArtifactContentConflict as exc:
+            raise ArtifactDraftConflictError(
+                f"Cannot present artifact {artifact_id!r}: {exc} The published version changed since the "
+                "sub-agent drafted this revision (for example, the user edited it), so it was not overwritten. "
+                "Tell the user and offer to redo the change on the current version."
+            ) from exc
 
     @staticmethod
     async def get_artifacts_by_conversation(conversation_id: str) -> list[ArtifactData]:
@@ -948,7 +1125,7 @@ class ArtifactService:
         """Update state and return its action events and review-marker projection."""
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
-        if not artifact:
+        if not artifact or artifact.draft is not None:
             return None, [], None
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None, [], None
@@ -1054,9 +1231,10 @@ class ArtifactService:
             ValueError: if expected_version doesn't match the stored version
         """
         db = await get_database()
-        current = await db.get_artifact(artifact_id)
+        current = await _content_write_target(db, artifact_id)
         if current is None:
             return None
+        artifact_id = current.id
         if validate_content:
             content = await _validate_content_for_persistence(
                 db,
@@ -1094,9 +1272,10 @@ class ArtifactService:
         base key is distinct from a current explicit null.
         """
         db = await get_database()
-        current = await db.get_artifact(artifact_id)
+        current = await _content_write_target(db, artifact_id)
         if current is None:
             return None
+        artifact_id = current.id
         return await db.update_artifact_content(
             artifact_id,
             content_delta,
@@ -1120,12 +1299,14 @@ class ArtifactService:
         write_context: bool = True,
         supersedes_artifact_id: str | None = None,
         expected_content_hash: str | None = None,
+        published_draft_revision_id: str | None = None,
     ) -> ArtifactData | None:
         """Replace content, merge state, and persist summary context atomically."""
         db = await get_database()
-        current = await db.get_artifact(artifact_id)
+        current = await _content_write_target(db, artifact_id)
         if current is None:
             return None
+        artifact_id = current.id
 
         protect_action_content = is_llm_authored_artifact_type(current.artifact_type)
         if protect_action_content:
@@ -1168,6 +1349,7 @@ class ArtifactService:
             updated_by_part_id,
             supersedes_artifact_id=supersedes_artifact_id,
             expected_content_hash=expected_content_hash,
+            published_draft_revision_id=published_draft_revision_id,
             content_transformer=_protect_locked_content if protect_action_content else None,
             system_event_builder=_build_locked_summary_events if write_context else None,
             review_marker_projection=await ArtifactService._build_review_marker_projection(
@@ -1367,7 +1549,7 @@ class ArtifactService:
         """
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
-        if not artifact:
+        if not artifact or artifact.draft is not None:
             return None
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None
@@ -1464,7 +1646,7 @@ class ArtifactService:
 
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
-        if not artifact:
+        if not artifact or artifact.draft is not None:
             return None
         has_access = await db.verify_artifact_mutation_access(
             artifact.conversation_id,

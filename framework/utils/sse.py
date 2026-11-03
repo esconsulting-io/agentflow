@@ -34,6 +34,7 @@ from framework.services.agent_chat_error_classifier import (
     TOOL_FAILURE_USER_MESSAGE,
     enrich_error_info,
 )
+from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 
@@ -909,6 +910,7 @@ def create_sse_response(
                     await queue.put(end_of_stream)
 
             pump_task = asyncio.create_task(_pump_events())
+            draft_withholder = LiveDraftWithholder()
             while True:
                 elapsed = time.monotonic() - connection_start
                 remaining = connection_timeout - elapsed
@@ -959,7 +961,7 @@ def create_sse_response(
                         _record_emitted_seq(event.seq)
                         continue
 
-                    event_data = event_to_public_dict(event)
+                    event_data = await draft_withholder.project(event_to_public_dict(event))
                     _record_emitted_seq(event.seq)
 
                     # Send as SSE data event

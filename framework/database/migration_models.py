@@ -3127,6 +3127,14 @@ class ArtifactInstance(Base):
     updated_by_part_id = Column(String(255))  # Soft reference
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    # Set while the row is a delegated execution's unpublished draft: the sub-agent call that writes it.
+    draft_owner_call_id = Column(String(255), nullable=True)
+    # The agent call allowed to present (publish) the draft; NULL when that is the conversation root.
+    draft_publisher_call_id = Column(String(255), nullable=True)
+    # A draft revision of this published artifact; presenting it updates that artifact in place.
+    draft_of_artifact_id = Column(String(36), nullable=True)
+    # Content hash of the published artifact the draft revision was last based on.
+    draft_base_content_hash = Column(String(64), nullable=True)
 
     conversation = orm_relationship("Conversation")
 
@@ -3134,6 +3142,25 @@ class ArtifactInstance(Base):
         Index("idx_artifact_instances_conversation", "conversation_id"),
         Index("idx_artifact_instances_type", "artifact_type"),
         Index("idx_artifact_instances_created_at", "created_at"),
+        Index(
+            "idx_artifact_instances_draft_owner",
+            "conversation_id",
+            "draft_owner_call_id",
+            postgresql_where=sa.text("draft_owner_call_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_artifact_instances_draft_revision",
+            "draft_of_artifact_id",
+            "draft_owner_call_id",
+            unique=True,
+            postgresql_where=sa.text("draft_of_artifact_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "(draft_owner_call_id IS NOT NULL OR draft_publisher_call_id IS NULL) "
+            "AND (draft_of_artifact_id IS NULL) = (draft_base_content_hash IS NULL) "
+            "AND (draft_of_artifact_id IS NULL OR draft_owner_call_id IS NOT NULL)",
+            name="ck_artifact_instances_draft_shape",
+        ),
     )
 
 

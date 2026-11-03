@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
+from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.utils.sse import event_to_public_dict, is_trace_phase_public_event, safe_json_serialize
 
 logger = get_logger()
@@ -77,6 +78,7 @@ async def collect_events_to_json(
 
     events: list[dict[str, Any]] = []
     seq_fallback = 0
+    draft_withholder = LiveDraftWithholder()
     try:
         async for event in event_generator:
             if isinstance(event, Event):
@@ -85,7 +87,7 @@ async def collect_events_to_json(
                 if not include_trace_phases and is_trace_phase_public_event(event):
                     continue
 
-                events.append(event_to_public_dict(event))
+                events.append(await draft_withholder.project(event_to_public_dict(event)))
             else:
                 # Non-Event objects are supported for specialized streams.
                 events.append({"content": safe_json_serialize(event), "seq": seq_fallback})

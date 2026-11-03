@@ -130,6 +130,7 @@ from framework.observability.tracing import tag_span
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_candidate_conversation
+from framework.services.artifact_draft_projection import withhold_drafts_from_parts
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
@@ -1579,6 +1580,7 @@ async def _build_conversation_stream_snapshot(
         markers_result,
         timeline_runs_result,
         budget_warnings_result,
+        draft_ids_result,
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
@@ -1587,11 +1589,15 @@ async def _build_conversation_stream_snapshot(
         marker_source,
         ConversationService.list_runs(conversation_id, limit=None),
         list_budget_warnings_for_viewer(conversation_id, user_id),
+        db.get_artifact_draft_ids(conversation_id),
         return_exceptions=True,
     )
     metrics = _unwrap_gathered_result(metrics_result)
     attachments = _unwrap_gathered_result(attachments_result)
-    parts = _unwrap_gathered_result(parts_result)
+    parts = withhold_drafts_from_parts(
+        _unwrap_gathered_result(parts_result),
+        _unwrap_gathered_result(draft_ids_result),
+    )
     run_result = _unwrap_gathered_result(run_result_value)
     markers = _unwrap_gathered_result(markers_result)
     budget_warnings = _unwrap_gathered_result(budget_warnings_result)
@@ -3237,7 +3243,7 @@ async def get_conversation_timeline(
         await _require_tenant_scope_conversation_access(current_user)
 
     db = await get_database()
-    timeline, budget_warnings = await asyncio.gather(
+    timeline, budget_warnings, draft_ids = await asyncio.gather(
         db.get_conversation_timeline_data(
             conversation_id,
             user_id=current_user.user_id,
@@ -3246,13 +3252,14 @@ async def get_conversation_timeline(
             scope_partition_key=current_runtime_scope_partition(),
         ),
         list_budget_warnings_for_viewer(conversation_id, current_user.user_id),
+        db.get_artifact_draft_ids(conversation_id),
     )
     if timeline is None:
         detail = "Conversation not found" if scope == "visible" else f"Conversation {conversation_id} not found"
         raise HTTPException(status_code=404, detail=detail)
     conversation = timeline.conversation
     ui_messages = _build_timeline_from_parts(
-        parts=timeline.parts,
+        parts=withhold_drafts_from_parts(timeline.parts, draft_ids),
         metrics=timeline.metrics,
         attachments=timeline.attachments,
         conversation_metadata=conversation.metadata,

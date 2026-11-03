@@ -23,6 +23,7 @@ can surface an existing artifact without needing to know the marker schema.
 """
 
 import asyncio
+import contextlib
 import html
 import json
 import re
@@ -32,6 +33,11 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+from framework.artifacts.child_drafts import (
+    ArtifactAuthoringScope,
+    artifact_authoring_scope,
+    child_scope_live_payload,
+)
 from framework.artifacts.data_views import (
     VIEW_COMPONENTS,
     parse_view_attributes,
@@ -404,6 +410,7 @@ class ArtifactMiddleware:
         expand_cache_refs: bool = True,
         allowed_artifact_types: set[str] | frozenset[str],
         force_streaming_artifact_types: set[str] | frozenset[str] | None = None,
+        authoring_scope: ArtifactAuthoringScope | None = None,
     ):
         """Initialize the middleware.
 
@@ -422,8 +429,12 @@ class ArtifactMiddleware:
                 not expose them as LLM-authored streaming XML artifacts. This is
                 for private tool/sub-agent streams that still want the shared
                 artifact lifecycle and live-delta plumbing.
+            authoring_scope: The agent execution this stream belongs to. Its artifact
+                writes are drafts when the execution is delegated, and its presentations
+                publish the drafts of the sub-agents it called.
         """
         self.conversation_id = conversation_id
+        self.authoring_scope = authoring_scope
         self._authored_content = AuthoredArtifactContent(conversation_id)
         self.generation_feedback: str | None = None
         # What the user is told if the owning agent's repairs run out on a rejected view tag.
@@ -557,10 +568,14 @@ class ArtifactMiddleware:
         return UNASSIGNED_ARTIFACT_NOTE.format(label=artifact_type.replace("_", " "))
 
     def drain_live_stream_payloads(self) -> list[dict[str, Any]]:
-        """Return and clear live stream payloads produced while processing chunks."""
+        """Return and clear live stream payloads produced while processing chunks.
+
+        A delegated execution's artifacts are drafts, so its frames leave as draft placeholders.
+        """
         payloads = self._queued_live_stream_payloads
         self._queued_live_stream_payloads = []
-        return payloads
+        with self._authoring():
+            return [child_scope_live_payload(payload) for payload in payloads]
 
     def _artifact_streams_result(self, artifact_type: str | None = None) -> bool:
         resolved_type = artifact_type or self.tag_type
@@ -591,7 +606,27 @@ class ArtifactMiddleware:
         )
         self._queued_live_stream_payloads.append(payload)
 
+    def _authoring(self) -> contextlib.AbstractContextManager[None]:
+        if self.authoring_scope is None:
+            return contextlib.nullcontext()
+        return artifact_authoring_scope(self.authoring_scope)
+
     async def process_chunk(self, chunk: str) -> str:
+        """Process a streaming chunk from the LLM on behalf of the stream's agent execution."""
+        with self._authoring():
+            return await self._process_chunk(chunk)
+
+    async def rescue_on_exception(self, exc: BaseException) -> str:
+        """Rescue a partially-assembled artifact when the caller hits an error (see ``_rescue_on_exception``)."""
+        with self._authoring():
+            return await self._rescue_on_exception(exc)
+
+    async def flush(self) -> str:
+        """Flush any remaining buffer content at the end of the stream (see ``_flush``)."""
+        with self._authoring():
+            return await self._flush()
+
+    async def _process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
 
         Returns:
@@ -654,7 +689,7 @@ class ArtifactMiddleware:
         output = await self._resolve_magazine_payload(output)
         return output
 
-    async def rescue_on_exception(self, exc: BaseException) -> str:
+    async def _rescue_on_exception(self, exc: BaseException) -> str:
         """Rescue a partially-assembled artifact when the caller hits an error.
 
         When the streaming pipeline raises mid-tag (network drop, LLM error,
@@ -935,7 +970,13 @@ class ArtifactMiddleware:
             ids_to_fetch.append(artifact_id)
 
         if ids_to_fetch:
-            results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in ids_to_fetch))
+            presented_ids = list(ids_to_fetch)
+            if self.authoring_scope is not None:
+                presented_ids = [
+                    await ArtifactService.present_artifact(art_id, presenter=self.authoring_scope)
+                    for art_id in ids_to_fetch
+                ]
+            results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
             for art_id, (artifact, can_create_with_id) in zip(ids_to_fetch, results, strict=True):
                 if artifact is None:
                     reason = "does not exist" if can_create_with_id else "is not reusable in this conversation"
@@ -2596,14 +2637,20 @@ class ArtifactMiddleware:
         artifact_id: str,
         *,
         artifact_type: str | None = None,
+        for_write: bool = False,
     ) -> tuple[ArtifactData | None, bool]:
         """Return an artifact only when the current stream is allowed to reuse it.
 
         Model-visible artifact ids are opaque references, not authorization
         boundaries. Any stream-driven reuse or update must stay scoped to the
         conversation whose assistant response is currently being persisted.
+        A revision (``for_write``) by a delegated execution resolves to its own draft.
         """
-        artifact = await ArtifactService.get_artifact(artifact_id)
+        artifact = await (
+            ArtifactService.get_artifact_for_write(artifact_id)
+            if for_write
+            else ArtifactService.get_artifact(artifact_id)
+        )
         if artifact is None:
             return None, True
         if artifact.conversation_id != self.conversation_id:
@@ -2690,6 +2737,7 @@ class ArtifactMiddleware:
                 artifact, can_create_with_id = await self._get_reusable_artifact(
                     existing_id,
                     artifact_type=artifact_type,
+                    for_write=True,
                 )
                 if artifact is not None:
                     artifact = await ArtifactService.update_artifact_state(
@@ -2850,6 +2898,7 @@ class ArtifactMiddleware:
             artifact, can_create_with_id = await self._get_reusable_artifact(
                 existing_id,
                 artifact_type=self.tag_type,
+                for_write=True,
             )
             if artifact is not None:
                 self._is_artifact_revision = True
@@ -2928,7 +2977,7 @@ class ArtifactMiddleware:
             has_renderable_payload=has_renderable_payload,
         )
 
-    async def flush(self) -> str:
+    async def _flush(self) -> str:
         """Flush any remaining buffer content.
 
         Call this at the end of the stream to emit any remaining content.

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping
 
+from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.budget import BudgetContext, budget_context_scope
 from framework.context.tool_context import (
     current_agent_id,
@@ -379,6 +380,19 @@ def build_tool_runtime_context(
     )
 
 
+def _tool_artifact_authoring_scope(runtime: ToolRuntimeContext) -> ArtifactAuthoringScope | None:
+    """A tool writes artifacts on behalf of the agent that called it (its parent call)."""
+    execution = runtime.execution
+    conversation_id = runtime.conversation.conversation_id
+    if conversation_id is None or execution.parent_call_id is None or execution.root_call_id is None:
+        return None
+    return ArtifactAuthoringScope(
+        conversation_id=conversation_id,
+        agent_call_id=execution.parent_call_id,
+        root_call_id=execution.root_call_id,
+    )
+
+
 @contextmanager
 def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     """Bind and reliably restore the ContextVars used by lower-level services."""
@@ -418,7 +432,11 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     agent_token = current_agent_id.set(runtime.identity.agent_id)
     conversation_token = current_conversation_id.set(runtime.conversation.conversation_id)
     try:
-        with budget_context_scope(runtime.budget_context), eval_environment_scope(runtime.client.eval_environment):
+        with (
+            budget_context_scope(runtime.budget_context),
+            eval_environment_scope(runtime.client.eval_environment),
+            artifact_authoring_scope(_tool_artifact_authoring_scope(runtime)),
+        ):
             yield
     finally:
         for key, (was_present, value) in original_scoped_values.items():

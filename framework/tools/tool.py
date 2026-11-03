@@ -24,6 +24,7 @@ import uuid
 
 from pydantic import BaseModel
 
+from framework.artifacts.child_drafts import child_scope_live_payload
 from framework.artifacts.defaults import normalize_progress_phrases
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
@@ -1998,6 +1999,7 @@ class Tool(Executable):
                             chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
                         )
                         normalized_metadata = chunk.metadata or context.metadata
+                        chunk = replace(chunk, content=child_scope_live_payload(chunk.content))
                         live_content_type = validate_live_stream_content_type(chunk.content)
                         if chunk_type == EventType.DELTA and live_content_type:
                             saw_live_output = True
@@ -2031,6 +2033,7 @@ class Tool(Executable):
                             emitted_result_delta = True
                     else:
                         # Otherwise, wrap raw content in Event.delta
+                        chunk = child_scope_live_payload(chunk)
                         live_content_type = validate_live_stream_content_type(chunk)
                         normalized_chunk = (
                             _bounded_live_payload_to_jsonable(chunk, live_content_type)

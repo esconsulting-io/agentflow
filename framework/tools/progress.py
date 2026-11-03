@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from framework.artifacts.progress import (
+    ARTIFACT_DRAFT_CONTENT_TYPE as _ARTIFACT_DRAFT_CONTENT_TYPE,
     ARTIFACT_PROGRESS_CONTENT_TYPE as _ARTIFACT_PROGRESS_CONTENT_TYPE,
     ARTIFACT_RESULT_DELTA_CONTENT_TYPE as _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
     ArtifactProgress as _ArtifactProgress,
@@ -31,6 +32,7 @@ LIVE_STREAM_CONTENT_TYPES = frozenset(
         TOOL_RESULT_DELTA_CONTENT_TYPE,
         _ARTIFACT_PROGRESS_CONTENT_TYPE,
         _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
+        _ARTIFACT_DRAFT_CONTENT_TYPE,
     }
 )
 
@@ -104,6 +106,8 @@ async def persist_live_stream_delta(
         if content_type == _ARTIFACT_PROGRESS_CONTENT_TYPE
         else "artifact result delta"
         if content_type == _ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+        else "artifact draft"
+        if content_type == _ARTIFACT_DRAFT_CONTENT_TYPE
         else None
     )
     if label is None:
