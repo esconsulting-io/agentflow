@@ -76,6 +76,11 @@ class RuntimeContext:
     # about a windowed array; deliberately not part of the async-job payload,
     # because a re-prepared job resolves its own window.
     history_windowed: bool = False
+    # Set by chat preparation for a failed-turn retry: the persisted user
+    # message the run answers in place (it stays in history before the failed
+    # attempt's retained tool results). Root-turn only; deliberately not part of
+    # the async-job payload, so no child or follow-up inherits it.
+    recovered_user_message_seq: int | None = None
     goal_mode_active: bool = False
     goal_unattended: bool = False
     goal_autonomy: GoalAutonomy | None = None
@@ -143,6 +148,10 @@ class RuntimeContext:
             "latency_timings_ms",
         )
         self.history_windowed = _bool_or_default(self.history_windowed, "history_windowed", default=False)
+        if self.recovered_user_message_seq is not None and (
+            type(self.recovered_user_message_seq) is not int or self.recovered_user_message_seq < 0
+        ):
+            raise ValueError("Runtime context field 'recovered_user_message_seq' must be a non-negative integer")
         self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
         self.goal_unattended = _bool_or_default(self.goal_unattended, "goal_unattended", default=False)
         self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)

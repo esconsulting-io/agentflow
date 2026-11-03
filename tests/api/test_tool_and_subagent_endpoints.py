@@ -882,6 +882,7 @@ async def test_subagent_run_direct_accepts_regenerate_marker(test_registry, monk
             should_auto_title=False,
             schedule_memory=False,
             initial_seq=12,
+            user_seq=11,
         )
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)

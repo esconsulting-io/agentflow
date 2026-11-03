@@ -106,6 +106,7 @@ from framework.prompts.user_templates import (
 from framework.services import agent_chat_runtime
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
+from framework.services.failed_turn_retry import admit_failed_turn_retry
 from framework.services.goal_service import GoalService
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_naive
@@ -1132,6 +1133,9 @@ class ChatRunPreparation(NamedTuple):
     should_auto_title: bool
     schedule_memory: bool
     initial_seq: int
+    # The persisted user message this run answers. A fresh turn's message sits
+    # just before ``initial_seq``; a failed-turn retry reuses an earlier one.
+    user_seq: int
     active_goal_id: str | None = None
     active_goal_version: int | None = None
     user_turn_started_at: datetime | None = None
@@ -1146,6 +1150,7 @@ class AdmittedChatInput(NamedTuple):
     root_call_id: str
     content: str
     initial_seq: int
+    user_seq: int
     started_at: datetime | None
     file_contents: list[dict[str, Any]]
     retrieval_mode: str
@@ -1207,10 +1212,62 @@ async def admit_agent_chat_input(
         root_call_id=root_call_id,
         content=request.message,
         initial_seq=initial_seq,
+        user_seq=initial_seq - 1,
         started_at=started_at,
         file_contents=file_contents,
         retrieval_mode=retrieval_mode,
     )
+
+
+async def admit_failed_chat_turn_retry(
+    *,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    agent: Any,
+    agent_db_id: str,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    origin_type: str,
+    accepted_request: dict[str, Any],
+) -> tuple[AdmittedChatInput, str]:
+    """Admit a retry of the caller's latest failed turn: its persisted message, a new run.
+
+    Returns the admitted input (the original user message, fresh sequence space
+    after everything the failed attempt wrote) and the new run id. Attachments
+    are re-authorized for the retrying caller.
+    """
+    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+    file_contents = await gather_authorized_attachment_contents(
+        request.attachment_ids,
+        current_user,
+        include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
+    )
+    if request.attachment_ids and not file_contents:
+        raise HTTPException(status_code=400, detail="No valid attachments found")
+    admission = await admit_failed_turn_retry(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        root_call_id=root_call_id,
+        user_id=current_user.user_id,
+        agent_id=agent_db_id,
+        stream=request.stream,
+        origin_type=origin_type,
+        client_call_id=request.call_id,
+        accepted_request=accepted_request,
+    )
+    admitted = AdmittedChatInput(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        root_call_id=root_call_id,
+        content=request.message,
+        initial_seq=admission.initial_seq,
+        user_seq=admission.user_seq,
+        started_at=admission.user_started_at,
+        file_contents=file_contents,
+        retrieval_mode=retrieval_mode,
+    )
+    return admitted, admission.run_id
 
 
 async def validate_regenerate_target(
@@ -1492,6 +1549,8 @@ async def _prepare_agent_chat_run(
         or admitted_input.content != request.message
     ):
         raise ValueError("Admitted chat input does not match its preparation")
+    if request.retry_failed_turn and admitted_input is None:
+        raise ValueError("A failed-turn retry is prepared only from its admitted input")
 
     request.retrieval_options = resolve_agent_retrieval_options(
         agent.config.kb_retrieval_options,
@@ -1653,10 +1712,9 @@ async def _prepare_agent_chat_run(
                 admitted_input=admitted_input,
             ),
         )
-        if admitted_input is not None:
+        if admitted_input is not None and not request.retry_failed_turn:
             # The run supplies the admitted message as its input; history must not repeat it.
-            admitted_seq = admitted_input.initial_seq - 1
-            history = [message for message in history if message_seq(message) != admitted_seq]
+            history = [message for message in history if message_seq(message) != admitted_input.user_seq]
         return (history, *rest)
 
     history_task = asyncio.create_task(_rebuild_history_after_auto_skip(), name=f"{gather_label}_history")
@@ -2105,11 +2163,16 @@ async def _prepare_agent_chat_run(
         await ConversationService.complete_admitted_user_message(
             conversation_id=conversation_id,
             message_id=message_id,
-            seq=admitted_input.initial_seq - 1,
+            seq=admitted_input.user_seq,
             enrichment_data=user_turn_metadata,
             turn_input=persisted_turn_input,
         )
         initial_seq, user_turn_started_at = admitted_input.initial_seq, admitted_input.started_at
+    user_seq = initial_seq - 1 if admitted_input is None else admitted_input.user_seq
+    if request.retry_failed_turn:
+        # The retried message keeps its place in history, before the failed
+        # attempt's retained tool results; the run answers it in place.
+        request_context.recovered_user_message_seq = user_seq
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)
     request_context.preparation_timings_ms = preparation_timings_ms
@@ -2122,6 +2185,7 @@ async def _prepare_agent_chat_run(
         should_auto_title=should_auto_title,
         schedule_memory=schedule_memory,
         initial_seq=initial_seq,
+        user_seq=user_seq,
         active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
         active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
         user_turn_started_at=user_turn_started_at,
