@@ -320,7 +320,7 @@ async def test_a_stray_terminal_outcome_in_a_result_body_does_not_strand_finaliz
     )
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("UPDATE batch_jobs SET run_after = now() WHERE id = :id"), {"id": task_id})
+        await session.execute(sa.text("UPDATE batch_jobs SET run_after = NULL WHERE id = :id"), {"id": task_id})
         ownership = await _claim_job_in_session(session, task_id)
         await session.commit()
     assert ownership is not None
