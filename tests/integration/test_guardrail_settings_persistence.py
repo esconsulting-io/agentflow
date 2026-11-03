@@ -118,6 +118,31 @@ async def test_tenant_disable_suspends_custom_agent_instances_without_rewriting_
 
 
 @pytest.mark.asyncio
+async def test_assignment_committed_by_another_worker_applies_to_the_next_resolve() -> None:
+    async with disposable_guardrail_tenant("other-worker") as (_tenant, db):
+        agent = await db.upsert_agent({"name": f"Guardrail Other Worker {uuid.uuid4().hex}"})
+        catalog = await db.get_db_guardrail(slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)
+        assert catalog is not None
+        assert await db.assign_guardrail(agent.id, catalog["id"]) is True
+        warm_plan = await resolve_guardrail_execution_plan(agent.id)
+        assert MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID in {item.slug for item in warm_plan.response_blocking}
+
+        # A raw write stands in for another replica: nothing in this process is told about it.
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text(
+                    "UPDATE agent_guardrails SET is_active = false "
+                    "WHERE agent_id = :agent_id AND guardrail_slug = :slug"
+                ),
+                {"agent_id": agent.id, "slug": MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID},
+            )
+            await session.commit()
+
+        next_plan = await resolve_guardrail_execution_plan(agent.id)
+        assert MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID not in {item.slug for item in next_plan.response_blocking}
+
+
+@pytest.mark.asyncio
 async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
