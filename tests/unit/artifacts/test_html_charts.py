@@ -98,7 +98,7 @@ async def test_late_browser_capture_cannot_replace_export_for_newer_source(monke
 
     html = source()
     artifact = SimpleNamespace(
-        id="art_1", artifact_type="html_canvas", content={"html": html}, conversation_id="conv_1"
+        id="art_1", artifact_type="html_canvas", content={"html": html}, conversation_id="conv_1", draft=None
     )
     db = SimpleNamespace(
         get_artifact=AsyncMock(return_value=artifact),

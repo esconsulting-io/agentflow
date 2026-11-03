@@ -65,7 +65,8 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
                     "CREATE TEMP TABLE artifact_instances (id varchar(36) PRIMARY KEY, conversation_id text NOT NULL, "
                     "artifact_type text NOT NULL, content jsonb NOT NULL, state jsonb NOT NULL DEFAULT '{}', "
                     "created_by_part_id text, updated_by_part_id text, created_at timestamptz NOT NULL DEFAULT now(), "
-                    "updated_at timestamptz NOT NULL DEFAULT now())"
+                    "updated_at timestamptz NOT NULL DEFAULT now(), draft_owner_call_id text, "
+                    "draft_publisher_call_id text, draft_of_artifact_id varchar(36), draft_base_content_hash text)"
                 )
             )
             await connection.execute(
