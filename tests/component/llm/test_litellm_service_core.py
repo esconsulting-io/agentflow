@@ -477,7 +477,6 @@ async def test_non_stream_chat_completion_protocol_leak_fails_at_llm_boundary(se
             "framework.llm.litellm_service.record_llm_usage_event",
             new=AsyncMock(return_value=True),
         ) as record_usage,
-        patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2340,7 +2339,6 @@ async def test_non_stream_completion_enqueues_usage_event(service):
                 "framework.llm.litellm_service._code_catalog_rate_card",
                 new=MagicMock(return_value=_local_charge_plan("openai/gpt-5.4").rate_card),
             ),
-            patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
             patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2677,7 +2675,6 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
-        patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2744,7 +2741,6 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
-        patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2816,7 +2812,6 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
-        patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -3236,41 +3231,6 @@ async def test_record_llm_usage_event_emits_exact_charge_and_provider_billing_id
     assert payload["billing_scope_id"] == "billing-openai-platform"
     assert payload["credential_version_id"] == "credential-v7"
     assert payload["rate_card_id"] == "rate-card-openai-v7"
-
-
-@pytest.mark.asyncio
-async def test_failed_application_outcome_with_exact_provider_charge_settles_spend():
-    from framework.llm.litellm_service import _ProviderBudgetAttempt, record_llm_usage_event
-
-    manager = SimpleNamespace(
-        settle=AsyncMock(return_value=SimpleNamespace(redis_reconciled=True)),
-        record_provider_rejected_no_spend=AsyncMock(),
-        record_uncertain_outcome=AsyncMock(),
-    )
-    admitted = SimpleNamespace(plan=SimpleNamespace(operation_id="00000000-0000-4000-8000-000000000001"))
-    provider_attempt = _ProviderBudgetAttempt(manager=manager, admitted=admitted)
-
-    recorded = await record_llm_usage_event(
-        tenant_id="tenant-a",
-        context=None,
-        model="openai/gpt-5.4",
-        input_tokens=10,
-        output_tokens=5,
-        cached_tokens=0,
-        cache_write_tokens=0,
-        success=False,
-        error_type="LLMProtocolError",
-        provider_budget_attempt=provider_attempt,
-        **_successful_usage_accounting("0.01"),
-    )
-
-    assert recorded is True
-    manager.settle.assert_awaited_once()
-    settled_usage = manager.settle.await_args.kwargs["usage_event"]
-    assert settled_usage.success is False
-    assert settled_usage.execution_charge.total == Decimal("0.01")
-    manager.record_provider_rejected_no_spend.assert_not_awaited()
-    manager.record_uncertain_outcome.assert_not_awaited()
 
 
 @pytest.mark.asyncio

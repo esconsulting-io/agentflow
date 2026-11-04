@@ -65,7 +65,6 @@ async def test_agent_chat_omits_top_p_for_remapped_effective_model(admitted_budg
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
             new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
-        patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),

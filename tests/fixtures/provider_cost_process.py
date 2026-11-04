@@ -129,7 +129,6 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                     "check_and_reserve_tenant_capacity",
                     new=AsyncMock(return_value=reservations),
                 ),
-                patch.object(litellm_service, "_prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
                 patch.object(litellm_service, "_adjust_budget_counter_with_retry_or_raise", new=AsyncMock()),
                 patch.object(litellm_service, "record_llm_request_snapshot", new=AsyncMock()),
                 patch.object(litellm_service, "start_llm_span", return_value=MagicMock()),
