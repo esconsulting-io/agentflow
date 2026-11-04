@@ -652,9 +652,12 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
-    async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+    excluded_prompt_blocks: list[tuple[str, ...]] = []
+
+    async def _fake_build_registered_prompt_blocks(_agent_name, **kwargs):  # noqa: ARG001
         from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
 
+        excluded_prompt_blocks.append(kwargs.get("exclude_names", ()))
         return {}, filter_db_prompt_blocks_for_agent(
             prompt_rows,
             agent.name,
@@ -747,6 +750,7 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
 
     request = exec_mod.BaseAgentRequest(
         message="Need earlier context",
+        model="bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
         conversation_id="conv-rollout",
         message_id="msg-rollout",
         stream=False,
@@ -754,6 +758,7 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
     response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
     _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-rollout")
+    assert excluded_prompt_blocks == [("user_memory",)]
     system_prompt = agent._build_system_messages(request_context=prompt_context)[0]["content"]
     assert "Only this agent's role." in system_prompt
     assert "Only the sibling's role." not in system_prompt

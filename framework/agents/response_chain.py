@@ -390,6 +390,8 @@ class ResponseChainManager:
         continuing the chain would silently send the model stale instructions.
         The next call must rebuild from the current conversation and prompt.
         """
+        if self._provider is None:
+            return
         self._record_chain_fallback("prompt_changed")
         self._clear_response_metrics()
         if not self._can_persist:

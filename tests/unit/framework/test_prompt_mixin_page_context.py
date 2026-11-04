@@ -542,8 +542,8 @@ async def test_live_user_memory_refresh_removes_deleted_memory_before_model_call
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "refresh_error",
-    [RuntimeError("memory service unavailable"), PromptBlockEmpty()],
-    ids=["unexpected-error", "empty-block"],
+    [RuntimeError("memory service unavailable"), PromptBlockEmpty(), None],
+    ids=["unexpected-error", "empty-block", "read-exceeds-deadline"],
 )
 async def test_live_user_memory_refresh_omits_memory_when_refresh_fails(monkeypatch, refresh_error):
     host = _MixinHost()
@@ -561,7 +561,16 @@ async def test_live_user_memory_refresh_omits_memory_when_refresh_fails(monkeypa
         runtime_prompt_blocks={"user_memory": "<user_memory>Known fact</user_memory>"},
         context_blocks_injected=["user_memory"],
     )
-    build_blocks = AsyncMock(side_effect=refresh_error)
+    if refresh_error is None:
+
+        async def memory_after_deadline(*_args, **_kwargs):
+            await asyncio.sleep(0)
+            return {"user_memory": "<user_memory>Late fact</user_memory>"}
+
+        monkeypatch.setattr(prompt_mixin_module, "_LIVE_USER_MEMORY_TIMEOUT_SECONDS", 0)
+        build_blocks = memory_after_deadline
+    else:
+        build_blocks = AsyncMock(side_effect=refresh_error)
     monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
     original_messages = [{"role": "system", "content": "last known prompt"}]
 
