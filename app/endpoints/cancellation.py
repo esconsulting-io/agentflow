@@ -18,7 +18,11 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.principal_guards import MACHINE_CANCELLATIONS_SCOPE, require_user_or_scoped_machine_principal
+from app.endpoints.principal_guards import (
+    MACHINE_CANCELLATIONS_SCOPE,
+    is_tenant_admin_user_principal,
+    require_user_or_scoped_machine_principal,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
@@ -82,6 +86,11 @@ _SCOPE_LABELS = {
 
 
 _SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS = 2.0
+_TENANT_ADMIN_CANCEL_DETAIL = "Tenant admin permission is required to cancel another user's conversation run."
+
+# Who authorized a cancellation: the run's owner (or a conversation editor acting on
+# their own calls), or a tenant admin stopping another user's run in its tenant and partition.
+CancellationAuthority = Literal["owner", "tenant_admin"]
 CONVERSATION_WRITE_ACCESS_LEVEL = "editor"
 _ROOT_EXECUTION_CANCELLATION_REASON = "Root execution was cancelled by user request"
 
@@ -144,6 +153,7 @@ async def _record_user_cancellation_event(
     cancelled_call_ids: list[str],
     scope: Literal["call", "run", "all", "descendants"],
     triggered_by_user_id: str,
+    authority: CancellationAuthority,
     root_call_id: str | None = None,
     run_id: str | None = None,
 ) -> bool:
@@ -170,7 +180,8 @@ async def _record_user_cancellation_event(
     conversations (workflow-triggered runs where the owner differs from the
     cancel actor) the LLM could otherwise echo that sub back to another user.
     The sub is retained in ``extra_metadata.triggered_by_user_id`` for audit
-    only — that field is not part of the LLM-visible content.
+    only — that field is not part of the LLM-visible content. ``authority``
+    records whether that actor stopped the run as its owner or as a tenant admin.
 
     Run confirmations use a deterministic ``part_id`` so retries write the same
     notice. Other cancellation scopes retain their per-request timestamp identity.
@@ -186,10 +197,11 @@ async def _record_user_cancellation_event(
     try:
         now = utc_now_naive()
         scope_label = _SCOPE_LABELS.get(scope, scope)
-        body = f"User cancelled the in-flight {scope_label} at {now.isoformat()} UTC."
+        actor_label = "A tenant admin" if authority == "tenant_admin" else "User"
+        body = f"{actor_label} cancelled the in-flight {scope_label} at {now.isoformat()} UTC."
         if cancelled_call_ids:
             body += f" Cancelled call IDs: {', '.join(cancelled_call_ids)}."
-        trigger_display = f"User cancelled {scope_label}"
+        trigger_display = f"{actor_label} cancelled {scope_label}"
         identity_key = root_call_id or run_id or (cancelled_call_ids[0] if cancelled_call_ids else conversation_id)
         part_id = f"user_cancel_run_{run_id}" if run_id else f"user_cancel_{identity_key}_{int(now.timestamp() * 1000)}"
         await asyncio.wait_for(
@@ -204,6 +216,7 @@ async def _record_user_cancellation_event(
                     "cancelled_at": now.isoformat(),
                     "scope": scope,
                     "triggered_by_user_id": triggered_by_user_id,
+                    "authority": authority,
                     "root_call_id": root_call_id,
                     "run_id": run_id,
                 },
@@ -253,15 +266,45 @@ class CancelConversationMessageRequest(BaseModel):
     message_id: str = Field(..., min_length=1, max_length=128)
 
 
+async def tenant_admin_cancellation_authority(current_user: AuthenticatedPrincipal) -> CancellationAuthority:
+    """Resolve whether a canceller acts as a tenant admin or under the owner/grant rules.
+
+    Only a user principal carrying the signed ``agentflow:admin`` permission is a tenant
+    admin here, including a delegated machine token whose actor is that admin. A bare
+    machine token represents a service, not a human admin, so it keeps the owner rules.
+    """
+    if await is_tenant_admin_user_principal(current_user, detail=_TENANT_ADMIN_CANCEL_DETAIL):
+        return "tenant_admin"
+    return "owner"
+
+
+async def _require_conversation_in_current_partition(conversation_id: str) -> None:
+    """Admit a tenant admin to a conversation only in the request's exact runtime partition.
+
+    The tenant boundary is the request's tenant database; the partition boundary is exact,
+    so an unpartitioned request addresses only unpartitioned conversations.
+    """
+    db = await get_database()
+    conversation = await db.get_conversation(conversation_id)
+    if conversation is None or conversation.scope_partition_key != current_runtime_scope_partition():
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+
 async def _stop_terminal_run_descendants(
-    run: ConversationRunData, current_user: AuthenticatedPrincipal
+    run: ConversationRunData,
+    current_user: AuthenticatedPrincipal,
+    *,
+    authority: CancellationAuthority,
 ) -> tuple[bool, bool]:
     """Stop a terminal root's background descendants; returns ``(settled, stopped_any)``.
 
+    The subtree belongs to the run's owner, so the Stop job runs as that owner. Only the
+    owner, or a tenant admin whose authority the caller already resolved, may start it.
     The Stop is a durable job: an attempt that cannot settle within its bound
     stays queued, and the batch worker retries it.
     """
-    if run.user_id != current_user.user_id:
+    owner_user_id = run.user_id
+    if owner_user_id is None or (authority != "tenant_admin" and owner_user_id != current_user.user_id):
         raise HTTPException(status_code=403, detail="Background cancellation requires the run's exact owner")
     agent_id = run.metadata.get("agent_id")
     if not run.root_call_id or not isinstance(agent_id, str):
@@ -277,7 +320,7 @@ async def _stop_terminal_run_descendants(
         job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
             session,
             tenant_id=current_user.tenant_name,
-            user_id=current_user.user_id,
+            user_id=owner_user_id,
             conversation_id=run.conversation_id,
             parent_call_id=scope.root_call_id,
             root_scope=scope,
@@ -289,7 +332,7 @@ async def _stop_terminal_run_descendants(
                 job_id,
                 request_payload=request_payload,
                 tenant_id=current_user.tenant_name,
-                user_id=current_user.user_id,
+                user_id=owner_user_id,
             )
         )
     except Exception as exc:  # noqa: BLE001 — the queued job stays durable; report Stop as unconfirmed
@@ -301,7 +344,7 @@ async def _stop_terminal_run_descendants(
         conversation_id=run.conversation_id,
         parent_call_id=scope.root_call_id,
         tenant_id=current_user.tenant_name,
-        user_id=current_user.user_id,
+        user_id=owner_user_id,
         since=job["created_at"],
         root_scope=scope,
     )
@@ -312,21 +355,46 @@ async def _cancel_conversation_run(
     run_id: str,
     current_user: AuthenticatedPrincipal,
     *,
+    authority: CancellationAuthority,
     conversation_access_checked: bool = False,
 ) -> dict[str, Any]:
-    """Cancel a conversation run using its server-side lifecycle row."""
+    """Cancel a conversation run using its server-side lifecycle row.
+
+    An owner-authority caller needs a conversation write grant and, for an owned run,
+    must be its owner. A tenant-admin caller skips both, but only for a conversation in
+    its own tenant and exact runtime partition; the stop is then delivered to the run's
+    owner's execution (registry handles, background jobs) and audited as the admin.
+    """
     run = await ConversationService.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"Conversation run '{run_id}' not found")
 
-    if not conversation_access_checked:
-        await require_conversation_access(
-            run.conversation_id,
-            current_user.user_id,
-            required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
+    if authority == "tenant_admin":
+        if not conversation_access_checked:
+            await _require_conversation_in_current_partition(run.conversation_id)
+        if run.user_id is None:
+            raise HTTPException(status_code=409, detail=f"Conversation run '{run_id}' has no owner to cancel as")
+        execution_user_id = run.user_id
+        logger.info(
+            f"Tenant admin cancelling conversation run {run_id}",
+            event="tenant_admin_run_cancellation",
+            data={
+                "run_id": run_id,
+                "conversation_id": run.conversation_id,
+                "admin_user_id": current_user.user_id,
+                "run_owner_user_id": run.user_id,
+            },
         )
-    if run.user_id and run.user_id != current_user.user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to cancel this conversation run")
+    else:
+        if not conversation_access_checked:
+            await require_conversation_access(
+                run.conversation_id,
+                current_user.user_id,
+                required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
+            )
+        if run.user_id and run.user_id != current_user.user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to cancel this conversation run")
+        execution_user_id = current_user.user_id
 
     async def cancellation_response(fully_cancelled: bool) -> dict[str, Any]:
         system_event_written = False
@@ -336,6 +404,7 @@ async def _cancel_conversation_run(
                 cancelled_call_ids=[run.root_call_id] if run.root_call_id else [],
                 scope="run",
                 triggered_by_user_id=current_user.user_id,
+                authority=authority,
                 root_call_id=run.root_call_id,
                 run_id=run_id,
             )
@@ -352,6 +421,7 @@ async def _cancel_conversation_run(
             "fully_cancelled": fully_cancelled,
             "retryable": not fully_cancelled,
             "system_event_written": system_event_written,
+            "authority": authority,
         }
 
     async def terminal_response(terminal_run: ConversationRunData, *, conflict_detail: str) -> dict[str, Any]:
@@ -362,12 +432,14 @@ async def _cancel_conversation_run(
                 terminal_run.conversation_id,
                 terminal_run.root_call_id,
                 tenant=current_user.tenant_name,
-                user_id=current_user.user_id,
+                user_id=execution_user_id,
             )
             if terminal_run.status == "cancelled" and terminal_run.root_call_id
             else True
         )
-        subtree_settled, stopped_any = await _stop_terminal_run_descendants(terminal_run, current_user)
+        subtree_settled, stopped_any = await _stop_terminal_run_descendants(
+            terminal_run, current_user, authority=authority
+        )
         if terminal_run.status == "cancelled":
             return await cancellation_response(children_settled and subtree_settled)
         # A root that completed or failed won the race with Stop: its answer is not
@@ -378,6 +450,7 @@ async def _cancel_conversation_run(
                 cancelled_call_ids=[],
                 scope="descendants",
                 triggered_by_user_id=current_user.user_id,
+                authority=authority,
                 root_call_id=run.root_call_id,
                 run_id=run_id,
             )
@@ -397,7 +470,7 @@ async def _cancel_conversation_run(
     success = await cancel_call(
         run.root_call_id,
         tenant=current_user.tenant_name,
-        user_id=current_user.user_id,
+        user_id=execution_user_id,
     )
     if not success:
         fresh_run = await ConversationService.get_run(run_id)
@@ -406,7 +479,7 @@ async def _cancel_conversation_run(
         queued = await queue_call_cancellation(
             run.root_call_id,
             tenant=current_user.tenant_name,
-            user_id=current_user.user_id,
+            user_id=execution_user_id,
         )
         if not queued:
             raise HTTPException(
@@ -422,7 +495,7 @@ async def _cancel_conversation_run(
         run.conversation_id,
         run.root_call_id,
         tenant=current_user.tenant_name,
-        user_id=current_user.user_id,
+        user_id=execution_user_id,
     )
 
     # The run row is the authority used by timeline, metadata and reconnect.
@@ -698,6 +771,7 @@ async def cancel_all_executions(
             cancelled_call_ids=conv_root_call_ids,
             scope="all",
             triggered_by_user_id=current_user.user_id,
+            authority="owner",
         )
         if not event_written:
             all_events_written = False
@@ -739,8 +813,9 @@ async def cancel_conversation_run(
     run_id: str = Path(..., description="The server-side conversation run ID", min_length=1, max_length=128),
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
-    """Cancel an active conversation run by run ID."""
-    return await _cancel_conversation_run(run_id, current_user)
+    """Cancel an active conversation run by run ID (owner, conversation editor, or tenant admin)."""
+    authority = await tenant_admin_cancellation_authority(current_user)
+    return await _cancel_conversation_run(run_id, current_user, authority=authority)
 
 
 @router.post("/conversation-message")
@@ -748,12 +823,20 @@ async def cancel_conversation_message(
     request: CancelConversationMessageRequest,
     current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
-    """Cancel the newest run, retaining its identity for terminal retries."""
-    await require_conversation_access(
-        request.conversation_id,
-        current_user.user_id,
-        required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
-    )
+    """Cancel the newest run, retaining its identity for terminal retries.
+
+    A tenant admin needs no conversation grant, only a conversation in its tenant and
+    exact runtime partition; everyone else needs a conversation write grant.
+    """
+    authority = await tenant_admin_cancellation_authority(current_user)
+    if authority == "tenant_admin":
+        await _require_conversation_in_current_partition(request.conversation_id)
+    else:
+        await require_conversation_access(
+            request.conversation_id,
+            current_user.user_id,
+            required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
+        )
     # Filter `message_id` in SQL so a conversation with many active runs cannot
     # bury the target row past a pagination ceiling.
     matching_runs = await ConversationService.list_runs(
@@ -773,7 +856,9 @@ async def cancel_conversation_message(
     # `started_at` is NOT NULL on `conversation_runs` (migration 0040 sets a
     # `now()` server default), so queued rows still have a comparable value.
     newest_run = max(matching_runs, key=lambda run: run.started_at)
-    return await _cancel_conversation_run(newest_run.id, current_user, conversation_access_checked=True)
+    return await _cancel_conversation_run(
+        newest_run.id, current_user, authority=authority, conversation_access_checked=True
+    )
 
 
 @router.post("/background-task/{task_id}")
@@ -899,7 +984,8 @@ async def cancel_execution(
         run = None
         logger.warning(f"Failed to resolve conversation run for call {call_id}: {redact_value(str(exc))}")
     if run is not None:
-        response = await _cancel_conversation_run(run.id, current_user)
+        authority = await tenant_admin_cancellation_authority(current_user)
+        response = await _cancel_conversation_run(run.id, current_user, authority=authority)
         return {**response, "call_id": call_id}
 
     success = await cancel_call(
@@ -960,6 +1046,7 @@ async def cancel_execution(
             cancelled_call_ids=[call_id],
             scope="call",
             triggered_by_user_id=current_user.user_id,
+            authority="owner",
             root_call_id=call_id,
         )
 

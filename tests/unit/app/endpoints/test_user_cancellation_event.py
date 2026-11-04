@@ -19,6 +19,7 @@ async def _record_and_capture_body(monkeypatch: pytest.MonkeyPatch, cancelled_ca
         cancelled_call_ids=cancelled_call_ids,
         scope="run",
         triggered_by_user_id=canonical_test_user_id("auth0|user_1"),
+        authority="owner",
         root_call_id="root_1",
     )
 
