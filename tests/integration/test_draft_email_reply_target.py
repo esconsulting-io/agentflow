@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
+from framework.agents.agent_factory import AgentFactory
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.artifacts.summarizers import get_summarizer
@@ -26,7 +27,7 @@ from framework.tools.tool import Tool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import canonical_test_user_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("bootstrapped_tenant")]
 
 _REPLY_TARGET = "3f1c2a9e-8b7d-4c6e-9a51-0d2e4f6a8b1c"
 
@@ -40,7 +41,7 @@ async def _sql(statement: str, **params: object) -> list:
 
 
 @pytest.fixture
-async def conversation_id(processing_tenant: str):
+async def conversation_id(bootstrapped_tenant: str):
     register_runtime_catalog_modules()
     await bootstrap_tenant(await get_database())
     identity = uuid4().hex
@@ -211,6 +212,10 @@ async def test_supervised_goal_reply_send_becomes_threaded_review_draft(conversa
     assert f"reply_to_email_id to {_REPLY_TARGET!r}" in message
     assert "reply_all to true" in message
 
+    configured = await AgentFactory.create_from_db(agent.id)
+    await configured.bind_runtime_artifact_types(
+        RuntimeContext(goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised")
+    )
     create_for_review = tool_registry.get_tool("create_artifact_for_review")
     assert create_for_review is not None
     events = [

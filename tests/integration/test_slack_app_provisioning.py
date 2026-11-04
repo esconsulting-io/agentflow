@@ -1,4 +1,7 @@
-"""Real persistence protects app identity and single-use Slack creation authorization."""
+"""Real persistence protects app identity and single-use Slack creation authorization.
+
+Each scenario owns its tenant: provisioning-only agents must not leak into later runtime bootstraps.
+"""
 
 import asyncio
 from collections import Counter
@@ -76,7 +79,7 @@ def rotation_response(*, expiry=None, suffix="1"):
 
 
 @pytest.fixture(autouse=True)
-async def isolated_authorization(processing_tenant, monkeypatch):
+async def isolated_authorization(owned_tenant, monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     async with get_async_session() as session:
@@ -96,7 +99,7 @@ async def isolated_authorization(processing_tenant, monkeypatch):
         await session.commit()
 
 
-async def test_refresh_persists_before_create_and_configuration_resumes_same_app(processing_tenant, monkeypatch):
+async def test_refresh_persists_before_create_and_configuration_resumes_same_app(owned_tenant, monkeypatch):
     monkeypatch.setattr(settings, "SLACK_USER_SCOPES", "users:read.email,users:read")
     monkeypatch.setattr(settings, "SLACK_USER_LINK_REDIRECT_URIS", "https://app.example.com/slack/user-callback")
     bot_id = await create_bot()
@@ -160,7 +163,7 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
         elif method == "apps.manifest.update":
             assert body["app_id"] == "A12345"
             # Callback verification is allowed only after its signing secret is durable.
-            credentials = await SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=processing_tenant)
+            credentials = await SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=owned_tenant)
             assert credentials.signing_secret == "sign-secret"
             manifests.append(body["manifest"])
             if methods[method] == 1:
@@ -168,22 +171,22 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
         return httpx.Response(200, json={"ok": True})
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
-    assert (await service.get_authorization_status(tenant_id=processing_tenant)).configured is False
+    assert (await service.get_authorization_status(tenant_id=owned_tenant)).configured is False
     status = await service.configure_authorization(
-        tenant_id=processing_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
+        tenant_id=owned_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
     )
     assert (status.configured, status.slack_team_id, status.access_token_last_four) == (True, "T12345", "et-1")
     assert "opaque-access" not in status.model_dump_json()
     with pytest.raises(SlackProvisioningError, match="ratelimited"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
-    assert (await service.get_bot_status(tenant_id=processing_tenant, bot_id=bot_id)).stage == "creation_failed"
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
+    assert (await service.get_bot_status(tenant_id=owned_tenant, bot_id=bot_id)).stage == "creation_failed"
     with pytest.raises(SlackProvisioningError, match="ratelimited"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
-    bot_settings = await SlackIntegrationService(bot_id=bot_id).get_app_settings(tenant_id=processing_tenant)
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
+    bot_settings = await SlackIntegrationService(bot_id=bot_id).get_app_settings(tenant_id=owned_tenant)
     assert bot_settings.provisioning.stage == "created"
     assert bot_settings.provisioning.app_id == "A12345"
-    assert (await service.get_bot_status(tenant_id=processing_tenant, bot_id=bot_id)).stage == "created"
-    result = await service.provision_bot(**provision_args(processing_tenant, bot_id))
+    assert (await service.get_bot_status(tenant_id=owned_tenant, bot_id=bot_id)).stage == "created"
+    result = await service.provision_bot(**provision_args(owned_tenant, bot_id))
     assert (result.app_id, result.stage) == ("A12345", "configured")
     assert methods == Counter(
         {"tooling.tokens.rotate": 2, "apps.manifest.validate": 2, "apps.manifest.create": 2, "apps.manifest.update": 2}
@@ -196,14 +199,14 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
         "socket_mode_enabled": False,
         "interactivity": {
             "is_enabled": True,
-            "request_url": provision_args(processing_tenant, bot_id)["interactivity_request_url"],
+            "request_url": provision_args(owned_tenant, bot_id)["interactivity_request_url"],
         },
     }
     assert "event_subscriptions" not in manifests[-1]["settings"]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "cancel", "fatal_error", "internal_error", "new_vendor_error"])
-async def test_concurrent_and_uncertain_creation_never_create_another_app(processing_tenant, failure):
+async def test_concurrent_and_uncertain_creation_never_create_another_app(owned_tenant, failure):
     bot_id = await create_bot()
     entered, release = asyncio.Event(), asyncio.Event()
     methods = Counter()
@@ -223,19 +226,19 @@ async def test_concurrent_and_uncertain_creation_never_create_another_app(proces
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
     await service.configure_authorization(
-        tenant_id=processing_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
+        tenant_id=owned_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
     )
-    first = asyncio.create_task(service.provision_bot(**provision_args(processing_tenant, bot_id)))
+    first = asyncio.create_task(service.provision_bot(**provision_args(owned_tenant, bot_id)))
     await asyncio.wait_for(entered.wait(), 10)
     try:
         with pytest.raises(SlackAppCreationUncertainError, match="pending or uncertain"):
-            await service.provision_bot(**provision_args(processing_tenant, bot_id))
+            await service.provision_bot(**provision_args(owned_tenant, bot_id))
         if failure == "timeout":
             bot_service = SlackIntegrationService(bot_id=bot_id)
-            bot = await bot_service.require_bot(tenant_id=processing_tenant)
+            bot = await bot_service.require_bot(tenant_id=owned_tenant)
             with pytest.raises(ValueError, match="creation is in progress"):
                 await bot_service.save_bot(
-                    tenant_id=processing_tenant,
+                    tenant_id=owned_tenant,
                     agent_id=bot.agent_id,
                     name="Changed during creation",
                     commands=bot.commands,
@@ -254,12 +257,12 @@ async def test_concurrent_and_uncertain_creation_never_create_another_app(proces
         with pytest.raises(SlackAppCreationUncertainError, match="could not be confirmed"):
             await first
     with pytest.raises(SlackAppCreationUncertainError, match="pending or uncertain"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
     assert methods == Counter({"tooling.tokens.rotate": 1, "apps.manifest.validate": 1, "apps.manifest.create": 1})
-    assert (await service.get_bot_status(tenant_id=processing_tenant, bot_id=bot_id)).stage == "creation_unknown"
+    assert (await service.get_bot_status(tenant_id=owned_tenant, bot_id=bot_id)).stage == "creation_unknown"
 
 
-async def test_uncertain_rotation_fails_closed_and_manual_apps_are_not_reconfigured(processing_tenant):
+async def test_uncertain_rotation_fails_closed_and_manual_apps_are_not_reconfigured(owned_tenant):
     bot_id = await create_bot()
     methods = Counter()
 
@@ -272,12 +275,12 @@ async def test_uncertain_rotation_fails_closed_and_manual_apps_are_not_reconfigu
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
     await service.configure_authorization(
-        tenant_id=processing_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
+        tenant_id=owned_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
     )
     with pytest.raises(SlackProvisioningError, match="confirmed provisioning response"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
     with pytest.raises(SlackProvisioningNotConfiguredError, match="Replace Slack creation authorization"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
     assert methods == Counter({"tooling.tokens.rotate": 2})
 
     service = SlackAppProvisioningService(
@@ -286,10 +289,10 @@ async def test_uncertain_rotation_fails_closed_and_manual_apps_are_not_reconfigu
         )
     )
     await service.configure_authorization(
-        tenant_id=processing_tenant, refresh_token="replacement-refresh", user_id="verified-admin"
+        tenant_id=owned_tenant, refresh_token="replacement-refresh", user_id="verified-admin"
     )
     await SlackIntegrationService(bot_id=bot_id).save_app_settings(
-        tenant_id=processing_tenant,
+        tenant_id=owned_tenant,
         client_id=f"manual-{bot_id}",
         client_secret="manual-secret",
         signing_secret="manual-sign",
@@ -301,14 +304,14 @@ async def test_uncertain_rotation_fails_closed_and_manual_apps_are_not_reconfigu
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(forbid_slack))
     with pytest.raises(ValueError, match="Slack bot not found"):
-        await service.provision_bot(**provision_args(processing_tenant, uuid.uuid4()))
+        await service.provision_bot(**provision_args(owned_tenant, uuid.uuid4()))
     with pytest.raises(SlackProvisioningConflictError, match="manually configured"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
-    credentials = await SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=processing_tenant)
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
+    credentials = await SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=owned_tenant)
     assert credentials.client_id == f"manual-{bot_id}"
 
 
-async def test_manual_takeover_during_create_preserves_credentials_and_reports_created_app(processing_tenant):
+async def test_manual_takeover_during_create_preserves_credentials_and_reports_created_app(owned_tenant):
     bot_id = await create_bot()
     entered, release = asyncio.Event(), asyncio.Event()
     methods = Counter()
@@ -337,13 +340,13 @@ async def test_manual_takeover_during_create_preserves_credentials_and_reports_c
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
     await service.configure_authorization(
-        tenant_id=processing_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
+        tenant_id=owned_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
     )
-    first = asyncio.create_task(service.provision_bot(**provision_args(processing_tenant, bot_id)))
+    first = asyncio.create_task(service.provision_bot(**provision_args(owned_tenant, bot_id)))
     await asyncio.wait_for(entered.wait(), 10)
     try:
         await SlackIntegrationService(bot_id=bot_id).save_app_settings(
-            tenant_id=processing_tenant,
+            tenant_id=owned_tenant,
             client_id=f"manual-{bot_id}",
             client_secret="manual-secret",
             signing_secret="manual-sign",
@@ -353,20 +356,20 @@ async def test_manual_takeover_during_create_preserves_credentials_and_reports_c
         release.set()
     with pytest.raises(SlackProvisioningConflictError, match="Review newly created Slack app A12345"):
         await first
-    bot_settings = await SlackIntegrationService(bot_id=bot_id).get_app_settings(tenant_id=processing_tenant)
+    bot_settings = await SlackIntegrationService(bot_id=bot_id).get_app_settings(tenant_id=owned_tenant)
     assert bot_settings.client_id == f"manual-{bot_id}"
     assert bot_settings.provisioning is None
-    credentials = await SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=processing_tenant)
+    credentials = await SlackIntegrationService(bot_id=bot_id).get_app_credentials(tenant_id=owned_tenant)
     assert (credentials.client_secret, credentials.signing_secret) == ("manual-secret", "manual-sign")
     async with get_async_session() as session:
         bot = await session.get(SlackBot, bot_id)
         assert bot.updated_by_user_id == "other-admin"
     assert methods == Counter({"tooling.tokens.rotate": 1, "apps.manifest.validate": 1, "apps.manifest.create": 1})
     with pytest.raises(SlackProvisioningConflictError, match="manually configured"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
 
 
-async def test_explicit_replacement_fences_stale_rotation_completion(processing_tenant):
+async def test_explicit_replacement_fences_stale_rotation_completion(owned_tenant):
     entered, release = asyncio.Event(), asyncio.Event()
     rotations = 0
 
@@ -382,18 +385,18 @@ async def test_explicit_replacement_fences_stale_rotation_completion(processing_
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
     await service.configure_authorization(
-        tenant_id=processing_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
+        tenant_id=owned_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
     )
     stale = asyncio.create_task(
         service.configure_authorization(
-            tenant_id=processing_tenant, refresh_token="stalled-replacement", user_id="verified-admin"
+            tenant_id=owned_tenant, refresh_token="stalled-replacement", user_id="verified-admin"
         )
     )
     await asyncio.wait_for(entered.wait(), 10)
     try:
         with pytest.raises(SlackProvisioningConflictError, match="being updated"):
             await service.configure_authorization(
-                tenant_id=processing_tenant, refresh_token="replacement-refresh", user_id="other-admin"
+                tenant_id=owned_tenant, refresh_token="replacement-refresh", user_id="other-admin"
             )
         async with get_async_session() as session:
             await session.execute(
@@ -403,7 +406,7 @@ async def test_explicit_replacement_fences_stale_rotation_completion(processing_
             )
             await session.commit()
         await service.configure_authorization(
-            tenant_id=processing_tenant, refresh_token="replacement-refresh", user_id="other-admin"
+            tenant_id=owned_tenant, refresh_token="replacement-refresh", user_id="other-admin"
         )
     finally:
         release.set()
@@ -421,14 +424,14 @@ async def test_explicit_replacement_fences_stale_rotation_completion(processing_
 
 @pytest.mark.parametrize("slash", [False, True], ids=["mention-only", "slash-and-mention"])
 async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_invocation(
-    processing_tenant, slash, monkeypatch
+    owned_tenant, slash, monkeypatch
 ):
     bot_id = await create_bot()
     bot_service = SlackIntegrationService(bot_id=bot_id)
     async with get_async_session() as session:
         agent_id = (await session.get(SlackBot, bot_id)).agent_id
     await bot_service.save_bot(
-        tenant_id=processing_tenant,
+        tenant_id=owned_tenant,
         agent_id=agent_id,
         name="Design assistant",
         commands=["/design"] if slash else [],
@@ -465,7 +468,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
                 },
             )
         if method == "apps.manifest.update":
-            credentials = await bot_service.get_app_credentials(tenant_id=processing_tenant)
+            credentials = await bot_service.get_app_credentials(tenant_id=owned_tenant)
             assert credentials.signing_secret == "signed-secret"
             assert body["app_id"] == created_app_id
             updates.append(manifest)
@@ -473,9 +476,9 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
     await service.configure_authorization(
-        tenant_id=processing_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
+        tenant_id=owned_tenant, refresh_token="bootstrap-refresh", user_id="verified-admin"
     )
-    args = {**provision_args(processing_tenant, bot_id), "bot_username": "design-assistant"}
+    args = {**provision_args(owned_tenant, bot_id), "bot_username": "design-assistant"}
     if not slash:
         record_state = service._record_state
 
@@ -484,7 +487,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
             if state.stage == "created":
                 # Interleave a real profile edit at the durable-created transaction boundary.
                 await bot_service.save_bot(
-                    tenant_id=processing_tenant,
+                    tenant_id=owned_tenant,
                     agent_id=agent_id,
                     name="Updated design assistant",
                     commands=[],
@@ -513,7 +516,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
 
     # Saving the local profile does not silently change the remote app. Apply is explicit.
     await bot_service.save_bot(
-        tenant_id=processing_tenant,
+        tenant_id=owned_tenant,
         agent_id=agent_id,
         name="Design assistant",
         commands=["/design"],
@@ -522,7 +525,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
         updated_by_user_id="verified-admin",
     )
     assert len(updates) == 1
-    pending = (await bot_service.get_app_settings(tenant_id=processing_tenant)).provisioning
+    pending = (await bot_service.get_app_settings(tenant_id=owned_tenant)).provisioning
     assert (pending.stage, pending.bot_username, pending.app_id) == ("created", "design-assistant", created_app_id)
     await service.provision_bot(**args)
     assert updates[1]["oauth_config"]["scopes"]["bot"] == ["chat:write", "commands"]
@@ -531,18 +534,18 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
     assert methods == Counter(
         {"tooling.tokens.rotate": 1, "apps.manifest.validate": 1, "apps.manifest.create": 1, "apps.manifest.update": 2}
     )
-    status = (await bot_service.get_app_settings(tenant_id=processing_tenant)).provisioning
+    status = (await bot_service.get_app_settings(tenant_id=owned_tenant)).provisioning
     assert (status.stage, status.bot_username, status.app_id) == ("configured", "design-assistant", created_app_id)
 
 
-async def test_no_invocation_or_invalid_username_is_rejected_before_slack_authority_is_used(processing_tenant):
+async def test_no_invocation_or_invalid_username_is_rejected_before_slack_authority_is_used(owned_tenant):
     bot_id = await create_bot()
     async with get_async_session() as session:
         bot = await session.get(SlackBot, bot_id)
         agent_id = bot.agent_id
     bot_service = SlackIntegrationService(bot_id=bot_id)
     await bot_service.save_bot(
-        tenant_id=processing_tenant,
+        tenant_id=owned_tenant,
         agent_id=agent_id,
         name="Quiet bot",
         commands=[],
@@ -556,8 +559,8 @@ async def test_no_invocation_or_invalid_username_is_rejected_before_slack_author
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(forbidden))
     with pytest.raises(ValueError, match="slash commands, mentions, or both"):
-        await service.provision_bot(**provision_args(processing_tenant, bot_id))
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
     with pytest.raises(ValueError, match="String should match pattern"):
-        await service.provision_bot(**{**provision_args(processing_tenant, bot_id), "bot_username": "Bad handle"})
-    assert await service.get_bot_status(tenant_id=processing_tenant, bot_id=bot_id) is None
-    assert (await bot_service.get_app_settings(tenant_id=processing_tenant)).bot_scopes == ("chat:write",)
+        await service.provision_bot(**{**provision_args(owned_tenant, bot_id), "bot_username": "Bad handle"})
+    assert await service.get_bot_status(tenant_id=owned_tenant, bot_id=bot_id) is None
+    assert (await bot_service.get_app_settings(tenant_id=owned_tenant)).bot_scopes == ("chat:write",)
