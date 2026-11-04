@@ -22,6 +22,7 @@ import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 from bs4 import BeautifulSoup
 from docx import Document
@@ -150,7 +151,7 @@ async def _machine_principal() -> AuthenticatedPrincipal:
 
 
 @pytest.fixture
-async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # noqa: ARG001 - prerequisite gate
+async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # noqa: ARG001 - owns tenant state
     register_sales_fixture_tools()
     monkeypatch.setattr(tool_defaults, "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", True)
     register_runtime_catalog_modules()
@@ -178,11 +179,17 @@ async def harness(requires_database: str, monkeypatch: pytest.MonkeyPatch):  # n
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def new_conversation() -> str:
-            response = await client.post(
-                "/api/v1/conversations", json={"agent_id": agent.id, "title": "Sales", "origin_type": "system_chat"}
+            # Internal eval turns accept experiment conversations only. The public create route
+            # deliberately forbids this reserved origin; provision it through the real service.
+            principal = await _machine_principal()
+            conversation = await ConversationService.create_conversation(
+                owner_user_id=principal.user_id,
+                agent_id=agent.id,
+                title="Sales",
+                origin_type="experiment",
+                origin_id=str(uuid4()),
             )
-            assert response.status_code == 200, response.text
-            conversation_id = response.json()["conversation"]["id"]
+            conversation_id = conversation.id
             created.append(conversation_id)
             return conversation_id
 

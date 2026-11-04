@@ -46,7 +46,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
         async with database.async_session_factory() as session, session.begin():
             root, child = Agent(id=root_id, name=root_id), Agent(id=child_id, name=child_id)
             skill = SkillModel(id=skill_id, name=uuid4().hex, description="test", body="Original")
-            endpoint = "https://example.test/original?api_key=fixture-private-key-123"
+            endpoint = "https://example.test/original?api_key=fixture-original"
             tool_configuration = {
                 "credentials": "first",
                 "endpoint": endpoint,
@@ -109,7 +109,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
             assert captured.counts.tools == 0
             assert captured.counts.skills == 0
             assert "credentials" not in str(captured.definition)
-            assert "fixture-private-key-123" not in str(captured.definition)
+            assert "fixture-original" not in str(captured.definition)
             assert "password='x'" not in str(captured.definition)
             assert "return '/original'" in captured.definition["tools"][0]["function_code"]
             assert "definition" not in captured.summary().model_dump()
@@ -149,7 +149,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
             tool.configuration = {
                 **tool_configuration,
                 "credentials": "rotated",
-                "endpoint": endpoint.replace("fixture-private-key-123", "rotated-private-key-456"),
+                "endpoint": endpoint.replace("fixture-original", "fixture-rotated"),
             }
             child.extra_metadata = {"last_used": "now"}
             await session.flush()

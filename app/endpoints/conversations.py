@@ -1573,24 +1573,23 @@ async def _build_conversation_stream_snapshot(
     )
 
     (
-        metrics_result,
-        attachments_result,
-        parts_result,
-        run_result_value,
-        markers_result,
-        timeline_runs_result,
-        budget_warnings_result,
-        draft_ids_result,
+        (metrics_result, attachments_result, parts_result, run_result_value, markers_result, timeline_runs_result),
+        (budget_warnings_result, draft_ids_result),
     ) = await asyncio.gather(
-        db.get_conversation_metrics(conversation_id),
-        db.get_conversation_attachments(conversation_id),
-        ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
-        run_result_source,
-        marker_source,
-        ConversationService.list_runs(conversation_id, limit=None),
-        list_budget_warnings_for_viewer(conversation_id, user_id),
-        db.get_artifact_draft_ids(conversation_id),
-        return_exceptions=True,
+        asyncio.gather(
+            db.get_conversation_metrics(conversation_id),
+            db.get_conversation_attachments(conversation_id),
+            ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
+            run_result_source,
+            marker_source,
+            ConversationService.list_runs(conversation_id, limit=None),
+            return_exceptions=True,
+        ),
+        asyncio.gather(
+            list_budget_warnings_for_viewer(conversation_id, user_id),
+            db.get_artifact_draft_ids(conversation_id),
+            return_exceptions=True,
+        ),
     )
     metrics = _unwrap_gathered_result(metrics_result)
     attachments = _unwrap_gathered_result(attachments_result)

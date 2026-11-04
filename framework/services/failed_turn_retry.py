@@ -23,6 +23,8 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
+    ConversationPartData,
+    ConversationRunData,
 )
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ConversationPart, ConversationRun
@@ -172,7 +174,7 @@ async def _lock_conversation(session: AsyncSession, conversation_id: str) -> dic
     return row.extra_metadata
 
 
-async def _latest_run_for_message(session: AsyncSession, conversation_id: str, message_id: str) -> ConversationRun:
+async def _latest_run_for_message(session: AsyncSession, conversation_id: str, message_id: str) -> ConversationRunData:
     failed = await session.scalar(
         sa.select(ConversationRun)
         .where(ConversationRun.conversation_id == conversation_id, ConversationRun.message_id == message_id)
@@ -181,12 +183,12 @@ async def _latest_run_for_message(session: AsyncSession, conversation_id: str, m
     )
     if failed is None:
         raise FailedTurnRetryRefused("accepted_turn_missing")
-    return failed
+    return (await get_database())._conversation_run_to_data(failed)
 
 
 async def _require_retryable(
     session: AsyncSession,
-    failed: ConversationRun,
+    failed: ConversationRunData,
     conversation_id: str,
     message_id: str,
     user_id: str,
@@ -221,7 +223,7 @@ async def _require_retryable(
     )
     if later_run is not None:
         raise FailedTurnRetryRefused("turn_superseded", **run_ref)
-    snapshot = failed.extra_metadata.get(ACCEPTED_REQUEST_METADATA_KEY)
+    snapshot = failed.metadata.get(ACCEPTED_REQUEST_METADATA_KEY)
     if not isinstance(snapshot, dict):
         raise FailedTurnRetryRefused("accepted_input_unavailable", **run_ref)
     changed = changed_accepted_fields(snapshot, accepted_request)
@@ -268,23 +270,25 @@ async def _has_uncertain_tool_action(session: AsyncSession, conversation_id: str
 
 async def _require_original_user_part(
     session: AsyncSession,
-    failed: ConversationRun,
+    failed: ConversationRunData,
     conversation_id: str,
     message_id: str,
     accepted_request: dict[str, Any],
-) -> ConversationPart:
+) -> ConversationPartData:
     run_ref = {"run_id": failed.id, "root_call_id": failed.root_call_id}
     user_part = await session.scalar(
         sa.select(ConversationPart).where(
             ConversationPart.id == message_id, ConversationPart.conversation_id == conversation_id
         )
     )
+    if user_part is None:
+        raise FailedTurnRetryRefused("accepted_user_part_unavailable", **run_ref)
+    part = (await get_database())._conversation_part_to_data(user_part)
     if (
-        user_part is None
-        or user_part.part_type != "user"
-        or user_part.parent_call_id is not None
-        or user_part.replaced_at is not None
-        or user_part.content != accepted_request["message"]
+        part.part_type != "user"
+        or part.parent_call_id is not None
+        or part.replaced_at is not None
+        or part.content != accepted_request["message"]
     ):
         raise FailedTurnRetryRefused("accepted_user_part_unavailable", **run_ref)
     later_user = await session.scalar(
@@ -294,13 +298,13 @@ async def _require_original_user_part(
             ConversationPart.part_type == "user",
             ConversationPart.parent_call_id.is_(None),
             ConversationPart.replaced_at.is_(None),
-            ConversationPart.seq > user_part.seq,
+            ConversationPart.seq > part.seq,
         )
         .limit(1)
     )
     if later_user is not None:
         raise FailedTurnRetryRefused("turn_superseded", **run_ref)
-    return user_part
+    return part
 
 
 async def _retire_partial_root_output(

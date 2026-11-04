@@ -30,8 +30,8 @@ from framework.memory.sleep_time import (
     _CONTRADICTION_POLICY,
     _CREATION_PROMPT,
     _CREATION_PROMPT_WITH_AGENT,
-    _MEMORY_OPERATION_SCHEMA,
     _SHORTHAND_POLICY,
+    _build_memory_operation_schema,
     _format_current_memories,
     _format_parts,
     _parse_memory_operations,
@@ -91,13 +91,13 @@ async def _maintain(variant: str, memories: list[MemoryData], conversation: str)
         temperature=0.0,
         reasoning_effort=effort,
         max_tokens=3000,
-        response_format=_MEMORY_OPERATION_SCHEMA,
+        response_format=_build_memory_operation_schema(memories, active_agent_id=active_agent_id),
         drop_params=True,
     )
     assert isinstance(response, ModelResponse), type(response)
     content = response.choices[0].message.content
     assert isinstance(content, str), content
-    return _parse_memory_operations(json.loads(content), active_agent_id=active_agent_id)
+    return _parse_memory_operations(json.loads(content), current_memories=memories, active_agent_id=active_agent_id)
 
 
 def _mentioning(operations: list[MemoryOperation], term: str) -> list[MemoryOperation]:

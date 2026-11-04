@@ -92,7 +92,7 @@ async def test_personal_wiki_migration_quarantines_legacy_rows_and_expands_prima
                     {"owner_user_id": owner_user_id},
                 )
 
-            returncode, output = await _run_wiki_alembic(database_url, "upgrade", "head")
+            returncode, output = await _run_wiki_alembic(database_url, "upgrade", "0243_personal_wiki_scope_partition")
             assert returncode == 0, output
 
             primary_key = sa.inspect(engine).get_pk_constraint("wiki_pages")
@@ -112,7 +112,7 @@ async def test_personal_wiki_migration_quarantines_legacy_rows_and_expands_prima
                     )
                 )
 
-            returncode, output = await _run_wiki_alembic(database_url, "upgrade", "head")
+            returncode, output = await _run_wiki_alembic(database_url, "upgrade", "0243_personal_wiki_scope_partition")
             assert returncode == 0, output
 
             with engine.begin() as connection:

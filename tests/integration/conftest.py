@@ -15,7 +15,6 @@ from psycopg import sql as psycopg_sql
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import JSONB
 
 from framework.database.connection import (
     _tenant_database_registry,
@@ -31,7 +30,6 @@ from tests.fixtures.session_database import record_provisioned_database
 _PROCESSING_TENANT_PREFIX = "processing-test-"
 _OWNED_TENANT_PREFIX = "owned-test-"
 _TENANT_TEMPLATE_PREFIX = "tenant-template-"
-_MODEL_POLICY_COLUMNS = "llm_disabled_providers, llm_enabled_models, llm_disabled_models"
 
 
 @pytest_asyncio.fixture
@@ -70,8 +68,7 @@ async def source_kb(processing_tenant):
 async def funded_processing_tenant(processing_tenant, monkeypatch):
     """Real admission for provider tests; the owning processing DB is disposable."""
     from config import settings as config
-    from framework.budget import funder_runtime
-    from framework.budget.context import BudgetContext, BudgetSubject
+    from framework.budget import funder_runtime, tenant_budget_context
     from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
     from framework.budget.funder_rebuild import initialize_funder
     from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
@@ -79,10 +76,7 @@ async def funded_processing_tenant(processing_tenant, monkeypatch):
     from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter
 
-    context = BudgetContext(
-        provider="default",
-        funder_subject=BudgetSubject(provider="default", subject_type="tenant", subject_id=uuid.uuid4().hex),
-    )
+    context = tenant_budget_context(processing_tenant)
     fence = FunderFence(
         TenantShardIdentity.from_tenant_database(
             environment=config.settings.ENVIRONMENT, tenant_database=processing_tenant
@@ -220,7 +214,7 @@ async def disposable_processing_tenant(migrated_tenant_template: str) -> AsyncIt
 
 
 @pytest_asyncio.fixture
-async def owned_tenant(migrated_tenant_template: str) -> AsyncIterator[str]:
+async def owned_tenant(migrated_tenant_template: str, cleanup_created_knowledge_bases) -> AsyncIterator[str]:
     """Bind a test to a freshly migrated database it owns outright.
 
     For tests whose real bootstrap or catalog writes would leak into, or
@@ -231,7 +225,10 @@ async def owned_tenant(migrated_tenant_template: str) -> AsyncIterator[str]:
     await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
     try:
         async with tenant_context(tenant):
-            yield tenant
+            try:
+                yield tenant
+            finally:
+                await cleanup_created_knowledge_bases(tenant)
     finally:
         await _drop_tenant_database(provisioner, tenant)
 
@@ -270,29 +267,12 @@ async def _bound_tenant(tenant: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
 
 @pytest_asyncio.fixture
 async def processing_tenant(
-    disposable_processing_tenant: str,
+    owned_tenant: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[str]:
-    async with _bound_tenant(disposable_processing_tenant, monkeypatch) as tenant:
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            model_policy = (await session.execute(sa.text(f"SELECT {_MODEL_POLICY_COLUMNS} FROM tenant_config"))).one()
+    """Give each processing flow its own migrated rows, catalog, and model policy."""
+    async with _bound_tenant(owned_tenant, monkeypatch) as tenant:
         yield tenant
-        # The processing database outlives the test; a model policy one test narrows (evaluation run
-        # creation refuses disabled models) must not leak into the next test.
-        db = await get_database()
-        async with db.async_session_factory() as session, session.begin():
-            await session.execute(
-                sa.text(
-                    "UPDATE tenant_config SET llm_disabled_providers = :disabled_providers, "
-                    "llm_enabled_models = :enabled_models, llm_disabled_models = :disabled_models"
-                ).bindparams(
-                    sa.bindparam("disabled_providers", type_=JSONB),
-                    sa.bindparam("enabled_models", type_=JSONB),
-                    sa.bindparam("disabled_models", type_=JSONB),
-                ),
-                dict(zip(("disabled_providers", "enabled_models", "disabled_models"), model_policy, strict=True)),
-            )
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -411,7 +391,9 @@ async def create_completed_sub_agent_source(
 
 
 @pytest_asyncio.fixture
-async def completion_intent(processing_tenant, monkeypatch) -> AsyncIterator[CompletionIntent]:
+async def completion_intent(
+    processing_tenant, funded_processing_tenant, monkeypatch
+) -> AsyncIterator[CompletionIntent]:
     """A root conversation with one finished background child; only the provider SDK is substituted."""
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime

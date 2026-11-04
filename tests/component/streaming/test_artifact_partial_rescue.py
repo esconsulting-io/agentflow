@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 import pytest
 
 from framework.database.base import ArtifactData
-from framework.streaming.artifact_middleware import MAX_BUFFER_SIZE, ArtifactMiddleware
+from framework.streaming.artifact_middleware import MAX_BUFFER_SIZE, ArtifactMiddleware, ArtifactService
 from framework.streaming.artifact_parsers import get_artifact_types
 
 pytestmark = [
@@ -74,6 +74,12 @@ def _install_saved_artifact(monkeypatch, artifact_type, original):
         "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
         update_content,
     )
+
+    # This root-only store has no delegated revisions; writes resolve to its saved row.
+    async def get_artifact_for_write(artifact_id):
+        return await ArtifactService.get_artifact(artifact_id)
+
+    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
     return artifact, writes
 
 

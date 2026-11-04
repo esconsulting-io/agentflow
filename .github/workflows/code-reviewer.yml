@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Code Reviewer
-        uses: esconsulting-io/code-reviewer@04bdd1344122ca834a890dce83041f99f7cbbc0b # UTF-8 artifact/publication fix
+        uses: esconsulting-io/code-reviewer@26895c30495a053a0c5fb707cc894759bd4a0a4f # checkout-based review with bounded coverage
         with:
           openrouter_api_key: ${{ secrets.OPENROUTER_API_KEY }}
           github_token: ${{ github.token }}
@@ -50,5 +50,6 @@ jobs:
           path: |
             .review/findings.json
             .review/summary.md
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7

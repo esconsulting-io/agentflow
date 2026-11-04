@@ -3,7 +3,6 @@
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.batch.job_store import (
     JobMetadata,
-    async_job_id,
     create_job,
     mark_completed,
     mark_failed,
@@ -19,8 +18,9 @@ OPERATION = "slide_deck_prepare"
 
 async def enqueue_slide_deck(file_id: str, *, tenant: str, user_id: str | None) -> None:
     async with tenant_context(tenant):
+        # Upload jobs are keyed by file, independently of any conversation or tool call.
         await create_job(
-            async_job_id(OPERATION, file_id),
+            f"{OPERATION}_{file_id}",
             user_id,
             [],
             JobMetadata(

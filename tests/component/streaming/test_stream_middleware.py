@@ -80,6 +80,11 @@ def _bridge_atomic_artifact_service(monkeypatch):
     still exercising the new middleware call sites.
     """
 
+    async def get_artifact_for_write(artifact_id):
+        return await ArtifactService.get_artifact(artifact_id)
+
+    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
+
     async def _create_artifact_with_context(**kwargs):
         kwargs.pop("write_context", None)
         # These legacy persistence fakes model independent artifacts only.

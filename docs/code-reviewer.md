@@ -4,15 +4,20 @@ Code Reviewer is the automated PR reviewer configured in `.github/workflows/code
 
 ## Behavior
 
-- Runs on PR open, reopen, synchronize, and ready-for-review events through `pull_request`.
+- Runs on PR open, reopen, synchronize, and ready-for-review events through `pull_request`, for every target branch.
 - Skips draft PRs.
-- Runs the org-owned action `esconsulting-io/code-reviewer@main` so PRs use the latest reviewer.
+- Pins the org-owned action `esconsulting-io/code-reviewer` to immutable commit
+  `26895c30495a053a0c5fb707cc894759bd4a0a4f`; upgrades require an explicit workflow change.
 - Checks out repository history with `fetch-depth: 0` and `persist-credentials: false`.
-- Passes the pull request base and head SHAs explicitly to the action.
+- Passes the pull request base and head SHAs explicitly; the action computes the merge-base diff from the local
+  checkout, avoiding GitHub's oversized-diff API limit.
 - Posts one sticky top-level pull request summary comment.
 - Does not post inline comments and does not auto-approve or merge pull requests.
-- Uploads `.review` output as the `code-reviewer-dry-run` workflow artifact.
-- Uses a hard per-review cost cap of `$0.25`.
+- Uploads only `.review/findings.json` and `.review/summary.md`, including these hidden-directory files, as
+  `code-review-<head SHA>-<run attempt>` for seven days, even after a failed review step.
+- Uses a hard per-review cost cap of `$0.25`, with no repository override of action review-size limits, models,
+  retries, or timeouts. The summary reports coverage; budget exhaustion or omitted files must not be treated as
+  proof that the entire pull request was reviewed.
 
 ## Required GitHub Configuration
 

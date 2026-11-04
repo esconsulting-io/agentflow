@@ -58,7 +58,7 @@ def _scan_cites(content: str) -> Iterator[tuple[int, dict[str, str] | None]]:
     """
     cursor = 0
     code_cursor = 0
-    code_state: tuple[str | None, int, int] = (None, 0, 0)
+    code_state: tuple[str | None, int, int, int | None] = (None, 0, 0, 0)
     closings_exhausted = False
     while (opening := _CITE_OPENING.search(content, cursor)) is not None:
         start = opening.start()

@@ -46,7 +46,7 @@ def test_preferences_migration_preserves_existing_modes_and_defaults(requires_da
         engine.dispose()
 
 
-async def test_config_patch_round_trips_without_replacing_kb_assignments(processing_tenant, monkeypatch):
+async def test_config_patch_round_trips_without_replacing_kb_assignments(processing_tool_catalog, monkeypatch):
     db = await get_database()
     agent_id = str(uuid4())
     created = await db.create_agent(AgentConfig(id=agent_id, name=f"AutoKb{uuid4().hex[:8]}", is_system_agent=False))
@@ -91,7 +91,7 @@ async def test_config_patch_round_trips_without_replacing_kb_assignments(process
             await session.commit()
 
 
-async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_independent(processing_tenant):
+async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_independent(processing_tool_catalog):
     from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
     from framework.context.tool_context import (
         bind_resource_scopes_from_request_context,

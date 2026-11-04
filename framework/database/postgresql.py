@@ -4289,10 +4289,12 @@ class PostgreSQLDatabase(
             )
             if db_artifact is None:
                 raise ValueError(f"Artifact {artifact_id!r} does not exist")
+            draft = self._artifact_to_data(db_artifact).draft
             if (
-                db_artifact.draft_owner_call_id != owner_call_id
-                or db_artifact.draft_publisher_call_id is not None
-                or db_artifact.draft_of_artifact_id is not None
+                draft is None
+                or draft.owner_call_id != owner_call_id
+                or draft.publisher_call_id is not None
+                or draft.of_artifact_id is not None
             ):
                 raise ArtifactContentConflict(f"Draft {artifact_id!r} changed hands before it could be published")
             conversation_id = typing_cast(str, db_artifact.conversation_id)
@@ -4326,8 +4328,9 @@ class PostgreSQLDatabase(
                 )
                 if (
                     db_artifact is None
-                    or db_artifact.draft_owner_call_id != owner_call_id
-                    or db_artifact.draft_publisher_call_id != presenter_call_id
+                    or (draft := self._artifact_to_data(db_artifact).draft) is None
+                    or draft.owner_call_id != owner_call_id
+                    or draft.publisher_call_id != presenter_call_id
                 ):
                     raise ArtifactContentConflict(f"Draft {artifact_id!r} changed hands before it could be presented")
                 await self._fence_artifact_draft_writer(session, typing_cast(str, db_artifact.conversation_id))

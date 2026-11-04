@@ -3079,6 +3079,86 @@ def _chat_experiment_origin_override(
     return EXPERIMENT_ORIGIN_TYPE, experiment_id, metadata
 
 
+async def _replay_or_serialize_chat_turn(
+    *,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    lifecycle: _ExecutionLifecycle,
+    conversation_id: str,
+    message_id: str,
+    is_new_conversation: bool,
+    root_agent_switch_requested: bool,
+    origin_id: str | None,
+    request_lock_ttl_sec: int,
+    chat_setup_tasks: list[asyncio.Task[Any]],
+    accepted_request: dict[str, Any],
+    stamp_preflight: Callable[[str, float], None],
+) -> Any:
+    """Return an existing response, or serialize and validate the new/retried turn before execution."""
+    # A just-created conversation cannot already hold this turn's part, so
+    # skip the two guaranteed-miss dedup queries (get_conversation_part +
+    # list_runs) on its TTFT-critical first turn. The continuation-path
+    # check is not moved behind the accepted event: the upfront hit returns
+    # a direct replay/recovery response via _existing_chat_turn_response,
+    # whose shape differs from the background _recover_duplicate_detached_stream
+    # relay path — deferring it would change the duplicate-response contract.
+    if (
+        not is_new_conversation
+        and not request.regenerate_after_user_part_id
+        and not root_agent_switch_requested
+        and not request.retry_failed_turn
+    ):
+        step_at = time.perf_counter()
+        existing_response = await _existing_chat_response_payload(
+            conversation_id,
+            message_id,
+            user_id=current_user.user_id,
+        )
+        stamp_preflight("dedup_replay_check", step_at)
+        if existing_response is not None:
+            await _cancel_and_drain_tasks(chat_setup_tasks)
+            response = await _existing_chat_turn_lifecycle_response(
+                lifecycle=lifecycle,
+                existing_response=existing_response,
+                stream=request.stream,
+            )
+            lifecycle.hand_off()
+            return response
+
+    # Existing conversations serialize normally. Origin-keyed creators also
+    # serialize because a unique-key race can resolve two fresh requests to
+    # the same row; only non-origin fresh conversations skip this guard.
+    if _request_needs_conversation_turn_serialization(
+        request,
+        is_new_conversation=is_new_conversation,
+        origin_id=origin_id,
+    ):
+        step_at = time.perf_counter()
+        await _guard_conversation_turn_serialization(
+            lifecycle=lifecycle,
+            current_user=current_user,
+            conversation_id=conversation_id,
+            lock_ttl_sec=request_lock_ttl_sec,
+        )
+        stamp_preflight("turn_serialization_guard", step_at)
+    if request.retry_failed_turn:
+        # A retry answers the persisted message again instead of replaying
+        # it; orphaned runs were reaped by the serialization guard above.
+        step_at = time.perf_counter()
+        try:
+            await check_failed_turn_retry(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                user_id=current_user.user_id,
+                accepted_request=accepted_request,
+            )
+        except FailedTurnRetryRefused as exc:
+            raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
+        stamp_preflight("failed_turn_retry_check", step_at)
+
+    return None
+
+
 async def _chat_with_agent_impl(
     *,
     request: BaseAgentRequest,
@@ -3308,66 +3388,22 @@ async def _chat_with_agent_impl(
         persist_trace_phases = request.debug
         request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
-        # A just-created conversation cannot already hold this turn's part, so
-        # skip the two guaranteed-miss dedup queries (get_conversation_part +
-        # list_runs) on its TTFT-critical first turn. The continuation-path
-        # check is not moved behind the accepted event: the upfront hit returns
-        # a direct replay/recovery response via _existing_chat_turn_response,
-        # whose shape differs from the background _recover_duplicate_detached_stream
-        # relay path — deferring it would change the duplicate-response contract.
-        if (
-            not is_new_conversation
-            and not request.regenerate_after_user_part_id
-            and not root_agent_switch_requested
-            and not request.retry_failed_turn
-        ):
-            step_at = time.perf_counter()
-            existing_response = await _existing_chat_response_payload(
-                conversation_id,
-                message_id,
-                user_id=current_user.user_id,
-            )
-            stamp_preflight("dedup_replay_check", step_at)
-            if existing_response is not None:
-                await _cancel_and_drain_tasks(chat_setup_tasks)
-                response = await _existing_chat_turn_lifecycle_response(
-                    lifecycle=lifecycle,
-                    existing_response=existing_response,
-                    stream=request.stream,
-                )
-                lifecycle.hand_off()
-                return response
-
-        # Existing conversations serialize normally. Origin-keyed creators also
-        # serialize because a unique-key race can resolve two fresh requests to
-        # the same row; only non-origin fresh conversations skip this guard.
-        if _request_needs_conversation_turn_serialization(
-            request,
+        existing_response = await _replay_or_serialize_chat_turn(
+            request=request,
+            current_user=current_user,
+            lifecycle=lifecycle,
+            conversation_id=conversation_id,
+            message_id=message_id,
             is_new_conversation=is_new_conversation,
+            root_agent_switch_requested=root_agent_switch_requested,
             origin_id=origin_id,
-        ):
-            step_at = time.perf_counter()
-            await _guard_conversation_turn_serialization(
-                lifecycle=lifecycle,
-                current_user=current_user,
-                conversation_id=conversation_id,
-                lock_ttl_sec=request_lock_ttl_sec,
-            )
-            stamp_preflight("turn_serialization_guard", step_at)
-        if request.retry_failed_turn:
-            # A retry answers the persisted message again instead of replaying
-            # it; orphaned runs were reaped by the serialization guard above.
-            step_at = time.perf_counter()
-            try:
-                await check_failed_turn_retry(
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    user_id=current_user.user_id,
-                    accepted_request=accepted_request,
-                )
-            except FailedTurnRetryRefused as exc:
-                raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
-            stamp_preflight("failed_turn_retry_check", step_at)
+            request_lock_ttl_sec=request_lock_ttl_sec,
+            chat_setup_tasks=chat_setup_tasks,
+            accepted_request=accepted_request,
+            stamp_preflight=stamp_preflight,
+        )
+        if existing_response is not None:
+            return existing_response
 
         # Only tool-control requests need goal visibility before stream acceptance.
         # Ordinary turns keep the goal read on the detached preparation path.

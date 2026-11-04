@@ -52,6 +52,10 @@ async def _run(llm: MockLLMService) -> list[Event]:
         p3,
         p4,
         patch(
+            "framework.streaming.artifact_middleware.ArtifactService.present_artifact",
+            new=AsyncMock(side_effect=lambda artifact_id, **_kwargs: artifact_id),
+        ),
+        patch(
             "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
             new=AsyncMock(return_value=None),
         ),

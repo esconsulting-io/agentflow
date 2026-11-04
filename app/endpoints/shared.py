@@ -35,6 +35,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.knowledge_bases import RetrievalOptions
 from config import settings as settings_module
 from framework.agent_request_options import (
+    AGENT_REQUEST_MESSAGE_MAX_CHARS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
     ToolApprovalPoliciesRequest,
@@ -203,7 +204,6 @@ SESSION_CONTEXT_MAX_DEPTH = 6
 SESSION_CONTEXT_MAX_ITEMS = 100
 SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
 SESSION_CONTEXT_MAX_KEY_CHARS = 128
-MESSAGE_MAX_CHARS = 32_000
 PROMPT_BLOCK_MAX_ITEMS = 25
 PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
 ORIGIN_METADATA_MAX_BYTES = 20_000
@@ -1164,7 +1164,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
             raise ValueError("retrieval_mode cannot be null; omit it to use the agent setting")
         return value
 
-    message: str = Field(..., max_length=MESSAGE_MAX_CHARS)
+    message: str = Field(..., max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     title: str | None = Field(default=None, max_length=255)
     # Continuation token: when present the server looks up the existing row
     # (404 if missing) and never treats this as a create. Omit for new threads;
@@ -2256,7 +2256,7 @@ class SystemPromptPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     agent_draft: AgentPromptPreviewDefinition | None = None
-    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
     skills: list[str] | None = None
@@ -2299,7 +2299,7 @@ class ProspectiveSystemPromptPreviewRequest(AgentPromptPreviewDefinition):
 
     invocation_mode: AgentInvocationMode
     prompt_config: PromptConfigurationDraft
-    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     client_timezone: str | None = None
 
     @model_validator(mode="after")

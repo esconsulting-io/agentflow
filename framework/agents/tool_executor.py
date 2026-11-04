@@ -55,6 +55,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.evals.dispatcher import require_eval_environment_tool_available
 from framework.evals.reference import eval_environment_now
+from framework.evals.tool_behavior import EvaluationToolMock
 from framework.exceptions import ToolExecutionError, ToolNotFoundError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
@@ -1501,6 +1502,44 @@ async def _emit_non_blocking_start(
             seq=context.next_seq(),
         )
     )
+
+
+def _tool_request_extra_metadata(
+    batch: _ToolCallBatch,
+    tool_call: dict[str, Any],
+    tool_call_id: str,
+    saved_mock: EvaluationToolMock | None,
+) -> dict[str, Any] | None:
+    """Persist the call's mock identity and provider reasoning/signature provenance together."""
+    # The turn's encrypted reasoning payload rides on the first
+    # tool_request row so history rebuilds can re-attach it to
+    # the reconstructed assistant tool turn.
+    request_extra_metadata: dict[str, Any] | None = (
+        {"mocked": True, "tool_id": saved_mock.tool_id, "contract_hash": saved_mock.contract_hash}
+        if saved_mock is not None
+        else None
+    )
+    if batch.turn_reasoning_items is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
+        request_extra_metadata = {
+            **(request_extra_metadata or {}),
+            "reasoning_items": batch.turn_reasoning_items,
+        }
+    if batch.turn_thinking_blocks and tool_call_id == batch.turn_reasoning_anchor_call_id:
+        if request_extra_metadata is None:
+            request_extra_metadata = {}
+        request_extra_metadata["thinking_blocks"] = batch.turn_thinking_blocks
+        request_extra_metadata[REASONING_PROVENANCE_KEY] = batch.turn_reasoning_provenance
+    # This call's Gemini thought signature (split out of the
+    # LiteLLM-encoded tool call id by the agent stream loop).
+    # Persisted per tool_request row so history rebuilds can
+    # replay it on the reconstructed tool_calls entry.
+    provider_fields = tool_call.get("provider_specific_fields")
+    thought_signature = provider_fields.get("thought_signature") if isinstance(provider_fields, dict) else None
+    if isinstance(thought_signature, str) and thought_signature:
+        if request_extra_metadata is None:
+            request_extra_metadata = {}
+        request_extra_metadata["thought_signature"] = thought_signature
+    return request_extra_metadata
 
 
 class ToolExecutor:
@@ -3498,36 +3537,7 @@ class ToolExecutor:
                     tool_request_seq = context.next_seq()
                     batch.tool_request_part_seqs[tool_call_id] = tool_request_seq
                     part_type = _request_part_type_for_dispatch(is_sub_agent)
-                    # The turn's encrypted reasoning payload rides on the first
-                    # tool_request row so history rebuilds can re-attach it to
-                    # the reconstructed assistant tool turn.
-                    request_extra_metadata: dict[str, Any] | None = (
-                        {"mocked": True, "tool_id": saved_mock.tool_id, "contract_hash": saved_mock.contract_hash}
-                        if saved_mock is not None
-                        else None
-                    )
-                    if batch.turn_reasoning_items is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
-                        request_extra_metadata = {
-                            **(request_extra_metadata or {}),
-                            "reasoning_items": batch.turn_reasoning_items,
-                        }
-                    if batch.turn_thinking_blocks and tool_call_id == batch.turn_reasoning_anchor_call_id:
-                        if request_extra_metadata is None:
-                            request_extra_metadata = {}
-                        request_extra_metadata["thinking_blocks"] = batch.turn_thinking_blocks
-                        request_extra_metadata[REASONING_PROVENANCE_KEY] = batch.turn_reasoning_provenance
-                    # This call's Gemini thought signature (split out of the
-                    # LiteLLM-encoded tool call id by the agent stream loop).
-                    # Persisted per tool_request row so history rebuilds can
-                    # replay it on the reconstructed tool_calls entry.
-                    provider_fields = tool_call.get("provider_specific_fields")
-                    thought_signature = (
-                        provider_fields.get("thought_signature") if isinstance(provider_fields, dict) else None
-                    )
-                    if isinstance(thought_signature, str) and thought_signature:
-                        if request_extra_metadata is None:
-                            request_extra_metadata = {}
-                        request_extra_metadata["thought_signature"] = thought_signature
+                    request_extra_metadata = _tool_request_extra_metadata(batch, tool_call, tool_call_id, saved_mock)
                     execution_started_at = utc_now_aware()
                     _start_part_coro = asyncio.create_task(
                         ExecutionService.start_execution_part(

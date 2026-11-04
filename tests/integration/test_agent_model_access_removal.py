@@ -12,11 +12,13 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.database.base import DatabaseConfig
-from framework.database.migration_models import Agent, Base, LLMConfigurationModel, TenantConfigModel
+from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
+from framework.registry import TenantToolState
 from framework.services import subagent_service, tenant_llm_service
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
+from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -25,23 +27,16 @@ RETAINED = "openai/gpt-5.4-mini"
 
 
 @pytest_asyncio.fixture
-async def model_access_database(requires_database, monkeypatch):
-    # Own all state in a disposable schema; never mutate the configured tenant.
-    schema = f"model_access_{uuid.uuid4().hex}"
-    admin_engine = create_async_engine(requires_database)
-    async with admin_engine.begin() as connection:
-        await connection.execute(sa.schema.CreateSchema(schema))
-    engine = create_async_engine(requires_database, connect_args={"server_settings": {"search_path": schema}})
+async def model_access_database(owned_database_url, monkeypatch):
+    # Configuration writes converge resource grants, so use the complete migrated schema.
+    engine = create_async_engine(owned_database_url)
     try:
-        async with engine.begin() as connection:
-            await connection.run_sync(
-                lambda sync: Base.metadata.create_all(
-                    sync, tables=[Agent.__table__, TenantConfigModel.__table__, LLMConfigurationModel.__table__]
-                )
-            )
         factory = async_sessionmaker(engine, expire_on_commit=False)
-        db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+        db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=owned_database_url))
         db.install_session_factory(factory)
+        import_internal_tool_modules()
+        import_tool_modules()
+        await TenantToolState().sync_system_tools_to_db(db)
         service = TenantLLMService()
 
         @contextlib.asynccontextmanager
@@ -62,9 +57,6 @@ async def model_access_database(requires_database, monkeypatch):
         yield db, service, factory
     finally:
         await engine.dispose()
-        async with admin_engine.begin() as connection:
-            await connection.execute(sa.schema.DropSchema(schema, cascade=True))
-        await admin_engine.dispose()
 
 
 async def seed_agent(factory, *, model=SELECTED, active=True):

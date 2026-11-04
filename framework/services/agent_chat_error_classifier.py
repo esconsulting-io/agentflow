@@ -16,6 +16,8 @@ from framework.security.redaction import redact_text
 AgentChatErrorCategory = Literal[
     "access_denied",
     "agent_rate_limit",
+    "budget_enforcement",
+    "charge_unknown",
     "generation_failed",
     "internal_error",
     "model_policy",

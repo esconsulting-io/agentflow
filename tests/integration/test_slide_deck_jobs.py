@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.batch.job_store import async_job_id, get_status
+from framework.batch.job_store import get_status
 from framework.database.connection import get_async_session
 from framework.services.slide_deck_jobs import OPERATION, enqueue_slide_deck
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def test_slide_job_is_durable_idempotent_and_deleted_source_does_not_resurrect(requires_database):
     file_id = str(uuid4())
     tenant = os.environ["TENANT"]
-    job_id = async_job_id(OPERATION, file_id)
+    job_id = f"{OPERATION}_{file_id}"
     try:
         await enqueue_slide_deck(file_id, tenant=tenant, user_id=None)
         await enqueue_slide_deck(file_id, tenant=tenant, user_id=None)

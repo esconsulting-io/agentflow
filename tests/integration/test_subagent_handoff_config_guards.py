@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import text
 
 from app.endpoints import management
 from app.endpoints.shared import AgentConfigUpdate
@@ -45,7 +45,7 @@ from framework.services.subagent_service import (
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.usefixtures("processing_tenant"),
+    pytest.mark.usefixtures("processing_tool_catalog"),
 ]
 
 
@@ -100,35 +100,6 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
         assert saved.description == description
     finally:
         await _delete_agents(db, [agent_id])
-
-
-@pytest.fixture
-async def context_resource_tools(processing_tenant):
-    """Own the canonical tool prerequisites instead of relying on earlier tests."""
-    db = await get_database()
-    names = ("load_skill", "load_artifact_spec")
-    created_ids = []
-    async with db.async_session_factory() as session:
-        rows = (await session.execute(select(ToolModel).where(ToolModel.name.in_(names)))).scalars().all()
-        existing = {row.name: row for row in rows}
-        restored_states = [(row.id, row.is_active) for row in rows]
-        for name in names:
-            if name in existing:
-                existing[name].is_active = True
-            else:
-                tool_id = uuid4()
-                created_ids.append(tool_id)
-                session.add(ToolModel(id=tool_id, name=name, source="system", is_active=True))
-        await session.commit()
-    try:
-        yield
-    finally:
-        async with db.async_session_factory() as session:
-            if created_ids:
-                await session.execute(delete(ToolModel).where(ToolModel.id.in_(created_ids)))
-            for tool_id, is_active in restored_states:
-                await session.execute(update(ToolModel).where(ToolModel.id == tool_id).values(is_active=is_active))
-            await session.commit()
 
 
 async def _catalog_skill_and_artifact(db, suffix: str) -> tuple[str, str]:
@@ -202,7 +173,7 @@ async def _active_tool_ids(db, agent_id: str) -> list[str]:
     return list(rows.scalars())
 
 
-async def test_disabled_skill_and_artifact_round_trip_through_subagent_update(context_resource_tools) -> None:
+async def test_disabled_skill_and_artifact_round_trip_through_subagent_update(processing_tool_catalog) -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
     parent_id = f"handoff-parent-{suffix}"
@@ -265,7 +236,7 @@ async def test_disabled_skill_and_artifact_round_trip_through_subagent_update(co
 
 
 async def test_visible_only_resource_updates_preserve_hidden_assignments_and_reject_new_ones(
-    context_resource_tools,
+    processing_tool_catalog,
 ) -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
@@ -446,7 +417,7 @@ async def test_disabled_catalog_ids_validate_for_management_config_route() -> No
 
 
 async def test_management_config_round_trip_persists_disabled_assignments(
-    monkeypatch: pytest.MonkeyPatch, context_resource_tools
+    monkeypatch: pytest.MonkeyPatch, processing_tool_catalog
 ) -> None:
     """Full management route: guard + validators + persistence for a regular agent.
 
@@ -606,7 +577,9 @@ async def test_non_main_system_subagent_can_change_parents() -> None:
         await _delete_agents(db, [child_id, parent_a_id, parent_b_id])
 
 
-async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_or_adding_unselected_tools() -> None:
+async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_or_adding_unselected_tools(
+    processing_tool_catalog,
+) -> None:
     """Adoption keeps tested private prompt/policy/delegation settings and explicit selection."""
     from framework.database.migration_models import AgentSubagents, AgentTools, PromptBlock, PromptConfig
     from framework.guardrails.constants import PII_GUARDRAIL_ID
@@ -746,11 +719,26 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
         async with db.async_session_factory() as session:
             tools = (
                 await session.execute(
-                    text("SELECT tool_id::text,config FROM agent_tools WHERE agent_id=:id AND is_active=true"),
+                    text(
+                        "SELECT t.id::text,a.config,t.name FROM agent_tools a JOIN tools t ON t.id=a.tool_id "
+                        "WHERE a.agent_id=:id AND a.is_active=true"
+                    ),
                     {"id": created_id},
                 )
             ).all()
-            assert {row[0]: row[1] for row in tools} == {str(tool_id): {"require_approval": True, "scope": "read-only"}}
+            assert {row[0]: row[1] for row in tools if not row[1].get("_managed_by_tool_requirement")} == {
+                str(tool_id): {"require_approval": True, "scope": "read-only"}
+            }
+            assert str(excluded_tool_id) not in {row[0] for row in tools}
+            assert {row[2] for row in tools if row[1].get("_managed_by_tool_requirement")} == {
+                "get_cached_result",
+                "search_current_conversation",
+                "search_past_conversations",
+                "read_conversation",
+                "search_attachments",
+                "read_attachment",
+                "get_mention_context",
+            }
             relations = (
                 await session.execute(
                     text(

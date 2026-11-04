@@ -83,8 +83,8 @@ Instructions only.
             assert skill.body == "Revised instructions."
             assert skill.frontmatter == draft["frontmatter"]
             assert skill.required_tools == frozenset({"load_skill"})
-            assert not skill.is_available_for_runtime(frozenset({"Read", "Bash"}), frozenset())
-            assert skill.is_available_for_runtime(frozenset({"load_skill"}), frozenset())
+            assert not skill.is_available_for_runtime(frozenset({"Read", "Bash"}))
+            assert skill.is_available_for_runtime(frozenset({"load_skill"}))
             metadata_edit = await client.put(
                 f"/api/v1/skills/{skill_id}",
                 json={"frontmatter": {**draft["frontmatter"], "license": "Apache-2.0"}},

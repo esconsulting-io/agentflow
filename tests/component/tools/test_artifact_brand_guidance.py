@@ -138,7 +138,7 @@ async def test_authoring_spec_includes_effective_brand_without_replacing_contrac
         example_data={"title": "Example"} if custom else None,
     )
     monkeypatch.setattr(load_artifact_spec, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(load_artifact_spec, "list_artifacts", AsyncMock(return_value=[spec]))
+    monkeypatch.setattr(load_artifact_spec, "list_runtime_artifacts", AsyncMock(return_value=[spec]))
     try:
         result = await load_artifact_spec.load_artifact_spec("report")
     finally:

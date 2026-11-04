@@ -186,6 +186,9 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
     )
 
     class _FakeDB:
+        async def get_artifact_draft_ids(self, _conversation_id: str):
+            return frozenset()
+
         async def get_conversation_metrics(self, _conversation_id: str):
             return [_metric("a1"), _metric("a2")]
 
@@ -331,6 +334,9 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     )
 
     class _FakeDB:
+        async def get_artifact_draft_ids(self, _conversation_id: str):
+            return frozenset()
+
         async def get_conversation_metrics(self, _conversation_id: str):
             return [_metric("a1")]
 

@@ -70,6 +70,12 @@ def storage(monkeypatch):
     monkeypatch.setattr(ArtifactService, "create_artifact_with_context", created)
     monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", updated)
     monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(side_effect=rows.get))
+
+    # This root-only store has no delegated revisions; writes resolve to its saved row.
+    async def get_artifact_for_write(artifact_id):
+        return await ArtifactService.get_artifact(artifact_id)
+
+    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
     return rows, created, updated
 
 

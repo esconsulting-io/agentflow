@@ -244,6 +244,7 @@ async def _close_loop_bound_test_clients() -> None:
         close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
         if close_llm_counter_redis is not None:
             await close_llm_counter_redis()
+        await litellm_service.close_litellm_request_cache()
 
 
 if os.getenv("DATABASE_URL"):
@@ -346,24 +347,26 @@ async def cleanup_created_knowledge_bases(monkeypatch):
 
     monkeypatch.setattr(KnowledgeBase, "save_to_database", tracking_save_to_database)
 
-    yield
+    async def cleanup(tenant_to_clean: str | None = None) -> None:
+        previous_tenant = get_current_tenant()
+        try:
+            for kb_id, tenant in list(created_kbs.items()):
+                if tenant_to_clean is not None and tenant != tenant_to_clean:
+                    continue
+                set_current_tenant(tenant or os.getenv("TENANT") or previous_tenant)
+                kb = await KnowledgeBase.load_from_database(kb_id)
+                if kb is None:
+                    registered_kb = kb_registry.get_by_id(kb_id)
+                    if registered_kb is not None:
+                        kb_registry.unregister(kb_id=kb_id, kb_name=registered_kb.name)
+                else:
+                    await delete_kb_resources(kb)
+                del created_kbs[kb_id]
+        finally:
+            set_current_tenant(previous_tenant)
 
-    if not created_kbs:
-        return
-
-    previous_tenant = get_current_tenant()
-    try:
-        for kb_id, tenant in created_kbs.items():
-            set_current_tenant(tenant or os.getenv("TENANT") or previous_tenant)
-            kb = await KnowledgeBase.load_from_database(kb_id)
-            if kb is None:
-                registered_kb = kb_registry.get_by_id(kb_id)
-                if registered_kb is not None:
-                    kb_registry.unregister(kb_id=kb_id, kb_name=registered_kb.name)
-                continue
-            await delete_kb_resources(kb)
-    finally:
-        set_current_tenant(previous_tenant)
+    yield cleanup
+    await cleanup()
 
 
 @pytest.fixture(scope="function", autouse=True)

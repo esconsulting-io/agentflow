@@ -1206,6 +1206,7 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
         }
 
     _use_real_authority(monkeypatch, relationship_snapshot=only_slack_remains)
+    monkeypatch.setattr("framework.agents.agent.get_database", AsyncMock(return_value=_RecheckDb()))
     # The in-memory delegator carries a DB id but no catalog: it has no artifact assignments,
     # and its tool rows are completed through the outbox, which has no database here.
     monkeypatch.setattr(

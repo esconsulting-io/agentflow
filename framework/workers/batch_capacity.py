@@ -33,10 +33,11 @@ def batch_worker_background_capacity_limit() -> int:
         return DEFAULT_MAX_BACKGROUND_TASKS
     try:
         parsed = int(value)
-    except ValueError:
-        logger.warning(f"Ignoring invalid integer value for {BACKGROUND_CAPACITY_ENV}: {value!r}")
-        return DEFAULT_MAX_BACKGROUND_TASKS
-    return max(1, parsed)
+    except ValueError as exc:
+        raise ValueError(f"{BACKGROUND_CAPACITY_ENV} must be a positive integer") from exc
+    if parsed < 1:
+        raise ValueError(f"{BACKGROUND_CAPACITY_ENV} must be a positive integer")
+    return parsed
 
 
 class BatchJobCapacityLease:

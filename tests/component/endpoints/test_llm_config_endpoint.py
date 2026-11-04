@@ -17,6 +17,7 @@ from framework.identity.principal import PrincipalRef
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
+    ReasoningCapabilities,
     clear_spec_overrides,
     get_model_category,
     get_supported_model_ids,
@@ -151,9 +152,14 @@ def test_validate_generation_configs_accepts_model_and_reasoning_changes_without
                 {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "high"}},
                 {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "disabled"}},
                 {
-                    "model": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                    "model": "anthropic/claude-sonnet-4-5-20250929",
                     "reasoning": {"mode": "budget", "reasoning_budget_tokens": 2048},
                 },
+                {
+                    "model": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+                    "reasoning": {"mode": "enabled"},
+                },
+                {"model": "openrouter/openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}},
                 {"reasoning": {"mode": "effort", "effort": "high"}},
                 {"reasoning": None},
                 {},
@@ -173,7 +179,7 @@ def test_validate_generation_configs_accepts_model_and_reasoning_changes_without
         ({"reasoning": {"mode": "effort", "effort": "unsupported"}}, "llm_config.reasoning is invalid"),
         ({"reasoning": {"mode": "disabled", "unexpected": True}}, "llm_config.reasoning is invalid"),
         (
-            {"model": "openrouter/openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}},
+            {"model": "openrouter/test/unknown-reasoning", "reasoning": {"mode": "effort", "effort": "low"}},
             "cannot prove support for explicit reasoning controls",
         ),
         (
@@ -187,6 +193,19 @@ def test_validate_generation_configs_accepts_model_and_reasoning_changes_without
     ],
 )
 def test_validate_generation_configs_rejects_invalid_canonical_reasoning(config, message):
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            "openrouter/test/unknown-reasoning": ModelSpec(
+                "Unknown reasoning metadata",
+                128_000,
+                "openrouter",
+                reasoning=ReasoningCapabilities(),
+                released_at="2026-11-04",
+            )
+        },
+        snapshot_id="unknown-reasoning-validation",
+    )
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
 

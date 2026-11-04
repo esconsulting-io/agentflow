@@ -12,6 +12,8 @@ from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 
+from tests.fixtures.session_database import record_provisioned_database
+
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _SKILL_HEAD = "0254_skill_frontmatter"
@@ -32,6 +34,7 @@ def test_upgrade_head_preserves_skill_metadata_and_pending_enrollment(installed:
     try:
         with admin.connect() as connection:
             connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
+        record_provisioned_database(name)
         for revision in installed:
             command.upgrade(config, revision)
         if installed:

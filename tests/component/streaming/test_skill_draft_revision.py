@@ -43,6 +43,12 @@ async def test_same_id_skill_revision_preserves_local_edits_and_updates_support_
     monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=row))
     monkeypatch.setattr(ArtifactService, "create_artifact_with_context", created)
     monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", AsyncMock(side_effect=update))
+
+    # This root-only store has no delegated revisions; writes resolve to its saved row.
+    async def get_artifact_for_write(artifact_id):
+        return await ArtifactService.get_artifact(artifact_id)
+
+    monkeypatch.setattr(ArtifactService, "get_artifact_for_write", get_artifact_for_write)
     content["files"]["notes/template.md"] += "REVISION-QA\n"
     xml = f'<draft_skill id="{row.id}">{json.dumps(content)}</draft_skill>'
     middleware = ArtifactMiddleware(row.conversation_id, "msg_revision", allowed_artifact_types={"draft_skill"})
