@@ -1424,3 +1424,11 @@ Gates (HEAD `99d9fc9b6f`):
 - DB-backed, on disposable `pgvector/pgvector:pg16` (127.0.0.1:55997) + `redis:7` ×2 (56997 cancel files, 56998 group), env per `### Wave 3 wave-end DB gate`, containers removed afterwards:
   - `test_root_background_cancellation` (7, incl. the 3 new), `tests/api/test_cancellation_api.py` (27), and unit `test_user_cancellation_event` (2): **36 passed**.
   - Path order `test_background_completion_follow_up_recovery`, `test_background_follow_up_jobs`, `test_chat_turn_admission`, `test_root_background_cancellation`, `test_root_child_question_continuation`, `test_root_follow_up_lifecycle_db_contract`, `test_root_turn_ownership`, then `tests/api/test_cancellation_api.py`: **94 passed, 0 failed** (54 s).
+
+## D2 follow-up — bounded LLM failure diagnostics (#1912 re-cut)
+
+Rebuilt on `integration/syncly-2026-11` after `bce70bb48d`. The root serializer and delegated runner share one fixed-field `llm_stream_diagnostics` projection: at most four recent attempts, scalar allowlist only, redacted strings capped at 512 characters. Arbitrary provider output, reasoning and unrelated metadata remain excluded. A delegated ERROR now survives an ordinary trailing END instead of becoming a completed result. No retry, provider, model, schema or HTTP-status contract changed.
+
+Verification: real PostgreSQL run settlement proves the diagnostic projection persists in `conversation_runs.error_info` and matches delegated consumption; removing either canonical persistence or trailing-END preservation makes the same regression fail. Restored regression plus existing chat-runtime/processor-interaction checks: **79 passed**. Ruff and diff checks pass. This qualifies diagnostic persistence, not the cause of historical empty provider output. Remaining D2 progress/descendant receipts, active-root intake and continuation qualification are separate work; no release or activation performed here.
+
+Review follow-up: an explicit terminal outcome on END remains authoritative, matching the root consumer. The failure-preservation guard applies only to ordinary END frames without `terminal_outcome`. The new `user_stopped` case reproduced the broad-guard defect before the fix; restored ordinary/error + user-stopped + blocked settlement cases: **3 passed**.

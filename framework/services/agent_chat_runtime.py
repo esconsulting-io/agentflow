@@ -29,6 +29,7 @@ from framework.models.executable import (
     is_nonblocking_question_content,
 )
 from framework.models.question_models import QuestionPermissionError
+from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
@@ -273,7 +274,7 @@ def error_info_from_event(event: Any) -> dict[str, Any]:
         error_type = "ExecutionError"
         error_message = str(content) if content is not None else "Execution failed"
     call_id, parent_call_id, root_call_id = event_call_ids(event)
-    return {
+    info = {
         "error_type": redact_text(str(error_type), max_chars=256),
         "error_message": redact_text(str(error_message)),
         "call_id": call_id,
@@ -281,6 +282,11 @@ def error_info_from_event(event: Any) -> dict[str, Any]:
         "root_call_id": root_call_id,
         **classification,
     }
+
+    diagnostics = summarize_llm_stream_diagnostics(event_metadata(event).get("llm_stream_diagnostics"))
+    if diagnostics:
+        info["llm_stream_diagnostics"] = diagnostics
+    return info
 
 
 def is_root_error_event(event: Any, root_call_id: str | None) -> bool:

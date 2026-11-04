@@ -542,3 +542,90 @@ async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
         assert await redis.get(key) == token
         assert 0 < await redis.pttl(key) <= 300
     assert await redis.get(key) is None
+
+
+@pytest.mark.parametrize("terminal_outcome", [None, "user_stopped", "blocked"])
+async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_settlement(
+    conversation, processing_tenant, terminal_outcome
+):
+    """A terminal provider error survives trailing END in root and delegated persistence paths."""
+    from framework.batch.processor import _consume_background_runner_events
+    from framework.models.executable import Event, EventMetadata
+    from framework.services.agent_chat_runtime import consume_agent_chat_stream
+
+    run_id = await _start_run(conversation, "empty-provider-response")
+    root_call_id = (await ConversationService.get_run(run_id)).root_call_id
+    attempts = [
+        {
+            "turn": turn,
+            "content_characters": 0,
+            "provider_text": "unreviewed provider output",
+            "prepare_model_stream": {"usage_event_key": "api_key=secret-diagnostic-value"},
+            "stream_model_response": {
+                "responses_terminal_status": "completed",
+                "responses_visible_output_empty": True,
+                "responses_terminal_public_text_characters": 0,
+                "finish_reason": "x" * 2000,
+                "raw_reasoning": "private reasoning",
+            },
+        }
+        for turn in range(6)
+    ]
+
+    async def failed_stream():
+        yield Event.error(
+            call_id=root_call_id,
+            root_call_id=root_call_id,
+            error_type="LLMEmptyResponseError",
+            error_message="Provider returned no usable content",
+            metadata=EventMetadata(additional_data={"llm_stream_diagnostics": attempts, "secret": "private metadata"}),
+        )
+        yield Event.end(
+            call_id=root_call_id,
+            root_call_id=root_call_id,
+            result=None,
+            metadata=EventMetadata(additional_data={"terminal_outcome": terminal_outcome})
+            if terminal_outcome
+            else None,
+        )
+
+    background_result, background_status = await _consume_background_runner_events(
+        runner=failed_stream(),
+        conversation_id=conversation.id,
+        root_call_id=root_call_id,
+        job_id="diagnostic-boundary",
+        role="sub-agent",
+        tool_call_id=root_call_id,
+    )
+    assert background_status == ("cancelled" if terminal_outcome else "failed")
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
+        with bind_root_turn(lease):
+            result = await consume_agent_chat_stream(
+                event_generator=failed_stream(),
+                sink=_RecordingSink(),
+                conversation_id=conversation.id,
+                user_id=OWNER,
+                tenant_name=processing_tenant,
+                agent_id=conversation.agent_id,
+                root_call_id=root_call_id,
+                lock_lease=None,
+                conversation_run_id=run_id,
+                schedule_memory=False,
+            )
+    saved = await ConversationService.get_run(run_id)
+    if terminal_outcome:
+        assert result.status == saved.status == "cancelled"
+        assert saved.error_info is None
+        assert background_result["terminal_outcome"] == terminal_outcome
+        return
+    assert result.status == saved.status == "failed"
+    assert saved.error_info["error_type"] == "LLMEmptyResponseError"
+    diagnostics = saved.error_info["llm_stream_diagnostics"]
+    assert diagnostics == background_result["llm_stream_diagnostics"]
+    assert [attempt["turn"] for attempt in diagnostics] == [2, 3, 4, 5]
+    for attempt in diagnostics:
+        assert attempt["stream_model_response"]["responses_visible_output_empty"] is True
+        assert len(attempt["stream_model_response"]["finish_reason"]) <= 512
+    encoded = json.dumps(saved.error_info)
+    for private in ("secret-diagnostic-value", "unreviewed provider output", "private reasoning", "private metadata"):
+        assert private not in encoded

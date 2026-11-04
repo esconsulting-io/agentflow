@@ -150,6 +150,7 @@ from framework.models.executable import (
     ExecutionContext,
     reserve_owned_seq_block,
 )
+from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import verify_conversation_access
@@ -3123,11 +3124,21 @@ async def _consume_background_runner_events(
                 )
         if event.call_id not in {tool_call_id, root_call_id}:
             continue
+        terminal_metadata = event.metadata.additional_data if event.metadata else {}
+        if (
+            event.type == EventType.END
+            and status == "failed"
+            and terminal_outcome_from_metadata(terminal_metadata)[0] is None
+        ):
+            continue
         if event.type == EventType.ERROR or (event.type == EventType.END and isinstance(event.content, dict)):
             background_result = (
                 event.content if event.type == EventType.ERROR else get_full_tool_result(event.content.get("result"))
             )
-            terminal_metadata = event.metadata.additional_data if event.metadata else {}
+            if event.type == EventType.ERROR:
+                diagnostics = summarize_llm_stream_diagnostics(terminal_metadata.get("llm_stream_diagnostics"))
+                if diagnostics and isinstance(background_result, dict):
+                    background_result = {**background_result, "llm_stream_diagnostics": diagnostics}
             terminal_outcome, metadata_status = terminal_outcome_from_metadata(terminal_metadata)
             if terminal_outcome is not None:
                 if role == "sub-agent":
