@@ -35,6 +35,7 @@ from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
+from framework.observability.tracing import start_span
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_child_ids,
@@ -628,7 +629,8 @@ class DatabaseBackedRegistry:
 
             if use_cache and self._cache_enabled:
                 tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
-            agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+            with start_span("agent.registry.build_runtime"):
+                agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
             if _cached_agent_id(agent) != agent_id:
                 raise AgentRegistryUnavailable(
                     "Agent registry built an agent with a mismatched id.",

@@ -48,7 +48,6 @@ from app.endpoints.shared import (
     _validate_json_object,
     _validate_origin_string,
     conversation_access_policy_to_grants,
-    get_agent_by_id,
     require_conversation_agent_scope,
     require_main_agent,
 )
@@ -395,7 +394,7 @@ _LAST_MESSAGE_AT_DESCRIPTION = (
 async def _conversation_agent_id_or_default(agent_id: str | None) -> str:
     """Return a canonical DB agent id for conversation persistence."""
     if agent_id is not None:
-        await get_agent_by_id(agent_id)
+        await get_active_agent_catalog_entry(agent_id)
         return agent_id
 
     agent = await require_main_agent()

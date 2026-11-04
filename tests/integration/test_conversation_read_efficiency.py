@@ -10,6 +10,7 @@ from sqlalchemy import event, text
 
 from app.endpoints import conversations
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
@@ -84,7 +85,7 @@ async def test_sidebar_reads_preserve_visibility_and_use_one_lease(processing_te
         raise AssertionError("Sidebar read hydrated an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    monkeypatch.setattr(conversations, "get_agent_by_id", forbidden)
+    monkeypatch.setattr(DatabaseBackedRegistry, "get_agent_by_id", forbidden)
     engine = db.engine.sync_engine
     statements, leases = [], []
 

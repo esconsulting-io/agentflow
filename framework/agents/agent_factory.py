@@ -16,6 +16,7 @@ from framework.agents.agent import Agent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.enums import ExecutionType
+from framework.observability.tracing import start_span
 from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
@@ -49,9 +50,10 @@ class AgentFactory:
         )
         from framework.tools.assigned_catalog import resolve_assigned_tools
 
-        tools, available_tools = await resolve_assigned_tools(
-            agent.name, tool_names, persisted_tools=snapshot.tools if snapshot is not None else None
-        )
+        with start_span("agent.registry.resolve_assigned_tools"):
+            tools, available_tools = await resolve_assigned_tools(
+                agent.name, tool_names, persisted_tools=snapshot.tools if snapshot is not None else None
+            )
         agent._integration_dependent_tools = tuple(
             tool for tool in tools if _required_integration_dependencies_for_tool(tool)
         )
@@ -221,7 +223,8 @@ class AgentFactory:
             raise RuntimeError("Database not configured. Cannot create agent from database.")
 
         if snapshot is None:
-            snapshot = await load_agent_build_snapshot(db, agent_id)
+            with start_span("agent.registry.build_snapshot"):
+                snapshot = await load_agent_build_snapshot(db, agent_id)
         if agent_id in snapshot.errors:
             raise ValueError(snapshot.errors[agent_id])
         agent_data = snapshot.configs.get(agent_id)

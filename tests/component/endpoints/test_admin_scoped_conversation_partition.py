@@ -133,7 +133,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationS
     monkeypatch.setattr(conversations, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
-    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock())
+    monkeypatch.setattr(conversations, "get_active_agent_catalog_entry", AsyncMock())
     monkeypatch.setattr(conversations.ConversationService, "get_attention_status", AsyncMock(return_value=None))
 
     # Provider verification and admin checks are outside this test; the fake

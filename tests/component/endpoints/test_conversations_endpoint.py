@@ -186,7 +186,7 @@ def _make_conversation(
 def _mock_agent_lookup(agent_id: str = "agent_1"):
     return patch.object(
         conversations,
-        "get_agent_by_id",
+        "get_active_agent_catalog_entry",
         new=AsyncMock(return_value=SimpleNamespace(id=agent_id)),
     )
 
@@ -1039,7 +1039,7 @@ def test_create_conversation_returns_persisted_shell():
 def test_create_conversation_accepts_sub_agent_id():
     """Any existing active agent id — including a user-created sub-agent chosen as
     the chat root — is accepted and pinned to the conversation; creation validates
-    existence via ``get_agent_by_id`` rather than restricting to main agents."""
+    existence via the active agent catalog rather than restricting to main agents."""
     app = _build_test_app(_test_user)
     client = TestClient(app)
     conv = _make_conversation(conversation_id="conv_sub", agent_id="sub_agent_db_id", origin_type="user_chat")
