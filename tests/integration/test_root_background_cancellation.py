@@ -6,27 +6,46 @@ Real PostgreSQL, Redis, batch worker, outbox and cancellation registry; only the
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import uuid
 
 from fastapi import HTTPException
 import pytest
+import pytest_asyncio
 import sqlalchemy as sa
 
-from app.endpoints.cancellation import _cancel_conversation_run
+from app.endpoints.cancellation import (
+    CancelConversationMessageRequest,
+    _cancel_conversation_run,
+    cancel_conversation_message,
+    cancel_conversation_run,
+)
+from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
 from framework import cancellation
 from framework.batch import job_store
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, tenant_context
+from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_canonical_principal_id
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.redis_pool import get_shared_redis
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tests.integration.conftest import CompletionIntent
+from tests.fixtures.principals import (
+    authenticated_principal_fixture,
+    canonical_test_user_id,
+    set_full_context_fixture,
+)
+from tests.integration.conftest import (
+    _OWNED_TENANT_PREFIX,
+    CompletionIntent,
+    _clone_tenant_database,
+    _drop_tenant_database,
+)
 from tests.integration.test_background_completion_coalescing import queue_follow_up
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 
@@ -83,17 +102,21 @@ async def background_child(
     return call_id, job_id
 
 
-async def root_run(state: CompletionIntent, *, status: str, root_call_id: str = ROOT) -> str:
+async def root_run(
+    state: CompletionIntent, *, status: str, root_call_id: str = ROOT, message_id: str | None = None
+) -> str:
     run_id = f"run_{uuid.uuid4().hex}"
     async with get_async_session() as session:
         await session.execute(
             sa.text(
-                "INSERT INTO conversation_runs (id, conversation_id, root_call_id, user_id, status, extra_metadata) "
-                "VALUES (:id, :cid, :root, :owner, :status, CAST(:meta AS jsonb))"
+                "INSERT INTO conversation_runs "
+                "(id, conversation_id, message_id, root_call_id, user_id, status, extra_metadata) "
+                "VALUES (:id, :cid, :message_id, :root, :owner, :status, CAST(:meta AS jsonb))"
             ),
             {
                 "id": run_id,
                 "cid": state.cid,
+                "message_id": message_id,
                 "root": root_call_id,
                 "owner": state.owner,
                 "status": status,
@@ -117,7 +140,7 @@ async def stop_run(state: CompletionIntent, run_id: str) -> dict:
     with bound_scope_partition(state.partition):
         principal = get_auth_principal()
         assert principal is not None
-        return await _cancel_conversation_run(run_id, principal)
+        return await _cancel_conversation_run(run_id, principal, authority="owner")
 
 
 async def live_call(state: CompletionIntent, call_id: str, *, linger: float = 0.0) -> asyncio.Task[str]:
@@ -256,3 +279,180 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
         assert await redis.get(cancellation._cancel_key(old_job)) is None
     finally:
         await deregister_call(old_job)
+
+
+# --- Tenant-admin Stop: an admin stops another user's run in its own tenant and partition ---
+
+
+def delegated_admin(tenant: str) -> AuthenticatedPrincipal:
+    """The principal a Core API delegated M2M token presents for a tenant admin (actor = the admin)."""
+    admin = parse_canonical_principal_id(canonical_test_user_id(f"auth0|tenant_admin_{uuid.uuid4().hex}"))
+    return authenticated_principal_fixture(
+        identity=admin,
+        credential_identity=parse_canonical_principal_id(canonical_test_user_id("svc|core-api")),
+        delegated_actor=DelegatedActor(identity=admin),
+        tenant_name=tenant,
+        token_scopes=(MACHINE_TENANT_ADMIN_SCOPE, "agentflow:delegate"),
+    )
+
+
+def tenant_member(tenant: str) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"auth0|member_{uuid.uuid4().hex}"), tenant_name=tenant
+    )
+
+
+def act_as(state: CompletionIntent, principal: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=principal.tenant_name,
+        user_id=principal.user_id,
+        agent_id=state.agent_id,
+        auth_principal=principal,
+    )
+    return principal
+
+
+async def cancellation_event_metadata(run_id: str) -> dict | None:
+    async with get_async_session() as session:
+        return await session.scalar(
+            sa.text("SELECT extra_metadata FROM conversation_parts WHERE id=:id"), {"id": f"user_cancel_run_{run_id}"}
+        )
+
+
+async def stop_message_as(
+    state: CompletionIntent, principal: AuthenticatedPrincipal, message_id: str, *, partition: str | None
+) -> dict:
+    act_as(state, principal)
+    with bound_scope_partition(partition):
+        return await cancel_conversation_message(
+            CancelConversationMessageRequest(conversation_id=state.cid, message_id=message_id), current_user=principal
+        )
+
+
+async def stop_run_as(
+    state: CompletionIntent, principal: AuthenticatedPrincipal, run_id: str, *, partition: str | None
+) -> dict:
+    act_as(state, principal)
+    with bound_scope_partition(partition):
+        return await cancel_conversation_run(run_id=run_id, current_user=principal)
+
+
+async def refused(call) -> HTTPException:
+    with pytest.raises(HTTPException) as refusal:
+        await call
+    return refusal.value
+
+
+@pytest_asyncio.fixture
+async def foreign_tenant(migrated_tenant_template: str) -> AsyncIterator[str]:
+    """A second migrated tenant database, left unbound so the test chooses when to act in it."""
+    tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
+    try:
+        yield tenant
+    finally:
+        await _drop_tenant_database(provisioner, tenant)
+
+
+async def test_tenant_admin_stops_another_users_run_and_its_background_subtree(completion_intent):
+    """Fails if a tenant admin cannot Stop another user's run and its background descendants through the
+    grant-free message route, if Stop reaches another owner's work, or if the audit omits the admin."""
+    state = completion_intent
+    message_id = f"msg_{uuid.uuid4().hex}"
+    run_id = await root_run(state, status="cancelled", message_id=message_id)
+    manager_call, manager_job = await background_child(state)
+    leaf_call, leaf_job = await background_child(state, parent_call_id=manager_call, depth=2)
+    _, foreign_job = await background_child(state, owner=canonical_test_user_id(f"foreign_{uuid.uuid4().hex}"))
+    manager_worker = await live_call(state, manager_job)
+    leaf_worker = await live_call(state, leaf_job)
+    admin = delegated_admin(state.tenant)
+    assert admin.principal_type == "user" and admin.user_id != state.owner
+
+    response = await stop_message_as(state, admin, message_id, partition=state.partition)
+
+    assert (response["run_id"], response["fully_cancelled"], response["authority"]) == (run_id, True, "tenant_admin")
+    assert await asyncio.wait_for(manager_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED
+    assert await asyncio.wait_for(leaf_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED
+    assert await statuses(manager_job, leaf_job, foreign_job) == {
+        manager_job: "cancelled",
+        leaf_job: "cancelled",
+        foreign_job: "processing",
+    }
+    async with get_async_session() as session:
+        parts = dict(
+            (
+                await session.execute(
+                    sa.text("SELECT id, status FROM conversation_parts WHERE id = ANY(:ids)"),
+                    {"ids": [build_execution_part_id(state.cid, call) for call in (manager_call, leaf_call)]},
+                )
+            ).all()
+        )
+    assert set(parts.values()) == {"cancelled"}
+    audit = await cancellation_event_metadata(run_id)
+    assert audit is not None
+    assert (audit["triggered_by_user_id"], audit["authority"]) == (admin.user_id, "tenant_admin")
+    assert audit["trigger_display"] == "A tenant admin cancelled conversation run"
+    await drain_background_tasks(timeout=10)
+
+
+async def test_only_a_tenant_admin_may_stop_another_users_live_run(completion_intent):
+    """Fails if a non-admin without a grant is not refused 404, a non-owner editor is not refused 403, either
+    refusal signals the owner's live root, or the admin's Stop does not reach the owner's registered root."""
+    state = completion_intent
+    message_id = f"msg_{uuid.uuid4().hex}"
+    root_call_id = f"admin_live_root_{uuid.uuid4().hex}"
+    run_id = await root_run(state, status="running", root_call_id=root_call_id, message_id=message_id)
+    token = await register_call(root_call_id, tenant=state.tenant, user_id=state.owner, require_distributed=True)
+    try:
+        stranger = tenant_member(state.tenant)
+        assert (
+            await refused(stop_message_as(state, stranger, message_id, partition=state.partition))
+        ).status_code == 404
+        assert (await refused(stop_run_as(state, stranger, run_id, partition=state.partition))).status_code == 404
+
+        editor = tenant_member(state.tenant)
+        await ConversationService.upsert_grant(
+            conversation_id=state.cid, grantee_type="user", grantee_id=editor.user_id, access_level="editor"
+        )
+        not_owner = await refused(stop_message_as(state, editor, message_id, partition=state.partition))
+        assert (not_owner.status_code, not_owner.detail) == (403, "Not authorized to cancel this conversation run")
+        assert not token.is_set()
+
+        admin = delegated_admin(state.tenant)
+        response = await stop_run_as(state, admin, run_id, partition=state.partition)
+
+        assert (response["status"], response["authority"]) == ("cancellation_requested", "tenant_admin")
+        assert token.is_set()
+        assert cancelled_outcome(token) == TERMINAL_OUTCOME_USER_STOPPED
+    finally:
+        await deregister_call(root_call_id)
+    await drain_background_tasks(timeout=10)
+
+
+async def test_tenant_admin_stop_is_refused_outside_its_partition_and_tenant(completion_intent, foreign_tenant):
+    """Fails if a tenant admin reaches a run from another runtime partition (selected or unpartitioned)
+    or from another tenant, or if any refused attempt signals the owner's live root."""
+    state = completion_intent
+    message_id = f"msg_{uuid.uuid4().hex}"
+    root_call_id = f"admin_scoped_root_{uuid.uuid4().hex}"
+    run_id = await root_run(state, status="running", root_call_id=root_call_id, message_id=message_id)
+    token = await register_call(root_call_id, tenant=state.tenant, user_id=state.owner, require_distributed=True)
+    try:
+        admin = delegated_admin(state.tenant)
+        for partition in (f"test:other:{uuid.uuid4().hex}", None):
+            assert (await refused(stop_message_as(state, admin, message_id, partition=partition))).status_code == 404
+            assert (await refused(stop_run_as(state, admin, run_id, partition=partition))).status_code == 404
+
+        foreign_admin = delegated_admin(foreign_tenant)
+        async with tenant_context(foreign_tenant):
+            assert (
+                await refused(stop_message_as(state, foreign_admin, message_id, partition=state.partition))
+            ).status_code == 404
+            assert (
+                await refused(stop_run_as(state, foreign_admin, run_id, partition=state.partition))
+            ).status_code == 404
+        assert not token.is_set()
+    finally:
+        await deregister_call(root_call_id)
