@@ -24,6 +24,8 @@ from framework.services.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
+from framework.services.sub_agent_progress_evidence import closed_task_evidence
+from framework.tools.runtime_context import ToolRuntimeContext
 
 SUB_AGENT_OUTPUT_TRUST = "sub_agent_output"
 PROGRESS_RECENT_PARTS = 20
@@ -112,6 +114,7 @@ async def build_progress_snapshot(
     conversation_id: str,
     scope_call_id: str,
     tool_name: str,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Return the progress digest for one background sub-agent job the caller already authorized."""
     raw_status = str(job["status"])
@@ -140,6 +143,9 @@ async def build_progress_snapshot(
                     "It exhausted its execution budget before finishing. Use message_sub_agent with this task_id to "
                     "continue from its saved history with a fresh turn budget."
                 )
+        if raw_status in {"failed", "cancelled"}:
+            snapshot.update(await closed_task_evidence(task_id=task_id, job=job, runtime=runtime))
+            snapshot["content_trust"] = SUB_AGENT_OUTPUT_TRUST
         return snapshot
 
     parts_newest_first, counts = await asyncio.gather(

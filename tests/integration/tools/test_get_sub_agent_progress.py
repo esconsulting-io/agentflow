@@ -141,18 +141,21 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
     }
     assert (await harness.run_tool("stop_sub_agent", {"task_id": queued_id}, harness.runtime())).ok()["stopped"]
     cancelled = (await harness.run_tool("get_sub_agent_progress", {"task_id": queued_id}, harness.runtime())).ok()
-    assert cancelled == {
+    assert {key: cancelled[key] for key in ("task_id", "status", "tool_name", "note")} == {
         "task_id": queued_id,
         "status": "cancelled",
         "tool_name": "ResearchAgent",
         "note": "It was stopped; no result will arrive.",
     }
 
+    assert cancelled["recorded_activity"] == []
+    assert cancelled["completed_descendant_tool_executions"] == []
+
     await harness.root_turn("FAIL")
     (_, failing_id) = await harness.background_task_ids("ResearchAgent")
     await harness.wait_for_status(failing_id, {"failed"})
     failed = (await harness.run_tool("get_sub_agent_progress", {"task_id": failing_id}, harness.runtime())).ok()
-    assert failed == {
+    assert {key: failed[key] for key in ("task_id", "status", "tool_name", "note", "error")} == {
         "task_id": failing_id,
         "status": "failed",
         "tool_name": "ResearchAgent",

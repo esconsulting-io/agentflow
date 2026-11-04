@@ -79,6 +79,8 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
     )
     config = {
         "agent_id": "parent-agent",
+        "parent_call_id": "parent",
+        "root_call_id": "parent",
         "conversation_id": conv.id,
         "tool_call_id": call_id,
         "tool_name": "Counter",

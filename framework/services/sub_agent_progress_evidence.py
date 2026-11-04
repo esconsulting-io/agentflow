@@ -1,0 +1,261 @@
+"""Public activity and metadata-only descendant receipts for an authorized closed task."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.orm import aliased
+
+from framework.artifacts.child_drafts import referenced_artifact_ids
+from framework.database._grants_mixin import _GrantsMixin
+from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.database.connection import get_async_session, get_database
+from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
+from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.security.redaction import redact_text, redact_value
+from framework.services.artifact_draft_projection import withhold_drafts_from_parts
+from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES
+from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.validation import require_non_empty_str
+
+EVIDENCE_LIMIT = 20
+
+
+def _activity(parts: list[ConversationPartData]) -> list[dict[str, Any]]:
+    records = []
+    for part in parts:
+        truncated = False
+        if part.part_type in {"user", AGENT_TEXT_PART_TYPE}:
+            if not part.content:
+                continue
+            content = sanitize_assistant_artifacts(part.content)
+        elif part.part_type in EXECUTION_REQUEST_PART_TYPES:
+            content = f"Called {part.tool_name} ({part.status})"
+        else:
+            payload = part.output_data
+            brief = json.dumps(redact_value(payload, max_depth=3, max_items=10, max_string=500), ensure_ascii=False)
+            truncated = len(brief) > 500
+            content = f"{part.tool_name} ({part.status}): {brief[:500]}"
+        content = redact_text(content)
+        records.append(
+            {
+                "part_id": part.id,
+                "seq": part.seq,
+                "part_type": part.part_type,
+                "call_id": part.call_id,
+                "status": part.status,
+                "content": content[:2000],
+                "content_truncated": truncated or len(content) > 2000,
+            }
+        )
+    return records
+
+
+async def closed_task_evidence(
+    *,
+    task_id: str,
+    job: dict[str, Any],
+    runtime: ToolRuntimeContext,
+) -> dict[str, Any]:
+    """Four bounded reads, independent of transcript size and descendant count; never invokes a child."""
+    config = job["metadata"]["config"]
+    conversation_id, call_id, root_call_id = (
+        config[key] for key in ("conversation_id", "tool_call_id", "root_call_id")
+    )
+    tenant_id = require_non_empty_str(runtime.identity.tenant_id, "tenant_id")
+    user_id = require_non_empty_str(runtime.identity.user_id, "user_id")
+    agent_id = require_non_empty_str(runtime.identity.agent_id, "agent_id")
+    for value in (task_id, conversation_id, call_id, root_call_id, tenant_id, user_id, agent_id):
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ValueError("Closed-task evidence requires exact authenticated task coordinates")
+    caller_is_root = runtime.execution.parent_call_id == runtime.execution.root_call_id
+    expected_parent = root_call_id if caller_is_root else runtime.execution.parent_call_id
+    if config["parent_call_id"] != expected_parent or (
+        not caller_is_root and runtime.execution.root_call_id != root_call_id
+    ):
+        raise PermissionError("Only the immediate delegating parent may inspect this task")
+    job_config = BatchJob.job_metadata["config"]
+    operation = BatchJob.job_metadata["operation"].astext
+    dispatcher = aliased(Agent)
+    target = aliased(Agent)
+    assignment = aliased(AgentSubagents)
+    # agent_id is the dispatcher. The worker resolves its exact tool_name
+    # through the active child catalog; each edge must belong to that target.
+    executing_agent_id = sa.case((operation == "sub_agent_async", assignment.child_id), else_=dispatcher.id)
+    eligible = (
+        sa.select(
+            BatchJob.id,
+            BatchJob.job_metadata["config"]["tool_call_id"].astext.label("call_id"),
+            BatchJob.job_metadata["config"]["parent_call_id"].astext.label("parent_call_id"),
+            BatchJob.job_metadata["config"]["agent_id"].astext.label("agent_id"),
+            executing_agent_id.label("executing_agent_id"),
+        )
+        .join(Conversation, Conversation.id == job_config["conversation_id"].astext)
+        .outerjoin(
+            dispatcher,
+            sa.and_(dispatcher.id == job_config["agent_id"].astext, dispatcher.is_active.is_(True)),
+        )
+        .outerjoin(
+            target,
+            sa.and_(
+                operation == "sub_agent_async",
+                target.name == job_config["tool_name"].astext,
+                target.is_active.is_(True),
+            ),
+        )
+        .outerjoin(
+            assignment,
+            sa.and_(
+                assignment.parent_id == dispatcher.id,
+                assignment.child_id == target.id,
+                assignment.is_active.is_(True),
+            ),
+        )
+        .where(
+            Conversation.id == conversation_id,
+            Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
+            sa.or_(
+                Conversation.owner_user_id == user_id,
+                _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+            ),
+            BatchJob.created_by_user_id == user_id,
+            BatchJob.job_metadata["tenant_id"].astext == tenant_id,
+            BatchJob.job_metadata["config"]["root_call_id"].astext == root_call_id,
+            BatchJob.job_metadata["operation"].astext.in_(("sub_agent_async", "tool_async")),
+            *(
+                sa.and_(
+                    sa.func.jsonb_typeof(job_config[key]) == "string",
+                    sa.func.btrim(job_config[key].astext) != "",
+                    sa.func.btrim(job_config[key].astext) == job_config[key].astext,
+                )
+                for key in (
+                    "agent_id",
+                    "conversation_id",
+                    "tool_call_id",
+                    "tool_name",
+                    "parent_call_id",
+                    "root_call_id",
+                )
+            ),
+        )
+        .cte("eligible")
+    )
+    anchor = sa.select(eligible.c.id, eligible.c.call_id, eligible.c.executing_agent_id).where(
+        eligible.c.id == task_id, eligible.c.call_id == call_id, eligible.c.agent_id == agent_id
+    )
+    subtree = anchor.cte("subtree", recursive=True)
+    subtree = subtree.union(
+        sa.select(eligible.c.id, eligible.c.call_id, eligible.c.executing_agent_id)
+        .join(
+            subtree,
+            sa.and_(
+                eligible.c.parent_call_id == subtree.c.call_id,
+                eligible.c.agent_id == subtree.c.executing_agent_id,
+            ),
+        )
+        .where(eligible.c.executing_agent_id.is_not(None))
+    )
+    stmt = (
+        sa.select(
+            subtree.c.id.label("task_id"),
+            ConversationPart.id.label("part_id"),
+            ConversationPart.call_id,
+            ConversationPart.tool_name,
+            ConversationPart.status,
+            ConversationPart.completed_at,
+        )
+        .join(subtree, ConversationPart.parent_call_id == subtree.c.call_id)
+        .where(
+            subtree.c.id != task_id,
+            ConversationPart.conversation_id == conversation_id,
+            ConversationPart.root_call_id == root_call_id,
+            ConversationPart.part_type == "tool_response",
+            ConversationPart.status == "completed",
+            ConversationPart.completed_at.is_not(None),
+            ConversationPart.call_id.is_not(None),
+            ConversationPart.tool_name.is_not(None),
+            ConversationPart.tool_name != "",
+            ConversationPart.replaced_at.is_(None),
+            ConversationPart.error_info.is_(None),
+        )
+        .order_by(ConversationPart.seq.desc(), ConversationPart.completed_at.desc(), ConversationPart.id.desc())
+        .limit(EVIDENCE_LIMIT + 1)
+    )
+    async with get_async_session() as session:
+        authorized = (await session.execute(anchor.limit(1))).first()
+        if authorized is None:
+            raise PermissionError("Closed-task evidence is no longer authorized in this conversation")
+        rows = (await session.execute(stmt)).mappings().all()
+    activity_stmt = (
+        sa.select(
+            ConversationPart.id,
+            ConversationPart.conversation_id,
+            ConversationPart.part_type,
+            ConversationPart.seq,
+            ConversationPart.content,
+            ConversationPart.call_id,
+            ConversationPart.parent_call_id,
+            ConversationPart.root_call_id,
+            ConversationPart.tool_name,
+            ConversationPart.status,
+            ConversationPart.output_data,
+        )
+        .join(eligible, ConversationPart.parent_call_id == eligible.c.call_id)
+        .where(
+            eligible.c.id == task_id,
+            eligible.c.agent_id == agent_id,
+            ConversationPart.conversation_id == conversation_id,
+            ConversationPart.root_call_id == root_call_id,
+            ConversationPart.part_type.in_(
+                {
+                    "user",
+                    AGENT_TEXT_PART_TYPE,
+                    "tool_request",
+                    "tool_response",
+                    "sub_agent_request",
+                    "sub_agent_response",
+                }
+            ),
+            ConversationPart.replaced_at.is_(None),
+            ConversationPart.extra_metadata["ui_hidden"].astext.is_distinct_from("true"),
+        )
+        .order_by(ConversationPart.seq.desc(), ConversationPart.id.desc())
+        .limit(EVIDENCE_LIMIT)
+    )
+    async with get_async_session() as session:
+        public_parts = (await session.execute(activity_stmt)).mappings().all()
+        parts = [ConversationPartData.model_validate(part) for part in reversed(public_parts)]
+    db = await get_database()
+    referenced = set().union(
+        *(
+            referenced_artifact_ids({"input": p.input_data, "output": p.output_data, "content": p.content})
+            for p in parts
+        )
+    )
+    states = await db.get_artifact_draft_states(sorted(referenced)) if referenced else {}
+    parts = withhold_drafts_from_parts(parts, frozenset(key for key, drafted in states.items() if drafted))
+    return {
+        "summary_mode": "recorded_partial",
+        "summary": (
+            "Recorded activity is incomplete evidence, not completed analysis. Completed tool effects may "
+            "remain; cancellation does not roll them back. Descendant receipts prove a recorded tool "
+            "completion, not an external effect; arguments, results and reasoning of descendants are excluded. "
+            "Descendants without a provable active parent/target binding are omitted."
+        ),
+        "recorded_activity": _activity(parts),
+        "completed_descendant_tool_executions": [
+            {
+                "task_id": row["task_id"],
+                "part_id": row["part_id"],
+                "call_id": row["call_id"],
+                "tool_name": redact_text(row["tool_name"]),
+                "status": row["status"],
+                "completed_at": row["completed_at"].isoformat(),
+            }
+            for row in reversed(rows[:EVIDENCE_LIMIT])
+        ],
+        "completed_descendant_tool_executions_truncated": len(rows) > EVIDENCE_LIMIT,
+    }
