@@ -132,9 +132,8 @@ TEST_USER = authenticated_principal_fixture(
 )
 
 
-def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
-    """Patch auth, conversation, and user-profile internals so chat_with_agent
-    can be called directly (outside FastAPI dependency injection)."""
+def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_conversation: bool = False):
+    """Supply request identity outside FastAPI; stub storage only for non-persisted cases."""
 
     async def _fake_init_auth(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001
         set_full_context_fixture(
@@ -209,9 +208,10 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         return []
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
-    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
-    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
+    if not persisted_conversation:
+        monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+        monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
+        monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(
         exec_mod,
         "prepare_prompt_guardrails",
@@ -220,12 +220,6 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title_background)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_build_request_context", _fake_build_request_context)
-    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
-    monkeypatch.setattr(
-        exec_mod.ConversationService,
-        "reserve_conversation_part_seq_block",
-        AsyncMock(return_value=0),
-    )
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
@@ -234,7 +228,11 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         _fake_resolve_requested_agent_knowledge_base_scope,
     )
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
-    # The stubbed conversation has no row; the run and its root turn are owned by the integration suite.
+    if persisted_conversation:
+        return
+    # Stub-only callers have no persisted conversation or root-turn authority.
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+    monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=0))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-context"))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
     patch_root_turn_ownership(monkeypatch, exec_mod)
@@ -1111,105 +1109,152 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
 @pytest.mark.database
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_llm_receives_combined_context(monkeypatch):
-    # Use the unified test factory to set up a mock llm in the registry
+async def test_llm_receives_combined_context(monkeypatch, tmp_path):
+    """Persisted chat context reaches the LLM under the conversation's real root lease."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import sqlalchemy as sa
+
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+    from framework.attachments import ingestion
+    from framework.database.base import AttachmentData
+    from framework.database.connection import get_database
+    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.services.conversation_service import ConversationService
+    from framework.utils.datetime_utils import utc_now_naive
     from tests.utils.unified_test_utils import TestServiceFactory
 
     services = TestServiceFactory.setup_clean_test_environment()
     mock_llm = services["llm_service"]
-
-    # Create a real Agent so the normal LLM message construction is used
-    from framework.agents.agent import Agent
-
-    agent = Agent(name="CombinedCtxAgent", retrieval_mode="both")
-
-    # Patch agent lookup to return our agent instance
-    from app.endpoints import execution as exec_mod
-
-    _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
-    _stub_attachment_authz_seam(monkeypatch)
-
-    # Stub attachment content (small text file)
-    async def fake_get_attachment_content(file_id: str, **_kwargs):
-        return {
-            "metadata": {
-                "file_id": file_id,
-                "original_name": "doc.txt",
-                "file_type": ".txt",
-                "file_size": 1024,
-                "agent_id": "universal",
-                "conversation_id": "conv-ctx",
-                "uploaded_at": "now",
-                "estimated_tokens": 100,
-                "summary": "Short summary",
-                "file_path": "/tmp/doc.txt",
-            },
-            "content": {
-                "text": "Text body of document",
-                "structured": {},
-                "summary": "Short summary",
-            },
-        }
-
-    from framework.execution import attachments as attach_mod
-
-    monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
-
-    # Create a real KB and register it
-    import os
-    import shutil
-    import tempfile
-
-    temp_dir = tempfile.mkdtemp()
-    kb_file = os.path.join(temp_dir, "kb.txt")
-    with open(kb_file, "w") as f:
-        f.write(
-            (
-                """
-Tech info and KB content here for combined context LLM test. The repository includes examples, guides, and API details.
-This text ensures the vector database has content sufficient for chunking and retrieval for the test query.
-When users ask about Tech info or API details, the knowledge base should provide background context with relevant
-content.
-Including multiple sentences and keywords like Tech info, API, guides, and examples helps BM25 keyword search return
-results.
-"""
-            ).strip()
+    set_full_context_fixture(bearer_token=None, tenant_id=SESSION_TENANT, user_id=TEST_USER.user_id)
+    db = await get_database()
+    agent_id = str(uuid4())
+    agent = Agent(
+        config=AgentConfig(
+            id=agent_id, name=f"CombinedCtxAgent_{uuid4().hex}", retrieval_mode="both", is_system_agent=False
         )
+    )
+    async with contextlib.AsyncExitStack() as cleanup:
+        await db.create_agent(agent.config)
+        cleanup.push_async_callback(db.delete_agent, agent_id)
+        conversation = await ConversationService.create_conversation(owner_user_id=TEST_USER.user_id, agent_id=agent_id)
+        cleanup.push_async_callback(db.delete_conversation, conversation.id)
+        attachment_id = str(uuid4())
+        attachment_key = f"attachments/{attachment_id}/doc.txt"
+        await db.create_attachment(
+            AttachmentData(
+                id=attachment_id,
+                conversation_id=conversation.id,
+                filename="doc.txt",
+                file_type=".txt",
+                file_size=21,
+                file_path=attachment_key,
+                uploaded_at=utc_now_naive(),
+                metadata={
+                    "uploaded_by_user_id": TEST_USER.user_id,
+                    "agent_id": agent_id,
+                    "s3_key": attachment_key,
+                    "estimated_tokens": 5,
+                },
+            )
+        )
+        cleanup.push_async_callback(db.delete_attachment, attachment_id)
+        _stub_auth_and_conversation(monkeypatch, exec_mod, agent, persisted_conversation=True)
 
-    import uuid as _uuid
+        async def download_attachment(key):
+            assert key == attachment_key
+            downloaded = tmp_path / "doc.txt"
+            downloaded.write_text("Text body of document")
+            return str(downloaded)
 
-    kb_name = f"AcmeKB_{_uuid.uuid4().hex[:8]}"
-    try:
+        def attachment_storage(tenant):
+            assert tenant == SESSION_TENANT
+            return SimpleNamespace(download_file=download_attachment)
+
+        # Keep persisted metadata, authorization and parsing real; only S3 bytes are local.
+        monkeypatch.setattr(ingestion, "get_s3_service", attachment_storage)
+        complete = mock_llm.create_chat_completion
+        authorities = []
+
+        async def complete_under_owned_turn(*args, **kwargs):
+            lease = current_root_turn()
+            assert lease is not None, "The chat LLM request must run under its bound root-turn lease"
+            authority = lease.authority
+            assert (authority.conversation_id, authority.tenant_name) == (conversation.id, SESSION_TENANT)
+            async with db.async_session_factory() as session:
+                owned = await session.scalar(
+                    sa.text(
+                        "SELECT count(*) FROM conversation_root_turn_leases WHERE conversation_id = :conversation "
+                        "AND owner_id = :owner AND generation = :generation AND attempt_id = :attempt "
+                        "AND expires_at > clock_timestamp()"
+                    ),
+                    {
+                        "conversation": conversation.id,
+                        "owner": authority.owner_id,
+                        "generation": authority.generation,
+                        "attempt": authority.attempt_id,
+                    },
+                )
+            assert owned == 1
+            authorities.append(authority)
+            return await complete(*args, **kwargs)
+
+        monkeypatch.setattr(mock_llm, "create_chat_completion", complete_under_owned_turn)
+        kb_file = tmp_path / "kb.txt"
+        kb_file.write_text(
+            "Tech info and KB content here for combined context LLM test. "
+            "The repository includes examples, guides, and API details. "
+            "This text provides sufficient content for chunking and retrieval for the Tech info query. "
+            "Tech info includes guides, examples, background context, and API details."
+        )
+        message_id = f"combined-context-{uuid4().hex}"
         async with _managed_kb(
-            name=kb_name,
+            name=f"AcmeKB_{uuid4().hex[:8]}",
             description="KB for LLM combined test",
-            source_paths=[kb_file],
+            source_paths=[str(kb_file)],
             tags=["test"],
             chunk_size=100,
         ) as kb:
             req = exec_mod.BaseAgentRequest(
-                message=f"Use @{kb_name} and the attached doc about Tech info",
-                conversation_id="conv-ctx",
-                message_id="m-ctx",
+                message=f"Use @{kb.name} and the attached doc about Tech info",
+                conversation_id=conversation.id,
+                message_id=message_id,
                 stream=False,
-                attachment_ids=["66666666-6666-4666-8666-666666666666"],
+                attachment_ids=[attachment_id],
                 knowledge_bases=[kb.id],
             )
-
-            await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
-
-            # Assert the mock LLM saw the combined context message
-            assert mock_llm.calls_made, "Mock LLM should have been called"
-            last_call = mock_llm.calls_made[-1]
-            messages = last_call["messages"]
-            # First should be system
-            assert messages and messages[0].get("role") == "system"
-            # Next user message should contain combined_context tags
-            user_msgs = [m for m in messages if m.get("role") == "user"]
-            assert user_msgs, "Expected a user message"
-            user_text = user_msgs[-1].get("content")
-            assert isinstance(user_text, str) and "<retrieved_knowledge " in user_text
+            await exec_mod.chat_with_agent(req, id=agent_id, current_user=TEST_USER)
+            assert authorities, "The owned turn must reach the LLM boundary"
+            messages = mock_llm.calls_made[-1]["messages"]
+            assert messages[0]["role"] == "system"
+            user_text = [message for message in messages if message["role"] == "user"][-1]["content"]
+            assert isinstance(user_text, str)
+            assert "<retrieved_knowledge " in user_text
+            assert "Tech info and KB content" in user_text
+            assert f'<attached_document id="{attachment_id}"' in user_text
             assert "doc.txt" in user_text
-            assert "<attached_document " in user_text or "<file_document " in user_text
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+            assert "Text body of document" in user_text
+            async with db.async_session_factory() as session:
+                run = (
+                    (
+                        await session.execute(
+                            sa.text(
+                                "SELECT status, user_id, extra_metadata ->> 'agent_id' AS agent_id, "
+                                "root_turn_generation "
+                                "FROM conversation_runs "
+                                "WHERE conversation_id = :conversation AND message_id = :message"
+                            ),
+                            {"conversation": conversation.id, "message": message_id},
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+            assert dict(run) == {
+                "status": "completed",
+                "user_id": TEST_USER.user_id,
+                "agent_id": agent_id,
+                "root_turn_generation": authorities[0].generation,
+            }
