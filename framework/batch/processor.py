@@ -1744,7 +1744,9 @@ async def process_async_job(
         if conversation is None and isinstance(conversation_id, str) and conversation_id:
             conversation = await ConversationService.get_conversation(conversation_id)
         if conversation is not None:
-            partition_binding.enter_context(bound_scope_partition(conversation.scope_partition_key))
+            partition_binding.enter_context(
+                bound_scope_partition(conversation.scope_partition_key, creation_scope=conversation.creation_scope)
+            )
         if operation == "goal_check_now":
             expected_goal_version = request_payload.get("goal_version")
             if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):

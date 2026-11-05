@@ -36,15 +36,19 @@ PAGE_SIZE = 100
 
 async def existing_titles(client: httpx.AsyncClient) -> set[str]:
     titles: set[str] = set()
-    offset = 0
+    params: dict[str, str | int] = {"limit": PAGE_SIZE}
     while True:
-        response = await client.get("/api/v1/conversations", params={"limit": PAGE_SIZE, "offset": offset})
+        response = await client.get("/api/v1/conversations", params=params)
         response.raise_for_status()
-        page = response.json()["conversations"]
+        body = response.json()
+        page = body["conversations"]
         titles.update(item["title"] for item in page if (item.get("title") or "").startswith(TITLE_PREFIX))
-        if len(page) < PAGE_SIZE:
+        if not body["has_more"]:
             return titles
-        offset += PAGE_SIZE
+        cursor = body["next_cursor"]
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError("Conversation page with has_more requires next_cursor")
+        params["cursor"] = cursor
 
 
 async def write_turns(conversation_id: str, *, turns: int, started_at: datetime) -> None:

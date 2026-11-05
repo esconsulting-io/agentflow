@@ -478,6 +478,7 @@ async def _persist_runtime_snapshot(
     scoped_context: dict[str, Any],
     budget_context: BudgetContext,
     expires_at: int,
+    profile_observed_at: datetime | None = None,
 ) -> RuntimeSessionSnapshot:
     """Write one row fencing the session by generation and by scoped policy.
 
@@ -511,6 +512,27 @@ async def _persist_runtime_snapshot(
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             await warm_reference_data_in_session(session, budget_context)
+            profile_name = snapshot_document.get("name")
+            if (
+                profile_observed_at is not None
+                and isinstance(profile_name, str)
+                and 0 < len(profile_name.strip()) <= 512
+            ):
+                from framework.identity.display import ProfileObservation, record_profiles
+
+                await record_profiles(
+                    session,
+                    [
+                        ProfileObservation(
+                            tenant_name=tenant_name,
+                            principal_id=principal_ref.user_id,
+                            scope_partition_key=canonical_scope_partition(tenant_name, scope_path),
+                            display_name=profile_name.strip(),
+                            source="verified_auth",
+                            observed_at=profile_observed_at,
+                        )
+                    ],
+                )
             return await issue_runtime_snapshot_in_session(
                 session,
                 principal_key=principal_key,
@@ -538,6 +560,7 @@ async def issue_runtime_session(
     session_family: uuid.UUID | None = None,
     lifetime_seconds: int | None = None,
     client_id: str | None = None,
+    profile_observed_at: datetime | None = None,
 ) -> RuntimeSessionResult:
     now = int(time.time())
     ttl = lifetime_seconds if lifetime_seconds is not None else _runtime_session_ttl_seconds()
@@ -581,6 +604,7 @@ async def issue_runtime_session(
             scoped_context=scoped_context,
             budget_context=budget_context,
             expires_at=expires_at,
+            profile_observed_at=profile_observed_at,
         )
     except Exception as exc:  # noqa: BLE001 - no token may outlive a failed generation write
         logger.error(f"Runtime session snapshot persistence failed: {exc}", exc_info=True)

@@ -8,10 +8,13 @@ with mocked ConversationService and database dependencies.
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
+from inspect import isawaitable
+import json
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
@@ -23,6 +26,8 @@ from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget import tenant_budget_context
 from framework.context_usage import CONTEXT_USAGE_DETAIL_METRIC_KEY, CONTEXT_USAGE_SUMMARY_METRIC_KEY
+from framework.conversation_pages import ConversationPage, ConversationPageFilters
+from framework.conversation_visibility import ConversationReadVisibility
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
@@ -39,6 +44,7 @@ from framework.goals.models import (
     GoalRunStatus,
     GoalSnapshot,
 )
+from framework.services import conversation_service
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CHILD_RECORD_TYPE,
     AGENT_LAB_METADATA_KEY,
@@ -63,7 +69,9 @@ def _agent_lab_metadata(record_type: str, **payload):
 def _mock_read_session_owner(monkeypatch):
     @asynccontextmanager
     async def session_factory():
-        yield AsyncMock()
+        session = AsyncMock()
+        session.execute.return_value.mappings = Mock(return_value=[])
+        yield session
 
     monkeypatch.setattr(
         conversations, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
@@ -88,7 +96,17 @@ def _mock_attention_status_lookup():
 def _build_test_app(current_user_dependency):
     app = FastAPI()
     app.include_router(conversations.router)
-    app.dependency_overrides[conversations.get_current_principal] = current_user_dependency
+
+    async def bound_principal():
+        from framework.database.connection import set_current_tenant
+
+        principal = current_user_dependency()
+        if isawaitable(principal):
+            principal = await principal
+        set_current_tenant(principal.tenant_name)
+        return principal
+
+    app.dependency_overrides[conversations.get_current_principal] = bound_principal
     return app
 
 
@@ -143,6 +161,20 @@ def _test_machine_with_conversation_debug_scope() -> AuthenticatedPrincipal:
 def _test_admin_user() -> AuthenticatedPrincipal:
     principal = _test_user()
     return principal.model_copy(update={"token_scopes": ["agentflow:admin"]})
+
+
+@pytest.mark.parametrize("query", ["offset=0", "offset=", "offset=-1", "cursor=bad", "cursor=", "cursor=" + "a" * 4097])
+def test_conversation_cursor_page_rejects_obsolete_or_malformed_inputs(query):
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversation_page",
+            AsyncMock(return_value=ConversationPage([], False)),
+        ),
+        patch.object(conversations.ConversationService, "count_conversations", AsyncMock(return_value=0)),
+    ):
+        response = TestClient(_build_test_app(_test_user)).get(f"/conversations?{query}")
+    assert response.status_code == 400
 
 
 def _make_conversation(
@@ -493,132 +525,158 @@ def _make_run(
 # ---------------------------------------------------------------------------
 
 
-def test_list_all_conversations_returns_paginated_results():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
+def test_list_all_conversations_returns_cursor_summary_without_count():
     convs = [
-        _make_conversation(
-            conversation_id="conv_1",
-            title="First",
-            has_active_generation=True,
-            attention_status="needs_approval",
-        ),
-        _make_conversation(conversation_id="conv_2", title=None),
+        _make_conversation(conversation_id="conv_2", has_active_generation=True),
+        _make_conversation(conversation_id="conv_1", title=None),
     ]
-    list_conversations = AsyncMock(return_value=convs)
-    count_conversations = AsyncMock(return_value=42)
+    convs[0].latest_run_status = "failed"
+    page = AsyncMock(return_value=ConversationPage(convs, True))
+    count = AsyncMock(side_effect=AssertionError("Page loading must not count"))
     with (
-        patch.object(
-            conversations.ConversationService,
-            "list_conversations",
-            new=list_conversations,
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "count_conversations",
-            new=count_conversations,
-        ),
+        patch.object(conversations.ConversationService, "list_conversation_page", page),
+        patch.object(conversations.ConversationService, "count_conversations", count),
     ):
-        response = client.get(
-            "/conversations",
-            params={"limit": 10, "offset": 0, "attention_status": "needs_review"},
+        response = TestClient(_build_test_app(_test_user)).get(
+            "/conversations", params={"limit": 2, "attention_status": "needs_review"}
         )
-
     assert response.status_code == 200
     body = response.json()
-    assert body["total"] == 42
-    assert body["limit"] == 10
-    assert body["offset"] == 0
-    assert body["has_more"] is True
-    assert set(body) == {"conversations", "total", "limit", "offset", "has_more"}
-    assert len(body["conversations"]) == 2
-    assert body["conversations"][0]["id"] == "conv_1"
+    assert set(body) == {"conversations", "next_cursor", "has_more"}
+    assert body["has_more"] is True and isinstance(body["next_cursor"], str)
+    assert [item["id"] for item in body["conversations"]] == ["conv_2", "conv_1"]
     assert body["conversations"][1]["title"] == "New Conversation"
+    assert body["conversations"][0]["latest_run_status"] == "failed"
+    assert body["conversations"][1]["latest_run_status"] is None
     assert body["conversations"][0]["has_active_generation"] is True
-    assert body["conversations"][1]["has_active_generation"] is False
-    assert body["conversations"][0]["attention_status"] == "needs_approval"
-    assert body["conversations"][1]["attention_status"] is None
-    list_conversations.assert_awaited_once_with(
-        user_id=canonical_test_user_id("auth0|user_test"),
-        owner_user_id=None,
-        limit=10,
-        offset=0,
-        agent_id=None,
-        feedback=None,
-        origin_type=None,
-        context_ref_filter=None,
-        exclude_origin_type=None,
+    assert page.await_args.kwargs["filters"] == ConversationPageFilters(
+        user_id=_test_user().user_id,
+        attention_user_id=_test_user().user_id,
+        viewer_user_id=_test_user().user_id,
         attention_status="needs_review",
-        attention_user_id=canonical_test_user_id("auth0|user_test"),
-        access_level=None,
-        unread=None,
-        viewer_user_id=canonical_test_user_id("auth0|user_test"),
-        session=ANY,
     )
-    count_conversations.assert_awaited_once_with(
-        user_id=canonical_test_user_id("auth0|user_test"),
-        owner_user_id=None,
-        agent_id=None,
-        feedback=None,
-        origin_type=None,
-        context_ref_filter=None,
-        exclude_origin_type=None,
-        attention_status="needs_review",
-        attention_user_id=canonical_test_user_id("auth0|user_test"),
-        access_level=None,
-        unread=None,
-        viewer_user_id=canonical_test_user_id("auth0|user_test"),
-        session=ANY,
-    )
+    count.assert_not_awaited()
+
+
+@pytest.mark.parametrize("rows,has_more", [(2, True), (2, False), (1, False), (0, False)])
+def test_conversation_cursor_page_boundaries_and_continuation(rows, has_more):
+    # Valid Unicode IDs must survive the cursor round trip unchanged.
+    page = [_make_conversation(conversation_id=f"conv_é🐍_{index}") for index in range(rows)]
+    read = AsyncMock(return_value=ConversationPage(page, has_more))
+    with patch.object(conversations.ConversationService, "list_conversation_page", read):
+        client = TestClient(_build_test_app(_test_user))
+        response = client.get("/conversations", params={"limit": 2})
+        assert response.status_code == 200
+        body = response.json()
+        assert len(body["conversations"]) == rows
+        assert body["has_more"] is has_more
+        if has_more:
+            read.return_value = ConversationPage([], False)
+            continuation = client.get("/conversations", params={"limit": 2, "cursor": body["next_cursor"]})
+            assert continuation.status_code == 200
+            assert read.await_args.kwargs["after"].id == page[-1].id
+        else:
+            assert body["next_cursor"] is None
+
+
+def test_conversation_list_openapi_requires_cursor_page_fields():
+    schema = _build_test_app(_test_user).openapi()["components"]["schemas"]["ConversationListResponse"]
+    assert set(schema["required"]) == {"conversations", "next_cursor", "has_more"}
+    assert set(schema["properties"]) == {"conversations", "next_cursor", "has_more"}
+    assert schema["properties"]["has_more"] == {"type": "boolean", "title": "Has More"}
 
 
 @pytest.mark.parametrize(
-    ("total", "limit", "offset", "returned_count", "expected_has_more"),
+    "params,expected_status,limit",
+    [({}, 200, 50), ({"limit": 100}, 200, 100), ({"limit": 101}, 422, None), ({"limit": 0}, 422, None)],
+)
+def test_conversation_cursor_page_enforces_default_and_maximum_limit(params, expected_status, limit):
+    read = AsyncMock(return_value=ConversationPage([], False))
+    with patch.object(conversations.ConversationService, "list_conversation_page", read):
+        response = TestClient(_build_test_app(_test_user)).get("/conversations", params=params)
+    assert response.status_code == expected_status
+    if limit is None:
+        read.assert_not_awaited()
+    else:
+        assert read.await_args.kwargs["limit"] == limit
+
+
+def test_cursor_page_maps_tenant_visibility_mismatch_to_forbidden(monkeypatch):
+    monkeypatch.setattr(
+        conversations,
+        "resolve_conversation_read_visibility",
+        AsyncMock(return_value=ConversationReadVisibility("tenant-a", ("account-a",))),
+    )
+    monkeypatch.setattr(conversation_service, "get_current_tenant", lambda: "tenant-b")
+    client = TestClient(_build_test_app(_test_admin_user), raise_server_exceptions=False)
+    response = client.get("/conversations?scope=tenant")
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Conversation scope does not match the authenticated tenant."}
+
+
+@pytest.mark.parametrize("change", ["tenant", "caller", "scope", "filter", "target", "membership", "permission"])
+def test_conversation_cursor_rejects_changed_access_or_query_context(change, monkeypatch):
+    principal = [_test_admin_user()]
+    visibility = [ConversationReadVisibility("tenant-a", ("account-a",))]
+    resolver = AsyncMock(side_effect=lambda *_: visibility[0])
+    monkeypatch.setattr(conversations, "resolve_conversation_read_visibility", resolver)
+    read = AsyncMock(return_value=ConversationPage([_make_conversation()], True))
+    with patch.object(conversations.ConversationService, "list_conversation_page", read):
+        client = TestClient(_build_test_app(lambda: principal[0]))
+        first = client.get("/conversations?scope=tenant")
+        assert first.status_code == 200
+        params = {"scope": "tenant", "cursor": first.json()["next_cursor"]}
+        headers = {}
+        if change == "tenant":
+            principal[0] = principal[0].model_copy(update={"tenant_name": "tenant-b"})
+        elif change == "caller":
+            principal[0] = _test_machine_with_all_conversations_scope()
+        elif change == "scope":
+            params["scope"] = "visible"
+        elif change == "filter":
+            params["feedback"] = "positive"
+        elif change == "target":
+            headers["x-agentflow-scope-id"] = "other-target"
+        elif change == "membership":
+            visibility[0] = ConversationReadVisibility("tenant-a", ("account-a", "account-b"))
+        else:
+            principal[0] = principal[0].model_copy(update={"token_scopes": []})
+        response = client.get("/conversations", params=params, headers=headers)
+    assert response.status_code == (403 if change == "permission" else 400)
+    assert read.await_count == 1
+    assert resolver.await_count == (1 if change in {"permission", "scope"} else 2)
+
+
+@pytest.mark.parametrize(
+    "field,value",
     [
-        pytest.param(51, 50, 0, 50, True, id="full-page-with-more"),
-        pytest.param(1, 50, 0, 1, False, id="partial-page"),
-        pytest.param(51, 50, 50, 1, False, id="final-page"),
-        pytest.param(0, 50, 0, 0, False, id="empty-page"),
-        pytest.param(1, 50, 50, 0, False, id="out-of-range-page"),
+        ("v", 2),
+        ("v", True),
+        ("order", "id:asc"),
+        ("id", ""),
+        ("id", 42),
+        ("id", "nul\x00id"),
+        ("id", "\ud800"),
+        ("id", "\udfff"),
+        ("updated_at", "2026-01-01T00:00:00"),
+        ("updated_at", "invalid"),
+        ("extra", "unknown"),
     ],
 )
-def test_list_all_conversations_reports_truthful_page_boundaries(
-    total: int,
-    limit: int,
-    offset: int,
-    returned_count: int,
-    expected_has_more: bool,
-):
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    page = [_make_conversation(conversation_id=f"conv_{index}") for index in range(returned_count)]
-
-    with (
-        patch.object(
-            conversations.ConversationService,
-            "list_conversations",
-            new=AsyncMock(return_value=page),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "count_conversations",
-            new=AsyncMock(return_value=total),
-        ),
-    ):
-        response = client.get("/conversations", params={"limit": limit, "offset": offset})
-
-    assert response.status_code == 200
-    body = response.json()
-    assert len(body["conversations"]) == returned_count
-    assert body["has_more"] is expected_has_more
-
-
-def test_conversation_list_openapi_requires_boolean_has_more():
-    schema = _build_test_app(_test_user).openapi()["components"]["schemas"]["ConversationListResponse"]
-
-    assert set(schema["required"]) == {"conversations", "total", "limit", "offset", "has_more"}
-    assert schema["properties"]["has_more"] == {"type": "boolean", "title": "Has More"}
+def test_conversation_cursor_rejects_invalid_payload(field, value):
+    read = AsyncMock(return_value=ConversationPage([_make_conversation()], True))
+    with patch.object(conversations.ConversationService, "list_conversation_page", read):
+        client = TestClient(_build_test_app(_test_user))
+        first = client.get("/conversations")
+        assert first.status_code == 200
+        cursor = first.json()["next_cursor"]
+        payload = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        payload[field] = value
+        cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        response = client.get("/conversations", params={"cursor": cursor})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Invalid or mismatched conversation cursor."}
+    assert read.await_count == 1
 
 
 def test_count_conversation_inbox_route_returns_aggregate_counts():
@@ -719,7 +777,7 @@ def test_list_tenant_scope_conversations_requires_admin_or_all_scope():
     app = _build_test_app(_test_plain_user)
     client = TestClient(app)
 
-    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+    with patch.object(conversations.ConversationService, "list_conversation_page", new=AsyncMock()) as mock_list:
         response = client.get(
             "/conversations",
             params={"scope": "tenant", "origin_type": "workflow_chat"},
@@ -730,6 +788,46 @@ def test_list_tenant_scope_conversations_requires_admin_or_all_scope():
     mock_list.assert_not_awaited()
 
 
+def test_selected_account_read_carries_verified_visibility_to_page_and_total(monkeypatch):
+    from app.endpoints import conversation_read_scope, scope_selection
+    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+
+    root = ScopeRef(provider="test-scope", scope_type="product", scope_id="product-a")
+    account = ScopeRef(provider="test-scope", scope_type="account", scope_id="account-a")
+    path = ScopePath(
+        segments=(
+            ScopeOption(ref=root, display_name="Product"),
+            ScopeOption(ref=account, parent_ref=root, display_name="Account"),
+        )
+    )
+    resolver = SimpleNamespace(resolve_scope_path=AsyncMock(return_value=path))
+    monkeypatch.setattr(conversation_read_scope, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "test-scope")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
+    monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: resolver)
+    app = _build_test_app(_test_admin_user)
+    page = AsyncMock(return_value=ConversationPage([], False))
+    total = AsyncMock(return_value=0)
+    with (
+        patch.object(conversations.ConversationService, "list_conversation_page", page),
+        patch.object(conversations.ConversationService, "count_conversations", total),
+    ):
+        response = TestClient(app).get(
+            "/conversations?scope=tenant",
+            headers={
+                "x-agentflow-scope-provider": "test-scope",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "account-a",
+            },
+        )
+    assert response.status_code == 200
+    visibility = page.await_args.kwargs["visibility"]
+    assert visibility.tenant_name == "tenant-a"
+    assert len(visibility.scope_partition_keys) == 1
+    total.assert_not_awaited()
+    resolver.resolve_scope_path.assert_awaited_once()
+
+
 def test_list_tenant_scope_conversations_all_scope_removes_user_filter():
     app = _build_test_app(_test_machine_with_all_conversations_scope)
     client = TestClient(app)
@@ -737,8 +835,8 @@ def test_list_tenant_scope_conversations_all_scope_removes_user_filter():
     with (
         patch.object(
             conversations.ConversationService,
-            "list_conversations",
-            new=AsyncMock(return_value=[]),
+            "list_conversation_page",
+            new=AsyncMock(return_value=ConversationPage([], False)),
         ) as mock_list,
         patch.object(
             conversations.ConversationService,
@@ -752,7 +850,7 @@ def test_list_tenant_scope_conversations_all_scope_removes_user_filter():
         )
 
     assert response.status_code == 200
-    assert mock_list.await_args.kwargs["user_id"] is None
+    assert mock_list.await_args.kwargs["filters"].user_id is None
 
 
 def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total():
@@ -762,8 +860,8 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
     with (
         patch.object(
             conversations.ConversationService,
-            "list_conversations",
-            new=AsyncMock(return_value=[_make_conversation()]),
+            "list_conversation_page",
+            new=AsyncMock(return_value=ConversationPage([_make_conversation()], True)),
         ) as mock_list,
         patch.object(
             conversations.ConversationService,
@@ -817,8 +915,10 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
         "unread": True,
         "viewer_user_id": _test_machine_with_all_conversations_scope().user_id,
     }
-    assert mock_list.await_args.kwargs == {**expected_filters, "limit": 1, "offset": 0}
-    assert mock_count.await_args.kwargs == expected_filters
+    expected_filters.pop("session")
+    assert mock_list.await_args.kwargs["filters"] == ConversationPageFilters(**expected_filters)
+    assert mock_list.await_args.kwargs["limit"] == 1
+    mock_count.assert_not_awaited()
     mock_get_agent.assert_awaited_once_with("agent_1", session=ANY)
 
 
@@ -833,14 +933,14 @@ def test_list_tenant_scope_conversations_supports_admin_review_filters_and_summa
     with (
         patch.object(
             conversations.ConversationService,
-            "list_conversations",
-            new=AsyncMock(return_value=[conversation]),
+            "list_conversation_page",
+            new=AsyncMock(return_value=ConversationPage([conversation], False)),
         ) as mock_list,
         patch.object(
             conversations.ConversationService,
             "count_conversations",
             new=AsyncMock(return_value=1),
-        ) as mock_count,
+        ),
         patch.object(
             conversations,
             "get_active_agent_catalog_entry",
@@ -861,10 +961,8 @@ def test_list_tenant_scope_conversations_supports_admin_review_filters_and_summa
     body = response.json()
     assert body["conversations"][0]["owner_user_id"] == owner_user_id
     assert body["conversations"][0]["feedback_summary"] == {"positive": True, "negative": True}
-    assert mock_list.await_args.kwargs["owner_user_id"] == owner_user_id
-    assert mock_list.await_args.kwargs["feedback"] == "negative"
-    assert mock_count.await_args.kwargs["owner_user_id"] == owner_user_id
-    assert mock_count.await_args.kwargs["feedback"] == "negative"
+    assert mock_list.await_args.kwargs["filters"].owner_user_id == owner_user_id
+    assert mock_list.await_args.kwargs["filters"].feedback == "negative"
 
 
 def test_list_tenant_scope_conversations_supports_multiple_owner_filters():
@@ -878,14 +976,14 @@ def test_list_tenant_scope_conversations_supports_multiple_owner_filters():
     with (
         patch.object(
             conversations.ConversationService,
-            "list_conversations",
-            new=AsyncMock(return_value=[]),
+            "list_conversation_page",
+            new=AsyncMock(return_value=ConversationPage([], False)),
         ) as mock_list,
         patch.object(
             conversations.ConversationService,
             "count_conversations",
             new=AsyncMock(return_value=0),
-        ) as mock_count,
+        ),
     ):
         response = client.get(
             "/conversations",
@@ -896,18 +994,16 @@ def test_list_tenant_scope_conversations_supports_multiple_owner_filters():
             },
         )
 
-    assert mock_list.await_args.kwargs["topic_id"] == "other"
-    assert mock_count.await_args.kwargs["topic_id"] == "other"
+    assert mock_list.await_args.kwargs["filters"].topic_id == "other"
     assert response.status_code == 200
-    assert mock_list.await_args.kwargs["owner_user_ids"] == owner_user_ids
-    assert mock_count.await_args.kwargs["owner_user_ids"] == owner_user_ids
+    assert mock_list.await_args.kwargs["filters"].owner_user_ids == tuple(owner_user_ids)
 
 
 def test_list_conversations_rejects_partial_context_ref_filter():
     app = _build_test_app(_test_machine_with_all_conversations_scope)
     client = TestClient(app)
 
-    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+    with patch.object(conversations.ConversationService, "list_conversation_page", new=AsyncMock()) as mock_list:
         response = client.get(
             "/conversations",
             params={"scope": "tenant", "context_ref_system": "syncly"},
@@ -922,7 +1018,7 @@ def test_list_conversations_rejects_context_ref_filter_whitespace_repair():
     app = _build_test_app(_test_machine_with_all_conversations_scope)
     client = TestClient(app)
 
-    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+    with patch.object(conversations.ConversationService, "list_conversation_page", new=AsyncMock()) as mock_list:
         response = client.get(
             "/conversations",
             params={
@@ -942,7 +1038,7 @@ def test_list_current_user_conversations_requires_base_scope_for_machine_tokens(
     app = _build_test_app(_test_machine_with_all_conversations_scope)
     client = TestClient(app)
 
-    with patch.object(conversations.ConversationService, "list_conversations", new=AsyncMock()) as mock_list:
+    with patch.object(conversations.ConversationService, "list_conversation_page", new=AsyncMock()) as mock_list:
         response = client.get("/conversations")
 
     assert response.status_code == 403
@@ -1182,8 +1278,8 @@ def test_conversation_routes_allow_scoped_machine_principal():
     with (
         patch.object(
             conversations.ConversationService,
-            "list_conversations",
-            new=AsyncMock(return_value=[]),
+            "list_conversation_page",
+            new=AsyncMock(return_value=ConversationPage([], False)),
         ),
         patch.object(
             conversations.ConversationService,
@@ -1890,6 +1986,42 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
     tenant_guard.assert_awaited_once()
     visible_guard.assert_not_awaited()
     assert mock_db.get_conversation_timeline_data.await_args.kwargs["require_user_grant"] is False
+
+
+def test_personal_runtime_timeline_keeps_its_signed_partition_despite_advisory_headers(monkeypatch):
+    from app.endpoints import execution_principal
+    from framework.context.tool_context import set_auth_principal
+
+    frozen_partition = "scope:v1:sha256:" + "a" * 64
+    principal = _test_user().model_copy(
+        update={
+            "token_use": "runtime_session",
+            "token_claims": {"scope_partition_enforced": True, "scope_partition": frozen_partition},
+        }
+    )
+
+    async def signed_user():
+        set_auth_principal(principal)
+        return principal
+
+    monkeypatch.setattr(execution_principal.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    app = _build_test_app(signed_user)
+    conv = _make_conversation(conversation_id="conv_signed_partition")
+    db = AsyncMock()
+    db.get_conversation_timeline_data.return_value = ConversationTimelineData(conv, [], [], [], [], [])
+    with patch.object(conversations, "get_database", AsyncMock(return_value=db)):
+        response = TestClient(app).get(
+            "/conversations/conv_signed_partition/timeline",
+            headers={
+                "x-agentflow-scope-provider": "untrusted",
+                "x-agentflow-scope-type": "account",
+                "x-agentflow-scope-id": "sibling-account",
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["conversation"]["id"] == "conv_signed_partition"
+    assert db.get_conversation_timeline_data.await_args.kwargs["scope_partition_key"] == frozen_partition
+    assert db.get_conversation_timeline_data.await_args.kwargs["require_user_grant"] is True
 
 
 @pytest.mark.asyncio
@@ -4241,7 +4373,7 @@ def test_unauthorized_access_returns_401():
 
     with patch.object(
         conversations.ConversationService,
-        "list_conversations",
+        "list_conversation_page",
         new=AsyncMock(),
     ) as mock_list:
         response = client.get("/conversations")
@@ -5323,8 +5455,8 @@ def test_list_conversations_exposes_last_message_at():
     with (
         patch.object(
             conversations.ConversationService,
-            "list_conversations",
-            new=AsyncMock(return_value=convs),
+            "list_conversation_page",
+            new=AsyncMock(return_value=ConversationPage(convs, False)),
         ),
         patch.object(
             conversations.ConversationService,
@@ -5332,7 +5464,7 @@ def test_list_conversations_exposes_last_message_at():
             new=AsyncMock(return_value=2),
         ),
     ):
-        response = client.get("/conversations", params={"limit": 10, "offset": 0})
+        response = client.get("/conversations", params={"limit": 10})
 
     assert response.status_code == 200
     body = response.json()

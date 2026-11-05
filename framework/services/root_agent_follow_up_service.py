@@ -125,7 +125,7 @@ async def trigger_agent_follow_up(
 
     # Background follow-ups run as an internal principal with no request scope. Bind the
     # conversation's durable partition so conversation, Wiki, and Memory access stay in it.
-    with bound_scope_partition(conversation.scope_partition_key):
+    with bound_scope_partition(conversation.scope_partition_key, creation_scope=conversation.creation_scope):
         tenant_id, context_user_id = get_tenant_context()
         effective_user_id = _optional_exact_user_id(run_user_id) or context_user_id
 

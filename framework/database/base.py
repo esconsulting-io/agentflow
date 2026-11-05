@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.conversation_scope import ConversationCreationScope
 from framework.models.enums import ExecutionType
 
 # asyncpg connect_args required behind pgbouncer in transaction pool mode:
@@ -353,6 +354,7 @@ class ConversationData(BaseModel):
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     scope_partition_key: str | None = None
+    creation_scope: ConversationCreationScope | None = None
     last_read_at: datetime | None = None
     # Bumped only by user-visible parts (see ``is_user_visible_part``). The
     # SPA's unread-dot compares ``last_read_at`` against this — not
@@ -369,6 +371,7 @@ class ConversationData(BaseModel):
     message_count: int | None = None
     has_positive_feedback: bool = False
     has_negative_feedback: bool = False
+    latest_run_status: ConversationRunStatus | None = None
     attention_status: ConversationAttentionStatus | None = None
     access_level: ConversationGrantAccessLevel | None = None
     access_grants: list["ConversationGrantData"] = Field(default_factory=list)

@@ -7,22 +7,25 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 import app.endpoints.conversations as conversations_endpoint
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.conversation_pages import ConversationPage
 from framework.models.agent_models import AgentConfig
 import framework.services.agent_catalog_service as catalog_service
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.unit
 
 AGENT_ID = "11111111-1111-1111-1111-111111111111"
-USER = SimpleNamespace(user_id="auth0|alice")
+USER = authenticated_principal_fixture(user_id="agent-filter-reader", tenant_name="syncly")
 LIST_ALL = {
+    "request": Request({"type": "http", "headers": [], "query_string": b""}),
     "current_user": USER,
     "limit": 50,
-    "offset": 0,
+    "cursor": None,
     "owner_user_id": None,
     "owner_user_ids": None,
     "agent_id": AGENT_ID,
@@ -73,6 +76,11 @@ def agent_row(monkeypatch):
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
     for name in ("list_conversations", "count_conversations", "count_conversation_inbox"):
         monkeypatch.setattr(conversations_endpoint.ConversationService, name, AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        conversations_endpoint.ConversationService,
+        "list_conversation_page",
+        AsyncMock(return_value=ConversationPage([], False)),
+    )
     return db
 
 

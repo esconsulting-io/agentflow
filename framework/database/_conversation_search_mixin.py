@@ -513,12 +513,21 @@ class _ConversationSearchMixin:
         *,
         include_message_counts: bool = True,
         attention_user_id: str | None = None,
+        cursor_page: bool = False,
     ) -> list[ConversationData]:
         conv_ids = [c.id for c in conversations]
-        busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
-        message_counts, feedback_summary = await self._conversation_message_stats(
-            session, conv_ids, include_message_counts=include_message_counts
-        )
+        page_summaries = {}
+        if cursor_page:
+            page_summaries = await self._conversation_page_summaries(session, conv_ids)
+            busy_ids = {id for id, (_, _, _, busy) in page_summaries.items() if busy}
+            message_counts = {}
+            feedback_summary = {id: (positive, negative) for id, (_, positive, negative, _) in page_summaries.items()}
+            include_message_counts = False
+        else:
+            busy_ids = await self._conversation_ids_with_active_agent_run(session, conv_ids)
+            message_counts, feedback_summary = await self._conversation_message_stats(
+                session, conv_ids, include_message_counts=include_message_counts
+            )
         read_states = await self._conversation_read_states(session, conv_ids, user_id=attention_user_id)
         access_levels = await self._conversation_access_levels(session, conv_ids, user_id=attention_user_id)
         attention_statuses = await self._conversation_attention_statuses(
@@ -536,6 +545,7 @@ class _ConversationSearchMixin:
                 access_level=access_levels.get(conv.id),
                 has_positive_feedback=feedback_summary.get(conv.id, (False, False))[0],
                 has_negative_feedback=feedback_summary.get(conv.id, (False, False))[1],
+                latest_run_status=page_summaries.get(conv.id, (None, False, False, False))[0],
             )
             for conv in conversations
         ]

@@ -75,7 +75,9 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -158,7 +160,9 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -213,7 +217,9 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -264,7 +270,9 @@ async def test_trigger_agent_follow_up_surfaces_root_error_event_as_failure():
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -313,7 +321,9 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -375,7 +385,9 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -420,7 +432,7 @@ async def test_trigger_agent_follow_up_skips_existing_seed_before_history_rebuil
     monkeypatch.setattr(
         root_agent_follow_up_service.ConversationService,
         "get_conversation",
-        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)),
     )
     monkeypatch.setattr(
         root_agent_follow_up_service.ConversationService,
@@ -470,7 +482,9 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -516,7 +530,7 @@ async def test_trigger_agent_follow_up_skips_completed_duplicate_seed_when_run_i
     monkeypatch.setattr(
         root_agent_follow_up_service.ConversationService,
         "get_conversation",
-        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)),
     )
     monkeypatch.setattr(
         root_agent_follow_up_service.ConversationService,
@@ -584,7 +598,7 @@ async def test_trigger_agent_follow_up_runs_incomplete_duplicate_seed(monkeypatc
     monkeypatch.setattr(
         root_agent_follow_up_service.ConversationService,
         "get_conversation",
-        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)),
     )
     monkeypatch.setattr(
         root_agent_follow_up_service.ConversationService,
@@ -639,7 +653,9 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
@@ -746,7 +762,7 @@ async def _serialization_patches(events: list[str]):
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 side_effect=lambda conversation_id: SimpleNamespace(
-                    agent_id=f"agent_{conversation_id}", scope_partition_key=None
+                    agent_id=f"agent_{conversation_id}", scope_partition_key=None, creation_scope=None
                 )
             ),
         ),
@@ -845,13 +861,24 @@ async def test_follow_ups_on_different_conversations_are_not_blocked():
 
 @pytest.mark.asyncio
 async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkeypatch: pytest.MonkeyPatch):
+    from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
     from framework.execution import runtime_partition
 
-    partition = "scope:v1:sha256:" + "d" * 64
+    scope = ConversationCreationScope(
+        path=[
+            ConversationScopeSegment(
+                provider="directory", scope_type="account", scope_id="account-a", display_name="Original account"
+            )
+        ]
+    )
+    partition = runtime_partition.canonical_scope_partition(
+        "tenant-a", [{"provider": "directory", "scopeType": "account", "scopeId": "account-a"}]
+    )
     observed: list[tuple[str | None, str | None]] = []
 
     class _PartitionObservingAgent(_FakeAgent):
         async def run(self, **kwargs):  # type: ignore[override]
+            assert runtime_partition.current_runtime_creation_scope("tenant-a", partition) == scope
             observed.append(
                 (
                     runtime_partition.current_runtime_scope_partition(),
@@ -866,7 +893,9 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
     with (
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=partition)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=partition, creation_scope=scope)
+            ),
         ),
         patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=AsyncMock(return_value=[])),
         patch(

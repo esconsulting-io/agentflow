@@ -336,8 +336,10 @@ class _FakeSnapshotService:
         self.snapshots: dict[uuid.UUID, RuntimeSessionSnapshot] = {}
         self.generations: dict[uuid.UUID, int] = {}
         self.revoked: set[uuid.UUID] = set()
+        self.profile_observations: list[Any] = []
 
     async def persist(self, **kwargs: Any) -> RuntimeSessionSnapshot:
+        self.profile_observations.append(kwargs.get("profile_observed_at"))
         family = kwargs["session_family"]
         generation = self.generations.get(family, 0) + 1
         self.generations[family] = generation
@@ -684,6 +686,8 @@ async def test_runtime_refresh_rotates_live_session_without_reusing_external_ass
 
     assert exchanged.status_code == 200
     assert refreshed.json()["sessionFamily"] == exchanged.json()["sessionFamily"]
+    assert configured_runtime.snapshot_service.profile_observations[0] is not None
+    assert configured_runtime.snapshot_service.profile_observations[1] is None
     assert len(configured_runtime.calls) == 1
     assert configured_runtime.calls[0]["token"] == "external-runtime-token"
     assert stale.status_code == 401

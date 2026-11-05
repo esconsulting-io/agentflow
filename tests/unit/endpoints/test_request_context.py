@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,7 +10,10 @@ from app.endpoints import execution
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
+from framework.database import connection
+from framework.database.postgresql import PostgreSQLDatabase
 from framework.identity.principal import PrincipalRef
+from framework.services import settings_service, tenant_config_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -124,6 +128,51 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
     assert get_is_tenant_admin() is True
     assert set(timings) == {"auth_user_settings", "auth_agent_load", "auth_admin_resolution"}
     assert all(duration >= 0 for duration in timings.values())
+
+
+@pytest.mark.parametrize("shared_settings", [False, True])
+async def test_chat_reuses_settings_checkout_for_verified_profile(
+    monkeypatch: pytest.MonkeyPatch, shared_settings: bool
+) -> None:
+    principal = _principal().model_copy(update={"name": "Verified User"})
+    statements: list[str] = []
+    checkouts = 0
+
+    async def execute(statement, _params=None):
+        statements.append(str(statement))
+        return SimpleNamespace(scalar_one_or_none=lambda: None, scalar_one=dict)
+
+    session = SimpleNamespace(execute=execute, commit=AsyncMock())
+
+    @asynccontextmanager
+    async def acquire():
+        nonlocal checkouts
+        checkouts += 1
+        yield session
+
+    class Database:
+        async_session_factory = staticmethod(acquire)
+        get_user_settings = PostgreSQLDatabase.get_user_settings
+
+    get_db = AsyncMock(return_value=Database())
+    monkeypatch.setattr(connection, "get_database", get_db)
+    monkeypatch.setattr(settings_service, "get_database", get_db)
+    monkeypatch.setattr(tenant_config_service, "get_database", get_db)
+    monkeypatch.setattr(settings_service, "get_current_tenant", lambda: principal.tenant_name)
+    monkeypatch.setattr(settings_service.extension_registry, "uses_tenant_chat_settings", lambda: shared_settings)
+    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=SimpleNamespace(name="MainAgent")))
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+
+    settings, _agent = await execution._init_authenticated_request(
+        current_user=principal, credentials=None, agent_id="main-agent-id"
+    )
+
+    assert settings == settings_service.DEFAULT_SETTINGS
+    assert len(statements) == 2
+    assert ("FROM tenant_config" if shared_settings else "FROM user_settings") in statements[0]
+    assert "INSERT INTO principal_display_profiles" in statements[1]
+    session.commit.assert_awaited_once()
+    assert checkouts == 1
 
 
 async def test_chat_initialization_shares_integration_reads_with_preparation_but_not_next_request(

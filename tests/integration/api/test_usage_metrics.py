@@ -603,8 +603,9 @@ async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lea
         await registry.shutdown()
 
     assert [resp.status_code for resp in responses] == [200] * 5, [resp.text[:200] for resp in responses]
-    # One query per lease, as before queries shared a session.
-    assert checkouts == [1] * (29 * 5)
+    # One query per lease. Empty reports skip profile enrichment; active-user
+    # and conversation counts share one statement.
+    assert checkouts == [1] * (28 * 5)
     # Overlapping reports share one gate: usage never holds more than four of
     # the tenant's twelve leases, whatever the runner speed.
     assert leases["peak"] <= usage_endpoints._USAGE_METRICS_QUERY_CONCURRENCY
@@ -636,11 +637,11 @@ async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
     # Reporting retains its aggregates while bounding each lease: two queries
     # on a plain pool session, one on a managed-registry lease (which other
     # sessions can only wait for until the admission timeout).
-    assert len(statements) == 29
+    assert len(statements) == 28
     if sessions_are_admission_leases(db):
-        assert checkouts == [1] * 29
+        assert checkouts == [1] * 28
     else:
-        assert sorted(checkouts) == [1] + [2] * 14
+        assert checkouts == [2] * 14
 
     assert resp.status_code == 200, resp.text
     body = resp.json()

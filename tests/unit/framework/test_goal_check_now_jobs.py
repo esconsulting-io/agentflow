@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.database.base import ConversationData
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_check_now_jobs
 from framework.services.conversation_service import ConversationService
@@ -88,7 +89,14 @@ async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
     monkeypatch.setattr(
         ConversationService,
         "get_conversation",
-        AsyncMock(return_value=type("Conversation", (), {"agent_id": "MainAgent", "scope_partition_key": None})()),
+        AsyncMock(
+            return_value=ConversationData(
+                id=CONVERSATION_ID,
+                agent_id="MainAgent",
+                created_at=datetime(2026, 7, 27, 12, 0, 0),
+                updated_at=datetime(2026, 7, 27, 12, 0, 0),
+            )
+        ),
     )
     monkeypatch.setattr(processor, "process_goal_check_now_job", process_job)
     worker = BatchJobWorker(tenant=TENANT_ID)

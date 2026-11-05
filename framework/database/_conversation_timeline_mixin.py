@@ -5,10 +5,10 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import exists, select
+from sqlalchemy import select
 
+from framework.database._conversation_pages_mixin import conversation_summary_columns
 from framework.database.base import (
-    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     ConversationData,
     ConversationMarkerData,
     ConversationPartData,
@@ -19,7 +19,6 @@ from framework.database.migration_models import (
     Attachment,
     Conversation,
     ConversationPart,
-    ConversationRun,
     ExecutionMetric,
 )
 
@@ -64,15 +63,16 @@ class _ConversationTimelineMixin:
         run_limit: int | None,
         require_user_grant: bool = True,
         scope_partition_key: str | None = None,
+        scope_partition_keys: tuple[str, ...] | None = None,
     ) -> ConversationTimelineData | None:
         _, user_id, _ = validate_conversation_grant_values("user", user_id, "viewer", allow_owner_grant=True)
-        has_active_run = exists().where(
-            ConversationRun.conversation_id == Conversation.id,
-            ConversationRun.status.in_(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+        conversation_query = select(Conversation, *conversation_summary_columns()).where(
+            Conversation.id == conversation_id
         )
-        conversation_query = select(Conversation, has_active_run).where(Conversation.id == conversation_id)
         if scope_partition_key is not None:
             conversation_query = conversation_query.where(Conversation.scope_partition_key == scope_partition_key)
+        if scope_partition_keys is not None:
+            conversation_query = conversation_query.where(Conversation.scope_partition_key.in_(scope_partition_keys))
         if require_user_grant:
             conversation_query = conversation_query.where(
                 self._conversation_grant_exists(user_id=user_id, required_access_level="viewer")
@@ -140,7 +140,13 @@ class _ConversationTimelineMixin:
             phase_payloads = await self._get_trace_phase_payload_rows(session, parts)
 
         return ConversationTimelineData(
-            conversation=self._conversation_to_data(conversation[0], has_active_generation=conversation[1]),
+            conversation=self._conversation_to_data(
+                conversation[0],
+                latest_run_status=conversation[1],
+                has_positive_feedback=conversation[2],
+                has_negative_feedback=conversation[3],
+                has_active_generation=conversation[4],
+            ),
             metrics=[TimelineMetric.model_validate(row) for row in metrics],
             attachments=[TimelineAttachment.model_validate(row) for row in attachments],
             parts=self._decode_trace_phase_payload_rows(

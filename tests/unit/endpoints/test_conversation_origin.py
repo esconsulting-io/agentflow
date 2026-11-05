@@ -5,7 +5,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
@@ -215,102 +215,6 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
     get_or_create.assert_awaited_once()
     assert get_or_create.await_args.kwargs["agent_id"] == "main-agent-db-id"
     assert response.conversation.agent_id == "main-agent-db-id"
-
-
-@pytest.mark.asyncio
-async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> None:
-    get_active_agent_catalog_entry = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
-    list_conversations = AsyncMock(return_value=[])
-    count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "get_active_agent_catalog_entry", get_active_agent_catalog_entry)
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
-
-    response = await conversations_endpoint.list_all_conversations(
-        current_user=SimpleNamespace(user_id="auth0|alice"),
-        limit=50,
-        offset=0,
-        agent_id="agent-db-id",
-        scope="visible",
-        origin_type=None,
-        context_ref_system=None,
-        context_ref_type=None,
-        context_ref_id=None,
-        context_ref_relationship=None,
-        exclude_origin_type=None,
-        attention_status=None,
-        access_level=None,
-        unread=None,
-    )
-
-    get_active_agent_catalog_entry.assert_awaited_once_with("agent-db-id", session=ANY)
-    assert list_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
-    assert count_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
-    assert response.total == 0
-
-
-@pytest.mark.asyncio
-async def test_list_all_conversations_accepts_multiple_origin_type_filter(monkeypatch) -> None:
-    list_conversations = AsyncMock(return_value=[])
-    count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
-
-    response = await conversations_endpoint.list_all_conversations(
-        current_user=SimpleNamespace(user_id="auth0|alice"),
-        limit=50,
-        offset=0,
-        agent_id=None,
-        scope="visible",
-        origin_type="user_chat,workflow_chat",
-        context_ref_system=None,
-        context_ref_type=None,
-        context_ref_id=None,
-        context_ref_relationship=None,
-        exclude_origin_type=None,
-        attention_status=None,
-        access_level=None,
-        unread=None,
-    )
-
-    assert list_conversations.await_args.kwargs["origin_type"] == "user_chat,workflow_chat"
-    assert count_conversations.await_args.kwargs["origin_type"] == "user_chat,workflow_chat"
-    assert response.total == 0
-
-
-@pytest.mark.asyncio
-async def test_list_all_conversations_forwards_read_state_filters(monkeypatch) -> None:
-    list_conversations = AsyncMock(return_value=[])
-    count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
-
-    await conversations_endpoint.list_all_conversations(
-        current_user=SimpleNamespace(user_id="auth0|alice"),
-        limit=50,
-        offset=0,
-        agent_id=None,
-        scope="visible",
-        origin_type="user_chat,workflow_chat",
-        context_ref_system=None,
-        context_ref_type=None,
-        context_ref_id=None,
-        context_ref_relationship=None,
-        exclude_origin_type=None,
-        attention_status=None,
-        access_level="viewer",
-        unread=True,
-    )
-
-    assert list_conversations.await_args.kwargs["access_level"] == "viewer"
-    assert list_conversations.await_args.kwargs["unread"] is True
-    assert list_conversations.await_args.kwargs["viewer_user_id"] == "auth0|alice"
-    assert count_conversations.await_args.kwargs["access_level"] == "viewer"
-    assert count_conversations.await_args.kwargs["unread"] is True
-    assert count_conversations.await_args.kwargs["viewer_user_id"] == "auth0|alice"
 
 
 @pytest.mark.asyncio
@@ -529,9 +433,10 @@ async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeyp
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations_endpoint.list_all_conversations(
+            request=Request({"type": "http", "headers": [], "query_string": b""}),
             current_user=SimpleNamespace(user_id="auth0|alice"),
             limit=50,
-            offset=0,
+            cursor=None,
             agent_id=None,
             scope="visible",
             origin_type="user_chat,legacy",
@@ -555,9 +460,10 @@ async def test_list_all_conversations_rejects_invalid_excluded_origin_type(monke
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations_endpoint.list_all_conversations(
+            request=Request({"type": "http", "headers": [], "query_string": b""}),
             current_user=SimpleNamespace(user_id="auth0|alice"),
             limit=50,
-            offset=0,
+            cursor=None,
             agent_id=None,
             scope="visible",
             origin_type="user_chat",

@@ -14,6 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
+from framework.conversation_visibility import ConversationReadVisibility
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
@@ -43,8 +45,8 @@ from framework.database.base import (
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
 )
-from framework.database.connection import get_database
-from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.database.connection import get_current_tenant, get_database
+from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.identity.principal import parse_canonical_principal_id
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS
@@ -291,6 +293,7 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
         now = utc_now_naive()
         conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
+        partition = scope_partition_key or current_runtime_scope_partition()
         conversation = ConversationData(
             id=conversation_id,
             owner_user_id=owner_user_id,
@@ -300,7 +303,8 @@ class ConversationService:
             origin_type=origin_type,
             origin_id=origin_id,
             origin_metadata=origin_metadata,
-            scope_partition_key=scope_partition_key or current_runtime_scope_partition(),
+            scope_partition_key=partition,
+            creation_scope=current_runtime_creation_scope(get_current_tenant(), partition),
             created_at=now,
             updated_at=now,
             is_active=True,
@@ -433,13 +437,21 @@ class ConversationService:
             return existing, False
 
     @staticmethod
-    async def get_conversation(conversation_id: str, user_id: str | None = None) -> ConversationData | None:
+    async def get_conversation(
+        conversation_id: str,
+        user_id: str | None = None,
+        *,
+        visibility: ConversationReadVisibility | None = None,
+    ) -> ConversationData | None:
         """Get a conversation by ID."""
+        if visibility is not None:
+            visibility.require_tenant(get_current_tenant())
         db = await get_database()
         return await db.get_conversation(
             conversation_id,
             user_id=user_id,
-            scope_partition_key=current_runtime_scope_partition(),
+            scope_partition_key=None if visibility is not None else current_runtime_scope_partition(),
+            **({"scope_partition_keys": visibility.scope_partition_keys} if visibility is not None else {}),
         )
 
     @staticmethod
@@ -545,8 +557,11 @@ class ConversationService:
         created_before: date | None = None,
         *,
         session: AsyncSession | None = None,
+        visibility: ConversationReadVisibility | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
+        if visibility is not None:
+            visibility.require_tenant(get_current_tenant())
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
         _validate_conversation_metadata_key_filter(metadata_key)
@@ -587,8 +602,10 @@ class ConversationService:
             "access_level": access_level,
             "unread": unread,
             "viewer_user_id": resolved_viewer_user_id,
-            "scope_partition_key": current_runtime_scope_partition(),
+            "scope_partition_key": None if visibility is not None else current_runtime_scope_partition(),
         }
+        if visibility is not None:
+            list_kwargs["scope_partition_keys"] = visibility.scope_partition_keys
         if owner_user_ids is not None:
             list_kwargs["owner_user_ids"] = owner_user_ids
         if topic_id is not None:
@@ -600,6 +617,44 @@ class ConversationService:
         if session is not None:
             list_kwargs["session"] = session
         return await db.list_conversations(**list_kwargs)
+
+    @staticmethod
+    async def list_conversation_page(
+        *,
+        filters: ConversationPageFilters,
+        limit: int = 50,
+        after: ConversationPagePosition | None = None,
+        visibility: ConversationReadVisibility | None = None,
+        session: AsyncSession | None = None,
+    ) -> ConversationPage:
+        """Read within selected visibility or the existing runtime boundary.
+
+        An unbound tenant admin has no partition. Missing selection must not
+        discard a signed runtime session's enforced account partition.
+        """
+        if visibility is not None:
+            visibility.require_tenant(get_current_tenant())
+            partition_keys = visibility.scope_partition_keys
+        else:
+            partition = current_runtime_scope_partition()
+            partition_keys = None if partition is None else (partition,)
+        validate_conversation_origin_type_filter(filters.origin_type)
+        validate_conversation_origin_type_filter(filters.exclude_origin_type, field_name="exclude_origin_type")
+        _validate_conversation_owner_filter(filters.owner_user_id)
+        _validate_conversation_owner_ids_filter(filters.owner_user_ids)
+        if filters.owner_user_id is not None and filters.owner_user_ids is not None:
+            raise ValueError("Use either owner_user_id or owner_user_ids, not both")
+        _validate_conversation_feedback_filter(filters.feedback)
+        _validate_conversation_attention_viewer_scope(
+            attention_user_id=filters.attention_user_id, viewer_user_id=filters.viewer_user_id
+        )
+        _validate_conversation_list_read_filters(
+            access_level=filters.access_level, unread=filters.unread, viewer_user_id=filters.viewer_user_id
+        )
+        db = await get_database()
+        return await db.list_conversation_page(
+            filters=filters, limit=limit, after=after, partition_keys=partition_keys, session=session
+        )
 
     @staticmethod
     async def count_conversations(
@@ -623,8 +678,11 @@ class ConversationService:
         created_before: date | None = None,
         *,
         session: AsyncSession | None = None,
+        visibility: ConversationReadVisibility | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
+        if visibility is not None:
+            visibility.require_tenant(get_current_tenant())
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
         _validate_conversation_metadata_key_filter(metadata_key)
@@ -663,8 +721,10 @@ class ConversationService:
             "access_level": access_level,
             "unread": unread,
             "viewer_user_id": resolved_viewer_user_id,
-            "scope_partition_key": current_runtime_scope_partition(),
+            "scope_partition_key": None if visibility is not None else current_runtime_scope_partition(),
         }
+        if visibility is not None:
+            count_kwargs["scope_partition_keys"] = visibility.scope_partition_keys
         if owner_user_ids is not None:
             count_kwargs["owner_user_ids"] = owner_user_ids
         if topic_id is not None:

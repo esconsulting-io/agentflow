@@ -23,6 +23,7 @@ from typing import Any
 
 from config import settings
 from framework.context.tool_context import get_auth_principal
+from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
@@ -38,6 +39,7 @@ class PersonalScopePartitionRequired(PermissionError):
 @dataclass(frozen=True, slots=True)
 class _BoundScopePartition:
     scope_partition_key: str | None
+    creation_scope: ConversationCreationScope | None = None
 
 
 _bound_scope_partition: ContextVar[_BoundScopePartition | None] = ContextVar("bound_scope_partition", default=None)
@@ -95,7 +97,9 @@ def _verified_selection(principal: AuthenticatedPrincipal) -> tuple[dict[str, An
 
 
 @contextmanager
-def bound_scope_partition(scope_partition_key: str | None) -> Iterator[None]:
+def bound_scope_partition(
+    scope_partition_key: str | None, *, creation_scope: ConversationCreationScope | None = None
+) -> Iterator[None]:
     """Run background work in the exact partition of the conversation it serves.
 
     ``None`` deliberately addresses the legacy namespace of an unpartitioned
@@ -107,7 +111,7 @@ def bound_scope_partition(scope_partition_key: str | None) -> Iterator[None]:
         or scope_partition_key != scope_partition_key.strip()
     ):
         raise ValueError("scope_partition_key must be a non-empty exact string or null")
-    token = _bound_scope_partition.set(_BoundScopePartition(scope_partition_key))
+    token = _bound_scope_partition.set(_BoundScopePartition(scope_partition_key, creation_scope))
     try:
         yield
     finally:
@@ -150,6 +154,45 @@ def current_runtime_scope_partition() -> str | None:
     if principal.token_use == RUNTIME_SESSION_TOKEN_USE:
         return _signed_session_partition(principal)
     return selected_scope_partition(principal)
+
+
+def current_runtime_creation_scope(tenant_name: str | None, partition: str | None) -> ConversationCreationScope | None:
+    """Snapshot only the verified path that agrees with the inserted partition.
+
+    A background binding without a path deliberately stays unresolved; ambient
+    request selection must never attribute a different conversation's work.
+    """
+    if partition is None or tenant_name is None:
+        return None
+    bound = _bound_scope_partition.get()
+    if bound is not None:
+        scope = bound.creation_scope
+        raw_path = (
+            []
+            if scope is None
+            else [{"provider": s.provider, "scopeType": s.scope_type, "scopeId": s.scope_id} for s in scope.path]
+        )
+    else:
+        principal = get_auth_principal()
+        raw_path = [] if principal is None else list(_verified_selection(principal))
+        scope = (
+            None
+            if not raw_path
+            else ConversationCreationScope(
+                path=[
+                    ConversationScopeSegment(
+                        provider=s["provider"],
+                        scope_type=s["scopeType"],
+                        scope_id=s["scopeId"],
+                        display_name=s.get("displayName"),
+                    )
+                    for s in raw_path
+                ]
+            )
+        )
+    if scope is None or canonical_scope_partition(tenant_name, raw_path) != partition:
+        return None
+    return scope
 
 
 def current_personal_scope_partition() -> str | None:

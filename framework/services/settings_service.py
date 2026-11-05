@@ -5,6 +5,7 @@ Settings service for application and user settings.
 from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
@@ -177,11 +178,12 @@ class SettingsService:
             raise RuntimeError(f"SettingsService.{operation} requires an active tenant context")
         return tenant
 
-    async def get_settings(self, user_id: str) -> dict[str, Any]:
+    async def get_settings(self, user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:
         """Get application defaults plus the installation-selected user or tenant overrides.
 
         Args:
             user_id: Canonical principal ID string
+            session: An existing tenant transaction to reuse, when provided.
 
         Returns:
             Merged settings dictionary (treat as immutable)
@@ -189,11 +191,18 @@ class SettingsService:
         self._require_tenant_context("get_settings")
 
         if extension_registry.uses_tenant_chat_settings():
-            return self._complete_settings(self._validate_stored_settings(await get_tenant_chat_settings()))
+            tenant_settings = (
+                await get_tenant_chat_settings() if session is None else await get_tenant_chat_settings(session=session)
+            )
+            return self._complete_settings(self._validate_stored_settings(tenant_settings))
 
         try:
             db = await get_database()
-            user_settings = await db.get_user_settings(user_id)
+            user_settings = (
+                await db.get_user_settings(user_id)
+                if session is None
+                else await db.get_user_settings(user_id, session=session)
+            )
         except (ValueError, TypeError, RuntimeError) as e:
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(f"Dev mode: returning default settings without persistence (error: {e})")
