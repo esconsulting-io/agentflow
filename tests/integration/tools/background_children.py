@@ -523,11 +523,21 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     # root conftest keeps ordinary tests off REDIS_URL, so bind the real admission
     # authority the way ``funded_processing_tenant`` does.
     admission_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-    with monkeypatch.context() as fixture_patch:
-        async with FunderRedisAuthority.connect(admission_url) as admission_authority:
-            fixture_patch.setattr(funder_runtime, "_authority", admission_authority)
-            async with _background_children_tenant(fixture_patch, tenant, provisioner, runners, worker_tasks) as start:
-                yield start
+    try:
+        with monkeypatch.context() as fixture_patch:
+            async with FunderRedisAuthority.connect(admission_url) as admission_authority:
+                fixture_patch.setattr(funder_runtime, "_authority", admission_authority)
+                async with _background_children_tenant(
+                    fixture_patch, tenant, provisioner, runners, worker_tasks
+                ) as start:
+                    yield start
+    finally:
+        entry = _tenant_database_registry.detach_for_testing(tenant)
+        if entry is not None:
+            await entry.close()
+        result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+        if not result.database_dropped:
+            raise RuntimeError(f"Disposable tenant database was not dropped: {tenant}")
 
 
 @asynccontextmanager
@@ -604,20 +614,16 @@ async def _background_children_tenant(
                     user_id=principal.user_id,
                 )
 
-            yield start
-            for task in worker_tasks:
-                task.cancel()
-            await asyncio.gather(*worker_tasks, return_exceptions=True)
-            await drain_background_tasks()
+            try:
+                yield start
+            finally:
+                for task in worker_tasks:
+                    task.cancel()
+                await asyncio.gather(*worker_tasks, return_exceptions=True)
+                await drain_background_tasks()
     finally:
         for runner in runners:
             await runner.cleanup()
-        entry = _tenant_database_registry.detach_for_testing(tenant)
-        if entry is not None:
-            await entry.close()
-        result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
-        if not result.database_dropped:
-            raise RuntimeError(f"Disposable tenant database was not dropped: {tenant}")
 
 
 def framework_log_capture(caplog: pytest.LogCaptureFixture) -> logging.Logger:

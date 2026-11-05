@@ -9,6 +9,7 @@ conversation whose approval artifact is persisted in the tenant database.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -31,8 +32,12 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
+from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.utils.async_tasks import drain_background_tasks
 from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -179,17 +184,40 @@ async def _delete(
             context = ExecutionContext(
                 call_id=f"turn_{uuid.uuid4().hex[:16]}",
                 conversation_id=tenant.conversation_id,
-                message_id=f"msg_{uuid.uuid4().hex[:16]}",
                 tenant_id=tenant.name,
                 user_id=tenant.user_id,
             )
-            async for event in _executor(agent).execute([tool_call], context):
-                events.append(event)
-                if event.type == EventType.APPROVAL_REQUIRED:
-                    approval_requests.append(dict(event.content))
-                    if on_approval_required is None:
-                        pytest.fail("delete_wiki asked for approval although no approver was expected")
-                    await on_approval_required(dict(event.content))
+            context.root_call_id = context.call_id
+            async with standalone_conversation_writer(
+                conversation_id=tenant.conversation_id,
+                call_id=context.call_id,
+                parent_call_id=None,
+                user_id=tenant.user_id,
+                message_id=None,
+                agent_id=tenant.main_agent_id,
+            ) as run:
+                assert run is not None
+                with bind_response_root(context.call_id):
+                    async for event in _executor(agent).execute([tool_call], context):
+                        events.append(event)
+                        if event.type == EventType.APPROVAL_REQUIRED:
+                            approval_requests.append(dict(event.content))
+                            if on_approval_required is None:
+                                pytest.fail("delete_wiki asked for approval although no approver was expected")
+
+                            async def approve(
+                                callback: Callable[[dict[str, Any]], Awaitable[None]], request: dict[str, Any]
+                            ) -> None:
+                                # The user's approval/UI request owns a separate task and no generated root.
+                                with detached_root_turn():
+                                    try:
+                                        await callback(request)
+                                    finally:
+                                        clear_context()
+
+                            await asyncio.create_task(approve(on_approval_required, dict(event.content)))
+                    await drain_background_tasks()
+                    assert await settle_conversation_run(run_id=run.id, status="completed") is None
         finally:
             clear_context()
     tool_messages = [
@@ -207,6 +235,7 @@ async def _delete(
 
 def _decide(tenant: Tenant, status: ApprovalStatus) -> Callable[[dict[str, Any]], Awaitable[None]]:
     async def respond(request: dict[str, Any]) -> None:
+        _bind(tenant)
         outcome = await get_approval_manager().respond_to_approval(
             request_id=request["id"],
             status=status,

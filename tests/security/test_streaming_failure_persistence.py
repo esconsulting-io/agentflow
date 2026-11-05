@@ -56,7 +56,6 @@ Skipped when ``DATABASE_URL`` isn't configured (see ``conftest.py``).
 
 from __future__ import annotations
 
-import hashlib
 import os
 from typing import Any
 import uuid
@@ -65,11 +64,14 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents.agent import Agent
+from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
+from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -85,6 +87,8 @@ pytestmark = [
 # the durable row at each delta, so the failure path exercises the same
 # persistence path a real provider drop would.
 # ---------------------------------------------------------------------------
+
+_OWNER = canonical_test_user_id("streaming-failure-owner")
 
 _PARTIAL_CHUNKS = ("Hello, ", "I am partially ", "streamed when")
 _PARTIAL_CONTENT = "".join(_PARTIAL_CHUNKS)
@@ -156,41 +160,16 @@ def _stub_llm_service():
     ServiceRegistry.clear()
 
 
-async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str) -> None:
-    """Insert a conversation row in the given tenant — required for the FK
-    on the partial ``conversation_parts`` row the failure path will write.
-    """
-    grant_id = "cg_" + hashlib.sha256(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()[:32]
-    set_current_tenant(tenant)
+async def _seed_conversation(tenant: str) -> str:
+    """Create the actual canonical owner's conversation and durable owner grant."""
+    set_full_context_fixture(None, tenant, _OWNER)
     try:
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(
-                sa.text(
-                    "INSERT INTO conversations (id, owner_user_id, title, is_active) "
-                    "VALUES (:id, :user_id, :title, true)"
-                ),
-                {
-                    "id": conversation_id,
-                    "user_id": user_id,
-                    "title": f"streaming-failure-{tenant}",
-                },
-            )
-            await session.execute(
-                sa.text(
-                    """
-                    INSERT INTO conversation_grants (
-                        id, conversation_id, grantee_type, grantee_id,
-                        access_level, grant_source, granted_by_user_id
-                    )
-                    VALUES (:grant_id, :conversation_id, 'user', :user_id, 'owner', 'owner', :user_id)
-                    """
-                ),
-                {"grant_id": grant_id, "conversation_id": conversation_id, "user_id": user_id},
-            )
-            await session.commit()
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=_OWNER, title=f"streaming-failure-{tenant}"
+        )
+        return conversation.id
     finally:
-        set_current_tenant(None)
+        clear_context()
 
 
 async def _fetch_agent_parts(tenant: str, conversation_id: str) -> list[dict[str, Any]]:
@@ -222,7 +201,7 @@ async def _drive_failing_chat(tenant: str, *, conversation_id: str) -> list[Even
     Drains background tasks before returning so any fire_and_forget work
     has settled by the time the caller reads ``conversation_parts``.
     """
-    set_current_tenant(tenant)
+    set_full_context_fixture(None, tenant, _OWNER)
     try:
         agent = _FailingMidStreamAgent()
         events: list[Event] = []
@@ -233,12 +212,13 @@ async def _drive_failing_chat(tenant: str, *, conversation_id: str) -> list[Even
             call_id=f"call_{uuid.uuid4().hex[:12]}",
             conversation_id=conversation_id,
             conversation_history=[],
+            user_id=_OWNER,
         ):
             events.append(event)
         await drain_background_tasks(timeout=5.0)
         return events
     finally:
-        set_current_tenant(None)
+        clear_context()
 
 
 # ---------------------------------------------------------------------------
@@ -252,8 +232,7 @@ class TestStreamingFailurePersistence:
     async def test_sse_error_event_projects_internal_diagnostics(self, isolated_tenants: tuple[str, str]):
         """The public frame identifies the failure without exposing raw internal text."""
         tenant_a, _ = isolated_tenants
-        conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        conv_id = await _seed_conversation(tenant_a)
 
         events = await _drive_failing_chat(tenant_a, conversation_id=conv_id)
 
@@ -277,8 +256,7 @@ class TestStreamingFailurePersistence:
         assistant text segment carrying the tokens streamed before the
         failure (not lost, not replaced by the generic placeholder)."""
         tenant_a, _ = isolated_tenants
-        conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        conv_id = await _seed_conversation(tenant_a)
 
         await _drive_failing_chat(tenant_a, conversation_id=conv_id)
 
@@ -321,8 +299,7 @@ class TestStreamingFailurePersistence:
         ``test_timeline_marks_rehydrated_root_error_assistant_message``).
         """
         tenant_a, _ = isolated_tenants
-        conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        conv_id = await _seed_conversation(tenant_a)
 
         await _drive_failing_chat(tenant_a, conversation_id=conv_id)
 
@@ -356,8 +333,7 @@ class TestStreamingFailurePersistence:
         the persistence properties keeps the contract lock-step.
         """
         tenant_a, tenant_b = isolated_tenants
-        conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(tenant_a, conversation_id=conv_id, user_id="auth0|user-a")
+        conv_id = await _seed_conversation(tenant_a)
 
         await _drive_failing_chat(tenant_a, conversation_id=conv_id)
 

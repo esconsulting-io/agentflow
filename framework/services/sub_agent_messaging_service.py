@@ -49,7 +49,7 @@ from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import BatchJob, Conversation
+from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
@@ -60,6 +60,8 @@ from framework.services.execution_service import ExecutionService
 from framework.services.sub_agent_progress_service import SUB_AGENT_OUTPUT_TRUST
 from framework.tools.clean_validation import AppliesWhen
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
 
@@ -500,6 +502,111 @@ async def _parent_observed_child_message(*, job_id: str, message_part: Conversat
     )
 
 
+async def persist_parent_agent_message(
+    *,
+    runtime: ToolRuntimeContext,
+    task_id: str,
+    conversation_id: str,
+    content: str,
+    parent_call_id: str,
+    root_call_id: str | None,
+    source_agent_name: str | None,
+    message_mode: str,
+    continue_after_reply: bool,
+    started_at: datetime,
+    part_id: str,
+) -> ConversationPartData:
+    """Source run -> recipient job/request -> current issuer -> seq/insert, in one transaction.
+
+    The old child coordinates are hints, never authority. This is parent-authored
+    input, not generated output owned by the child's original response root.
+    """
+    from framework.batch.subtree_cancellation import require_background_source_not_stopped
+    from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
+    from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
+
+    scope = require_runtime_scope(runtime, "message_sub_agent")
+    if (
+        conversation_id != scope.conversation_id
+        or not isinstance(root_call_id, str)
+        or not root_call_id
+        or message_mode not in {"send", "send_and_wait"}
+        or type(continue_after_reply) is not bool
+    ):
+        raise PermissionError("Parent input does not match its actual runtime")
+    db = await get_database()
+    config = BatchJob.job_metadata["config"]
+    async with db.async_session_factory() as session, session.begin():
+        await require_background_source_not_stopped(
+            session, conversation_id=conversation_id, root_call_id=root_call_id, user_id=scope.user_id
+        )
+        recipient = (
+            (
+                await session.execute(
+                    owned_background_jobs(scope, runtime, operations=(_SUB_AGENT_OPERATION,))
+                    .join(
+                        ConversationPart,
+                        sa.and_(
+                            ConversationPart.conversation_id == config["conversation_id"].astext,
+                            ConversationPart.call_id == config["tool_call_id"].astext,
+                            ConversationPart.parent_call_id == config["parent_call_id"].astext,
+                            ConversationPart.root_call_id == config["root_call_id"].astext,
+                            ConversationPart.tool_name == config["tool_name"].astext,
+                            ConversationPart.part_type == "sub_agent_request",
+                            ConversationPart.replaced_at.is_(None),
+                            ConversationPart.status.in_(PENDING_EXECUTION_STATUSES),
+                        ),
+                    )
+                    .where(
+                        BatchJob.id == task_id,
+                        config["tool_call_id"].astext == parent_call_id,
+                        config["root_call_id"].astext == root_call_id,
+                    )
+                    .with_for_update(read=True, of=(BatchJob, ConversationPart))
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if recipient is None:
+            await raise_task_not_found("message_sub_agent", task_id, scope, runtime)
+        if not is_running_async_job_status(recipient["status"]):
+            raise_task_error(
+                "message_sub_agent",
+                TASK_NOT_RUNNING,
+                "The task is no longer running; nothing was sent.",
+                task_id=task_id,
+                details={"status": public_async_job_status(recipient["status"])},
+            )
+        issuer = await capture_current_writer_in_session(
+            session, WriterIntentTarget(kind="scope", conversation_id=conversation_id)
+        )
+        if issuer.actor_id != scope.user_id or issuer.tenant_name != scope.tenant_id:
+            raise PermissionError("Parent input does not belong to the actual current writer")
+        seq = await db.reserve_conversation_part_seq_block(conversation_id, 1, session=session)
+        part = ConversationPartData(
+            id=part_id,
+            conversation_id=conversation_id,
+            part_type="user",
+            seq=seq,
+            content=content,
+            started_at=as_utc_naive(started_at),
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            extra_metadata={
+                "injected": True,
+                "message_kind": "parent_agent_message",
+                "source": "parent_agent",
+                "source_agent_name": source_agent_name,
+                "message_mode": message_mode,
+                "continue_after_reply": continue_after_reply,
+            },
+        )
+        created = await db._insert_conversation_part_in_session(session, part, commit=False)
+    await notify_conversation_stream_changed(conversation_id)
+    return created
+
+
 async def deliver_to_sub_agent(
     job: SubAgentJob,
     *,
@@ -507,15 +614,17 @@ async def deliver_to_sub_agent(
     mode: MessageMode,
     timeout_seconds: float,
     continue_after_reply: bool,
-    source_agent_id: str,
+    runtime: ToolRuntimeContext,
     started_at: datetime,
 ) -> dict[str, Any]:
     """Save a parent message in a running child's scope and, for ``send_and_wait``, wait for its reply."""
     db = await get_database()
-    parent_agent = await db.get_agent(source_agent_id)
+    parent_agent = await db.get_agent(require_runtime_scope(runtime, "message_sub_agent").agent_id)
     source_agent_name = parent_agent.name if parent_agent is not None else None
 
     injected_part = await ConversationService.add_parent_agent_message(
+        runtime=runtime,
+        task_id=job.task_id,
         conversation_id=job.conversation_id,
         content=message,
         parent_call_id=job.tool_call_id,

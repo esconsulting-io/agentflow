@@ -272,16 +272,24 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
     next_turn = await AgentFactory.create_from_db(agent._db_agent_id)
     assert {"read_attachment", "search_attachments", "get_mention_context"} <= set(next_turn.list_tools())
     assert {"write_file", "edit_file", "planning"}.isdisjoint(next_turn.list_tools())
-    set_full_context_fixture(
+    foreign = set_full_context_fixture(
         bearer_token=None,
         tenant_id=get_current_tenant(),
         user_id=canonical_test_user_id("foreign-reader"),
         agent_id=agent._db_agent_id,
     )
-    denied = await dispatch(agent, conversation_id, user_id, "read_attachment", {"file_id": file_id})
-    # read_attachment answers an unauthorized reader exactly as a missing file (no existence leak).
-    assert json.loads(denied)["error_type"] == "NOT_FOUND"
-    assert "Evidence" not in denied
+    foreign_conversation = await ConversationService.create_conversation(
+        owner_user_id=foreign.user_id, agent_id=agent._db_agent_id
+    )
+    try:
+        denied = await dispatch(
+            agent, foreign_conversation.id, foreign.user_id, "read_attachment", {"file_id": file_id}
+        )
+        # A legitimately admitted foreign reader still cannot discover this user's attachment.
+        assert json.loads(denied)["error_type"] == "NOT_FOUND"
+        assert "Evidence" not in denied
+    finally:
+        await ConversationService.delete_conversation(foreign_conversation.id)
 
 
 async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(custom_agent, monkeypatch):

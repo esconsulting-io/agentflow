@@ -15,14 +15,15 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
-from framework.database.connection import close_database, set_current_tenant
 from framework.integrations import custom_api_runtime
 from framework.integrations.custom_api_models import build_custom_api_operation_configuration
 from framework.integrations.custom_api_service import CustomApiRuntimeDefinition, get_custom_api_integration_service
 from framework.mcp import client as mcp_client
 from framework.mcp.service import McpService
 from framework.models.executable import EventType, ExecutionContext
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
@@ -35,7 +36,7 @@ from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
-from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal.cached_result import get_cached_result
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -193,96 +194,112 @@ async def test_real_tool_execution_replays_and_pages_the_complete_result(
     )
     call_id = f"call_{uuid4().hex}"
     payload = {"document": "x" * document_chars + "END_OF_DOCUMENT", "status": "ok"}
+    root_call_id = f"root_{uuid4().hex}"
+    set_full_context_fixture(None, tenant, user_id, agent_id=agent_id)
     try:
-        async with _source_tool(kind, payload, monkeypatch) as (tool, path, expected):
-            assert tool.cache == "never"
-            manager = ToolManager("MainAgent")
-            manager.register_tool(tool)
-            context = ExecutionContext(
-                call_id=f"root_{uuid4().hex}",
+        async with (
+            _source_tool(kind, payload, monkeypatch) as (tool, path, expected),
+            standalone_conversation_writer(
                 conversation_id=conversation.id,
-                tenant_id=tenant,
+                call_id=root_call_id,
+                parent_call_id=None,
                 user_id=user_id,
-                conversation_history=[],
-                verbose=True,
-            )
-            context.root_call_id = context.call_id
-            context.active_model = MODEL
-            executor = ToolExecutor(
-                tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
-            )
-            events = [
-                event
-                async for event in executor.execute(
-                    context=context,
-                    tool_calls=[
-                        {"id": call_id, "type": "function", "function": {"name": tool.name, "arguments": "{}"}}
-                    ],
-                )
-            ]
-            if document_chars > MAX_TOOL_EVENT_CONTENT_CHARS:
-                terminal = next(event for event in events if event.type == EventType.END and event.call_id == call_id)
-                public_result = terminal.content["result"]
-                assert public_result["truncated"] is True
-                assert len(public_result["preview"]) == MAX_TOOL_EVENT_CONTENT_CHARS
-            await drain_background_tasks()
-            persisted = await ConversationService.get_execution_response_by_call_id(conversation.id, call_id)
-            assert persisted is not None, [(event.type, event.content) for event in events]
-            assert persisted.status == "completed", persisted.output_data
-            if expected is not None:
-                assert persisted.output_data == expected
-            else:
-                assert "structuredContent" in persisted.output_data, tuple(persisted.output_data)
-                assert persisted.output_data["structuredContent"] == payload
-                assert json.loads(persisted.output_data["content"][0]["text"]) == payload
-            live = next(
-                message
-                for message in context.conversation_history
-                if message.get("tool_call_id") == call_id and message.get("role") == "tool"
-            )
-            assert live["content"] == format_tool_response_content(persisted)
-            [fitted] = fit_tool_messages_to_model([live], model=MODEL)
-            budget = tool_result_budget_tokens(MODEL)
-            assert count_tool_message_tokens(fitted, model=MODEL) <= budget
-            if document_chars > 400_000:
-                assert json.loads(fitted["content"])["retrieval"]["cache_id"] == call_id
-            else:
-                assert fitted["content"] == live["content"]
-            runtime = build_tool_runtime_context(
-                call_id=f"hydrate_{uuid4().hex}",
-                conversation_id=conversation.id,
-                parent_call_id=context.call_id,
-                root_call_id=context.root_call_id,
+                message_id=None,
                 agent_id=agent_id,
-                tenant_id=tenant,
-                user_id=user_id,
-                result_model=MODEL,
-                result_budget_tokens=budget,
-            )
-            recovered = []
-            start = 0
-            while start is not None:
-                page = await get_cached_result(call_id, path=path, start_char=start, runtime=runtime)
-                assert (
-                    count_tool_message_tokens(
-                        {
-                            "role": "tool",
-                            "name": "get_cached_result",
-                            "tool_call_id": runtime.execution.call_id,
-                            "content": dumps_tool_message(page),
-                        },
-                        model=MODEL,
-                    )
-                    <= budget
+            ) as run,
+        ):
+            assert run is not None
+            with bind_response_root(root_call_id):
+                assert tool.cache == "never"
+                manager = ToolManager("MainAgent")
+                manager.register_tool(tool)
+                context = ExecutionContext(
+                    call_id=root_call_id,
+                    conversation_id=conversation.id,
+                    tenant_id=tenant,
+                    user_id=user_id,
+                    conversation_history=[],
+                    verbose=True,
                 )
-                recovered.append(page["text"])
-                following = page["next_start_char"]
-                assert following is None or following > start
-                start = following
-            assert "".join(recovered) == payload["document"]
+                context.root_call_id = context.call_id
+                context.active_model = MODEL
+                executor = ToolExecutor(
+                    tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
+                )
+                events = [
+                    event
+                    async for event in executor.execute(
+                        context=context,
+                        tool_calls=[
+                            {"id": call_id, "type": "function", "function": {"name": tool.name, "arguments": "{}"}}
+                        ],
+                    )
+                ]
+                if document_chars > MAX_TOOL_EVENT_CONTENT_CHARS:
+                    terminal = next(
+                        event for event in events if event.type == EventType.END and event.call_id == call_id
+                    )
+                    public_result = terminal.content["result"]
+                    assert public_result["truncated"] is True
+                    assert len(public_result["preview"]) == MAX_TOOL_EVENT_CONTENT_CHARS
+                await drain_background_tasks()
+                persisted = await ConversationService.get_execution_response_by_call_id(conversation.id, call_id)
+                assert persisted is not None, [(event.type, event.content) for event in events]
+                assert persisted.status == "completed", persisted.output_data
+                if expected is not None:
+                    assert persisted.output_data == expected
+                else:
+                    assert "structuredContent" in persisted.output_data, tuple(persisted.output_data)
+                    assert persisted.output_data["structuredContent"] == payload
+                    assert json.loads(persisted.output_data["content"][0]["text"]) == payload
+                live = next(
+                    message
+                    for message in context.conversation_history
+                    if message.get("tool_call_id") == call_id and message.get("role") == "tool"
+                )
+                assert live["content"] == format_tool_response_content(persisted)
+                [fitted] = fit_tool_messages_to_model([live], model=MODEL)
+                budget = tool_result_budget_tokens(MODEL)
+                assert count_tool_message_tokens(fitted, model=MODEL) <= budget
+                if document_chars > 400_000:
+                    assert json.loads(fitted["content"])["retrieval"]["cache_id"] == call_id
+                else:
+                    assert fitted["content"] == live["content"]
+                runtime = build_tool_runtime_context(
+                    call_id=f"hydrate_{uuid4().hex}",
+                    conversation_id=conversation.id,
+                    parent_call_id=context.call_id,
+                    root_call_id=context.root_call_id,
+                    agent_id=agent_id,
+                    tenant_id=tenant,
+                    user_id=user_id,
+                    result_model=MODEL,
+                    result_budget_tokens=budget,
+                )
+                recovered = []
+                start = 0
+                while start is not None:
+                    page = await get_cached_result(call_id, path=path, start_char=start, runtime=runtime)
+                    assert (
+                        count_tool_message_tokens(
+                            {
+                                "role": "tool",
+                                "name": "get_cached_result",
+                                "tool_call_id": runtime.execution.call_id,
+                                "content": dumps_tool_message(page),
+                            },
+                            model=MODEL,
+                        )
+                        <= budget
+                    )
+                    recovered.append(page["text"])
+                    following = page["next_start_char"]
+                    assert following is None or following > start
+                    start = following
+                assert "".join(recovered) == payload["document"]
+                await drain_background_tasks()
+                assert await settle_conversation_run(run_id=run.id, status="completed") is None
     finally:
         await drain_background_tasks()
         await ConversationService.delete_conversation(conversation.id)
         clear_context()
-        set_current_tenant(None)
-        await close_database()

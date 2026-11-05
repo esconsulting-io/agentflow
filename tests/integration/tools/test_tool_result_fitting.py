@@ -24,9 +24,11 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
-from framework.database.connection import close_database, get_database, resolved_tenant_name, set_current_tenant
+from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
 from framework.models.executable import EventType, ExecutionContext
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.result_bounding import (
     SEARCH_MATCHED_VALUES_CHARS,
     count_tool_message_tokens,
@@ -99,7 +101,6 @@ class _Executed:
 @asynccontextmanager
 async def _executed(payload: Any, *, call_id: str | None = None, execution_model: str = EXECUTION_MODEL):
     """Run a native tool returning ``payload`` and expose its live, persisted, and paged forms."""
-    await close_database()
     set_current_tenant(TENANT)
     tenant = resolved_tenant_name()
     assert tenant is not None
@@ -134,12 +135,23 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
         executor = ToolExecutor(
             tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
         )
-        async for _ in executor.execute(
-            context=context,
-            tool_calls=[{"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}],
-        ):
-            pass
-        await drain_background_tasks()
+        async with standalone_conversation_writer(
+            conversation_id=conversation.id,
+            call_id=context.call_id,
+            parent_call_id=None,
+            user_id=principal.user_id,
+            message_id=None,
+            agent_id=agent.id,
+        ) as run:
+            assert run is not None
+            with bind_response_root(context.call_id):
+                async for _ in executor.execute(
+                    context=context,
+                    tool_calls=[{"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}],
+                ):
+                    pass
+                await drain_background_tasks()
+                assert await settle_conversation_run(run_id=run.id, status="completed") is None
         persisted = await ConversationService.get_execution_response_by_call_id(conversation.id, call_id)
         assert persisted is not None and persisted.status == "completed", persisted
         live = next(
@@ -165,7 +177,6 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
         await ConversationService.delete_conversation(conversation.id)
         clear_context()
         set_current_tenant(None)
-        await close_database()
 
 
 async def _page_text(executed: _Executed, path: str) -> str:

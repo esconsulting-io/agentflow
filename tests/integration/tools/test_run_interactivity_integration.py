@@ -24,14 +24,20 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
-import os
 import time
 from typing import Any
 import uuid
 
 import pytest
 
-from framework.batch.job_store import JobMetadata, create_job, get_results, get_status
+from framework.batch.job_store import (
+    TOOL_ASYNC_JOB_ID_PREFIX,
+    JobMetadata,
+    async_job_id,
+    create_job,
+    get_results,
+    get_status,
+)
 from framework.batch.processor import process_tool_job
 from framework.context.tool_context import (
     build_internal_proxy_principal,
@@ -46,15 +52,18 @@ from framework.context.tool_context import (
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.question_manager import get_question_manager
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import (
     ToolRuntimeContext,
     ToolRuntimeSnapshot,
     build_tool_runtime_context,
 )
+from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal.ask_question import ask_question
 from tools.settings.edit_settings import edit_settings
@@ -256,27 +265,50 @@ async def test_unbound_context_defaults_to_non_interactive() -> None:
 async def test_async_job_question_returns_at_once_and_flags_the_inbox(processing_tenant: str) -> None:
     """Fails when a background job waits on a question or leaves no needs-reply inbox marker."""
     call_id = f"call_{uuid.uuid4().hex[:12]}"
-    job_id = f"tool_{uuid.uuid4().hex[:12]}"
+    root_id = f"root_{uuid.uuid4().hex[:12]}"
+    set_full_context_fixture(None, processing_tenant, _USER_ID)
     conversation = await ConversationService.create_conversation(owner_user_id=_USER_ID, title="interactivity")
-    await ExecutionService.start_execution_part(
-        call_id=call_id,
+    job_id = async_job_id(TOOL_ASYNC_JOB_ID_PREFIX, conversation.id, call_id)
+    async with standalone_conversation_writer(
         conversation_id=conversation.id,
-        tool_name="ask_question",
-        part_type="tool_request",
-        input_data={"questions": [_QUESTION]},
-        seq=1,
-        status="queued",
-    )
-    await create_job(
-        job_id,
-        _USER_ID,
-        [{"tool_call_id": call_id, "tool_name": "ask_question", "input": {"questions": [_QUESTION]}}],
-        JobMetadata(
-            operation="tool_async",
-            tenant_id=os.environ["TENANT"],
-            config={"tool_call_id": call_id, "conversation_id": conversation.id},
-        ),
-    )
+        call_id=root_id,
+        parent_call_id=None,
+        user_id=_USER_ID,
+        message_id=None,
+        agent_id=None,
+    ) as run:
+        assert run is not None
+        with bind_response_root(root_id):
+            seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id, block_size=2)
+            await ExecutionService.start_execution_part(
+                call_id=call_id,
+                conversation_id=conversation.id,
+                tool_name="ask_question",
+                part_type="tool_request",
+                input_data={"questions": [_QUESTION]},
+                parent_call_id=root_id,
+                root_call_id=root_id,
+                seq=seq,
+                status="queued",
+            )
+            await create_job(
+                job_id,
+                _USER_ID,
+                [{"tool_call_id": call_id, "tool_name": "ask_question", "input": {"questions": [_QUESTION]}}],
+                JobMetadata(
+                    operation="tool_async",
+                    tenant_id=processing_tenant,
+                    config={
+                        "tool_call_id": call_id,
+                        "tool_name": "ask_question",
+                        "conversation_id": conversation.id,
+                        "parent_call_id": root_id,
+                        "root_call_id": root_id,
+                    },
+                ),
+            )
+            await drain_background_tasks()
+            assert await settle_conversation_run(run_id=run.id, status="completed") is None
     with _entry_point("async_job", processing_tenant, call_id=call_id) as entry:
         assert entry.job_snapshot is not None
         assert entry.job_snapshot.client.interactive is False
@@ -290,8 +322,8 @@ async def test_async_job_question_returns_at_once_and_flags_the_inbox(processing
                 tool_name="ask_question",
                 conversation_id=conversation.id,
                 message_id=None,
-                parent_call_id="call_parent",
-                root_call_id="call_parent",
+                parent_call_id=root_id,
+                root_call_id=root_id,
                 runtime_snapshot=entry.job_snapshot,
             ),
             30,

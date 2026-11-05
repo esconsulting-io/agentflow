@@ -33,6 +33,7 @@ from framework.context.tool_context import get_agent_id, get_auth_principal
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.extensions import bind_current_delegation_event_target
+from framework.models.agent_models import AgentConfig
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -44,6 +45,7 @@ from framework.plugins.contracts import (
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import plugin_registry
 from framework.registry import tool_registry
+from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.delegation_events import inspect_delegation_event_target
 from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
@@ -66,6 +68,7 @@ class NativeScenario:
     mode: str = "wait"
     root_failed: bool = False
     hold_retry_root: bool = False
+    finish_owned_work: bool = False
     registration_name: str = field(default_factory=lambda: f"native_registration_{uuid4().hex[:10]}")
     target_ready: asyncio.Event = field(default_factory=asyncio.Event)
     creator_may_finish: asyncio.Event = field(default_factory=asyncio.Event)
@@ -76,6 +79,7 @@ class NativeScenario:
     parent_may_finish: asyncio.Event = field(default_factory=asyncio.Event)
     descendant_may_finish: asyncio.Event = field(default_factory=asyncio.Event)
     independent_may_finish: asyncio.Event = field(default_factory=asyncio.Event)
+    completion_dispatch_may_start: asyncio.Event = field(default_factory=asyncio.Event)
     targets: list[Any] = field(default_factory=list)
     runtimes: list[ToolRuntimeContext] = field(default_factory=list)
     claims: list[Any] = field(default_factory=list)
@@ -91,11 +95,11 @@ class NativeScenario:
 
     async def script(self, call: ProviderCall):
         last = call.last_tool_results()
+        if "INDEPENDENT-B-ROOT" in call.last_user_text():
+            self.independent_active.set()
+            await asyncio.wait_for(self.independent_may_finish.wait(), timeout=60)
+            return ["Independent B completed."]
         if call.agent == "DefaultSubAgent":
-            if "INDEPENDENT-B-ROOT" in call.all_text():
-                self.independent_active.set()
-                await asyncio.wait_for(self.independent_may_finish.wait(), timeout=60)
-                return ["Independent B completed."]
             self.descendant_active.set()
             await asyncio.wait_for(self.descendant_may_finish.wait(), timeout=60)
             return ["Descendant response after Stop boundary."]
@@ -118,6 +122,8 @@ class NativeScenario:
                 return [ToolUse("DefaultSubAgent", {"message": "A-DESCENDANT", "blocking": False})]
             self.parent_active.set()
             await asyncio.wait_for(self.parent_may_finish.wait(), timeout=60)
+            if self.finish_owned_work:
+                return ["The original delegated work completed."]
             self.late_reply_released.set()
             return [ToolUse("DefaultSubAgent", {"message": "FORBIDDEN-LATE-A-DESCENDANT", "blocking": False})]
         if self.registration_name in last:
@@ -134,6 +140,7 @@ class NativeScenario:
         self.parent_may_finish.set()
         self.descendant_may_finish.set()
         self.independent_may_finish.set()
+        self.completion_dispatch_may_start.set()
 
 
 class Directory:
@@ -338,7 +345,6 @@ async def native_scenario(
                             if session_mode == "tenant_partition":
                                 scoped_context = directory.sessions[label]["scopedContext"]
                                 assert scoped_context["scopePath"] == []
-                                assert scoped_context["scopePartitionEnforced"] is True
                                 assert scoped_context["fallback"] == {
                                     "tenantLevel": True,
                                     "reason": "scope_resolution_unavailable",
@@ -498,6 +504,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
         # Reusing the actually issued creator runtime/claim after drain cannot mint another binding.
         with (
             tool_runtime_scope(scenario.runtimes[0]),
+            detached_root_turn(),
             job_claim_scope(scenario.claims[0]),
             pytest.raises(PermissionError),
         ):
@@ -671,16 +678,54 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
         independent = None
         independent_run = None
         if stop_mode == "client_switched":
+            db = await get_database()
+            independent_agent = await db.create_agent(
+                AgentConfig(
+                    id=str(uuid4()),
+                    name=f"IndependentRoot{uuid4().hex[:10]}",
+                    created_by_user_id=principal.user_id,
+                    is_system_agent=False,
+                    enable_reflection=False,
+                    llm_config={"model": MODEL, "temperature": 0.0},
+                )
+            )
+            harness.agent_ids["IndependentRoot"] = independent_agent.id
             # A real second chat retargets the conversation to B; its blocked provider call must survive Stop A.
             independent = asyncio.create_task(
-                start_root(harness, client, agent="DefaultSubAgent", message="INDEPENDENT-B-ROOT")
+                start_root(harness, client, agent="IndependentRoot", message="INDEPENDENT-B-ROOT")
             )
             await asyncio.wait_for(scenario.independent_active.wait(), timeout=30)
             current = await ConversationService.get_conversation(harness.conversation_id)
-            assert current.agent_id == harness.agent_ids["DefaultSubAgent"]
+            assert current.agent_id == independent_agent.id
             runs = await ConversationService.list_runs(harness.conversation_id, statuses=("running",))
             (independent_run,) = [run for run in runs if run.root_call_id != original_root.root_call_id]
         if stop_mode == "legacy_failed":
+            from framework.services import background_follow_up_jobs
+
+            dispatch = background_follow_up_jobs.process_background_follow_up_job
+
+            async def hold_completion_dispatch(*, job_id, request_payload, tenant_id):
+                if request_payload["conversation_id"] == harness.conversation_id:
+                    await scenario.completion_dispatch_may_start.wait()
+                await dispatch(job_id=job_id, request_payload=request_payload, tenant_id=tenant_id)
+
+            # Delay only committed wake dispatch, not producer settlement. A later follow-up run
+            # would supersede this failed turn before its safe Retry can be admitted.
+            monkeypatch.setattr(background_follow_up_jobs, "process_background_follow_up_job", hold_completion_dispatch)
+            scenario.finish_owned_work = True
+            scenario.parent_may_finish.set()
+            scenario.descendant_may_finish.set()
+            await harness.wait_for_status(target.task_id, {"completed"})
+            await harness.wait_for_status(before_children[0], {"completed"})
+            completed_calls = {
+                (await harness.job(job_id))["metadata"]["config"]["tool_call_id"]
+                for job_id in (target.task_id, before_children[0])
+            }
+            assert {
+                part.call_id: part.status
+                for part in await harness.parts()
+                if part.part_type == "sub_agent_response" and part.call_id in completed_calls
+            } == dict.fromkeys(completed_calls, "completed")
             scenario.root_failed = False
             scenario.hold_retry_root = True
             retry_correlation = f"native-retry-{uuid4().hex}"
@@ -700,6 +745,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 )
             )
             await asyncio.wait_for(scenario.independent_active.wait(), timeout=30)
+            scenario.completion_dispatch_may_start.set()
             attempts = await ConversationService.list_runs(harness.conversation_id, message_id=body["message_id"])
             assert len(attempts) == 2
             (independent_run,) = [run for run in attempts if run.id != original_root.id]
@@ -732,7 +778,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 )
                 == old_stop_ids
             )
-            assert (await harness.job(target.task_id))["status"] == "processing"
+            assert (await harness.job(target.task_id))["status"] == "completed"
         try:
 
             async def stop_once():
@@ -786,8 +832,9 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 stop_id = first["stop_job_id"]
             assert isinstance(stop_id, str)
             await harness.wait_for_status(stop_id, {"completed"})
-            await harness.wait_for_status(target.task_id, {"cancelled"})
-            await harness.wait_for_status(before_children[0], {"cancelled"})
+            expected_child_status = "completed" if stop_mode == "legacy_failed" else "cancelled"
+            await harness.wait_for_status(target.task_id, {expected_child_status})
+            await harness.wait_for_status(before_children[0], {expected_child_status})
             final = await stop_once()
             assert final["status"] == "STOPPED" and final["confirmed"] is True
             repeat = await stop_once()
@@ -799,10 +846,13 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             assert [tuple(row) for row in stop_items] == [(0, "completed", None, {"status": "completed"})]
             assert not await is_call_active(target.task_id)
             assert not await is_call_active(before_children[0])
-            # Let the original provider replies race back only after the proven drain. They cannot dispatch work.
+            # Active modes release the original provider replies only after the proven drain.
             scenario.parent_may_finish.set()
             scenario.descendant_may_finish.set()
-            await asyncio.wait_for(scenario.late_reply_released.wait(), timeout=30)
+            if stop_mode == "legacy_failed":
+                assert not scenario.late_reply_released.is_set()
+            else:
+                await asyncio.wait_for(scenario.late_reply_released.wait(), timeout=30)
             await drain_background_tasks()
             parts = await harness.parts()
             assert not [

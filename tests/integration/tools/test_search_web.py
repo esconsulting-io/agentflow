@@ -24,19 +24,25 @@ import uuid
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 
 from agents.tool_defaults import get_system_agent_tool_defaults
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.citations.handles import citation_handle_ordinal
+from framework.citations.web_model_view import build_web_search_model_view
+from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.migration_models import ConversationCitationHandle
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.integrations.perplexity import PERPLEXITY_INTEGRATION_ID, PERPLEXITY_SONAR_ENDPOINT
 from framework.models.executable import Event, EventType
 from framework.registry import tool_registry
+from framework.services.conversation_service import ConversationService
 from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
-from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import search_web as search_web_module
 from tools.research.search_web import search_web
@@ -166,13 +172,42 @@ async def perplexity() -> AsyncIterator[RecordedPerplexity]:
 
 async def _run_search_web(tenant: str, arguments: dict[str, Any]) -> list[Event]:
     async with tenant_context(tenant):
-        runtime = build_tool_runtime_context(
-            call_id=RealTestDataFactory.create_unique_id("search-web-call"),
-            tenant_id=tenant,
-            user_id=_USER_ID,
-            agent_id="MainAgent",
-        )
-        return [event async for event in search_web.get().run(arguments, runtime=runtime)]
+        set_full_context_fixture(None, tenant, _USER_ID)
+        try:
+            conversation = await ConversationService.create_conversation(
+                owner_user_id=_USER_ID, title="Web citation sources"
+            )
+            runtime = build_tool_runtime_context(
+                call_id=RealTestDataFactory.create_unique_id("search-web-call"),
+                conversation_id=conversation.id,
+                tenant_id=tenant,
+                user_id=_USER_ID,
+                agent_id="MainAgent",
+            )
+            events = [event async for event in search_web.get().run(arguments, runtime=runtime)]
+            if not any(event.type == EventType.ERROR for event in events):
+                result = _final_result(events)
+                db = await get_database()
+                async with db.async_session_factory() as session:
+                    rows = (
+                        await session.scalars(
+                            select(ConversationCitationHandle).where(
+                                ConversationCitationHandle.conversation_id == conversation.id
+                            )
+                        )
+                    ).all()
+                stored = {row.ordinal: row.citation for row in rows}
+                assert len(stored) == len(result["sources"])
+                for source in result["sources"]:
+                    assert stored[citation_handle_ordinal(source["cite"])] == source["citation"]
+            return events
+        finally:
+            clear_context()
+
+
+def _cited_sources(*sources: dict[str, Any]) -> list[dict[str, Any]]:
+    # Every invocation owns a fresh conversation, so source-order allocation starts at c1.
+    return [{**source, "cite": f"c{ordinal}"} for ordinal, source in enumerate(sources, 1)]
 
 
 def _final_result(events: list[Event]) -> dict[str, Any]:
@@ -260,15 +295,29 @@ async def test_search_web_returns_cited_sources_and_resolves_synthesis_markers(
         "type": "search_web_result",
         "query": query,
         "synthesis": _POSTGRES_SYNTHESIS_LIMIT_3,
-        "sources": [_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE],
+        "sources": _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE),
         "total_sources": 6,
         "content_trust": "untrusted_web",
+    }
+    model = build_web_search_model_view(default_result)
+    assert model == {
+        **default_result,
+        "sources": [
+            {
+                "index": source["index"],
+                **({"date": source["date"]} if "date" in source else {}),
+                "cite": source["cite"],
+                "title": source["citation"]["title"],
+                "description": source["citation"]["description"],
+            }
+            for source in default_result["sources"]
+        ],
     }
     returned_indexes = {source["index"] for source in default_result["sources"]}
     assert {int(marker) for marker in re.findall(r"\[(\d+)\]", default_result["synthesis"])} == returned_indexes
 
     homepage = _recorded("sonar_postgresql_release.json")["search_results"][0]
-    assert wide_result["sources"] == [
+    assert wide_result["sources"] == _cited_sources(
         _RELEASE_NOTES_SOURCE,
         _VERSIONING_SOURCE,
         _ANNOUNCEMENT_SOURCE,
@@ -282,7 +331,7 @@ async def test_search_web_returns_cited_sources_and_resolves_synthesis_markers(
                 "description": homepage["snippet"],
             },
         },
-    ]
+    )
     assert wide_result["synthesis"] == _POSTGRES_SYNTHESIS_LIMIT_3
 
     request = perplexity.requests[0]
@@ -330,7 +379,7 @@ async def test_search_web_keeps_code_literals_out_of_citation_selection(
 
     result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("code example"), "limit": 1}))
 
-    assert result["sources"] == [_RELEASE_NOTES_SOURCE]
+    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE)
     assert result["synthesis"] == synthesis
 
 
@@ -346,7 +395,7 @@ async def test_search_web_skips_a_malformed_source_url_without_losing_valid_evid
 
     result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("malformed source")}))
 
-    assert result["sources"] == [_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE]
+    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
     assert result["synthesis"] == _POSTGRES_SYNTHESIS_LIMIT_3
 
 
@@ -410,7 +459,7 @@ async def test_search_web_recovers_when_a_429_clears_within_the_retry_bound(
 
     result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
-    assert result["sources"] == [_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE]
+    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
     assert len(perplexity.requests) == 2
 
 
@@ -443,7 +492,7 @@ async def test_search_web_recovers_when_the_retry_after_a_503_succeeds(
 
     result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
-    assert result["sources"] == [_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE]
+    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
     assert len(perplexity.requests) == 2
 
 

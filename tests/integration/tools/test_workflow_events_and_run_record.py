@@ -23,7 +23,7 @@ from app.endpoints.shared import _workflow_run_record_payload
 from framework.context.tool_context import clear_context, get_user_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactModel
+from framework.database.migration_models import ArtifactInstance, ArtifactModel
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions.workflow_events import (
@@ -33,10 +33,10 @@ from framework.extensions.workflow_events import (
     workflow_event_provider_registry,
 )
 from framework.models.executable import EventType
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.goals import primitives
 from tools.workflows import events as workflow_events
@@ -381,7 +381,7 @@ async def test_workflow_run_response_lists_each_tool_call_and_created_artifact()
     async def part(part_type: str, call_id: str, name: str, status: str, parent: str | None = None) -> None:
         nonlocal seq
         seq += 1
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"part_{uuid.uuid4().hex[:12]}",
                 conversation_id=conversation.id,
@@ -406,13 +406,17 @@ async def test_workflow_run_response_lists_each_tool_call_and_created_artifact()
     async with db.async_session_factory() as session:
         session.add(ArtifactModel(id=uuid.uuid4(), name=artifact_type, description="Run report", label="Run report"))
         await session.commit()
-    artifact = await ArtifactService.create_artifact(
+    # Pre-existing workflow business history, not a live artifact producer.
+    artifact = ArtifactInstance(
+        id=str(uuid.uuid4()),
         conversation_id=conversation.id,
         artifact_type=artifact_type,
         content={"title": "Pipeline summary", "html": "<p>ok</p>"},
+        state={},
         created_by_part_id=root_call_id,
-        validate_content=False,
     )
+    async with db.async_session_factory() as session, session.begin():
+        session.add(artifact)
 
     payload = await _workflow_run_record_payload(conversation.id, {"node_key": "agent_chat"})
 

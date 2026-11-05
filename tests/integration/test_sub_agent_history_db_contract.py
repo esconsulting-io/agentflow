@@ -6,6 +6,7 @@ These tests exercise PostgreSQL-backed query behavior without mocks.
 
 from datetime import timedelta
 import os
+from uuid import uuid4
 
 import pytest
 
@@ -13,10 +14,10 @@ from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cach
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database
+from framework.database.migration_models import ConversationPart
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
-from framework.services.execution_service import ExecutionService
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [
@@ -234,43 +235,70 @@ async def _start_invocation(
     task: str,
     status: str = "running",
 ) -> None:
-    """Write a dispatched invocation as the dispatch path does: request row plus delegated task."""
-    await ExecutionService.start_execution_part(
-        call_id=call_id,
-        conversation_id=conversation_id,
-        tool_name=tool_name,
-        part_type="sub_agent_request",
-        input_data={"message": task},
-        parent_call_id="root_parent",
-        root_call_id="root_parent",
-        seq=request_seq,
-        status=status,
-    )
-    await ExecutionService.record_delegated_query(
-        conversation_id=conversation_id,
-        parent_call_id=call_id,
-        root_call_id="root_parent",
-        content=task,
-        seq=request_seq + 1,
-        started_at=utc_now_aware(),
-    )
-    await ExecutionService.record_agent_text_segment(
-        conversation_id=conversation_id,
-        call_id=call_id,
-        parent_call_id=call_id,
-        root_call_id="root_parent",
-        content=f"working on: {task}",
-        seq=request_seq + 2,
+    """Seed pre-protocol invocation history for database readers, not live dispatch."""
+    started_at = utc_now_naive()
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=build_execution_part_id(conversation_id, call_id),
+            conversation_id=conversation_id,
+            tool_name=tool_name,
+            part_type="sub_agent_request",
+            call_id=call_id,
+            parent_call_id="root_parent",
+            root_call_id="root_parent",
+            seq=request_seq,
+            input_data={"message": task},
+            status=status,
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"dq_{uuid4().hex}",
+            conversation_id=conversation_id,
+            part_type="user",
+            parent_call_id=call_id,
+            root_call_id="root_parent",
+            content=task,
+            seq=request_seq + 1,
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=f"seg_{uuid4().hex}",
+            conversation_id=conversation_id,
+            part_type="agent_text",
+            call_id=call_id,
+            parent_call_id=call_id,
+            root_call_id="root_parent",
+            content=f"working on: {task}",
+            seq=request_seq + 2,
+            started_at=started_at,
+        ),
     )
 
 
 async def _finish_invocation(*, conversation_id: str, call_id: str, status: str, response_seq: int) -> None:
-    await ExecutionService.complete_execution_part(
-        build_execution_part_id(conversation_id, call_id),
-        output_data={"result": f"{status}: {call_id}"},
-        status=status,
-        seq=response_seq,
-    )
+    """Advance the same legacy business snapshot so the real scoped reader sees its changed finished set."""
+    db = await get_database()
+    request_id = build_execution_part_id(conversation_id, call_id)
+    async with db.async_session_factory() as session, session.begin():
+        request = await session.get(ConversationPart, request_id)
+        assert request is not None
+        request.status = status
+        request.completed_at = utc_now_naive()
+        response = ConversationPartData(
+            id=build_execution_response_part_id(request_id),
+            conversation_id=conversation_id,
+            part_type="sub_agent_response",
+            call_id=call_id,
+            parent_call_id=request.parent_call_id,
+            root_call_id=request.root_call_id,
+            tool_name=request.tool_name,
+            output_data={"result": f"{status}: {call_id}"},
+            status=status,
+            seq=response_seq,
+            started_at=request.started_at,
+            completed_at=request.completed_at,
+        )
+        session.add(ConversationPart(**response.model_dump()))
 
 
 def _contents(parts: list[ConversationPartData]) -> list[str | None]:

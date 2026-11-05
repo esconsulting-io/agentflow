@@ -49,6 +49,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_reconciliation import reconcile_users
+from framework.citations.handles import build_kb_citation, citation_handle_ordinal
 from framework.context.tool_context import clear_context
 from framework.database.connection import (
     _build_tenant_database_url,
@@ -57,14 +58,15 @@ from framework.database.connection import (
     get_database,
     tenant_context,
 )
-from framework.database.migration_models import Agent, KnowledgeBaseModel
+from framework.database.migration_models import Agent, ConversationCitationHandle, KnowledgeBaseModel
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
-from framework.knowledge.kb_search_model_view import build_kb_search_model_view
+from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType
+from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -455,16 +457,44 @@ async def _run(
     async with tenant_context(seeded.tenant):
         set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=user_id, agent_id=agent_id)
         try:
+            conversation = await ConversationService.create_conversation(
+                owner_user_id=user_id, agent_id=agent_id, title="Retrieval citation sources"
+            )
             runtime = build_tool_runtime_context(
                 call_id=RealTestDataFactory.create_unique_id("retrieval-call"),
                 tenant_id=seeded.tenant,
+                conversation_id=conversation.id,
                 user_id=user_id,
                 agent_id=agent_id,
                 request_context=RuntimeContext(knowledge_bases=knowledge_base_scope)
                 if knowledge_base_scope is not None
                 else None,
             )
-            return [event async for event in retrieval.get().run(arguments, runtime=runtime)]
+            events = [event async for event in retrieval.get().run(arguments, runtime=runtime)]
+            if not any(event.type == EventType.ERROR for event in events):
+                result = _result(events)
+                async with get_async_session() as session:
+                    rows = (
+                        await session.scalars(
+                            sa.select(ConversationCitationHandle).where(
+                                ConversationCitationHandle.conversation_id == conversation.id
+                            )
+                        )
+                    ).all()
+                stored = {row.ordinal: row.citation for row in rows}
+                for hit in result["results"]:
+                    _chunk, document = build_kb_chunk_model_view(hit)
+                    for chunk in [hit["chunk"], *hit["chunk"].get("context_chunks", [])]:
+                        if "citation_id" in chunk:
+                            assert (
+                                stored[citation_handle_ordinal(chunk["cite"])]
+                                == build_kb_citation(
+                                    citation_id=chunk["citation_id"],
+                                    file=document.file_name,
+                                    chunk_index=chunk["chunk_index"],
+                                ).to_json()
+                            )
+            return events
         finally:
             clear_context()
 
@@ -549,6 +579,9 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
         index: f"{seeded.kb_a.id}:{chunk_id}:{index}"
         for chunk_id, index, _content in await _stored_chunks(seeded, seeded.kb_a.id)
     }
+    hit_chunk = result["results"][0]["chunk"]
+    cites = {chunk["citation_id"]: chunk["cite"] for chunk in [hit_chunk, *hit_chunk["context_chunks"]]}
+    assert set(cites) == set(stored_ids.values())
     source = f"kb://{seeded.kb_a.id}/{seeded.document_id}"
     assert build_kb_search_model_view(result) == {
         "results": [
@@ -557,20 +590,20 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
                     {
                         "content": _OVERVIEW,
                         "chunk_index": 0,
-                        "citation_id": stored_ids[0],
+                        "cite": cites[stored_ids[0]],
                         "section": "Heronfield Widget Handbook > Overview",
                     },
                     {
                         "content": _WARRANTY,
                         "chunk_index": 1,
-                        "citation_id": stored_ids[1],
+                        "cite": cites[stored_ids[1]],
                         "section": "Heronfield Widget Handbook > Warranty",
                         "matched": True,
                     },
                     {
                         "content": _CALIBRATION,
                         "chunk_index": 2,
-                        "citation_id": stored_ids[2],
+                        "cite": cites[stored_ids[2]],
                         "section": "Heronfield Widget Handbook > Calibration",
                     },
                 ],

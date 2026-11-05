@@ -21,7 +21,7 @@ from framework.batch.wake_throttle import (
 from framework.cancellation import _cancel_key, queue_call_cancellation
 from framework.database.connection import get_async_session, get_database
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.services import background_follow_up_jobs, response_write_fences
+from framework.services import background_follow_up_jobs
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
 from framework.services.conversation_root_turn_service import (
     acquire_root_turn,
@@ -130,14 +130,14 @@ async def test_validation_takes_job_claim_before_root_authority(completion_inten
     )
     job_held = asyncio.Event()
     validation_started = asyncio.Event()
-    read_claim = response_write_fences._job_row
+    lock_claim = background_follow_up_jobs.lock_processing_claim_in_session
 
-    async def observe_claim_lock(session, claimed_job_id):
-        if claimed_job_id == job_id:
+    async def observe_claim_lock(session, claimed_ownership):
+        if claimed_ownership.job_id == job_id:
             validation_started.set()
-        return await read_claim(session, claimed_job_id)
+        return await lock_claim(session, claimed_ownership)
 
-    monkeypatch.setattr(response_write_fences, "_job_row", observe_claim_lock)
+    monkeypatch.setattr(background_follow_up_jobs, "lock_processing_claim_in_session", observe_claim_lock)
 
     async def cancelling_writer() -> None:
         async with get_async_session() as session, session.begin():

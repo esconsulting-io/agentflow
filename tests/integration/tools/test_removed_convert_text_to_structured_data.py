@@ -26,6 +26,7 @@ from framework.services.conversation_service import ConversationService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.shared_cache import SharedCache
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -173,8 +174,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
             started_at=started_at,
         ),
     ]
-    for part in parts:
-        await db.create_conversation_part(part)
+    await insert_historical_conversation_parts(*parts)
 
     history = await history_rebuilder.rebuild(conversation.id)
 

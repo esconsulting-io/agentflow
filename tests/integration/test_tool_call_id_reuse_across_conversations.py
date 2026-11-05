@@ -255,7 +255,9 @@ async def test_repeated_provider_call_id_runs_every_conversations_background_too
 
     dispatched: list[tuple[str, str, str]] = []
     for index in range(2):
-        conversation = await ConversationService.create_conversation(title=f"Background call id reuse {index}")
+        conversation = await ConversationService.create_conversation(
+            title=f"Background call id reuse {index}", owner_user_id=principal.user_id
+        )
         label = f"conversation {index}"
         context = ExecutionContext(
             call_id=f"root_{uuid4().hex}",

@@ -35,6 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
+from framework.security.redaction import redact_value
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -275,6 +276,26 @@ def _inline_reply_script(
 
 
 def _assert_inline_replies(parts: list[ConversationPartData], child_call_ids: list[str]) -> None:
+    requests = {
+        part.call_id: part
+        for part in parts
+        if part.part_type == "tool_request" and part.tool_name == "message_sub_agent"
+    }
+    for response in parts:
+        if response.part_type == "tool_response" and response.call_id in requests:
+            assert (
+                response.status == "completed"
+                and isinstance(response.output_data, dict)
+                and "reply" in response.output_data
+            ), redact_value(
+                {
+                    "input": requests[response.call_id].input_data,
+                    "status": response.status,
+                    "output": response.output_data,
+                    "error": response.error_info,
+                },
+                max_depth=8,
+            )
     replies = [
         output["reply"]["content"] if output["reply"] is not None else None
         for output in _tool_output(parts, "message_sub_agent")

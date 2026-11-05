@@ -138,7 +138,7 @@ async def message_sub_agent(
         continue_after_reply: Keep true so the sub-agent resumes its delegated task after answering; false lets its
             reply to this message end the task.
     """
-    scope = require_runtime_scope(runtime, "message_sub_agent")
+    require_runtime_scope(runtime, "message_sub_agent")
     job = await load_owned_sub_agent_job(task_id, runtime, tool_name="message_sub_agent")
     wait_seconds = timeout_seconds if timeout_seconds is not None else MESSAGE_WAIT_DEFAULT_SECONDS
     if not job.is_running and (job.raw_status == "completed" or await finished_attempt_is_incomplete(job)):
@@ -184,7 +184,7 @@ async def message_sub_agent(
         mode=mode,
         timeout_seconds=wait_seconds,
         continue_after_reply=continue_after_reply,
-        source_agent_id=scope.agent_id,
+        runtime=runtime,
         started_at=eval_environment_now(runtime.client.eval_environment),
     )
 

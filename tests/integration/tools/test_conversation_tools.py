@@ -1,9 +1,9 @@
 """Integration contract for the conversation readers executed through ``Tool.run``.
 
 ``read_conversation``, ``search_current_conversation`` and ``search_past_conversations`` run against a real,
-freshly provisioned, migrated and bootstrapped tenant database. Conversations and their parts are seeded through
-``ConversationService`` and the database layer exactly as the chat pipeline persists them; nothing in-house is
-patched. Every case asserts the model-facing string or the typed error envelope the tool emits.
+freshly provisioned, migrated and bootstrapped tenant database. Conversations have actual owner grants; pre-existing
+transcript rows are typed ORM business history, not evidence of live writer authority. Nothing in-house is patched.
+Every case asserts the model-facing string or the typed error envelope the tool emits.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsPatch, SettingsService
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
 from tools.conversations._render import RECALL_RECORDS_PREFACE, format_conversation_recall
 from tools.conversations.read_conversation import read_conversation
@@ -98,8 +99,7 @@ async def _header(env: Tenant, conversation_id: str, title: str) -> str:
 
 async def _part(env: Tenant, conversation_id: str, seq: int, part_type: str, **fields: Any) -> None:
     async with tenant_context(env.name):
-        db = await get_database()
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"part_{uuid.uuid4().hex[:16]}",
                 conversation_id=conversation_id,
@@ -113,14 +113,7 @@ async def _part(env: Tenant, conversation_id: str, seq: int, part_type: str, **f
 
 
 async def _user(env: Tenant, conversation_id: str, seq: int, content: str, **fields: Any) -> None:
-    async with tenant_context(env.name):
-        await ConversationService.add_user_message_part(
-            conversation_id=conversation_id,
-            content=content,
-            seq=seq,
-            started_at=_T0 + timedelta(minutes=seq),
-            **fields,
-        )
+    await _part(env, conversation_id, seq, "user", content=content, status=None, **fields)
 
 
 async def _assistant(env: Tenant, conversation_id: str, seq: int, content: str, **fields: Any) -> None:

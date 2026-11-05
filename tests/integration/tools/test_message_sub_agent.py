@@ -135,12 +135,14 @@ async def test_send_delivers_at_the_next_turn_boundary_and_rejects_every_other_c
         "other agent": harness.runtime(agent="ResearchAgent"),
         "other conversation": harness.runtime(conversation_id=other_conversation),
     }
+    before_foreign_messages = _parent_messages(await harness.parts(), scope_call_id)
     for caller, runtime in foreign_runtimes.items():
         error = (await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "leak"}, runtime)).failed(
             "TASK_NOT_FOUND"
         )
         assert error["error_info"]["details"]["available_tasks"] == [], caller
         assert error["error_message"].startswith(f"Background task not found: '{task_id}'."), caller
+        assert _parent_messages(await harness.parts(), scope_call_id) == before_foreign_messages, caller
 
     missing = (
         await harness.run_tool(
@@ -271,6 +273,12 @@ async def test_a_wait_without_a_reply_says_why(children) -> None:
         "no_reply_reason": "task_cancelled",
         "note": "The sub-agent was stopped before replying; no result will arrive.",
     }
+    scope_call_id = await harness.call_id_of(task_id)
+    stopped_messages = _parent_messages(await harness.parts(), scope_call_id)
+    (
+        await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "after Stop"}, harness.runtime())
+    ).failed("TASK_NOT_RUNNING")
+    assert _parent_messages(await harness.parts(), scope_call_id) == stopped_messages
     harness.assert_clean()
 
 

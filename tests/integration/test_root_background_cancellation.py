@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+import json
 import uuid
 
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
@@ -149,7 +151,7 @@ async def statuses(*job_ids: str) -> dict[str, str]:
     return {row.id: row.status for row in rows}
 
 
-async def stop_run(state: CompletionIntent, run_id: str) -> dict:
+async def stop_run(state: CompletionIntent, run_id: str) -> dict | JSONResponse:
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
     with bound_scope_partition(state.partition):
         principal = get_auth_principal()
@@ -246,10 +248,13 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
     monkeypatch.setattr(ExecutionService, "complete_execution_part", staticmethod(inspect_cancellation_settlement))
 
     if root_status == "completed":
-        with pytest.raises(HTTPException) as conflict:
-            await stop_run(state, run_id)
-        assert conflict.value.status_code == 409
-        assert conflict.value.detail == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
+        response = await stop_run(state, run_id)
+        assert isinstance(response, JSONResponse) and response.status_code == 409
+        content = json.loads(response.body)
+        assert content["detail"] == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
+        assert content["cancellation_receipt"]["run_id"] == run_id
+        assert content["cancellation_receipt"]["status"] == "STOPPED"
+        assert content["cancellation_receipt"]["confirmed"] is True
     else:
         assert (await stop_run(state, run_id))["fully_cancelled"] is True
     assert settlement_probed
@@ -306,10 +311,13 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
     stale = await register_call(old_job, tenant=state.tenant, user_id=state.owner, require_distributed=True)
     redis = await get_shared_redis()
     try:
-        with pytest.raises(HTTPException) as conflict:
-            await stop_run(state, run_id)
-
-        assert conflict.value.status_code == 409
+        response = await stop_run(state, run_id)
+        assert isinstance(response, JSONResponse) and response.status_code == 409
+        content = json.loads(response.body)
+        assert content["detail"] == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
+        assert content["cancellation_receipt"]["run_id"] == run_id
+        assert content["cancellation_receipt"]["status"] == "STOPPED"
+        assert content["cancellation_receipt"]["confirmed"] is True
         assert await cancellation_event(run_id) is None
         assert not stale.is_set()
         assert await redis.get(cancellation._cancel_key(old_job)) is None

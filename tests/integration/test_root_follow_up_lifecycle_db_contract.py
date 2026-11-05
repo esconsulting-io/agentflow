@@ -63,14 +63,16 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
             job = (
                 await session.execute(
                     sa.text(
-                        "SELECT created_by_user_id, status, claim_token, claim_generation, "
+                        "SELECT created_by_user_id, metadata, status, claim_token, claim_generation, "
                         "lease_expires_at > CURRENT_TIMESTAMP AS lease_live "
                         "FROM batch_jobs WHERE id=:id"
                     ),
                     {"id": background_follow_up_job_id(state.source_id)},
                 )
             ).one()
-        assert job.created_by_user_id == state.owner
+        assert job.created_by_user_id is None
+        assert job.metadata["operation"] == background_follow_up.BACKGROUND_FOLLOW_UP_OPERATION
+        assert job.metadata["config"]["user_id"] == state.owner
         assert job.status == "processing" and job.claim_token is not None and job.lease_live is True
         run = await ConversationService.get_run(lease.run_id)
         assert run is not None and run.status == "running"

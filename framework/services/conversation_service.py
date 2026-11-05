@@ -12,6 +12,7 @@ import uuid
 
 if TYPE_CHECKING:
     from framework.services.response_write_fences import SelectedResponseWriter
+    from framework.tools.runtime_context import ToolRuntimeContext
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -64,7 +65,7 @@ from framework.services.agent_lab_conversations import (
 )
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import as_utc_naive, utc_now_naive
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -1724,34 +1725,33 @@ class ConversationService:
     @staticmethod
     async def add_parent_agent_message(
         *,
+        runtime: ToolRuntimeContext,
+        task_id: str,
         conversation_id: str,
         content: str,
         parent_call_id: str,
-        root_call_id: str | None = None,
+        root_call_id: str | None,
         source_agent_name: str | None = None,
         message_mode: str,
         continue_after_reply: bool,
         started_at: datetime,
         part_id: str | None = None,
     ) -> ConversationPartData:
-        """Persist a parent-authored user turn inside a sub-agent execution scope."""
-        seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
-        return await ConversationService.add_user_message_part(
+        """Admit parent input to the exact retained child under the actual current writer."""
+        from framework.services.sub_agent_messaging_service import persist_parent_agent_message
+
+        return await persist_parent_agent_message(
+            runtime=runtime,
+            task_id=task_id,
             conversation_id=conversation_id,
             content=content,
-            seq=seq,
-            started_at=as_utc_naive(started_at),
-            root_call_id=root_call_id,
             parent_call_id=parent_call_id,
-            part_id=part_id or f"inject_{uuid.uuid4().hex[:12]}",
-            extra_metadata={
-                "injected": True,
-                "message_kind": "parent_agent_message",
-                "source": "parent_agent",
-                "source_agent_name": source_agent_name,
-                "message_mode": message_mode,
-                "continue_after_reply": continue_after_reply,
-            },
+            root_call_id=root_call_id,
+            source_agent_name=source_agent_name,
+            message_mode=message_mode,
+            continue_after_reply=continue_after_reply,
+            started_at=started_at,
+            part_id=part_id if part_id is not None else f"inject_{uuid.uuid4().hex[:12]}",
         )
 
     @staticmethod

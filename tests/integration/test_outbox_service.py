@@ -514,7 +514,7 @@ def protected_writer():
     return opened
 
 
-async def _queue_protected_intent(writer, kind, monkeypatch):
+async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
     from framework.services import llm_request_snapshot_service, outbox_service
     from framework.services.execution_service import ExecutionService
     from framework.services.outbox_handlers import (
@@ -580,7 +580,7 @@ async def _queue_protected_intent(writer, kind, monkeypatch):
         "root_call_id": writer.root_call_id,
         "part_id": part_id,
         "content": "Owned delayed output",
-        "seq": 1,
+        "seq": seq,
     }
     return await enqueue_outbox(handler, payload, apply_inline=False), part_id
 
@@ -666,12 +666,15 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             claim_ready: asyncio.Future[BatchJobOwnership] = asyncio.get_running_loop().create_future()
 
             async def produce_output():
+                from framework.models.executable import reserve_owned_seq_block
+
                 set_full_context_fixture(None, tenant_id, writer.user_id, auth_principal=principal)
                 # Inherit the genuine lease while live, without rebinding it after release.
                 assert current_root_turn() is inherited_root_lease
                 ownership = await claim_ready
                 with job_claim_scope(ownership):
-                    return await _queue_protected_intent(writer, "text", monkeypatch)
+                    initial_seq, _ = await reserve_owned_seq_block(writer.conversation_id)
+                    return await _queue_protected_intent(writer, "text", monkeypatch, seq=initial_seq)
 
             producer_task = asyncio.create_task(produce_output())
             try:

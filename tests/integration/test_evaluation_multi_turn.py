@@ -12,11 +12,13 @@ import pytest
 from sqlalchemy import text
 
 from app.endpoints import evals as evals_endpoint
+from framework.database.base import ConversationPartData
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.test_evaluation_bulk_actions import evaluation_harness
 from tests.integration.test_evaluation_run_persistence import _eventually, _SlowProviderLLM
 
@@ -314,16 +316,26 @@ async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(harne
             {"conversation_id": conversation_id},
         )
     assert root_call_id
-    # The run's own user-role parts, written the way a parent agent's sub-agent message and a follow-up seed are.
-    await ConversationService.add_parent_agent_message(
-        conversation_id=conversation_id,
-        content="Find the account first.",
-        parent_call_id=f"{root_call_id}_records_agent",
-        root_call_id=root_call_id,
-        source_agent_name="MainAgent",
-        message_mode="instruction",
-        continue_after_reply=False,
-        started_at=utc_now_naive(),
+    # Pre-existing business history, not an executing parent or a writer-authority proof.
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=f"inject_{uuid4().hex[:12]}",
+            conversation_id=conversation_id,
+            seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+            part_type="user",
+            content="Find the account first.",
+            parent_call_id=f"{root_call_id}_records_agent",
+            root_call_id=root_call_id,
+            extra_metadata={
+                "injected": True,
+                "message_kind": "parent_agent_message",
+                "source": "parent_agent",
+                "source_agent_name": "MainAgent",
+                "message_mode": "instruction",
+                "continue_after_reply": False,
+            },
+            started_at=utc_now_naive(),
+        )
     )
     await ConversationService.add_user_message_part(
         conversation_id=conversation_id,

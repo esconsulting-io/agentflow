@@ -581,6 +581,12 @@ class _ConversationPartsMixin:
         from framework.services.response_write_fences import fence_part_writer_in_session
 
         await fence_part_writer_in_session(session, part)
+        return await self._insert_conversation_part_in_session(session, part, commit=commit)
+
+    async def _insert_conversation_part_in_session(
+        self, session: AsyncSession, part: ConversationPartData, *, commit: bool
+    ) -> ConversationPartData:
+        """Insert a part after its owning generated-write or typed-input guard."""
         db_part = self._conversation_part_model_from_data(part)
         session.add(db_part)
         await self._bump_conversation_activity_for_part(session, part)

@@ -18,7 +18,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import text
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import (
@@ -543,6 +544,7 @@ async def _mark_active_execution_children_cancelled(
     all_parts = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
     all_children_confirmed = True
     approval_call_ids: set[str] = set()
+    settled_request_ids: list[str] = []
 
     for part in all_parts:
         if part.root_call_id != root_call_id:
@@ -574,11 +576,9 @@ async def _mark_active_execution_children_cancelled(
             if not cancellation_delivered and not job_cancelled:
                 all_children_confirmed = False
                 continue
-            await db.update_conversation_part(
-                part.id,
-                {"status": "cancelled"},
-                bump_conversation_activity=True,
-            )
+            # mark_cancelled owns the exact request's terminal settlement transaction.
+            # A delivered signal alone is not proof that an in-process producer settled.
+            settled_request_ids.append(part.id)
         except Exception as exc:  # noqa: BLE001 — per-child best-effort; raising would strand sibling cancels
             all_children_confirmed = False
             logger.warning(
@@ -601,6 +601,36 @@ async def _mark_active_execution_children_cancelled(
             )
         except Exception:  # noqa: BLE001 - root cancellation already succeeded
             logger.warning(f"Failed to cancel approvals under root {root_call_id}", exc_info=True)
+
+    if settled_request_ids:
+        try:
+            async with db.async_session_factory() as session:
+                settled_rows = await session.execute(
+                    text(
+                        "SELECT id, status FROM conversation_parts WHERE conversation_id=:conversation_id "
+                        "AND root_call_id=:root_call_id AND id = ANY(:ids)"
+                    ),
+                    {
+                        "conversation_id": conversation_id,
+                        "root_call_id": root_call_id,
+                        "ids": settled_request_ids,
+                    },
+                )
+                settled_statuses = {row.id: row.status for row in settled_rows}
+            all_children_confirmed = all_children_confirmed and all(
+                settled_statuses.get(part_id) == "cancelled" for part_id in settled_request_ids
+            )
+        except (OperationalError, InterfaceError, SQLAlchemyTimeoutError, ConnectionError, TimeoutError) as exc:
+            logger.warning(
+                "Child cancellation settlement could not be confirmed",
+                event="cancellation.child_settlement_unavailable",
+                data={
+                    "conversation_id": conversation_id,
+                    "root_call_id": root_call_id,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return False
 
     return all_children_confirmed
 

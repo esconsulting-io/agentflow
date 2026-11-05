@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import json
 from typing import Any
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import String, bindparam, text
 
 from framework.artifacts.child_drafts import (
     ARTIFACT_PRIVATE_RESULT_METADATA_KEY,
@@ -98,7 +98,7 @@ async def load_artifact_privacy_context(
         "private_result_key": ARTIFACT_PRIVATE_RESULT_METADATA_KEY,
     }
     if call_ids is not None:
-        statement = statement.bindparams(bindparam("call_ids", expanding=True))
+        statement = statement.bindparams(bindparam("call_ids", type_=String(), expanding=True))
         parameters["call_ids"] = list(call_ids)
     async with get_async_session() as session:
         rows = (await session.execute(statement, parameters)).mappings().all()

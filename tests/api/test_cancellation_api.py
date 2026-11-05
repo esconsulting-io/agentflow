@@ -292,7 +292,7 @@ async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellat
     ]
 
 
-async def test_child_cancellation_retires_pending_approvals_for_the_root(monkeypatch):
+async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconfirmed(monkeypatch):
     store = install_approval_artifact_store(monkeypatch)
     manager = ApprovalManager()
     root_call_id = "call-root-with-approval"
@@ -389,17 +389,17 @@ async def test_child_cancellation_retires_pending_approvals_for_the_root(monkeyp
             assert requested_conversation_id == conversation_id
             return execution_parts
 
-        async def update_conversation_part(self, part_id: str, _updates: dict, **_kwargs):
-            return next(part for part in execution_parts if part.id == part_id)
-
     async def _get_database():
         return _FakeDb()
 
+    async def _get_status(_task_id: str):
+        return None
+
     async def _cancel_call(_call_id: str, **_kwargs):
-        return True
+        return False
 
     async def _mark_cancelled(_task_id: str, **_kwargs):
-        return True
+        return False
 
     async def _notify_approval_owner(*, request: ApprovalRequest, **_kwargs):
         approval_notifications.append(request.id)
@@ -417,6 +417,7 @@ async def test_child_cancellation_retires_pending_approvals_for_the_root(monkeyp
         resolved_marker_ids.append(marker_id)
 
     monkeypatch.setattr(cancellation_endpoints, "get_database", _get_database)
+    monkeypatch.setattr(cancellation_endpoints, "get_status", _get_status)
     monkeypatch.setattr(cancellation_endpoints, "cancel_call", _cancel_call)
     monkeypatch.setattr(cancellation_endpoints, "mark_cancelled", _mark_cancelled)
     monkeypatch.setattr(cancellation_endpoints, "get_approval_manager", lambda: manager)
@@ -435,13 +436,14 @@ async def test_child_cancellation_retires_pending_approvals_for_the_root(monkeyp
     )
     monkeypatch.setattr(cancellation_endpoints.ConversationService, "resolve_marker", _resolve_marker)
 
-    await cancellation_endpoints._mark_active_execution_children_cancelled(
+    confirmed = await cancellation_endpoints._mark_active_execution_children_cancelled(
         conversation_id,
         root_call_id,
         tenant="test-tenant",
         user_id=user_id,
     )
 
+    assert confirmed is False
     assert artifact_lookups == [conversation_id]
     assert approval_notifications == [approval_requests[0].id]
     assert store[approval_requests[0].id].state["status"] == ApprovalStatus.CANCELLED.value
