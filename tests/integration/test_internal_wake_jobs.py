@@ -21,13 +21,14 @@ from framework.batch.wake_throttle import (
 from framework.cancellation import _cancel_key, queue_call_cancellation
 from framework.database.connection import get_async_session, get_database
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.services import background_follow_up_jobs
+from framework.services import background_follow_up_jobs, response_write_fences
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
 from framework.services.conversation_root_turn_service import (
     acquire_root_turn,
     bind_root_turn,
     release_root_turn,
 )
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.conversation_serializer import hold_root_turn
@@ -116,8 +117,8 @@ async def test_busy_root_turn_defers_the_wake_without_holding_capacity(completio
         await release_root_turn(holder.authority)
 
 
-async def test_validation_takes_root_authority_before_the_job_claim(completion_intent):
-    """Fix 3: a writer holding root authority and then cancelling the job must not deadlock validation."""
+async def test_validation_takes_job_claim_before_root_authority(completion_intent, monkeypatch):
+    """The actual validation and a competing job->lease writer cannot deadlock."""
     state = completion_intent
     job_id = await queue_follow_up(state, state.payload)
     ownership = await job_store.mark_processing(job_id)
@@ -125,31 +126,47 @@ async def test_validation_takes_root_authority_before_the_job_claim(completion_i
     request = background_follow_up_jobs.BackgroundFollowUpPayload.model_validate(
         (await job_store.get_status(job_id))["metadata"]["config"]
     )
-    authority_held = asyncio.Event()
+    job_held = asyncio.Event()
     validation_started = asyncio.Event()
+    read_claim = response_write_fences._job_row
+
+    async def observe_claim_lock(session, claimed_job_id):
+        if claimed_job_id == job_id:
+            validation_started.set()
+        return await read_claim(session, claimed_job_id)
+
+    monkeypatch.setattr(response_write_fences, "_job_row", observe_claim_lock)
 
     async def cancelling_writer() -> None:
-        # Root authority first (the lease row), then the job row: the order validation must share.
         async with get_async_session() as session, session.begin():
+            await session.execute(sa.text("SELECT 1 FROM batch_jobs WHERE id=:id FOR UPDATE"), {"id": job_id})
+            job_held.set()
+            await validation_started.wait()
             await session.execute(
                 sa.text("SELECT 1 FROM conversation_root_turn_leases WHERE conversation_id=:cid FOR UPDATE"),
                 {"cid": state.cid},
             )
-            authority_held.set()
-            await validation_started.wait()
-            await asyncio.sleep(0.5)
-            await session.execute(sa.text("SELECT 1 FROM batch_jobs WHERE id=:id FOR UPDATE"), {"id": job_id})
 
-    async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid) as lease:
+    run = await ConversationService.create_run(
+        conversation_id=state.cid, root_call_id=f"validation_{state.cid}", user_id=state.owner, message_id=None
+    )
+    async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid, run_id=run.id) as lease:
         with bind_root_turn(lease):
             writer = asyncio.create_task(cancelling_writer())
-            await authority_held.wait()
-            validation_started.set()
-            await asyncio.wait_for(
-                background_follow_up_jobs._validate_completion_source(ownership, request),
-                timeout=10,
-            )
-            await asyncio.wait_for(writer, timeout=10)
+            await job_held.wait()
+            # This is the actual persisted claim, not a fabricated component
+            # ownership value. Its fence takes the claim before the root scope.
+            try:
+                with job_store.job_claim_scope(ownership):
+                    await asyncio.wait_for(
+                        background_follow_up_jobs._validate_completion_source(ownership, request), timeout=10
+                    )
+                    await asyncio.wait_for(writer, timeout=10)
+                    await ConversationService.finalize_run(run.id, status="completed")
+            finally:
+                if not writer.done():
+                    writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
 
 
 async def wake_budget_counts(state: CompletionIntent, job_id: str) -> tuple[int, int]:

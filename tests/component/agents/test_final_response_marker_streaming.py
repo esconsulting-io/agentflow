@@ -6,6 +6,7 @@ from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 
 pytestmark = [
     pytest.mark.core,
@@ -136,6 +137,7 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
     agent = _MarkerOnlyAgent()
 
     with (
+        nonpersistent_agent_admission(),
         patch("framework.agents.agent.ToolExecutor.execute", new=_fake_tool_execute),
         patch(
             "framework.agents.agent.enqueue_outbox_and_apply",

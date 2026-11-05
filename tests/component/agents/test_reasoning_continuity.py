@@ -21,6 +21,7 @@ from framework.services import ServiceRegistry
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.utils.async_tasks import drain_background_tasks
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.utils.mock_services import MockLLMService
 
 
@@ -805,6 +806,7 @@ class TestResponseIdChaining:
         agent = Agent(name="TestAgent")
 
         with (
+            nonpersistent_agent_admission(),
             patch.object(Agent, "_do", new=_cancelled_do),
             patch(
                 "framework.services.conversation_service.ConversationService.clear_last_response_id",

@@ -34,6 +34,7 @@ from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent, create_completed_sub_agent_source, provider_user_text
 from tests.integration.test_background_completion_coalescing import queue_follow_up, start_foreground_run, unconsumed
@@ -57,8 +58,7 @@ async def use_model(agent_id: str, model: str) -> None:
 
 
 async def ordinary_turns(state: CompletionIntent, *, turns: int, filler_tokens: int) -> None:
-    """Persist completed foreground user/answer pairs whose answers fill the window."""
-    db = await get_database()
+    """Seed pre-existing completed turns; receipt delivery below uses real run ownership."""
     with bound_scope_partition(state.partition):
         start = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2 * turns)
         for turn in range(turns):
@@ -67,7 +67,7 @@ async def ordinary_turns(state: CompletionIntent, *, turns: int, filler_tokens: 
                 (0, "user", f"Ordinary question {turn}"),
                 (1, "agent_text", f"Answer {turn}: " + "alpha " * filler_tokens),
             ):
-                await db.create_conversation_part(
+                await insert_historical_conversation_parts(
                     ConversationPartData(
                         id=f"{state.cid}_ordinary_{uuid4().hex}",
                         conversation_id=state.cid,

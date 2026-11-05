@@ -29,6 +29,7 @@ from tests.component.streaming.test_reflection_reject_durable_row import (
     _timeline_assistant_texts,
     store as store,  # noqa: F401 - fixture
 )
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [
@@ -47,6 +48,7 @@ async def _run(llm: MockLLMService) -> list[Event]:
     events: list[Event] = []
     p1, p2, p3, p4 = _persistence_patches()
     with (
+        nonpersistent_agent_admission(),
         p1,
         p2,
         p3,

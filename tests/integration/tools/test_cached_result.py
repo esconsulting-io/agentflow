@@ -29,7 +29,7 @@ from framework.database.connection import get_database, validate_tenant_name
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
+from framework.services.execution_contract import build_execution_part_id
 from framework.tools.result_bounding import (
     TRUNCATED_TOOL_RESULT_TYPE,
     count_tool_message_tokens,
@@ -41,6 +41,7 @@ from framework.tools.result_cache import get_result_cache
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tools.internal.cached_result import get_cached_result
 
 pytestmark = [
@@ -117,7 +118,7 @@ async def test_cr_prefix_round_trips_cached_result():
             tool_call_id="call_list",
             ttl_seconds=300,
         )
-        await (await get_database()).create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"p_cache_{uuid.uuid4().hex}",
                 conversation_id=conversation_id,
@@ -269,8 +270,7 @@ async def test_art_prefix_round_trips_artifact(report_catalog):
     conversation_id = conv.id
 
     try:
-        db = await get_database()
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_a1",
                 conversation_id=conversation_id,
@@ -306,8 +306,7 @@ async def test_call_id_resolves_to_tool_response_output_data():
     conversation_id = conv.id
 
     try:
-        db = await get_database()
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_u1",
                 conversation_id=conversation_id,
@@ -317,7 +316,7 @@ async def test_call_id_resolves_to_tool_response_output_data():
                 started_at=base_ts,
             )
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_tr1",
                 conversation_id=conversation_id,
@@ -332,7 +331,7 @@ async def test_call_id_resolves_to_tool_response_output_data():
                 started_at=base_ts,
             )
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_tr1_resp",
                 conversation_id=conversation_id,
@@ -382,8 +381,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class(repo
         )
         assert cache_id is not None
 
-        db = await get_database()
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"p_a_{suffix}",
                 conversation_id=conversation_id,
@@ -401,7 +399,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class(repo
             created_by_part_id=f"p_a_{suffix}",
         )
         persisted_artifact_content = artifact.content
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"p_call_{suffix}",
                 conversation_id=conversation_id,
@@ -516,8 +514,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
         )
         assert cache_id is not None
 
-        db = await get_database()
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"p_a_{suffix}",
                 conversation_id=conversation_id,
@@ -534,7 +531,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
             content=payload,
             created_by_part_id=f"p_a_{suffix}",
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"p_call_{suffix}",
                 conversation_id=conversation_id,
@@ -632,7 +629,6 @@ async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persis
     conversation_id = conv.id
 
     try:
-        db = await get_database()
         for part in (
             ConversationPartData(
                 id=f"p_u_{suffix}",
@@ -669,7 +665,7 @@ async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persis
                 started_at=base_ts,
             ),
         ):
-            await db.create_conversation_part(part)
+            await insert_historical_conversation_parts(part)
 
         history = strip_seq_keys(await history_rebuilder.rebuild(conversation_id))
         fitted = fit_tool_messages_to_model(history, model=model)
@@ -741,7 +737,6 @@ async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not
     conversation_id = conv.id
 
     try:
-        db = await get_database()
         for part in (
             ConversationPartData(
                 id=f"p_u_{suffix}",
@@ -778,7 +773,7 @@ async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not
                 started_at=base_ts,
             ),
         ):
-            await db.create_conversation_part(part)
+            await insert_historical_conversation_parts(part)
 
         fresh = await history_rebuilder.rebuild(conversation_id)
         # The rebuild writes its snapshot in the background; let it land before replacing it.
@@ -827,34 +822,42 @@ async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuil
     cache_key = None
 
     try:
-        request = await ExecutionService.start_execution_part(
-            call_id=call_id,
-            conversation_id=conversation_id,
-            tool_name=tool_name,
-            part_type="sub_agent_request",
-            input_data={"message": "summarize the records"},
-            parent_call_id="root_1",
-            root_call_id="root_1",
-            seq=10,
-            status="running",
-        )
-        assert request is not None
-        await ExecutionService.update_execution_part_status(request.id, "completed")
-        await ExecutionService.record_delegated_query(
-            conversation_id=conversation_id,
-            parent_call_id=call_id,
-            root_call_id="root_1",
-            content="summarize the records",
-            seq=11,
-            started_at=utc_now_naive(),
-        )
-        await ExecutionService.record_agent_text_segment(
-            conversation_id=conversation_id,
-            call_id=call_id,
-            parent_call_id=call_id,
-            root_call_id="root_1",
-            content="The records are summarized.",
-            seq=12,
+        await insert_historical_conversation_parts(
+            ConversationPartData(
+                id=build_execution_part_id(conversation_id, call_id),
+                conversation_id=conversation_id,
+                tool_name=tool_name,
+                part_type="sub_agent_request",
+                input_data={"message": "summarize the records"},
+                call_id=call_id,
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                seq=10,
+                status="completed",
+                started_at=utc_now_naive(),
+            ),
+            ConversationPartData(
+                id=f"dq_{uuid.uuid4().hex[:12]}",
+                conversation_id=conversation_id,
+                part_type="user",
+                parent_call_id=call_id,
+                root_call_id="root_1",
+                content="summarize the records",
+                seq=11,
+                started_at=utc_now_naive(),
+            ),
+            ConversationPartData(
+                id=f"seg_{uuid.uuid4().hex[:12]}",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                call_id=call_id,
+                parent_call_id=call_id,
+                root_call_id="root_1",
+                content="The records are summarized.",
+                seq=12,
+                status="completed",
+                started_at=utc_now_naive(),
+            ),
         )
 
         fresh = await history_rebuilder.get_sub_agent_scoped_history_cached(conversation_id, tool_name, before_seq=100)
@@ -897,8 +900,7 @@ async def test_running_call_id_raises_retryable_not_ready_error():
     conversation_id = conv.id
 
     try:
-        db = await get_database()
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"p_running_{suffix}",
                 conversation_id=conversation_id,
@@ -937,8 +939,7 @@ async def test_call_id_from_other_conversation_raises():
     conv_b = (await _conversation(title="conv b")).id
 
     try:
-        db = await get_database()
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_tr_a_resp",
                 conversation_id=conv_a,

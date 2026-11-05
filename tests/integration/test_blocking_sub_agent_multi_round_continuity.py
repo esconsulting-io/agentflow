@@ -5,10 +5,10 @@ invokes the SAME sub-agent again. The second blocking call must replay the
 first round's scoped exchange so the sub-agent CONTINUES the dialogue rather
 than restarting.
 
-These tests drive the real dispatch path (``ToolExecutor`` ->
-``execute_as_tool``) against PostgreSQL with no history mock: round one's parts
-are persisted exactly as the dispatch writes them, then round two's child reads
-them back through ``get_sub_agent_scoped_history_cached``.
+Prior completed rounds are explicit stored business history. The current round
+runs through actual writer admission and the real dispatch path
+(``ToolExecutor`` -> ``execute_as_tool``) against PostgreSQL, then reads that
+history through ``get_sub_agent_scoped_history_cached`` without a history mock.
 
 The scope key is the sub-agent TYPE (``tool_name``), not a per-instance handle:
 ``get_sub_agent_history_parts`` filters prior finished ``sub_agent_request``
@@ -16,17 +16,20 @@ rows by ``tool_name``. A second test pins that boundary — two prior invocation
 same sub-agent type MERGE into one replayed history.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.database.base import ConversationPartData
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
-from framework.services.execution_service import ExecutionService
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 pytestmark = [
@@ -71,44 +74,58 @@ async def _persist_round(
     user_text: str,
     agent_text: str,
 ) -> None:
-    """Persist one completed sub-agent round exactly as the dispatch path writes it.
-
-    A ``sub_agent_request`` row (carrying ``tool_name``) anchors the round; the
-    delegated user query and the child's visible answer hang off it via
-    ``parent_call_id`` so the scoped-history query can rebuild them. The round
-    then completes, because only finished invocations are prior memory.
-    """
-    await ExecutionService.start_execution_part(
-        call_id=call_id,
-        conversation_id=conversation_id,
-        tool_name=tool_name,
-        part_type="sub_agent_request",
-        input_data={"message": user_text},
-        parent_call_id=parent_call_id,
-        root_call_id=parent_call_id,
-        seq=request_seq,
-        status="running",
-    )
-    await ExecutionService.record_delegated_query(
-        conversation_id=conversation_id,
-        parent_call_id=call_id,
-        root_call_id=parent_call_id,
-        content=user_text,
-        seq=request_seq + 1,
-        started_at=datetime(2026, 4, 20, 14, 30, 5, tzinfo=timezone.utc),
-    )
-    await ExecutionService.record_agent_text_segment(
-        conversation_id=conversation_id,
-        call_id=call_id,
-        parent_call_id=call_id,
-        root_call_id=parent_call_id,
-        content=agent_text,
-        seq=request_seq + 2,
-    )
-    await ExecutionService.complete_execution_part(
-        build_execution_part_id(conversation_id, call_id),
-        output_data={"result": agent_text},
-        seq=request_seq + 3,
+    """Seed a prior completed exchange; only the later dispatch is a live writer."""
+    request_id = build_execution_part_id(conversation_id, call_id)
+    started_at = datetime(2026, 4, 20, 14, 30, 5)
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=request_id,
+            conversation_id=conversation_id,
+            tool_name=tool_name,
+            part_type="sub_agent_request",
+            input_data={"message": user_text},
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=parent_call_id,
+            seq=request_seq,
+            status="completed",
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=build_call_id("dq"),
+            conversation_id=conversation_id,
+            part_type="user",
+            parent_call_id=call_id,
+            root_call_id=parent_call_id,
+            content=user_text,
+            seq=request_seq + 1,
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=build_call_id("seg"),
+            conversation_id=conversation_id,
+            part_type="agent_text",
+            call_id=call_id,
+            parent_call_id=call_id,
+            root_call_id=parent_call_id,
+            content=agent_text,
+            seq=request_seq + 2,
+            status="completed",
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id=build_execution_response_part_id(request_id),
+            conversation_id=conversation_id,
+            tool_name=tool_name,
+            part_type="sub_agent_response",
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=parent_call_id,
+            output_data={"result": agent_text},
+            status="completed",
+            seq=request_seq + 3,
+            started_at=started_at,
+        ),
     )
 
 
@@ -126,13 +143,17 @@ def _tool_result_message(*, tool_name: str, call_id: str, content: str, seq: int
 
 
 @pytest.mark.asyncio
-async def test_second_blocking_call_replays_first_round_scoped_history(requires_database):
+async def test_second_blocking_call_replays_first_round_scoped_history(owned_agent_runtime):
     """Round two's child sees round one's exchange — it continues, not restarts."""
     master = Agent(name="ContinuityMaster")
     sub = _HistoryCaptureSubAgent(name="ContinuitySubAgent")
     master.register_sub_agent(sub)
 
-    conv = await ConversationService.create_conversation(title="Blocking sub-agent continuity")
+    conv = await ConversationService.create_conversation(
+        title="Blocking sub-agent continuity",
+        owner_user_id=owned_agent_runtime.identity.user_id,
+        agent_id=owned_agent_runtime.identity.agent_id,
+    )
     conversation_id = conv.id
 
     try:
@@ -171,16 +192,27 @@ async def test_second_blocking_call_replays_first_round_scoped_history(requires_
         )
         context.seq_counter = 200
 
-        events = [
-            event
-            async for event in execute_agent_sub_agent(
-                master,
-                sub.name,
-                "What was the passphrase I told you?",
-                context,
-                persist_setup=True,
-            )
-        ]
+        async with standalone_conversation_writer(
+            conversation_id=conversation_id,
+            call_id=context.call_id,
+            parent_call_id=None,
+            user_id=owned_agent_runtime.identity.user_id,
+            message_id=None,
+            agent_id=owned_agent_runtime.identity.agent_id,
+        ) as run:
+            assert run is not None
+            with bind_response_root(context.call_id):
+                events = [
+                    event
+                    async for event in execute_agent_sub_agent(
+                        master,
+                        sub.name,
+                        "What was the passphrase I told you?",
+                        context,
+                        persist_setup=True,
+                    )
+                ]
+                assert await settle_conversation_run(run_id=run.id, status="completed", error_info=None) is None
 
         assert any(event.type == EventType.END for event in events), "dispatch must surface the child END event"
         assert len(sub.received_histories) == 1, "second blocking call should dispatch the child exactly once"
@@ -198,7 +230,7 @@ async def test_second_blocking_call_replays_first_round_scoped_history(requires_
 
 
 @pytest.mark.asyncio
-async def test_same_type_prior_rounds_merge_into_one_history(requires_database):
+async def test_same_type_prior_rounds_merge_into_one_history(owned_agent_runtime):
     """Continuity is keyed by sub-agent TYPE: two prior rounds merge in order.
 
     This pins the type-vs-instance boundary. Two independent dialogues with the
@@ -209,7 +241,11 @@ async def test_same_type_prior_rounds_merge_into_one_history(requires_database):
     sub = _HistoryCaptureSubAgent(name="MergeSubAgent")
     master.register_sub_agent(sub)
 
-    conv = await ConversationService.create_conversation(title="Same-type history merge")
+    conv = await ConversationService.create_conversation(
+        title="Same-type history merge",
+        owner_user_id=owned_agent_runtime.identity.user_id,
+        agent_id=owned_agent_runtime.identity.agent_id,
+    )
     conversation_id = conv.id
 
     try:
@@ -251,14 +287,25 @@ async def test_same_type_prior_rounds_merge_into_one_history(requires_database):
         )
         context.seq_counter = 200
 
-        async for _ in execute_agent_sub_agent(
-            master,
-            sub.name,
-            "Third dialogue: gamma.",
-            context,
-            persist_setup=True,
-        ):
-            pass
+        async with standalone_conversation_writer(
+            conversation_id=conversation_id,
+            call_id=context.call_id,
+            parent_call_id=None,
+            user_id=owned_agent_runtime.identity.user_id,
+            message_id=None,
+            agent_id=owned_agent_runtime.identity.agent_id,
+        ) as run:
+            assert run is not None
+            with bind_response_root(context.call_id):
+                async for _ in execute_agent_sub_agent(
+                    master,
+                    sub.name,
+                    "Third dialogue: gamma.",
+                    context,
+                    persist_setup=True,
+                ):
+                    pass
+                assert await settle_conversation_run(run_id=run.id, status="completed", error_info=None) is None
 
         assert len(sub.received_histories) == 1
         replayed_text = " ".join(str(message.get("content") or "") for message in sub.received_histories[0])

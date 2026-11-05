@@ -30,8 +30,10 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
 from framework.services import ServiceRegistry
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
@@ -225,7 +227,7 @@ async def test_repeated_provider_call_id_runs_every_conversations_background_too
     conversation's background job (so none of its own rows are written), or when the two background jobs cannot run
     side by side because their cancellation handles are keyed by the provider call id."""
     monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
-    set_full_context_fixture(
+    principal = set_full_context_fixture(
         bearer_token=None,
         tenant_id=os.environ["TENANT"],
         user_id=canonical_test_user_id(f"background-call-id-reuse-{uuid4().hex}"),
@@ -271,8 +273,19 @@ async def test_repeated_provider_call_id_runs_every_conversations_background_too
             "type": "function",
             "function": {"name": tool.name, "arguments": json.dumps({"label": label, "blocking": False})},
         }
-        async for _event in executor.execute(tool_calls=[tool_call], context=context, content=""):
-            pass
+        async with standalone_conversation_writer(
+            conversation_id=conversation.id,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            user_id=principal.user_id,
+            message_id=context.message_id,
+            agent_id=agent._db_agent_id,
+        ) as run:
+            assert run is not None
+            with bind_response_root(context.call_id):
+                async for _event in executor.execute(tool_calls=[tool_call], context=context, content=""):
+                    pass
+                assert await settle_conversation_run(run_id=run.id, status="completed") is None
         (task,) = context.get_custom_metrics()["background_tasks"]
         dispatched.append((conversation.id, label, task["task_id"]))
 

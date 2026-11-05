@@ -12,6 +12,8 @@ Covers:
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import uuid
 
 import pytest
@@ -19,6 +21,17 @@ import pytest
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+
+
+@pytest.fixture
+async def local_kb_storage(monkeypatch, cleanup_created_knowledge_bases):
+    # These DB tests insert source-object keys but never upload objects. Keep
+    # database cleanup real and model the empty external storage boundary.
+    storage = SimpleNamespace(delete_kb_files=AsyncMock(return_value=0))
+    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    yield
+    # Run while this boundary is installed; the global cleanup then has no rows.
+    await cleanup_created_knowledge_bases()
 
 
 class _DeterministicEmbedder:
@@ -166,7 +179,7 @@ class TestQueryDimValidation:
     @pytest.mark.database
     @pytest.mark.integration
     @pytest.mark.skipif(not _pg_available(), reason="DATABASE_URL required for cache-refresh regression")
-    async def test_add_document_chunks_refreshes_cached_dim(self):
+    async def test_add_document_chunks_refreshes_cached_dim(self, local_kb_storage):
         """Re-ingest with a new embedder dim must refresh the cached dim.
 
         Regression for the scenario where an operator swaps a KB's embedding
@@ -259,7 +272,7 @@ class TestQueryDimValidation:
     not _pg_available(),
     reason="DATABASE_URL not configured; set DATABASE_URL to enable pgvector dedup test",
 )
-async def test_reingest_with_fewer_chunks_removes_stale_rows():
+async def test_reingest_with_fewer_chunks_removes_stale_rows(local_kb_storage):
     """The regression we're protecting against.
 
     Ingest a document with 5 chunks. Re-ingest with 3 chunks (simulating a

@@ -191,7 +191,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.cancellation import wait_for_call_inactive
     from framework.context.tool_context import get_auth_principal, set_auth_principal
-    from framework.execution.runtime_context import RuntimeContext
+    from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
     from framework.execution.runtime_partition import bound_scope_partition
     from framework.services.client_request_cancellation import prepare_client_request_scope
     from framework.services.conversation_root_turn_service import (
@@ -326,7 +326,10 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             base_initial_seq=await ConversationService.reserve_conversation_part_seq_block(
                                 owned_conversation.id
                             ),
-                            base_request_context=RuntimeContext(budget_context=principal.runtime_budget_context),
+                            base_request_context=RuntimeContext(
+                                agent_invocation_mode=AgentInvocationMode.DIRECT,
+                                budget_context=principal.runtime_budget_context,
+                            ),
                             resources=resources,
                         )
 
@@ -574,7 +577,10 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                         else state.owner
                     ),
                     parent_call_id="unowned-parent" if outcome == "standalone_unowned_nested" else None,
-                    request_context=RuntimeContext(budget_context=principal.runtime_budget_context),
+                    request_context=RuntimeContext(
+                        agent_invocation_mode=AgentInvocationMode.DIRECT,
+                        budget_context=principal.runtime_budget_context,
+                    ),
                 )
                 if outcome != "standalone":
                     with pytest.raises(RootTurnAuthorityLost):
@@ -676,7 +682,9 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     )
     response = None
     try:
-        with bound_scope_partition(state.partition):
+        # This principal has a verified empty path, so durable admission uses
+        # a genuinely unpartitioned conversation rather than a fixture-only key.
+        with bound_scope_partition(None if outcome == "durable" else state.partition):
             if outcome == "durable":
                 client_call_id = RealTestDataFactory.create_unique_id("native-direct-client")
                 prepared_scope = await prepare_client_request_scope(client_call_id)

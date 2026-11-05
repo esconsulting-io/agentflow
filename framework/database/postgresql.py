@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
 from sqlalchemy.orm import defer
-from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
@@ -3753,10 +3753,11 @@ class PostgreSQLDatabase(
                     previous_state,
                     state,
                 )
-                if next_state == previous_state:
+                if json_values_equal(next_state, previous_state):
                     return self._artifact_to_data(db_artifact), previous_state, True
 
                 db_artifact.state = next_state
+                flag_modified(db_artifact, "state")
                 db_artifact.updated_at = utc_now_aware()
                 await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
                 updated_artifact = self._artifact_to_data(db_artifact)
@@ -3804,10 +3805,11 @@ class PostgreSQLDatabase(
                 previous_state,
                 state,
             )
-            if next_state == previous_state:
+            if json_values_equal(next_state, previous_state):
                 return self._artifact_to_data(db_artifact), previous_state
 
             db_artifact.state = next_state
+            flag_modified(db_artifact, "state")
             db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
             await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
             updated_artifact = self._artifact_to_data(db_artifact)
@@ -3852,9 +3854,10 @@ class PostgreSQLDatabase(
                     previous_state,
                     state,
                 )
-                state_changed = next_state != previous_state
+                state_changed = not json_values_equal(next_state, previous_state)
                 if state_changed:
                     db_artifact.state = next_state
+                    flag_modified(db_artifact, "state")
                     db_artifact.updated_at = utc_now_aware()
                 updated_artifact = self._artifact_to_data(db_artifact)
                 resolved_system_events = await self._build_system_events(
@@ -3933,9 +3936,10 @@ class PostgreSQLDatabase(
                     previous_state,
                     state,
                 )
-                state_changed = next_state != previous_state
+                state_changed = not json_values_equal(next_state, previous_state)
                 if state_changed:
                     db_artifact.state = next_state
+                    flag_modified(db_artifact, "state")
                     db_artifact.updated_at = utc_now_aware()
                 updated_artifact = self._artifact_to_data(db_artifact)
                 resolved_system_events = await self._build_system_events(
@@ -4018,10 +4022,11 @@ class PostgreSQLDatabase(
                         ):
                             merged_content[key] = value
                     content = merged_content
-                if content == current_content:
+                if json_values_equal(content, current_content):
                     return self._artifact_to_data(db_artifact)
 
                 db_artifact.content = content
+                flag_modified(db_artifact, "content")
                 db_artifact.updated_by_part_id = updated_by_part_id
                 db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
                 if bump_conversation_activity:
@@ -4080,9 +4085,10 @@ class PostgreSQLDatabase(
                         key: current_content[key] for key in preserve_content_keys if key in current_content
                     }
                     content = {**content, **preserved_content}
-                content_changed = content != current_content
+                content_changed = not json_values_equal(content, current_content)
                 if content_changed:
                     db_artifact.content = content
+                    flag_modified(db_artifact, "content")
                     db_artifact.updated_by_part_id = updated_by_part_id
                     db_artifact.updated_at = utc_now_aware()
                 updated_artifact = self._artifact_to_data(db_artifact)
@@ -4219,9 +4225,11 @@ class PostgreSQLDatabase(
                 state_changed = not json_values_equal(next_state, previous_state)
                 if content_changed:
                     db_artifact.content = content
+                    flag_modified(db_artifact, "content")
                     db_artifact.updated_by_part_id = updated_by_part_id
                 if state_changed:
                     db_artifact.state = next_state
+                    flag_modified(db_artifact, "state")
                 if content_changed or state_changed:
                     db_artifact.updated_at = utc_now_aware()
                 updated_artifact = self._artifact_to_data(db_artifact)

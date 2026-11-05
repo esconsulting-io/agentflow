@@ -15,6 +15,7 @@ from framework.batch import background_follow_up
 from framework.database._conversation_parts_mixin import PENDING_ROOT_WAKE_SQL
 from framework.database.connection import get_async_session, get_database
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.services.background_follow_up_jobs import background_follow_up_job_id
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox
@@ -52,12 +53,25 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
     actual_runs = []
 
     async def hold_generation() -> None:
-        from framework.batch.job_store import current_job_claim
         from framework.services.conversation_root_turn_service import current_root_turn
 
         lease = current_root_turn()
-        claim = current_job_claim()
-        assert lease is not None and lease.run_id is not None and claim is not None
+        assert lease is not None and lease.run_id is not None
+        # Internal wakes pass ownership explicitly; their persisted claim, rather
+        # than an ambient child-worker context, keeps this actual job in flight.
+        async with get_async_session() as session:
+            job = (
+                await session.execute(
+                    sa.text(
+                        "SELECT created_by_user_id, status, claim_token, "
+                        "lease_expires_at > CURRENT_TIMESTAMP AS lease_live "
+                        "FROM batch_jobs WHERE id=:id"
+                    ),
+                    {"id": background_follow_up_job_id(state.source_id)},
+                )
+            ).one()
+        assert job.created_by_user_id == state.owner
+        assert job.status == "processing" and job.claim_token is not None and job.lease_live is True
         run = await ConversationService.get_run(lease.run_id)
         assert run is not None and run.status == "running"
         assert (run.conversation_id, run.user_id, run.root_call_id) == (

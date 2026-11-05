@@ -28,16 +28,19 @@ from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
+    get_auth_principal,
     set_auth_principal,
     set_tenant_context,
 )
 from framework.database.connection import get_database
 from framework.identity.principal import canonical_principal_id
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.agent_dispatch import execute_agent_sub_agent
@@ -138,8 +141,21 @@ async def _dispatch_background(
         "type": "function",
         "function": {"name": tool_name, "arguments": json.dumps({"message": message, "blocking": False})},
     }
-    events = [event async for event in executor.execute(tool_calls=[tool_call], context=context, content="")]
-    assert not any(event.type == EventType.ERROR for event in events), events
+    principal = get_auth_principal()
+    assert principal is not None
+    async with standalone_conversation_writer(
+        conversation_id=context.conversation_id,
+        call_id=context.call_id,
+        parent_call_id=context.parent_call_id,
+        user_id=principal.user_id,
+        message_id=context.message_id,
+        agent_id=master._db_agent_id,
+    ) as run:
+        assert run is not None
+        with bind_response_root(context.call_id):
+            events = [event async for event in executor.execute(tool_calls=[tool_call], context=context, content="")]
+            assert not any(event.type == EventType.ERROR for event in events), events
+            assert await settle_conversation_run(run_id=run.id, status="completed") is None
 
 
 async def _job_payload(conversation_id: str, call_id: str) -> dict[str, Any]:
@@ -271,8 +287,23 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
         )
         turn_three.seq_counter = turn_two.seq_counter
         follow_up = "Refine the filing summary."
-        async for _ in execute_agent_sub_agent(master, research.name, follow_up, turn_three, persist_setup=True):
-            pass
+        principal = get_auth_principal()
+        assert principal is not None
+        async with standalone_conversation_writer(
+            conversation_id=conversation_id,
+            call_id=turn_three.call_id,
+            parent_call_id=turn_three.parent_call_id,
+            user_id=principal.user_id,
+            message_id=turn_three.message_id,
+            agent_id=master._db_agent_id,
+        ) as run:
+            assert run is not None
+            with bind_response_root(turn_three.call_id):
+                async for _ in execute_agent_sub_agent(
+                    master, research.name, follow_up, turn_three, persist_setup=True
+                ):
+                    pass
+                assert await settle_conversation_run(run_id=run.id, status="completed") is None
         remembered = _history_text(research.received[follow_up])
         assert _TASK_A in remembered and _ANSWER_A in remembered, research.received[follow_up]
         assert _TASK_B in remembered, research.received[follow_up]

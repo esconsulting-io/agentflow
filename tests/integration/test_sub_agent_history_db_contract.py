@@ -17,6 +17,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [
     pytest.mark.integration,
@@ -188,7 +189,7 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
         ]
 
         for part in parts:
-            await db.create_conversation_part(part)
+            await insert_historical_conversation_parts(part)
 
         # before current invocation: include only prior Tasks invocations
         history = await db.get_sub_agent_history_parts(

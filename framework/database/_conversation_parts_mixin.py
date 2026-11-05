@@ -846,9 +846,11 @@ class _ConversationPartsMixin:
             if request_hint is None:
                 return None
             request_conversation_id = request_hint.conversation_id
-            from framework.services.response_write_fences import fence_part_writer_in_session
+            from framework.services.response_write_fences import fence_execution_completion_in_session
 
-            await fence_part_writer_in_session(active_session, request_hint)
+            await fence_execution_completion_in_session(
+                active_session, request_hint, response_part_id, request_updates, response_updates
+            )
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": request_conversation_id},
@@ -1978,7 +1980,7 @@ class _ConversationPartsMixin:
                     JOIN conversation_parts u ON u.id=r.message_id AND u.conversation_id=r.conversation_id
                     WHERE r.conversation_id=:conversation_id AND u.part_type='user'
                       AND (u.seq>=:from_seq OR u.id=:preserve_part_id)
-                      AND (:current_run_id IS NULL OR r.id<>:current_run_id)
+                      AND r.id IS DISTINCT FROM CAST(:current_run_id AS text)
                 """),
                             {
                                 "conversation_id": conversation_id,

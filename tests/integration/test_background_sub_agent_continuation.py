@@ -1,6 +1,7 @@
 """Real PostgreSQL proof: continuation is atomic, isolated, and idempotent."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -25,7 +26,8 @@ from framework.batch.job_store import (
 )
 from framework.batch.processor import _approved_sub_agent_runner, _validate_sub_agent_approval_arguments
 from framework.cancellation import cancel_call, wait_for_call_inactive
-from framework.context.tool_context import clear_context, set_tool_approval_policies
+from framework.context.tool_context import clear_context, get_agent_id, get_user_id, set_tool_approval_policies
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import ConversationGrant
 from framework.exceptions import ToolError
@@ -34,10 +36,12 @@ from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.services import executable_approval
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.sub_agent_continuation import continue_sub_agent
 from framework.services.sub_agent_messaging_service import SubAgentJob
 from framework.tools.runtime_context import (
@@ -46,8 +50,26 @@ from framework.tools.runtime_context import (
     ToolPrincipalContext,
     ToolRuntimeContext,
 )
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal.background_sub_agents import get_sub_agent_progress, message_sub_agent
+
+
+@asynccontextmanager
+async def _parent_turn(conversation_id: str, call_id: str):
+    """Actual caller admission for live approval/continuation writes, never a worker claim."""
+    async with standalone_conversation_writer(
+        conversation_id=conversation_id,
+        call_id=call_id,
+        parent_call_id=None,
+        user_id=get_user_id(),
+        message_id=None,
+        agent_id=get_agent_id(),
+    ) as run:
+        assert run is not None
+        with bind_response_root(call_id):
+            yield
+            assert await settle_conversation_run(run_id=run.id, status="completed", error_info=None) is None
 
 
 async def _delete_owned_job_after_drain(job_id: str) -> None:
@@ -74,14 +96,15 @@ class _HandoffChild(SubAgent):
     [("completed", None), ("failed", "incomplete"), ("failed", None), ("cancelled", None)],
 )
 async def test_competing_continuations_keep_one_successor_and_own_history(
-    requires_database, monkeypatch, terminal_status, terminal_outcome
+    owned_agent_runtime, monkeypatch, terminal_status, terminal_outcome
 ):
     tenant = get_current_tenant()
-    user_id = canonical_test_user_id("continuation-owner")
-    set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=user_id, agent_id="parent-agent")
+    user_id = owned_agent_runtime.identity.user_id
+    parent_agent_id = owned_agent_runtime.identity.agent_id
+    set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=user_id, agent_id=parent_agent_id)
     set_tool_approval_policies("always")
     conv = await ConversationService.create_conversation(
-        title="Background continuation regression", owner_user_id=user_id
+        title="Background continuation regression", owner_user_id=user_id, agent_id=parent_agent_id
     )
     db = await get_database()
     call_id = f"child_{uuid4().hex}"
@@ -89,10 +112,10 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
     runtime = ToolRuntimeContext(
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
-        identity=ToolPrincipalContext(tenant_id=tenant, user_id=user_id, agent_id="parent-agent"),
+        identity=ToolPrincipalContext(tenant_id=tenant, user_id=user_id, agent_id=parent_agent_id),
     )
     config = {
-        "agent_id": "parent-agent",
+        "agent_id": parent_agent_id,
         "parent_call_id": "parent",
         "root_call_id": "parent",
         "conversation_id": conv.id,
@@ -108,76 +131,82 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
         await create_job(job_id, user_id, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant))
         seq = await db.reserve_conversation_part_seq_block(conv.id, 4)
         for scope, text, offset in [(call_id, "Reached 5 of 6", 0), ("unrelated", "OTHER CHILD SECRET", 1)]:
-            await ExecutionService.record_agent_text_segment(
-                conversation_id=conv.id,
-                call_id=scope,
-                parent_call_id=scope,
-                root_call_id="parent",
-                content=text,
-                seq=seq + offset,
+            await insert_historical_conversation_parts(
+                ConversationPartData(
+                    id=f"seg_{scope}",
+                    conversation_id=conv.id,
+                    part_type="agent_text",
+                    call_id=scope,
+                    parent_call_id=scope,
+                    root_call_id="parent",
+                    content=text,
+                    seq=seq + offset,
+                    status="completed",
+                )
             )
-        await ExecutionService.start_execution_part(
-            call_id=call_id,
-            conversation_id=conv.id,
-            tool_name="Counter",
-            part_type="sub_agent_request",
-            input_data=json.loads(config["raw_args"]),
-            display_metadata={"display_name": "Relay counter", "icon": "keyword-tag"},
-            parent_call_id="parent",
-            root_call_id="parent",
-            seq=seq + 2,
-        )
-        if terminal_status == "completed":
-            child = _HandoffChild(name="Counter", llm_service=SimpleNamespace())
-
-            async def execute_approved(*, message, **kwargs):
-                assert json.loads(message)["ticket_id"] == "approved-ticket"
-                persisted = await db.get_conversation_part(build_execution_part_id(conv.id, call_id))
-                assert persisted.input_data["ticket_id"] == "approved-ticket"
-                yield Event.end(call_id=call_id, result="Reached 5 of 6")
-
-            monkeypatch.setattr(child, "execute_as_tool", execute_approved)
-            # The approval card reaches the chat owner; this harness has no live client or delegated principal.
-            monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
-            async for event in _approved_sub_agent_runner(
-                sub_agent=child,
-                approval_config=ApprovalConfig(timeout_seconds=30),
-                raw_args=config["raw_args"],
-                tool_call_id=call_id,
-                tool_name="Counter",
+        async with _parent_turn(conv.id, "parent"):
+            await ExecutionService.start_execution_part(
+                call_id=call_id,
                 conversation_id=conv.id,
-                message_id=None,
+                tool_name="Counter",
+                part_type="sub_agent_request",
+                input_data=json.loads(config["raw_args"]),
+                display_metadata={"display_name": "Relay counter", "icon": "keyword-tag"},
                 parent_call_id="parent",
                 root_call_id="parent",
-                cancellation_token=asyncio.Event(),
-                runner_kwargs={},
-                unattended=False,
-            ):
-                if event.type == EventType.APPROVAL_REQUIRED:
-                    await get_approval_manager().respond_to_approval(
-                        event.content["id"],
-                        ApprovalStatus.APPROVED,
-                        user_id,
-                        modified_arguments={"ticket_id": "approved-ticket", "blocking": False},
-                    )
-        await ExecutionService.complete_execution_part(
-            build_execution_part_id(conv.id, call_id),
-            output_data={"result": "Reached 5 of 6"},
-            status=terminal_status,
-            extra_metadata={"terminal_outcome": terminal_outcome, "stop_reason": "max_turns", "truncated": True}
-            if terminal_outcome
-            else {},
-        )
-        ownership = await mark_processing(job_id)
-        assert ownership is not None
-        if terminal_status == "completed":
-            await mark_completed(ownership)
-        elif terminal_status == "cancelled":
-            await mark_cancelled(job_id)
-        else:
-            await mark_failed(ownership, "incomplete")
-        job = await get_status(job_id)
-        assert job is not None
+                seq=seq + 2,
+            )
+            if terminal_status == "completed":
+                child = _HandoffChild(name="Counter", llm_service=SimpleNamespace())
+
+                async def execute_approved(*, message, **kwargs):
+                    assert json.loads(message)["ticket_id"] == "approved-ticket"
+                    persisted = await db.get_conversation_part(build_execution_part_id(conv.id, call_id))
+                    assert persisted.input_data["ticket_id"] == "approved-ticket"
+                    yield Event.end(call_id=call_id, result="Reached 5 of 6")
+
+                monkeypatch.setattr(child, "execute_as_tool", execute_approved)
+                # The approval card reaches the chat owner; this harness has no live client or delegated principal.
+                monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
+                async for event in _approved_sub_agent_runner(
+                    sub_agent=child,
+                    approval_config=ApprovalConfig(timeout_seconds=30),
+                    raw_args=config["raw_args"],
+                    tool_call_id=call_id,
+                    tool_name="Counter",
+                    conversation_id=conv.id,
+                    message_id=None,
+                    parent_call_id="parent",
+                    root_call_id="parent",
+                    cancellation_token=asyncio.Event(),
+                    runner_kwargs={},
+                    unattended=False,
+                ):
+                    if event.type == EventType.APPROVAL_REQUIRED:
+                        await get_approval_manager().respond_to_approval(
+                            event.content["id"],
+                            ApprovalStatus.APPROVED,
+                            user_id,
+                            modified_arguments={"ticket_id": "approved-ticket", "blocking": False},
+                        )
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(conv.id, call_id),
+                output_data={"result": "Reached 5 of 6"},
+                status=terminal_status,
+                extra_metadata={"terminal_outcome": terminal_outcome, "stop_reason": "max_turns", "truncated": True}
+                if terminal_outcome
+                else {},
+            )
+            ownership = await mark_processing(job_id)
+            assert ownership is not None
+            if terminal_status == "completed":
+                await mark_completed(ownership)
+            elif terminal_status == "cancelled":
+                await mark_cancelled(job_id)
+            else:
+                await mark_failed(ownership, "incomplete")
+            job = await get_status(job_id)
+            assert job is not None
 
         progress = await get_sub_agent_progress(job_id, runtime=runtime)
         assert progress["status"] == terminal_status
@@ -195,60 +224,67 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             assert (await get_status(job_id))["status"] == terminal_status
             return
 
-        attempts = await asyncio.gather(
-            *(
-                message_sub_agent(job_id, "Finish round 6", continue_after_reply=False, runtime=runtime)
-                for _ in range(2)
-            ),
-            return_exceptions=True,
-        )
-        accepted = [result for result in attempts if isinstance(result, dict)]
-        rejected = [result for result in attempts if isinstance(result, ToolError)]
-        assert len(accepted) == len(rejected) == 1, attempts
-        assert accepted[0]["task_id"] == successor_id
-        assert accepted[0]["continued_from_task_id"] == job_id
-        assert rejected[0].error_type == "TASK_NOT_RUNNING"
-        successor_call_id = f"continue_{sha256(job_id.encode()).hexdigest()[:32]}"
-        successor = await get_status(successor_id)
-        assert successor is not None and successor["status"] == "queued"
-        resumed = successor["metadata"]["config"]
-        assert RuntimeContext.from_payload(resumed["request_context"]).background_task_id == successor_id
-        assert resumed["continuation_approval_policy"] == "always"
-        history = json.dumps(resumed["scoped_history"])
-        assert "Earlier round: 4" in history and "Reached 5 of 6" in history
-        assert "OTHER CHILD SECRET" not in history
-        resumed_args = json.loads(resumed["raw_args"])
-        child = _HandoffChild(name="Counter", llm_service=SimpleNamespace())
-        _validate_sub_agent_approval_arguments(child, tool_name="Counter", arguments=resumed_args)
-        assert resumed_args == {
-            "ticket_id": "approved-ticket" if terminal_status == "completed" else "ticket-6",
-            "blocking": False,
-        }
-        part = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
-        assert part is not None and part.status == "queued"
-        assert part.extra_metadata["continued_from_task_id"] == job_id
-        assert part.display_metadata == {"display_name": "Relay counter", "icon": "keyword-tag"}
-        assert (await get_status(job_id))["status"] == terminal_status
-        delegated = await db.get_conversation_part(f"dq_{successor_call_id}")
-        assert delegated is not None and delegated.content == "Finish round 6"
-        assert delegated.parent_call_id == successor_call_id
-        pending = await ConversationService.get_pending_injections(conv.id, successor_call_id)
-        assert [(part.content, part.extra_metadata["continue_after_reply"]) for part in pending] == [
-            ("Finish round 6", False)
-        ]
-        assert resumed["initial_seq"] > delegated.seq > part.seq
-        next_reserved = await db.reserve_conversation_part_seq_block(conv.id, 1)
-        assert next_reserved >= part.seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
-        ownership = await mark_processing(successor_id)
-        assert ownership is not None
-        await mark_completed(ownership)
-        successor = await get_status(successor_id)
-        second = await message_sub_agent(successor_id, "Report the final count", mode="send", runtime=runtime)
-        second_successor_id = second["task_id"]
-        second_job = await get_status(second_successor_id)
-        second_history = json.dumps(second_job["metadata"]["config"]["scoped_history"])
-        assert "Finish round 6" in second_history
-        assert "Reached 5 of 6" in second_history and "Earlier round: 4" in second_history
+        async with _parent_turn(conv.id, "parent_next"):
+            attempts = await asyncio.gather(
+                *(
+                    message_sub_agent(job_id, "Finish round 6", continue_after_reply=False, runtime=runtime)
+                    for _ in range(2)
+                ),
+                return_exceptions=True,
+            )
+            accepted = [result for result in attempts if isinstance(result, dict)]
+            rejected = [result for result in attempts if isinstance(result, ToolError)]
+            assert len(accepted) == len(rejected) == 1, attempts
+            assert accepted[0]["task_id"] == successor_id
+            assert accepted[0]["continued_from_task_id"] == job_id
+            assert rejected[0].error_type == "TASK_NOT_RUNNING"
+            successor_call_id = f"continue_{sha256(job_id.encode()).hexdigest()[:32]}"
+            successor = await get_status(successor_id)
+            assert successor is not None and successor["status"] == "queued"
+            resumed = successor["metadata"]["config"]
+            assert RuntimeContext.from_payload(resumed["request_context"]).background_task_id == successor_id
+            assert resumed["continuation_approval_policy"] == "always"
+            history = json.dumps(resumed["scoped_history"])
+            assert "Earlier round: 4" in history and "Reached 5 of 6" in history
+            assert "OTHER CHILD SECRET" not in history
+            resumed_args = json.loads(resumed["raw_args"])
+            child = _HandoffChild(name="Counter", llm_service=SimpleNamespace())
+            _validate_sub_agent_approval_arguments(child, tool_name="Counter", arguments=resumed_args)
+            assert resumed_args == {
+                "ticket_id": "approved-ticket" if terminal_status == "completed" else "ticket-6",
+                "blocking": False,
+            }
+            part = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
+            assert part is not None and part.status == "queued"
+            assert part.extra_metadata["continued_from_task_id"] == job_id
+            assert part.display_metadata == {"display_name": "Relay counter", "icon": "keyword-tag"}
+            assert (await get_status(job_id))["status"] == terminal_status
+            delegated = await db.get_conversation_part(f"dq_{successor_call_id}")
+            assert delegated is not None and delegated.content == "Finish round 6"
+            assert delegated.parent_call_id == successor_call_id
+            pending = await ConversationService.get_pending_injections(conv.id, successor_call_id)
+            assert [(part.content, part.extra_metadata["continue_after_reply"]) for part in pending] == [
+                ("Finish round 6", False)
+            ]
+            assert resumed["initial_seq"] > delegated.seq > part.seq
+            next_reserved = await db.reserve_conversation_part_seq_block(conv.id, 1)
+            assert next_reserved >= part.seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            # Business terminal fixture for another continuation; this asserts no worker execution.
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(conv.id, successor_call_id),
+                output_data={"result": "Finished round 6"},
+                status="completed",
+            )
+            ownership = await mark_processing(successor_id)
+            assert ownership is not None
+            await mark_completed(ownership)
+            successor = await get_status(successor_id)
+            second = await message_sub_agent(successor_id, "Report the final count", mode="send", runtime=runtime)
+            second_successor_id = second["task_id"]
+            second_job = await get_status(second_successor_id)
+            second_history = json.dumps(second_job["metadata"]["config"]["scoped_history"])
+            assert "Finish round 6" in second_history
+            assert "Reached 5 of 6" in second_history and "Earlier round: 4" in second_history
     finally:
         if second_successor_id:
             await _delete_owned_job_after_drain(second_successor_id)
@@ -260,14 +296,21 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
 
 
 @pytest.mark.asyncio
-async def test_continuation_rolls_back_job_and_request_when_query_persistence_fails(requires_database, monkeypatch):
-    conv = await ConversationService.create_conversation(title="Continuation rollback regression")
+async def test_continuation_rolls_back_job_and_request_when_query_persistence_fails(owned_agent_runtime, monkeypatch):
+    user_id = owned_agent_runtime.identity.user_id
+    parent_agent_id = owned_agent_runtime.identity.agent_id
+    conv = await ConversationService.create_conversation(
+        title="Continuation rollback regression", owner_user_id=user_id, agent_id=parent_agent_id
+    )
     db = await get_database()
     call_id = f"child_{uuid4().hex}"
     job_id = sub_agent_async_job_id(conv.id, call_id)
     successor_call_id = f"continue_{sha256(job_id.encode()).hexdigest()[:32]}"
     successor_id = sub_agent_async_job_id(conv.id, successor_call_id)
     config = {
+        "agent_id": parent_agent_id,
+        "parent_call_id": "parent",
+        "root_call_id": "parent",
         "conversation_id": conv.id,
         "tool_call_id": call_id,
         "tool_name": "Counter",
@@ -276,9 +319,9 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
     }
     runtime = ToolRuntimeContext(
-        execution=ToolExecutionContext(call_id="message", parent_call_id="parent", root_call_id="parent"),
+        execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
-        identity=ToolPrincipalContext(tenant_id=get_current_tenant()),
+        identity=ToolPrincipalContext(tenant_id=get_current_tenant(), user_id=user_id, agent_id=parent_agent_id),
     )
     create_part = db.create_conversation_part
 
@@ -287,51 +330,68 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
             raise RuntimeError("query write failed")
         return await create_part(part, **kwargs)
 
-    await ExecutionService.start_execution_part(
-        call_id=call_id,
-        conversation_id=conv.id,
-        tool_name="Counter",
-        part_type="sub_agent_request",
-        input_data={"message": "Count"},
-        seq=await db.reserve_conversation_part_seq_block(conv.id, 1),
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=build_execution_part_id(conv.id, call_id),
+            conversation_id=conv.id,
+            call_id=call_id,
+            tool_name="Counter",
+            part_type="sub_agent_request",
+            input_data={"message": "Count"},
+            parent_call_id="parent",
+            root_call_id="parent",
+            status="completed",
+            seq=await db.reserve_conversation_part_seq_block(conv.id, 1),
+        )
     )
+    await create_job(
+        job_id, user_id, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=get_current_tenant())
+    )
+    ownership = await mark_processing(job_id)
+    assert ownership is not None
+    assert await mark_completed(ownership)
+    predecessor = await get_status(job_id)
+    assert predecessor is not None and predecessor["status"] == "completed"
     monkeypatch.setattr(db, "create_conversation_part", fail_query_write)
     try:
-        with pytest.raises(RuntimeError, match="query write failed"):
-            await continue_sub_agent(
-                SubAgentJob(
-                    task_id=job_id,
-                    raw_status="completed",
-                    job={"id": job_id, "status": "completed"},
-                    conversation_id=conv.id,
-                    tool_call_id=call_id,
-                    tool_name="Counter",
-                    root_call_id=None,
-                    config=config,
-                ),
-                message="Continue",
-                runtime=runtime,
-                continue_after_reply=False,
-            )
+        async with _parent_turn(conv.id, "parent_next"):
+            with pytest.raises(RuntimeError, match="query write failed"):
+                await continue_sub_agent(
+                    SubAgentJob(
+                        task_id=job_id,
+                        raw_status="completed",
+                        job=predecessor,
+                        conversation_id=conv.id,
+                        tool_call_id=call_id,
+                        tool_name="Counter",
+                        root_call_id="parent",
+                        config=config,
+                    ),
+                    message="Continue",
+                    runtime=runtime,
+                    continue_after_reply=False,
+                )
         assert await get_status(successor_id) is None
         assert await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id)) is None
     finally:
         await _delete_owned_job_after_drain(successor_id)
+        await _delete_owned_job_after_drain(job_id)
         await ConversationService.delete_conversation(conv.id)
 
 
 @pytest.mark.asyncio
-async def test_continuation_rechecks_current_editor_scope_before_exposing_or_copying_history(owned_tenant):
+async def test_continuation_rechecks_current_editor_scope_before_exposing_or_copying_history(owned_agent_runtime):
     """Revoked grants/foreign invocations cannot read history, launch a successor, or discover task IDs."""
-    tenant = owned_tenant
-    actor = canonical_test_user_id(f"continuation-editor-{uuid4().hex}")
+    tenant = get_current_tenant()
+    actor = owned_agent_runtime.identity.user_id
+    parent_agent_id = owned_agent_runtime.identity.agent_id
     owner = canonical_test_user_id(f"continuation-owner-{uuid4().hex}")
-    set_full_context_fixture(None, tenant, actor, agent_id="parent-agent")
+    set_full_context_fixture(None, tenant, actor, agent_id=parent_agent_id)
     set_tool_approval_policies("always")
     partition = f"continuation:{uuid4().hex}"
     try:
         with bound_scope_partition(partition):
-            conv = await ConversationService.create_conversation(owner_user_id=owner)
+            conv = await ConversationService.create_conversation(owner_user_id=owner, agent_id=parent_agent_id)
             db = await get_database()
             call_id, root, parent = (f"{name}_{uuid4().hex}" for name in ("child", "root", "manager"))
             task_id = sub_agent_async_job_id(conv.id, call_id)
@@ -340,10 +400,10 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             runtime = ToolRuntimeContext(
                 execution=ToolExecutionContext(call_id="message", parent_call_id=parent, root_call_id=root),
                 conversation=ToolConversationContext(conversation_id=conv.id),
-                identity=ToolPrincipalContext(tenant_id=tenant, user_id=actor, agent_id="parent-agent"),
+                identity=ToolPrincipalContext(tenant_id=tenant, user_id=actor, agent_id=parent_agent_id),
             )
             config = {
-                "agent_id": "parent-agent",
+                "agent_id": parent_agent_id,
                 "parent_call_id": parent,
                 "root_call_id": root,
                 "conversation_id": conv.id,
@@ -356,15 +416,32 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 task_id, actor, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant)
             )
             seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
-            await ExecutionService.start_execution_part(
-                call_id=call_id,
-                conversation_id=conv.id,
-                tool_name="Counter",
-                part_type="sub_agent_request",
-                input_data={"ticket_id": "approved-ticket", "blocking": False},
-                parent_call_id=parent,
-                root_call_id=root,
-                seq=seq,
+            request_id = build_execution_part_id(conv.id, call_id)
+            await insert_historical_conversation_parts(
+                ConversationPartData(
+                    id=request_id,
+                    conversation_id=conv.id,
+                    call_id=call_id,
+                    tool_name="Counter",
+                    part_type="sub_agent_request",
+                    input_data={"ticket_id": "approved-ticket", "blocking": False},
+                    parent_call_id=parent,
+                    root_call_id=root,
+                    status="completed",
+                    seq=seq,
+                ),
+                ConversationPartData(
+                    id=build_execution_response_part_id(request_id),
+                    conversation_id=conv.id,
+                    call_id=call_id,
+                    tool_name="Counter",
+                    part_type="sub_agent_response",
+                    parent_call_id=parent,
+                    root_call_id=root,
+                    output_data={"result": "Finished the selected private task"},
+                    status="completed",
+                    seq=seq + 1,
+                ),
             )
             # Keep an identically scoped runnable task so every rejection also tests the discovery catalog.
             runnable_call = f"runnable_{uuid4().hex}"
@@ -390,11 +467,6 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                         tenant_id=tenant,
                     ),
                 )
-            await ExecutionService.complete_execution_part(
-                build_execution_part_id(conv.id, call_id),
-                output_data={"result": "Finished the selected private task"},
-                status="completed",
-            )
             ownership = await mark_processing(task_id)
             assert ownership is not None
             await mark_completed(ownership)
@@ -450,7 +522,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             foreign_tenant = ToolRuntimeContext(
                 execution=runtime.execution,
                 conversation=runtime.conversation,
-                identity=ToolPrincipalContext(tenant_id="foreign-tenant", user_id=actor, agent_id="parent-agent"),
+                identity=ToolPrincipalContext(tenant_id="foreign-tenant", user_id=actor, agent_id=parent_agent_id),
             )
             await rejected(foreign_tenant)
             for caller_parent, caller_root in [("sibling", root), (parent, "foreign-root"), (root, root)]:
@@ -466,7 +538,8 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             await grant(None)
             await rejected(runtime)  # Current revocation, despite original ownership of the job.
             await grant("editor")
-            accepted = await message_sub_agent(task_id, "Continue with current approval", runtime=runtime)
+            async with _parent_turn(conv.id, root):
+                accepted = await message_sub_agent(task_id, "Continue with current approval", runtime=runtime)
             assert accepted["task_id"] == successor_id
             successor = await get_status(successor_id)
             resumed = successor["metadata"]["config"]

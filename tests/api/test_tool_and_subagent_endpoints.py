@@ -24,6 +24,7 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.entity_resolvers import ContextRefResolution
+from framework.database.base import ConversationData, ConversationPartData
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -33,7 +34,9 @@ from framework.models.executable import Event, ExecutionContext, ExecutionMetric
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.utils import request_dedup as request_dedup_module
+from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.request_dedup import RequestLockUnavailable
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
@@ -76,14 +79,17 @@ def _conversation_stub(
     metadata: dict[str, object] | None = None,
     access_level: str = "owner",
 ):
-    return types.SimpleNamespace(
+    return ConversationData(
         id=conversation_id,
+        owner_user_id=canonical_test_user_id("auth0|test-user"),
         agent_id=agent_id,
         title=None,
-        metadata=metadata or {},
+        metadata=metadata if metadata is not None else {},
         replay_version=0,
         origin_type=origin_type,
         access_level=access_level,
+        created_at=utc_now_naive(),
+        updated_at=utc_now_naive(),
     )
 
 
@@ -255,6 +261,12 @@ def test_registry(monkeypatch):
         AsyncMock(return_value=None),
     )
     patch_root_turn_ownership(monkeypatch, execution_endpoints, direct_mod=direct_run_endpoints)
+
+    async def _reload_current_conversation(conversation_id: str, **_kwargs):
+        return await execution_endpoints.ConversationService.get_conversation(conversation_id)
+
+    monkeypatch.setattr(execution_endpoints, "_reload_chat_conversation_for_turn", _reload_current_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "_reload_chat_conversation_for_turn", _reload_current_conversation)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     monkeypatch.setattr(direct_run_endpoints, "get_database", AsyncMock(return_value=object()))
@@ -277,7 +289,8 @@ def test_registry(monkeypatch):
         AsyncMock(return_value=None),
     )
     try:
-        yield registry
+        with nonpersistent_agent_admission():
+            yield registry
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(get_current_principal, None)
@@ -519,7 +532,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 5
 
     monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", recall_archival_mock)
@@ -885,6 +898,18 @@ async def test_subagent_run_direct_accepts_regenerate_marker(test_registry, monk
             user_seq=11,
         )
 
+    regenerate_target = ConversationPartData(
+        id="part-user-1",
+        conversation_id="c_direct_regen",
+        part_type="user",
+        seq=11,
+        content="Original request",
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "get_conversation_part",
+        AsyncMock(side_effect=lambda part_id: regenerate_target if part_id == regenerate_target.id else None),
+    )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(direct_run_endpoints, "_prepare_agent_chat_run", _mock_prepare_agent_chat_run)
@@ -941,7 +966,7 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 17
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
@@ -1030,7 +1055,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 1
 
     # Capture the (user_id, agent_id) the recall paths see — the sub-agent's
@@ -1131,7 +1156,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 88
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -1277,7 +1302,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
         user_parts.append(kwargs)
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 42
 
     monkeypatch.setattr(
@@ -1350,7 +1375,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 10
 
     start_run = AsyncMock(return_value="run-sub-cancel")
@@ -1539,7 +1564,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
         )
 
     assert resp.status_code == 503
-    assert "conversation run tracking could not start" in resp.json()["detail"]
+    assert resp.json()["detail"] == "Persisted direct execution requires its durable run"
     start_run.assert_awaited_once()
     start_detached.assert_not_awaited()
     sse_lease.release.assert_called_once_with()
@@ -1622,7 +1647,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 11
 
     class _MockSettingsService:
@@ -1730,7 +1755,7 @@ async def test_subagent_run_direct_persists_trace_phases_only_when_debug(
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 31
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -1787,7 +1812,7 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     async def _mock_add_user_message_part(**_kwargs):
         return None
 
-    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         return 0
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -2878,7 +2903,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
         )
 
     assert resp.status_code == 503
-    assert "conversation run tracking could not start" in resp.json()["detail"]
+    assert resp.json()["detail"] == "Persisted direct execution requires its durable run"
     resolve_conversation.assert_awaited_once()
     start_run.assert_awaited_once()
     start_execution_part.assert_not_awaited()

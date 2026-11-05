@@ -206,7 +206,12 @@ async def test_retry_reuses_the_message_and_settles_its_own_run(chat, monkeypatc
     parts = await ConversationService.get_conversation_parts(conversation_id)
     assert [part.id for part in parts if part.part_type == "user"] == [message_id]
     user = next(part for part in parts if part.id == message_id)
-    assert (user.seq, user.started_at) == (original_user.seq, original_user.started_at)
+    assert (user.id, user.seq, user.started_at, user.root_call_id) == (
+        original_user.id,
+        original_user.seq,
+        original_user.started_at,
+        original_user.root_call_id,
+    )
     # The first attempt's error reply is retired; the retry's own is live.
     errors = [part for part in parts if (part.extra_metadata or {}).get("is_error")]
     assert {part.root_call_id for part in errors} == {second.root_call_id}
@@ -518,7 +523,7 @@ async def test_retry_rejects_current_execution_configuration_drift(chat, monkeyp
     previous_settings = await db.get_user_settings(OWNER)
     if changed_owner == "prompt":
         block = await db.create_prompt_block(
-            name=f"retry-policy-{uuid.uuid4().hex[:8]}",
+            name=f"retry_policy_{uuid.uuid4().hex[:8]}",
             description="Retry accepted prompt",
             message="system",
             block_type="static",

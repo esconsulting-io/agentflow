@@ -97,8 +97,11 @@ async def run_human_turn(state: CompletionIntent, run_id: str):
     """A root run that is not a follow-up: the stand-in for the admitted foreground chat turn."""
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
     with bound_scope_partition(state.partition):
+        run = await ConversationService.get_run(run_id)
+        assert run is not None and run.conversation_id == state.cid and run.user_id == state.owner
         return await trigger_agent_follow_up(
             conversation_id=state.cid,
+            root_call_id=run.root_call_id,
             prompt="What is the status?",
             seed_part_id=f"{run_id}_input",
             trigger_type="user_chat",

@@ -36,6 +36,7 @@ from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
@@ -45,6 +46,20 @@ pytestmark = [
 ]
 
 CONV_ID = "conv_ordering_test"
+
+
+@pytest.fixture
+def mocked_sub_agent_persistence():
+    """Dispatch/history components already mock every transcript and sequence owner.
+
+    Do not turn placeholder conversation IDs into real admitted runs or leak
+    trace SQL after teardown. Real writer/claim proof belongs to the PG flows.
+    """
+    with (
+        nonpersistent_agent_admission(),
+        patch("framework.agents.trace_phases.persist_trace_phase_completion", new=AsyncMock()),
+    ):
+        yield
 
 
 def _delegated_user_text(message: dict) -> str:
@@ -196,6 +211,7 @@ class TestScopedHistoryOrdering:
         assert strip_seq_keys(history)[2] == {"role": "assistant", "content": "Done."}
 
 
+@pytest.mark.usefixtures("mocked_sub_agent_persistence")
 class TestInitialSeqPropagation:
     """Verify that sub-agent.run() receives initial_seq from the parent context."""
 
@@ -985,6 +1001,7 @@ class _RecordingSub(SubAgent):
         )
 
 
+@pytest.mark.usefixtures("mocked_sub_agent_persistence")
 class TestScopedHistoryCaching:
     """ToolExecutor delegates scoped-history reuse to the shared cache helper."""
 
@@ -1105,65 +1122,6 @@ class TestScopedHistoryCaching:
         assert first is not second
 
     @pytest.mark.asyncio
-    async def test_distinct_before_seq_rebuilds_again(self):
-        """A different before_seq is a cache miss — correctness over reuse: the
-        growing transcript must be re-read and re-parsed for the new cutoff.
-        """
-        master = Agent(name="MemoMaster2")
-        sub = _RecordingSub(name="MemoSub2", description="test")
-        master.register_sub_agent(sub)
-
-        prior_parts = [
-            _make_part("user", "Q", seq=5, parent_call_id="inv1"),
-            _make_part("agent_text", "A", seq=7, parent_call_id="inv1", call_id="inv1"),
-        ]
-        executor = ToolExecutor(
-            tool_manager=master.tool_manager,
-            memory_manager=master.memory_manager,
-            agent_name=master.name,
-        )
-        get_history = AsyncMock(return_value=build_sub_agent_scoped_history(prior_parts))
-
-        def _ctx(seq_start: int) -> ExecutionContext:
-            ctx = ExecutionContext(
-                call_id=build_call_id("memo_parent2"),
-                stream=True,
-                verbose=False,
-                conversation_id="conv_memo2",
-                message_id="m1",
-                conversation_history=self._prior_history_with_sub_agent_segment("MemoSub2"),
-            )
-            for _ in range(seq_start):
-                ctx.next_seq()
-            return ctx
-
-        with (
-            patch(
-                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
-                get_history,
-            ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
-        ):
-            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub2", "d1"), context=_ctx(50)):
-                pass
-            async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub2", "d2"), context=_ctx(80)):
-                pass
-
-        # Distinct before_seq -> two helper reads, no stale reuse.
-        assert get_history.await_count == 2
-        assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [50, 80]
-
-    @pytest.mark.asyncio
     async def test_out_of_order_concurrent_history_rebuilds_do_not_share_executor_memo(self):
         """Concurrent duplicate sub-agent calls rely on the shared cache helper."""
         master = Agent(name="MemoMasterRace")
@@ -1176,12 +1134,15 @@ class TestScopedHistoryCaching:
             agent_name=master.name,
         )
         seen_before_seq: list[int] = []
+        second_read_entered = asyncio.Event()
 
         async def _get_history(**kwargs):
             before_seq = kwargs["before_seq"]
             seen_before_seq.append(before_seq)
             if len(seen_before_seq) == 1:
-                await asyncio.sleep(0.05)
+                await second_read_entered.wait()
+            else:
+                second_read_entered.set()
             return build_sub_agent_scoped_history(
                 [
                     _make_part("user", f"Q {before_seq}", seq=5, parent_call_id="inv1"),
@@ -1223,9 +1184,13 @@ class TestScopedHistoryCaching:
             ),
             patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
-            await asyncio.gather(_run(50, "r1"), _run(80, "r2"))
+            async with asyncio.timeout(5):
+                await asyncio.gather(_run(50, "r1"), _run(80, "r2"))
 
         assert sorted(seen_before_seq) == [50, 80]
+        assert sorted(
+            (_delegated_user_text(history[0]), history[1]["content"]) for history in _RecordingSub.received_histories
+        ) == [("Q 50", "A 50"), ("Q 80", "A 80")]
 
     @pytest.mark.asyncio
     async def test_successful_empty_history_flows_through_shared_cache_helper(self):

@@ -18,6 +18,7 @@ from framework.knowledge.knowledge_base import (
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
+from framework.tools.tool_manager import ToolManager
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.session_database import SESSION_TENANT
@@ -284,14 +285,14 @@ class FakeAgent:
 
         self.config = AgentConfig(name=name, **self._config_overrides, max_reflection_attempts=0, keep_messages=30)
 
-        self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()
+        self.tool_manager = ToolManager(name)
         self.last_input = None
         self.last_conversation_history = None
         self.last_request_context = None
+        self.last_runtime_kwargs = None
 
     async def bind_runtime_artifact_types(self, request_context) -> frozenset[str]:
         return frozenset()
-        self.last_runtime_kwargs = None
 
     def list_tools(self):
         return []

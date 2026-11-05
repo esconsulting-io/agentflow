@@ -24,6 +24,8 @@ does not move.**
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -35,7 +37,9 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch.job_store import (
+    TOOL_ASYNC_JOB_ID_PREFIX,
     JobMetadata,
+    async_job_id,
     create_job,
     mark_processing,
     recover_stale_async_jobs,
@@ -46,10 +50,13 @@ from framework.database.connection import get_database
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType
 from framework.services import executable_approval
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
+from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -86,6 +93,22 @@ async def _new_conversation() -> str:
         title="trace duration",
     )
     return conversation.id
+
+
+@asynccontextmanager
+async def _live_writer(conversation_id: str, call_id: str) -> AsyncIterator[None]:
+    async with standalone_conversation_writer(
+        conversation_id=conversation_id,
+        call_id=call_id,
+        parent_call_id=None,
+        user_id=_TEST_USER_ID,
+        message_id=None,
+        agent_id=None,
+    ) as run:
+        assert run is not None
+        with bind_response_root(call_id):
+            yield
+            assert await settle_conversation_run(run_id=run.id, status="completed") is None
 
 
 async def _part(conversation_id: str, call_id: str) -> Any:
@@ -134,7 +157,9 @@ async def _run_approved_tool(
     tool = _approval_calc_tool()
     events: list[Any] = []
     async for event in tool.run(
-        runtime=build_tool_runtime_context(call_id=call_id, conversation_id=conversation_id),
+        runtime=build_tool_runtime_context(
+            call_id=call_id, root_call_id=call_id, conversation_id=conversation_id, user_id=_TEST_USER_ID
+        ),
         input=json.dumps({"a": 2, "b": 3}),
         call_id=call_id,
         conversation_id=conversation_id,
@@ -158,6 +183,7 @@ async def _start_gated_tool_row(monkeypatch: pytest.MonkeyPatch, conversation_id
     await ExecutionService.start_execution_part(
         call_id=call_id,
         conversation_id=conversation_id,
+        root_call_id=call_id,
         tool_name="approval_calc",
         part_type="tool_request",
         input_data={"a": 2, "b": 3},
@@ -182,41 +208,42 @@ async def test_approved_tool_duration_ignores_however_long_the_approver_took(
     for approval_wait in (timedelta(milliseconds=400), timedelta(hours=2)):
         conversation_id = await _new_conversation()
         call_id = f"call_{uuid.uuid4().hex[:12]}"
-        with monkeypatch.context() as patch:
-            await _start_gated_tool_row(patch, conversation_id, call_id)
-            events = await _run_approved_tool(
-                patch,
-                conversation_id=conversation_id,
-                call_id=call_id,
-                approval_wait=approval_wait,
+        async with _live_writer(conversation_id, call_id):
+            with monkeypatch.context() as patch:
+                await _start_gated_tool_row(patch, conversation_id, call_id)
+                events = await _run_approved_tool(
+                    patch,
+                    conversation_id=conversation_id,
+                    call_id=call_id,
+                    approval_wait=approval_wait,
+                )
+
+            # Faithfulness guard: the gate must have been answered AND the wrapped
+            # function must have actually run. A tool that raised before its body —
+            # the classic too-thin fixture — would leave every assertion below
+            # measuring a failure path while the test still passed.
+            event_types = [event.type for event in events]
+            assert EventType.APPROVAL_REQUIRED in event_types, event_types
+            assert EventType.APPROVAL_APPROVED in event_types, event_types
+            terminal_results = [
+                event.content.get("result")
+                for event in events
+                if event.type == EventType.END and isinstance(event.content, dict)
+            ]
+            assert 5 in terminal_results, f"the approved tool never ran its body: {terminal_results}"
+
+            # The completion instant is the caller's; holding it a fixed WORK_MS
+            # after the gate resolved is what pins "the work" across both runs.
+            finished_at = REQUESTED_AT + approval_wait + timedelta(milliseconds=WORK_MS)
+            await ExecutionService.complete_execution_part(
+                part_id=build_execution_part_id(conversation_id, call_id),
+                output_data={"result": 5},
+                status="completed",
+                completed_at=finished_at,
             )
-
-        # Faithfulness guard: the gate must have been answered AND the wrapped
-        # function must have actually run. A tool that raised before its body —
-        # the classic too-thin fixture — would leave every assertion below
-        # measuring a failure path while the test still passed.
-        event_types = [event.type for event in events]
-        assert EventType.APPROVAL_REQUIRED in event_types, event_types
-        assert EventType.APPROVAL_APPROVED in event_types, event_types
-        terminal_results = [
-            event.content.get("result")
-            for event in events
-            if event.type == EventType.END and isinstance(event.content, dict)
-        ]
-        assert 5 in terminal_results, f"the approved tool never ran its body: {terminal_results}"
-
-        # The completion instant is the caller's; holding it a fixed WORK_MS
-        # after the gate resolved is what pins "the work" across both runs.
-        finished_at = REQUESTED_AT + approval_wait + timedelta(milliseconds=WORK_MS)
-        await ExecutionService.complete_execution_part(
-            part_id=build_execution_part_id(conversation_id, call_id),
-            output_data={"result": 5},
-            status="completed",
-            completed_at=finished_at,
-        )
-        row = await _part(conversation_id, call_id)
-        durations.append(row.duration_ms)
-        approval_waits.append(row.extra_metadata["approval_wait_ms"])
+            row = await _part(conversation_id, call_id)
+            durations.append(row.duration_ms)
+            approval_waits.append(row.extra_metadata["approval_wait_ms"])
 
     assert durations == [WORK_MS, WORK_MS], f"approval wait leaked into the tool's duration: {durations}"
     assert approval_waits == [400, 7_200_000], f"the wait was discarded rather than named: {approval_waits}"
@@ -229,14 +256,15 @@ async def test_approved_tool_records_when_its_approval_was_requested(
     """The row keeps the dispatch-to-approval story, not just a shorter duration."""
     conversation_id = await _new_conversation()
     call_id = f"call_{uuid.uuid4().hex[:12]}"
-    with monkeypatch.context() as patch:
-        await _start_gated_tool_row(patch, conversation_id, call_id)
-        await _run_approved_tool(
-            patch,
-            conversation_id=conversation_id,
-            call_id=call_id,
-            approval_wait=timedelta(seconds=90),
-        )
+    async with _live_writer(conversation_id, call_id):
+        with monkeypatch.context() as patch:
+            await _start_gated_tool_row(patch, conversation_id, call_id)
+            await _run_approved_tool(
+                patch,
+                conversation_id=conversation_id,
+                call_id=call_id,
+                approval_wait=timedelta(seconds=90),
+            )
 
     row = await _part(conversation_id, call_id)
     assert row.started_at == REQUESTED_AT + timedelta(seconds=90), (
@@ -253,15 +281,16 @@ async def test_denied_tool_reports_the_wait_it_had_rather_than_work_it_never_did
     """A refused gate ran no work at all, and the row must not claim otherwise."""
     conversation_id = await _new_conversation()
     call_id = f"call_{uuid.uuid4().hex[:12]}"
-    with monkeypatch.context() as patch:
-        await _start_gated_tool_row(patch, conversation_id, call_id)
-        events = await _run_approved_tool(
-            patch,
-            conversation_id=conversation_id,
-            call_id=call_id,
-            approval_wait=timedelta(minutes=5),
-            decision=ApprovalStatus.DENIED,
-        )
+    async with _live_writer(conversation_id, call_id):
+        with monkeypatch.context() as patch:
+            await _start_gated_tool_row(patch, conversation_id, call_id)
+            events = await _run_approved_tool(
+                patch,
+                conversation_id=conversation_id,
+                call_id=call_id,
+                approval_wait=timedelta(minutes=5),
+                decision=ApprovalStatus.DENIED,
+            )
 
     assert EventType.APPROVAL_DENIED in [event.type for event in events]
     row = await _part(conversation_id, call_id)
@@ -278,25 +307,27 @@ async def test_approval_restamp_preserves_the_rows_dispatch_metadata(
     """The turn's reasoning payload rides on this row; the restamp must not drop it."""
     conversation_id = await _new_conversation()
     call_id = f"call_{uuid.uuid4().hex[:12]}"
-    with monkeypatch.context() as patch:
-        patch.setattr("framework.services.execution_service.utc_now_naive", lambda: DISPATCHED_AT)
-        await ExecutionService.start_execution_part(
-            call_id=call_id,
-            conversation_id=conversation_id,
-            tool_name="approval_calc",
-            part_type="tool_request",
-            input_data={"a": 2, "b": 3},
-            seq=1,
-            status="running",
-            extra_metadata={"thought_signature": "sig_abc"},
-        )
-        patch.undo()
-        await _run_approved_tool(
-            patch,
-            conversation_id=conversation_id,
-            call_id=call_id,
-            approval_wait=timedelta(seconds=5),
-        )
+    async with _live_writer(conversation_id, call_id):
+        with monkeypatch.context() as patch:
+            patch.setattr("framework.services.execution_service.utc_now_naive", lambda: DISPATCHED_AT)
+            await ExecutionService.start_execution_part(
+                call_id=call_id,
+                conversation_id=conversation_id,
+                root_call_id=call_id,
+                tool_name="approval_calc",
+                part_type="tool_request",
+                input_data={"a": 2, "b": 3},
+                seq=1,
+                status="running",
+                extra_metadata={"thought_signature": "sig_abc"},
+            )
+            patch.undo()
+            await _run_approved_tool(
+                patch,
+                conversation_id=conversation_id,
+                call_id=call_id,
+                approval_wait=timedelta(seconds=5),
+            )
 
     row = await _part(conversation_id, call_id)
     assert row.extra_metadata["thought_signature"] == "sig_abc"
@@ -313,20 +344,21 @@ async def test_approval_leaves_a_settled_row_alone(monkeypatch: pytest.MonkeyPat
     """
     conversation_id = await _new_conversation()
     call_id = f"call_{uuid.uuid4().hex[:12]}"
-    with monkeypatch.context() as patch:
-        await _start_gated_tool_row(patch, conversation_id, call_id)
-        await ExecutionService.complete_execution_part(
-            part_id=build_execution_part_id(conversation_id, call_id),
-            output_data={"cancelled": True},
-            status="cancelled",
-            completed_at=DISPATCHED_AT + timedelta(milliseconds=WORK_MS),
-        )
-        await _run_approved_tool(
-            patch,
-            conversation_id=conversation_id,
-            call_id=call_id,
-            approval_wait=timedelta(hours=1),
-        )
+    async with _live_writer(conversation_id, call_id):
+        with monkeypatch.context() as patch:
+            await _start_gated_tool_row(patch, conversation_id, call_id)
+            await ExecutionService.complete_execution_part(
+                part_id=build_execution_part_id(conversation_id, call_id),
+                output_data={"cancelled": True},
+                status="cancelled",
+                completed_at=DISPATCHED_AT + timedelta(milliseconds=WORK_MS),
+            )
+            await _run_approved_tool(
+                patch,
+                conversation_id=conversation_id,
+                call_id=call_id,
+                approval_wait=timedelta(hours=1),
+            )
 
     row = await _part(conversation_id, call_id)
     assert row.status == "cancelled"
@@ -353,16 +385,17 @@ async def test_a_failing_restamp_never_costs_the_approval_decision(
     async def _explode(*_args: Any, **_kwargs: Any) -> None:
         raise InvalidCatalogNameError("database does not exist")
 
-    with monkeypatch.context() as patch:
-        await _start_gated_tool_row(patch, conversation_id, call_id)
-        patch.setattr(ExecutionService, "begin_approved_execution_part", _explode)
-        events = await _run_approved_tool(
-            patch,
-            conversation_id=conversation_id,
-            call_id=call_id,
-            approval_wait=timedelta(seconds=30),
-            decision=ApprovalStatus.DENIED,
-        )
+    async with _live_writer(conversation_id, call_id):
+        with monkeypatch.context() as patch:
+            await _start_gated_tool_row(patch, conversation_id, call_id)
+            patch.setattr(ExecutionService, "begin_approved_execution_part", _explode)
+            events = await _run_approved_tool(
+                patch,
+                conversation_id=conversation_id,
+                call_id=call_id,
+                approval_wait=timedelta(seconds=30),
+                decision=ApprovalStatus.DENIED,
+            )
 
     assert EventType.APPROVAL_DENIED in [event.type for event in events], (
         "a failed trace-row correction swallowed the approval decision"
@@ -388,7 +421,7 @@ async def _crashed_async_job(
     which is the only window in which recovery reaches a terminal classification
     at all.
     """
-    job_id = f"tool_async_{uuid.uuid4().hex[:12]}"
+    job_id = async_job_id(TOOL_ASYNC_JOB_ID_PREFIX, conversation_id, call_id)
     db = await get_database()
 
     async with db.async_session_factory() as session:
@@ -405,7 +438,13 @@ async def _crashed_async_job(
         JobMetadata(
             operation="tool_async",
             tenant_id=os.environ["TENANT"],
-            config={"tool_call_id": call_id, "conversation_id": conversation_id},
+            config={
+                "tool_call_id": call_id,
+                "tool_name": "background_tool",
+                "conversation_id": conversation_id,
+                "root_call_id": call_id,
+                "parent_call_id": None,
+            },
         ),
     )
     ownership = await mark_processing(job_id)
@@ -431,15 +470,17 @@ async def _crashed_async_job(
 
 
 async def _queued_background_row(conversation_id: str, call_id: str) -> None:
-    await ExecutionService.start_execution_part(
-        call_id=call_id,
-        conversation_id=conversation_id,
-        tool_name="background_tool",
-        part_type="tool_request",
-        input_data={},
-        seq=1,
-        status="running",
-    )
+    async with _live_writer(conversation_id, call_id):
+        await ExecutionService.start_execution_part(
+            call_id=call_id,
+            conversation_id=conversation_id,
+            root_call_id=call_id,
+            tool_name="background_tool",
+            part_type="tool_request",
+            input_data={},
+            seq=1,
+            status="running",
+        )
 
 
 @pytest.mark.asyncio
@@ -477,7 +518,7 @@ async def test_recovered_duration_ignores_however_late_the_sweep_ran() -> None:
 
 
 @pytest.mark.asyncio
-async def test_recovered_failure_is_dated_by_the_worker_not_the_sweep() -> None:
+async def test_recovered_failure_is_dated_by_the_worker_not_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
     """The failed classification has the same honest source as the completed one.
 
     An async job carries exactly one item, so a ``failed`` classification means
@@ -497,7 +538,22 @@ async def test_recovered_failure_is_dated_by_the_worker_not_the_sweep() -> None:
         item_status="failed",
     )
 
+    complete = ExecutionService.complete_execution_part
+    rejected_unrecorded_payload = False
+
+    async def settle_recorded_result(**kwargs: Any):
+        nonlocal rejected_unrecorded_payload
+        # Enter only through the real unbound sweep and its DB-derived cleanup
+        # frame. Matching status/clock must not permit an unrecorded result.
+        forged = {"error_message": "unrecorded result", "error_type": "ForgedRecovery"}
+        with pytest.raises(RootTurnAuthorityLost):
+            await complete(**{**kwargs, "output_data": forged, "error_info": forged})
+        rejected_unrecorded_payload = True
+        return await complete(**kwargs)
+
+    monkeypatch.setattr(ExecutionService, "complete_execution_part", staticmethod(settle_recorded_result))
     assert await recover_stale_async_jobs(tenant_id=os.environ["TENANT"]) == 1
+    assert rejected_unrecorded_payload
     row = await _part(conversation_id, call_id)
     assert row.status == "failed"
     assert row.duration_ms == WORK_MS, f"a failed recovery is still dated by the sweep: {row.duration_ms}"

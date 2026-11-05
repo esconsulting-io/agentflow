@@ -50,6 +50,7 @@ from app.endpoints.shared import (
     conversation_access_policy_to_grants,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.connection import close_database, get_database
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_chat_runtime
@@ -57,10 +58,13 @@ from framework.services.access_control_service import (
     verify_conversation_access,
 )
 from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.services.response_write_fences import bind_response_root
+from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
-from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -68,8 +72,8 @@ pytestmark = [
 ]
 
 _TEST_RUN_ID = uuid.uuid4().hex[:8]
-_OWNER_USER_ID = f"auth0|wfchat_owner_{_TEST_RUN_ID}"
-_TENANT_MEMBER_USER_ID = f"auth0|wfchat_member_{_TEST_RUN_ID}"
+_OWNER_USER_ID = canonical_test_user_id(f"wfchat_owner_{_TEST_RUN_ID}")
+_TENANT_MEMBER_USER_ID = canonical_test_user_id(f"wfchat_member_{_TEST_RUN_ID}")
 _AGENT_ID = f"agent_wfchat_{_TEST_RUN_ID}"
 
 _EVENT_TIMEOUT_SEC = 15.0
@@ -161,6 +165,22 @@ async def _create_in_flight_workflow_conversation(
         "run_id": run_id,
         "root_call_id": root_call_id,
     }
+
+
+@asynccontextmanager
+async def _workflow_writer(seeded: dict[str, str]):
+    """Own the already admitted workflow run while its actual checkpoints are written."""
+    previous_principal = get_auth_principal()
+    tenant = os.environ["TENANT"]
+    set_auth_principal(authenticated_principal_fixture(user_id=_OWNER_USER_ID, tenant_name=tenant))
+    try:
+        async with hold_root_turn(
+            tenant_id=tenant, conversation_id=seeded["conversation_id"], run_id=seeded["run_id"]
+        ) as lease:
+            with bind_root_turn(lease), bind_response_root(seeded["root_call_id"]):
+                yield
+    finally:
+        set_auth_principal(previous_principal)
 
 
 async def test_in_flight_workflow_chat_is_listable_immediately_for_owner_and_tenant():
@@ -397,6 +417,9 @@ async def test_tenant_viewer_attaches_mid_run_and_streams_durable_checkpoints():
         assert any("journey signals" in (m.get("content") or "") for m in user_messages)
         assert not _assistant_messages(snapshot)
 
+        # The subscriber owns no producer grant. The separate producer acquires
+        # the real existing run before issuing progressive checkpoints.
+        await exit_stack.enter_async_context(_workflow_writer(seeded))
         # First durable checkpoint: the run begins streaming assistant text.
         part_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
         part_id = f"seg_{uuid.uuid4().hex[:12]}"
@@ -427,7 +450,7 @@ async def test_tenant_viewer_attaches_mid_run_and_streams_durable_checkpoints():
             content="Reviewing the journey signals: usage is up 14% week-over-week. Recommend an expansion call.",
             stream_state="completed",
         )
-        await agent_chat_runtime.settle_conversation_run(run_id=run_id, status="completed")
+        assert await agent_chat_runtime.settle_conversation_run(run_id=run_id, status="completed") is None
 
         final = await _wait_for_assistant_content(events, content="Recommend an expansion call.")
         assert final["metadata"].get("partial") is not True
@@ -459,7 +482,9 @@ async def test_attach_disconnect_does_not_cancel_run_and_reattach_recovers():
     root_call_id = seeded["root_call_id"]
     run_id = seeded["run_id"]
 
+    resources = AsyncExitStack()
     try:
+        await resources.enter_async_context(_workflow_writer(seeded))
         part_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
         await ExecutionService.begin_assistant_message_state(
             conversation_id=conversation_id,
@@ -515,7 +540,9 @@ async def test_attach_disconnect_does_not_cancel_run_and_reattach_recovers():
                     "Partial answer before the viewer disconnects" in (message.get("content") or "")
                     for message in _assistant_messages(snapshot)
                 )
+        assert await agent_chat_runtime.settle_conversation_run(run_id=run_id, status="completed") is None
     finally:
+        await resources.aclose()
         await db.delete_conversation(conversation_id)
 
 

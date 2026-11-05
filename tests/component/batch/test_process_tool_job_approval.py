@@ -7,6 +7,23 @@ import pytest
 from framework.batch.processor import _sync_background_interaction_marker, process_tool_job
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
+from tests.fixtures.batch_jobs import make_batch_job_ownership
+
+
+@pytest.fixture
+def mocked_worker_persistence():
+    """Keep these event/policy components at their existing mocked worker boundary.
+
+    A typed claim is a component return value only, never a real DB grant.
+    Marker behavior has its own focused cases below; terminal writer ownership
+    and lease heartbeats belong to the real PostgreSQL worker/outbox flows.
+    """
+    with (
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
+        patch("framework.batch.processor._start_processing_lease_heartbeat", return_value=None),
+        patch("framework.batch.processor._sync_background_interaction_marker", new=AsyncMock()),
+    ):
+        yield
 
 
 class ApprovalThenSuccessTool:
@@ -34,7 +51,7 @@ class ApprovalThenSuccessTool:
 
 
 @pytest.mark.asyncio
-async def test_process_tool_job_persists_approval_and_completion_segments():
+async def test_process_tool_job_persists_approval_and_completion_segments(mocked_worker_persistence):
     tool = ApprovalThenSuccessTool()
     seq_counter = {"value": 10}
 
@@ -44,7 +61,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
         return start
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock()),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.save_results", new=AsyncMock()),
         patch("framework.batch.processor.mark_completed", new=AsyncMock()),
         patch("framework.batch.processor.mark_failed", new=AsyncMock()),
@@ -76,14 +93,15 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
     )
     assert has_approval_segment, "Expected persisted approval_required segment for background tool"
     finalize_job.assert_awaited_once()
+    assert finalize_job.await_args.kwargs["success"] is True
 
 
 @pytest.mark.asyncio
-async def test_process_tool_job_continues_when_interaction_projection_fails():
+async def test_process_tool_job_continues_when_interaction_projection_fails(mocked_worker_persistence):
     tool = ApprovalThenSuccessTool()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock()),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()),
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
@@ -114,14 +132,15 @@ async def test_process_tool_job_continues_when_interaction_projection_fails():
     save_results.assert_awaited_once()
     mark_failed.assert_not_awaited()
     finalize_job.assert_awaited_once()
+    assert finalize_job.await_args.kwargs["success"] is True
 
 
 @pytest.mark.asyncio
-async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fails():
+async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fails(mocked_worker_persistence):
     tool = ApprovalThenSuccessTool()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock()),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()),
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
@@ -150,6 +169,7 @@ async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fai
     save_results.assert_awaited_once()
     mark_failed.assert_not_awaited()
     finalize_job.assert_awaited_once()
+    assert finalize_job.await_args.kwargs["success"] is True
 
 
 @pytest.mark.asyncio
@@ -261,7 +281,7 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
 
 
 @pytest.mark.asyncio
-async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation():
+async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation(mocked_worker_persistence):
     from framework.extensions import register_tool_runtime_policy
     from framework.extensions.contributions import extension_contribution_registry
     from framework.tools.tool import Tool
@@ -278,9 +298,8 @@ async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation(
     try:
         register_tool_runtime_policy("test.worker", disabled_tools={tool.name})
         with (
-            patch("framework.batch.processor.mark_processing", new=AsyncMock()),
+            patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
             patch("framework.batch.processor.save_results", new=AsyncMock()),
-            patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
             patch("framework.batch.processor._finalize_background_job", new=AsyncMock()) as finalize,
         ):
             await process_tool_job(

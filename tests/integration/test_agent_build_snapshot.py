@@ -517,6 +517,7 @@ async def test_all_build_callers_work_without_catalog_revision_selection(owned_t
     from framework.batch import processor
     from framework.services.conversation_service import ConversationService
     from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+    from tests.fixtures.principals import canonical_test_user_id
 
     db = await get_database()
     agent_id, child_id = str(uuid4()), str(uuid4())
@@ -528,7 +529,10 @@ async def test_all_build_callers_work_without_catalog_revision_selection(owned_t
             ]
         )
         await session.commit()
-    conversation = await ConversationService.create_conversation(agent_id=agent_id, title="no catalog marker")
+    owner_id = canonical_test_user_id(f"build-caller-{uuid4().hex}")
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=owner_id, agent_id=agent_id, title="no catalog marker"
+    )
     registry = DatabaseBackedRegistry()
     await registry._ensure_tenant_initialized()  # the tenant's agent names are loaded once
     parent = await AgentFactory.create_from_db(agent_id)
@@ -584,6 +588,7 @@ async def test_all_build_callers_work_without_catalog_revision_selection(owned_t
                 trigger_type="fixture",
                 trigger_display="fixture",
                 call_id_prefix="fixture",
+                run_user_id=owner_id,
                 root_call_id=f"fixture_{uuid4().hex}",
             )
             assert result.skipped is False and runs == [agent_id]

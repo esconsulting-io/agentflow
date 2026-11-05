@@ -529,7 +529,13 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
             },
         )
     projected = await withholder.project(event_to_public_dict(queued_event))
-    assert projected["content"] == {"result": {"type": "artifact_draft", "artifact_type": "report", "label": "Report"}}
+    placeholder = {"type": "artifact_draft", "artifact_type": "report", "label": "Report"}
+    assert projected["content"] == {
+        "result": placeholder,
+        "encoded": json.dumps(placeholder),
+        "legacy_tuple": [placeholder],
+    }
+    assert _SECRET not in json.dumps(projected)
 
     with artifact_authoring_scope(calls.child):
         await ArtifactService.update_artifact_content_state_with_context(

@@ -7,6 +7,7 @@ import json
 import os
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import sqlalchemy as sa
@@ -203,7 +204,10 @@ async def test_renewal_retries_transient_failures_and_keeps_authority(conversati
         await real_renew(authority)
 
     monkeypatch.setattr(conversation_serializer, "renew_root_turn", flaky_renew)
-    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+    run = await ConversationService.create_run(
+        conversation_id=conversation.id, root_call_id="renewal-proof", user_id=OWNER, message_id=None
+    )
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run.id) as lease:
         acquired_expiry = await _lease_expiry(conversation.id)
         async with asyncio.timeout(5):
             while len(attempts) < 3:
@@ -213,6 +217,7 @@ async def test_renewal_retries_transient_failures_and_keeps_authority(conversati
         assert await _lease_expiry(conversation.id) > acquired_expiry
         with bind_root_turn(lease):
             await ConversationService.update_conversation(conversation.id, title="still owned")
+            await ConversationService.finalize_run(run.id, status="completed")
     assert (await ConversationService.get_conversation(conversation.id)).title == "still owned"
 
 
@@ -320,6 +325,13 @@ async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
         await session.commit()
     pending = await ConversationService.get_conversation(conversation.id)
     title_service = conversation_title_generation.title_service
+    generated_title = "Owned title after turn settlement"
+    provider = AsyncMock(
+        return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=generated_title))])
+    )
+    # Replace only the title provider response. Real helper resolution, title
+    # refresh ownership and persistence must survive the independent task lifetime.
+    monkeypatch.setattr(title_service, "llm_service", SimpleNamespace(create_chat_completion=provider))
     # Gate the shared service's generation so the title writes only once the turn is ending.
     title_gate = asyncio.Event()
     generate = title_service._do_generate_title
@@ -365,7 +377,9 @@ async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
     if turn_end != "release_in_flight":
         await run_title()
     persisted = await ConversationService.get_conversation(conversation.id)
-    assert persisted.title == title_service.get_fallback_title("Quarterly pipeline review for Acme", 60)
+    assert persisted.title == generated_title
+    provider.assert_awaited_once()
+    assert "Quarterly pipeline review for Acme" in provider.await_args.kwargs["messages"][-1]["content"]
 
 
 async def _run_status(run_id: str) -> str:
@@ -541,25 +555,24 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
     async def no_goal_review(**_kwargs) -> None:
         return None
 
-    with pytest.raises(RootTurnAuthorityLost):
-        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
-            with bind_root_turn(lease):
-                result = await consume_agent_chat_stream(
-                    event_generator=completed_turn(),
-                    sink=sink,
-                    conversation_id=conversation.id,
-                    user_id=OWNER,
-                    tenant_name=processing_tenant,
-                    agent_id=conversation.agent_id,
-                    root_call_id=root_call_id,
-                    lock_lease=None,
-                    conversation_run_id=run_id,
-                    error_event_factory=lambda call_id, info: {"type": "error", "call_id": call_id, "content": info},
-                    schedule_memory_func=lambda conversation_id, *_args, **_kwargs: memory_scheduled.append(
-                        conversation_id
-                    ),
-                    review_goal_after_run_func=no_goal_review,
-                )
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
+        with bind_root_turn(lease):
+            result = await consume_agent_chat_stream(
+                event_generator=completed_turn(),
+                sink=sink,
+                conversation_id=conversation.id,
+                user_id=OWNER,
+                tenant_name=processing_tenant,
+                agent_id=conversation.agent_id,
+                root_call_id=root_call_id,
+                lock_lease=None,
+                conversation_run_id=run_id,
+                error_event_factory=lambda call_id, info: {"type": "error", "call_id": call_id, "content": info},
+                schedule_memory_func=lambda conversation_id, *_args, **_kwargs: memory_scheduled.append(
+                    conversation_id
+                ),
+                review_goal_after_run_func=no_goal_review,
+            )
 
     assert result.status == "failed"
     run = await ConversationService.get_run(run_id)

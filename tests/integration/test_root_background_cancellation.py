@@ -1,6 +1,7 @@
 """Stop on a terminal root fences its owned background subtree and settles its live calls.
 
-Real PostgreSQL, Redis, batch worker, outbox and cancellation registry; only the provider SDK is substituted.
+Real PostgreSQL, Redis, outbox and cancellation registry. Retained Stop-inventory rows are explicitly legacy
+business fixtures; they do not prove current producer admission. Provider SDK substitution applies to live consumers.
 """
 
 from __future__ import annotations
@@ -25,16 +26,20 @@ from framework import cancellation
 from framework.batch import job_store
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import get_auth_principal
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_canonical_principal_id
+from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.redis_pool import get_shared_redis
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,
@@ -63,7 +68,11 @@ async def background_child(
     status: str = "processing",
     depth: int = 1,
 ) -> tuple[str, str]:
-    """A background sub-agent job with its running request row; returns (call_id, job_id)."""
+    """Seed retained pre-protocol job/request business state for actual Stop handling.
+
+    This is not a generated writer or claimed producer proof; modern producer
+    admission and terminal seals are covered by the real outbox lifecycle flow.
+    """
     call_id = f"stop_child_{uuid.uuid4().hex}"
     job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
     await job_store.create_job(
@@ -87,15 +96,20 @@ async def background_child(
     )
     with bound_scope_partition(state.partition):
         seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
-        await ExecutionService.start_execution_part(
-            call_id,
-            state.cid,
-            state.child_name,
-            "sub_agent_request",
-            {"input": "Keep working"},
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            seq=seq,
+        await insert_historical_conversation_parts(
+            ConversationPartData(
+                id=build_execution_part_id(state.cid, call_id),
+                conversation_id=state.cid,
+                part_type="sub_agent_request",
+                seq=seq,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                tool_name=state.child_name,
+                input_data={"input": "Keep working"},
+                status="running",
+                started_at=utc_now_naive(),
+            )
         )
     if status == "processing":
         assert await job_store.mark_processing(job_id) is not None
@@ -196,7 +210,9 @@ async def cancellation_event(run_id: str) -> str | None:
 
 
 @pytest.mark.parametrize("root_status", ["completed", "cancelled"])
-async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_work(completion_intent, root_status):
+async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_work(
+    completion_intent, root_status, monkeypatch
+):
     """Fails if Stop misses a nested or queued delivery, touches another root or owner, rewrites the root,
     or confirms a completed root as stopped (the SPA reconciles a completion that won Stop on 409)."""
     state = completion_intent
@@ -209,6 +225,25 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
     delivery_job = await queue_follow_up(state, state.payload)
     manager_worker = await live_call(state, manager_job, linger=0.3)
     leaf_worker = await live_call(state, leaf_job)
+    complete = ExecutionService.complete_execution_part
+    settlement_probed = False
+
+    async def inspect_cancellation_settlement(part_id, **kwargs):
+        nonlocal settlement_probed
+        if part_id == build_execution_part_id(state.cid, manager_call) and not settlement_probed:
+            # Enter only through the real pending -> cancelled transaction.
+            # Its cleanup capability must not become a general writer grant.
+            with pytest.raises(RootTurnAuthorityLost):
+                await complete(part_id=build_execution_part_id(state.cid, leaf_call), **kwargs)
+            with pytest.raises(RootTurnAuthorityLost):
+                await complete(part_id=part_id, **{**kwargs, "status": "completed"})
+            async with get_async_session() as other_session:
+                with pytest.raises(RootTurnAuthorityLost):
+                    await complete(part_id=part_id, **{**kwargs, "session": other_session})
+            settlement_probed = True
+        return await complete(part_id=part_id, **kwargs)
+
+    monkeypatch.setattr(ExecutionService, "complete_execution_part", staticmethod(inspect_cancellation_settlement))
 
     if root_status == "completed":
         with pytest.raises(HTTPException) as conflict:
@@ -217,6 +252,7 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
         assert conflict.value.detail == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
     else:
         assert (await stop_run(state, run_id))["fully_cancelled"] is True
+    assert settlement_probed
     assert await cancellation_event(run_id) is not None
     assert await asyncio.wait_for(manager_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED
     assert await asyncio.wait_for(leaf_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED

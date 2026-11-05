@@ -24,6 +24,15 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget import tenant_budget_context
 from framework.context_usage import CONTEXT_USAGE_DETAIL_METRIC_KEY, CONTEXT_USAGE_SUMMARY_METRIC_KEY
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
+from framework.database.base import (
+    ConversationAttentionStatus,
+    ConversationData,
+    ConversationOriginType,
+    ConversationPartData,
+    ConversationPartFeedback,
+    ConversationPartStatus,
+    ConversationPartType,
+)
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.metadata import (
@@ -154,18 +163,18 @@ def _make_conversation(
     owner_user_id: str = canonical_test_user_id("auth0|user_test"),
     is_active: bool = True,
     metadata: dict | None = None,
-    origin_type: str | None = None,
+    origin_type: ConversationOriginType | None = None,
     origin_id: str | None = None,
     origin_metadata: dict | None = None,
     last_read_at: datetime | None = None,
     last_message_at: datetime | None = None,
     has_active_generation: bool = False,
-    attention_status: str | None = None,
+    attention_status: ConversationAttentionStatus | None = None,
     active_goal_attention_since: datetime | None = None,
     replay_version: int = 0,
-) -> SimpleNamespace:
+) -> ConversationData:
     now = datetime.now(timezone.utc)
-    return SimpleNamespace(
+    return ConversationData(
         id=conversation_id,
         title=title,
         agent_id=agent_id,
@@ -322,26 +331,26 @@ def _make_part(
     *,
     part_id: str,
     conversation_id: str = "conv_1",
-    part_type: str = "user",
+    part_type: ConversationPartType = "user",
     seq: int = 0,
     content: str = "hello",
     call_id: str | None = None,
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
     tool_name: str | None = None,
-    status: str = "completed",
+    status: ConversationPartStatus = "completed",
     input_data: dict | None = None,
     output_data: dict | None = None,
     error_info: dict | None = None,
     display_metadata: dict | None = None,
     enrichment_data: dict | None = None,
     extra_metadata: dict | None = None,
-    feedback: str | None = None,
+    feedback: ConversationPartFeedback | None = None,
     feedback_updated_at: datetime | None = None,
     replaced_at: datetime | None = None,
-) -> SimpleNamespace:
+) -> ConversationPartData:
     now = datetime.now(timezone.utc)
-    return SimpleNamespace(
+    return ConversationPartData(
         id=part_id,
         conversation_id=conversation_id,
         part_type=part_type,
@@ -5382,7 +5391,7 @@ def test_get_conversation_exposes_last_read_at_and_origin_fields():
 
     last_read_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
     last_message_at = datetime(2026, 4, 26, 13, 30, tzinfo=timezone.utc)
-    conv = SimpleNamespace(
+    conv = ConversationData(
         id="conv_origin",
         title="Origin",
         agent_id="agent_1",

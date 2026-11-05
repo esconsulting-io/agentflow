@@ -26,6 +26,7 @@ from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool import get_full_tool_result
 from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import canonical_test_user_id
@@ -108,7 +109,9 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
         serialized = json.dumps(saved.model_dump(), default=str)
         assert draft.id in serialized and secret not in serialized
         assert await ArtifactService.get_artifact(draft.id) is None
-        parent_result = await get_cached_result(state.call_id, runtime=cache_runtime)
+        public_result = await get_cached_result(state.call_id, runtime=cache_runtime)
+        assert draft.id not in json.dumps(public_result) and secret not in json.dumps(public_result)
+        parent_result = get_full_tool_result(public_result)
         assert parent_result["artifact_ids"] == [draft.id]
         assert parent_result["result"].strip() == "Here it is."
         assert secret not in json.dumps(parent_result)

@@ -145,6 +145,7 @@ class Directory:
             provider=provider or f"native-{uuid4().hex[:10]}", scope_type="account", scope_id="owned-account"
         )
         self.other_ref = ScopeRef(provider=self.ref.provider, scope_type="account", scope_id="other-owned-account")
+        self.tenant_ref = ScopeRef(provider=self.ref.provider, scope_type="tenant", scope_id=tenant)
         self.assertion = f"native-directory-assertion-{uuid4().hex}"
         self.auth_principal: AuthPrincipal | None = None
         self.sessions: dict[str, dict[str, Any]] = {}
@@ -159,13 +160,15 @@ class Directory:
         return self.auth_principal if token == self.assertion else None
 
     async def resolve_scope_path(self, *, principal: AuthPrincipal, scope: ScopeRef) -> ScopePath:
-        return await self.resolve_validated_scope_path(principal=principal, path=(scope,))
+        return await self.resolve_validated_scope_path(
+            principal=principal, path=() if scope == self.tenant_ref else (scope,)
+        )
 
     async def resolve_validated_scope_path(self, *, principal: AuthPrincipal, path: tuple[ScopeRef, ...]) -> ScopePath:
         if (
             principal.user_id != self.owner
             or principal.tenant_name != self.tenant
-            or path not in {(self.ref,), (self.other_ref,)}
+            or path not in {(), (self.ref,), (self.other_ref,)}
         ):
             raise PermissionError("Directory owner/path access was denied")
         if self.allow_before_failure is not None:
@@ -177,7 +180,7 @@ class Directory:
                 self.failures_remaining -= 1
                 self.unavailable_calls += 1
                 raise PluginProviderUnavailableError("Directory temporarily unavailable")
-        return ScopePath(segments=(ScopeOption(ref=path[0], display_name=path[0].scope_id),))
+        return ScopePath(segments=tuple(ScopeOption(ref=ref, display_name=ref.scope_id) for ref in path))
 
     async def resolve_tenant_mapping(self, *, principal: AuthPrincipal, scope: ScopeRef | None = None) -> TenantMapping:
         if (
@@ -186,7 +189,9 @@ class Directory:
             or scope not in {None, self.ref, self.other_ref}
         ):
             raise PermissionError("Tenant mapping access was denied")
-        return TenantMapping(provider=self.ref.provider, scope=scope, tenant_name=self.tenant)
+        return TenantMapping(
+            provider=self.ref.provider, scope=self.tenant_ref if scope is None else scope, tenant_name=self.tenant
+        )
 
 
 def app_for(principal: Any) -> FastAPI:
@@ -279,6 +284,7 @@ async def native_scenario(
                     name=scenario.registration_name,
                     description="Register this native test invocation.",
                     func=scenario.register,
+                    strict_runtime_contract=True,
                     requires_background_run=True,
                     cache="never",
                 )

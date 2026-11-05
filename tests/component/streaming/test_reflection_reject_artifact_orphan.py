@@ -39,6 +39,7 @@ from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.artifact_review_markers import _UNUSABLE_STREAM_STATUSES
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tests.utils.mock_services import MockLLMService
 
@@ -330,6 +331,7 @@ def _persistence_patches():
 async def _run(agent: _ReflectionDraftAgent) -> list[Event]:
     events: list[Event] = []
     with ExitStack() as stack:
+        stack.enter_context(nonpersistent_agent_admission())
         for patcher in _persistence_patches():
             stack.enter_context(patcher)
         async for event in agent.run(
@@ -481,6 +483,7 @@ async def test_cancel_mid_draft_under_reflection_does_not_introduce_orphan(fake_
 
     events: list[Event] = []
     with ExitStack() as stack:
+        stack.enter_context(nonpersistent_agent_admission())
         for patcher in _persistence_patches():
             stack.enter_context(patcher)
         async for event in agent.run(

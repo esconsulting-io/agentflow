@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from framework.batch import background_follow_up, job_store
 from framework.context.tool_context import clear_context
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
@@ -25,6 +26,7 @@ from framework.utils import async_tasks
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker
 from framework.workers.outbox_worker import poll_tenant
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent, provider_user_text
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
@@ -242,22 +244,25 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
             },
         )
         if answered:
-            from framework.services.execution_service import ExecutionService
             from framework.utils.datetime_utils import utc_now_naive
 
-            answer = await ExecutionService.record_agent_text_segment(
-                conversation_id=state.cid,
-                call_id=background_follow_up.background_follow_up_call_id(state.source_id),
-                parent_call_id=None,
-                root_call_id=background_follow_up.background_follow_up_call_id(state.source_id),
-                content="Previously delivered supported finding: 17.",
-                seq=seq + 1,
-                extra_metadata={"final_response": True},
-                status="completed" if answer_state == "completed" else None,
-                completed_at=utc_now_naive(),
+            answered_at = utc_now_naive()
+            await insert_historical_conversation_parts(
+                ConversationPartData(
+                    id=f"seg_{uuid4().hex[:12]}",
+                    conversation_id=state.cid,
+                    part_type="agent_text",
+                    call_id=background_follow_up.background_follow_up_call_id(state.source_id),
+                    parent_call_id=None,
+                    root_call_id=background_follow_up.background_follow_up_call_id(state.source_id),
+                    content="Previously delivered supported finding: 17.",
+                    seq=seq + 1,
+                    extra_metadata={"final_response": True},
+                    status="completed" if answer_state == "completed" else None,
+                    started_at=answered_at,
+                    completed_at=answered_at,
+                )
             )
-            assert answer.status == ("completed" if answer_state == "completed" else None)
-            assert answer.completed_at is not None
     await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, state.payload, apply_inline=False)
     assert await cold_poll(state) == 1
     await drain_background_tasks(timeout=30)

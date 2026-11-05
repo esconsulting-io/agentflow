@@ -87,7 +87,6 @@ async def chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):
     suffix = uuid4().hex[:12]
     user_id = canonical_test_user_id(f"nbq-{suffix}")
     agent_id = f"agent_nbq_{suffix}"
-    conversation_id = f"conv_nbq_{suffix}"
     db = await get_database()
     now = utc_now_naive()
     await db.create_agent(
@@ -103,13 +102,10 @@ async def chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):
             is_active=True,
         )
     )
-    await _sql(
-        "INSERT INTO conversations (id, owner_user_id, agent_id, next_conversation_part_seq) "
-        "VALUES (:id, :user_id, :agent_id, 0)",
-        id=conversation_id,
-        user_id=user_id,
-        agent_id=agent_id,
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=user_id, agent_id=agent_id, title="Non-blocking question"
     )
+    conversation_id = conversation.id
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=user_id)
     try:

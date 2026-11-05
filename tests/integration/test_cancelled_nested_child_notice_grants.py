@@ -11,7 +11,9 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch import job_store
+from framework.batch.subtree_cancellation import SUBTREE_CANCELLATION_OPERATION
 from framework.database.connection import get_async_session
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import CompletionIntent
@@ -89,3 +91,38 @@ async def test_cancelled_root_child_and_orphaned_child_send_no_notice(completion
 
     assert await notices(root_child_job) == []
     assert await notices(orphan_job) == []
+
+    # Unlike the settled parent above, this manager could receive a notice.
+    # Losing a source transcript must still cancel the real job, without
+    # inventing a response or telling that live manager it has a result.
+    live_manager, _live_manager_job = await background_child(state)
+    for missing in ("request", "conversation"):
+        call_id, job_id = await background_child(state, parent_call_id=live_manager, depth=2)
+        request_id = build_execution_part_id(state.cid, call_id)
+        async with get_async_session() as session:
+            if missing == "request":
+                await session.execute(sa.text("DELETE FROM conversation_parts WHERE id=:id"), {"id": request_id})
+            else:
+                # Batch-job configuration retains the source identity after
+                # actual Conversation deletion cascades its transcript rows.
+                await session.execute(sa.text("DELETE FROM conversations WHERE id=:id"), {"id": state.cid})
+            await session.commit()
+        assert await job_store.mark_cancelled(job_id) is True
+        assert (await job_store.get_status(job_id))["status"] == "cancelled"
+        assert await notices(job_id) == []
+        async with get_async_session() as session:
+            assert (
+                await session.scalar(
+                    sa.text("SELECT count(*) FROM conversation_parts WHERE id IN (:request, :response)"),
+                    {"request": request_id, "response": build_execution_response_part_id(request_id)},
+                )
+                == 0
+            )
+            retained_stops = await session.scalar(
+                sa.text("""SELECT count(*) FROM batch_jobs
+                    WHERE metadata->>'operation'=:operation
+                      AND metadata->'config'->>'conversation_id'=:cid
+                      AND metadata->'config'->>'parent_call_id'=:call_id"""),
+                {"cid": state.cid, "call_id": call_id, "operation": SUBTREE_CANCELLATION_OPERATION},
+            )
+            assert retained_stops == 1

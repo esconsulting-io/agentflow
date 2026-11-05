@@ -6,22 +6,27 @@ to the invocation that produced it: the second sibling's first request must not
 continue the first sibling's ``previous_response_id``.
 
 Real PostgreSQL conversation metadata and the real ``Agent._do`` response-chain
-path; only the LLM service is substituted at the provider boundary.
+path under an admitted parent turn, with the LLM service substituted at its provider
+boundary. Direct child invocation retains ``blocking=False``; this is not proof of
+queued-worker claiming or background-job lifetime.
 """
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 
 import pytest
 
 from framework.agents.sub_agent import SubAgent
-from framework.models.agent_models import AgentConfig
+from framework.database.connection import get_database
+from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.executable import EventType
+from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.mock_services import MockLLMService
 
@@ -42,8 +47,21 @@ class _ResponsesLLMService(MockLLMService):
         return await super().create_response(*args, **kwargs)
 
 
-async def _run_background_invocation(sub_agent: SubAgent, *, call_id: str, conversation_id: str, parent_call_id: str):
-    """Drive the child exactly as ``process_sub_agent_job`` runs a queued background invocation."""
+async def _run_sibling_invocation(
+    sub_agent: SubAgent, *, call_id: str, conversation_id: str, parent_call_id: str, user_id: str
+):
+    """Invoke a child under its actual parent writer, without claiming a queued worker."""
+    request_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    await ExecutionService.start_execution_part(
+        call_id,
+        conversation_id,
+        sub_agent.name,
+        "sub_agent_request",
+        {"message": "Summarize the account.", "blocking": False},
+        parent_call_id=parent_call_id,
+        root_call_id=parent_call_id,
+        seq=request_seq,
+    )
     events = [
         event
         async for event in sub_agent.execute_as_tool(
@@ -54,7 +72,9 @@ async def _run_background_invocation(sub_agent: SubAgent, *, call_id: str, conve
             stream=False,
             verbose=False,
             conversation_id=conversation_id,
+            user_id=user_id,
             conversation_history=[],
+            history_preloaded=True,
             blocking=False,
         )
     ]
@@ -64,45 +84,38 @@ async def _run_background_invocation(sub_agent: SubAgent, *, call_id: str, conve
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("requires_database")
-async def test_sibling_background_invocations_do_not_chain_onto_each_other(monkeypatch):
+async def test_sibling_background_invocations_do_not_chain_onto_each_other(funded_agent_runtime, monkeypatch):
     """Fails if the second sibling's first request carries the first sibling's response id."""
+    state = funded_agent_runtime
     llm_service = _ResponsesLLMService()
     monkeypatch.setitem(ServiceRegistry._services, "llm_service", llm_service)
-    sub_agent = SubAgent(
-        config=AgentConfig(
-            id=f"sibling_chain_{uuid.uuid4().hex}",
-            name="SiblingChainAgent",
-            enable_reflection=False,
-            llm_config={"model": "openai/gpt-5.4"},
-        )
-    )
-    conversation = await ConversationService.create_conversation(title="Sibling response chains")
+    child_config = await (await get_database()).get_agent_by_name(state.child_name)
+    assert child_config is not None
+    sub_agent = SubAgent(config=child_config)
     parent_call_id = build_call_id("parent_turn")
-    first_answered = asyncio.Event()
-
-    async def first_sibling():
-        await _run_background_invocation(
-            sub_agent,
-            call_id=build_call_id("sibling_a"),
-            conversation_id=conversation.id,
-            parent_call_id=parent_call_id,
+    with bound_scope_partition(state.partition):
+        run = await ConversationService.create_run(
+            conversation_id=state.cid, root_call_id=parent_call_id, user_id=state.owner, message_id=None
         )
-        first_answered.set()
-
-    async def second_sibling():
-        await first_answered.wait()
-        await _run_background_invocation(
-            sub_agent,
-            call_id=build_call_id("sibling_b"),
-            conversation_id=conversation.id,
-            parent_call_id=parent_call_id,
-        )
-
-    try:
-        await asyncio.gather(first_sibling(), second_sibling())
-    finally:
-        await ConversationService.delete_conversation(conversation.id)
+        async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid, run_id=run.id) as lease:
+            with bind_root_turn(lease):
+                try:
+                    # Both children receive the same explicit history snapshot on the same instance.
+                    for sibling in ("sibling_a", "sibling_b"):
+                        await _run_sibling_invocation(
+                            sub_agent,
+                            call_id=build_call_id(sibling),
+                            conversation_id=state.cid,
+                            parent_call_id=parent_call_id,
+                            user_id=state.owner,
+                        )
+                except BaseException:
+                    settled = await ConversationService.finalize_run(run.id, status="failed")
+                    assert settled is not None and (settled.id, settled.status) == (run.id, "failed")
+                    raise
+                else:
+                    settled = await ConversationService.finalize_run(run.id, status="completed")
+                    assert settled is not None and (settled.id, settled.status) == (run.id, "completed")
 
     assert len(llm_service.requests) == 2, llm_service.requests
     (first_response_id, first_previous_id), (_, second_previous_id) = llm_service.requests

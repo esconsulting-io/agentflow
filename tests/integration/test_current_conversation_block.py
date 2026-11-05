@@ -31,6 +31,7 @@ import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, inclu
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
 from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -116,7 +117,6 @@ async def test_block_is_omitted_without_a_conversation(bootstrapped_tenant: str)
 
 async def test_stored_retired_tool_call_replays_into_a_valid_provider_request(bootstrapped_tenant: str) -> None:
     assert tool_registry.get_tool(_RETIRED_TOOL) is None
-    db = await get_database()
     conversation = await ConversationService.create_conversation(title="retired link replay")
     started_at = datetime(2026, 9, 1, 12, 0, 0)
     stored_result = {
@@ -170,7 +170,7 @@ async def test_stored_retired_tool_call_replays_into_a_valid_provider_request(bo
                 started_at=started_at,
             ),
         ):
-            await db.create_conversation_part(part)
+            await insert_historical_conversation_parts(part)
 
         history = await history_rebuilder.rebuild(conversation.id)
 

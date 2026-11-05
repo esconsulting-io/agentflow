@@ -413,6 +413,15 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     async def apply(row):
         await _apply_with_claim(str(row.id), row.handler, row.payload)
 
+    async def retry(row):
+        # Advance only this receipt's retry deadline; production backoff remains unchanged.
+        async with get_async_session() as session:
+            await session.execute(
+                sa.update(PersistenceOutbox).where(PersistenceOutbox.id == row.id).values(next_retry_at=sa.func.now())
+            )
+            await session.commit()
+        await apply(row)
+
     await file_delivery.queue_response_delivery(delivery)
     await apply(await pending_delivery())
     checkpoint = await pending_delivery()
@@ -426,7 +435,22 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     assert failed.attempts == 1
     assert "second upload temporarily unavailable" in failed.last_error
     assert failed.payload == checkpoint.payload
+    # Keep the early-retry check deterministic even on a slow host.
+    async with get_async_session() as session:
+        await session.execute(
+            sa.update(PersistenceOutbox)
+            .where(PersistenceOutbox.id == failed.id)
+            .values(next_retry_at=sa.func.now() + sa.text("INTERVAL '1 hour'"))
+        )
+        await session.commit()
     await apply(failed)
+    deferred = await pending_delivery()
+    assert deferred.id == failed.id
+    assert deferred.handler == failed.handler
+    assert deferred.attempts == failed.attempts
+    assert deferred.payload == failed.payload
+    assert http_uploads == [("/upload/image.png", b"png")]
+    await retry(deferred)
     saved = await pending_delivery()
     assert saved.handler == "slack_share_file"
     assert saved.payload["uploads"][image_id] == checkpoint.payload["uploads"][image_id]
@@ -441,12 +465,12 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     assert uncertain.attempts == 1
     assert "post response lost" in uncertain.last_error
     assert delete_calls == []
-    await apply(uncertain)
+    await retry(uncertain)
     cleanup_pending = await pending_delivery()
     assert cleanup_pending.id == saved.id
     assert cleanup_pending.attempts == 2
     assert "delete response lost" in cleanup_pending.last_error
-    await apply(cleanup_pending)
+    await retry(cleanup_pending)
     assert await pending_delivery() is None
     assert delete_calls == [{"channel": "COUTPUT", "ts": "progress-ts"}] * 2
     assert complete_calls == ([] if pending_file_error is None else [{"files": [{"id": "FIMAGE"}, {"id": "FTEXT"}]}])

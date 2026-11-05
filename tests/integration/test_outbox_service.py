@@ -17,7 +17,7 @@ tenant Postgres can't exercise the claim-based path realistically.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import json
 import os
 from types import SimpleNamespace
@@ -44,6 +44,7 @@ from framework.services.outbox_service import (
     get_outbox_queue_depth,
     register_outbox_handler,
 )
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -385,7 +386,7 @@ class TestDrainOutbox:
                     )
                 )
                 await session.commit()
-            await db.create_conversation_part(
+            await insert_historical_conversation_parts(
                 ConversationPartData(
                     id=message_part_id,
                     conversation_id=conversation_id,
@@ -603,17 +604,21 @@ async def test_protected_intent_survives_its_real_normal_settlement(
     else:
         from framework.batch.job_store import (
             BatchJobDeletionConflict,
+            BatchJobOwnership,
             JobMetadata,
             create_job,
+            current_job_claim,
             delete_job,
             get_job,
+            job_claim_scope,
             sub_agent_async_job_id,
         )
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import register_call, wait_for_call_inactive
         from framework.models.executable import Event, EventType
-        from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn
+        from framework.services.conversation_root_turn_service import current_root_turn
         from framework.services.execution_service import ExecutionService
+        from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
         async with protected_writer() as root:
             inherited_root_lease = current_root_turn()
@@ -656,16 +661,36 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                 )
                 is None
             )
-            await ConversationService.finalize_run(root.run_id, status="completed")
+            tenant_id = get_current_tenant()
+            principal = authenticated_principal_fixture(user_id=writer.user_id, tenant_name=tenant_id)
+            claim_ready: asyncio.Future[BatchJobOwnership] = asyncio.get_running_loop().create_future()
+
+            async def produce_output():
+                set_full_context_fixture(None, tenant_id, writer.user_id, auth_principal=principal)
+                # Inherit the genuine lease while live, without rebinding it after release.
+                assert current_root_turn() is inherited_root_lease
+                ownership = await claim_ready
+                with job_claim_scope(ownership):
+                    return await _queue_protected_intent(writer, "text", monkeypatch)
+
+            producer_task = asyncio.create_task(produce_output())
+            try:
+                await ConversationService.finalize_run(root.run_id, status="completed")
+            except BaseException:
+                producer_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await producer_task
+                raise
         emitted = []
         producer_closed = asyncio.Event()
 
         async def runner():
             try:
-                # A genuine inherited parent lease must not demote this actual
-                # async child claim to a root scheduler or lose its pending intent.
-                with bind_root_turn(inherited_root_lease):
-                    emitted.append(await _queue_protected_intent(writer, "text", monkeypatch))
+                ownership = current_job_claim()
+                assert ownership is not None
+                claim_ready.set_result(ownership)
+                # The actual worker stays claim-bound and live until this inherited producer drains.
+                emitted.append(await producer_task)
                 yield Event(
                     type=EventType.END if outcome == "completed" else EventType.ERROR,
                     call_id=call_id,
@@ -676,18 +701,27 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             finally:
                 producer_closed.set()
 
-        token = await register_call(job_id, tenant=get_current_tenant(), user_id=writer.user_id)
-        await _execute_background_job(
-            job_id=job_id,
-            runner=runner(),
-            role="sub-agent",
-            tool_call_id=call_id,
-            tool_name="DefaultSubAgent",
-            conversation_id=writer.conversation_id,
-            root_call_id=writer.root_call_id,
-            cancellation_token=token,
-            timeout_seconds=10,
-        )
+        async def run_owned_child():
+            set_full_context_fixture(None, tenant_id, writer.user_id, auth_principal=principal)
+            token = await register_call(job_id, tenant=tenant_id, user_id=writer.user_id)
+            await _execute_background_job(
+                job_id=job_id,
+                runner=runner(),
+                role="sub-agent",
+                tool_call_id=call_id,
+                tool_name="DefaultSubAgent",
+                conversation_id=writer.conversation_id,
+                root_call_id=writer.root_call_id,
+                cancellation_token=token,
+                timeout_seconds=10,
+            )
+
+        try:
+            await asyncio.create_task(run_owned_child())
+        finally:
+            producer_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await producer_task
         assert producer_closed.is_set()
         assert await wait_for_call_inactive(job_id, timeout=0)
         row_id, target = emitted[0]

@@ -12,7 +12,7 @@ from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import history_rebuilder
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
-from framework.database.base import ConversationPartData
+from framework.database.base import ConversationData, ConversationPartData
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
@@ -174,9 +174,8 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         ),
     ]
 
-    conv = SimpleNamespace(
+    conv = ConversationData(
         id="conv_consistency",
-        conversation_id="conv_consistency",
         title="Consistency Test",
         agent_id="agent_test",
         created_at=base_ts,
@@ -322,9 +321,8 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             started_at=base_ts + timedelta(milliseconds=1),
         ),
     ]
-    conv = SimpleNamespace(
+    conv = ConversationData(
         id="conv_consistency",
-        conversation_id="conv_consistency",
         title="Consistency Test",
         agent_id="agent_test",
         created_at=base_ts,

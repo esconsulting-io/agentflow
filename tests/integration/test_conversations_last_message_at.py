@@ -22,9 +22,12 @@ from datetime import timedelta
 
 import pytest
 
+from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import standalone_conversation_writer
 from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
@@ -39,14 +42,16 @@ async def _fresh_db_instance(requires_database):
 
 
 @pytest.mark.asyncio
-async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic():
+async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(owned_agent_runtime):
     """End-to-end: visible inserts advance ``last_message_at``; non-visible
     inserts leave it alone; the GREATEST clamp keeps the column monotonic
     across multiple visible writes.
     """
     db = await get_database()
     base_ts = utc_now_naive()
-    conv = await ConversationService.create_conversation(title="last_message_at clamp")
+    conv = await ConversationService.create_conversation(
+        title="last_message_at clamp", owner_user_id=get_user_id(), agent_id=get_agent_id()
+    )
     conversation_id = conv.id
 
     try:
@@ -66,43 +71,53 @@ async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(
         assert after_user.last_message_at is not None, "Visible insert must populate last_message_at"
         last_after_user = after_user.last_message_at
 
-        # 2. Tool request (NOT visible) — must not change ``last_message_at``.
-        await db.create_conversation_part(
-            ConversationPartData(
-                id="p_tool_req",
-                conversation_id=conversation_id,
-                part_type="tool_request",
-                seq=2,
-                content="call X",
-                started_at=base_ts + timedelta(seconds=1),
+        async with standalone_conversation_writer(
+            conversation_id=conversation_id,
+            call_id="call_a1",
+            parent_call_id=None,
+            user_id=get_user_id(),
+            message_id="p_user_1",
+            agent_id=get_agent_id(),
+        ) as run:
+            # 2. Tool request (NOT visible) — must not change ``last_message_at``.
+            await db.create_conversation_part(
+                ConversationPartData(
+                    id="p_tool_req",
+                    conversation_id=conversation_id,
+                    part_type="tool_request",
+                    seq=2,
+                    content="call X",
+                    started_at=base_ts + timedelta(seconds=1),
+                )
             )
-        )
-        after_tool = await ConversationService.get_conversation(conversation_id)
-        assert after_tool is not None
-        assert after_tool.last_message_at == last_after_user, (
-            "Non-visible insert must leave last_message_at frozen on the prior visible bump"
-        )
-        # ``updated_at`` still advances on the non-visible insert.
-        assert after_tool.updated_at >= after_user.updated_at
+            after_tool = await ConversationService.get_conversation(conversation_id)
+            assert after_tool is not None
+            assert after_tool.last_message_at == last_after_user, (
+                "Non-visible insert must leave last_message_at frozen on the prior visible bump"
+            )
+            # ``updated_at`` still advances on the non-visible insert.
+            assert after_tool.updated_at >= after_user.updated_at
 
-        # 3. Agent-text reply (visible) — must advance ``last_message_at`` past the prior value.
-        await db.create_conversation_part(
-            ConversationPartData(
-                id="p_agent_1",
-                conversation_id=conversation_id,
-                part_type="agent_text",
-                seq=3,
-                content="hello",
-                call_id="call_a1",
-                started_at=base_ts + timedelta(seconds=2),
+            # 3. Agent-text reply (visible) — must advance ``last_message_at`` past the prior value.
+            await db.create_conversation_part(
+                ConversationPartData(
+                    id="p_agent_1",
+                    conversation_id=conversation_id,
+                    part_type="agent_text",
+                    seq=3,
+                    content="hello",
+                    call_id="call_a1",
+                    started_at=base_ts + timedelta(seconds=2),
+                )
             )
-        )
-        after_agent = await ConversationService.get_conversation(conversation_id)
-        assert after_agent is not None
-        assert after_agent.last_message_at is not None
-        assert after_agent.last_message_at > last_after_user, (
-            "Second visible insert must advance last_message_at — GREATEST keeps "
-            "the latest of (current_column, :now), so a newer :now wins."
-        )
+            after_agent = await ConversationService.get_conversation(conversation_id)
+            assert after_agent is not None
+            assert after_agent.last_message_at is not None
+            assert after_agent.last_message_at > last_after_user, (
+                "Second visible insert must advance last_message_at — GREATEST keeps "
+                "the latest of (current_column, :now), so a newer :now wins."
+            )
+            assert run is not None
+            assert await settle_conversation_run(run_id=run.id, status="completed") is None
     finally:
         await ConversationService.delete_conversation(conversation_id)

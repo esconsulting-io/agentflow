@@ -16,9 +16,11 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext, reserve_owned_seq_block
 from framework.registry import TenantToolState
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.run_tool_catalog import require_active_run_tools
 from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
@@ -118,29 +120,40 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
             },
         )
         call_id = f"flow-{uuid4()}"
-        # Like a real run, the dispatch writes its parts from a conversation seq block it owns.
-        initial_seq, seq_block_end = await reserve_owned_seq_block(conversation_id)
-        context = ExecutionContext(
-            call_id=call_id,
-            root_call_id=call_id,
+        async with standalone_conversation_writer(
             conversation_id=conversation_id,
+            call_id=call_id,
+            parent_call_id=None,
             user_id=user_id,
-            stream=False,
-            initial_seq=initial_seq,
-            seq_block_end=seq_block_end,
-        )
-        calls = [
-            {
-                "id": f"tool-{uuid4()}",
-                "type": "function",
-                "function": {"name": name, "arguments": json.dumps(arguments)},
-            }
-        ]
-        async for _ in executor.execute(tool_calls=calls, context=context, request_context=request_context):
-            pass
-        messages = [item for item in context.conversation_history if item.get("role") == "tool"]
-        assert len(messages) == 1
-        return messages[0]["content"]
+            message_id=None,
+            agent_id=agent._db_agent_id,
+        ) as run:
+            assert run is not None
+            with bind_response_root(call_id):
+                # Like a real run, the dispatch writes its parts from a conversation seq block it owns.
+                initial_seq, seq_block_end = await reserve_owned_seq_block(conversation_id)
+                context = ExecutionContext(
+                    call_id=call_id,
+                    root_call_id=call_id,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    stream=False,
+                    initial_seq=initial_seq,
+                    seq_block_end=seq_block_end,
+                )
+                calls = [
+                    {
+                        "id": f"tool-{uuid4()}",
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(arguments)},
+                    }
+                ]
+                async for _ in executor.execute(tool_calls=calls, context=context, request_context=request_context):
+                    pass
+                messages = [item for item in context.conversation_history if item.get("role") == "tool"]
+                assert len(messages) == 1
+                assert await settle_conversation_run(run_id=run.id, status="completed") is None
+                return messages[0]["content"]
     finally:
         set_tools(previous_tools)
 

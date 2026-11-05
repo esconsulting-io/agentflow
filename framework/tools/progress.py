@@ -67,6 +67,11 @@ def _payload_type(payload: Any) -> str | None:
 
 def get_live_stream_content_type(payload: Any) -> str | None:
     """Return the exact live stream content type for a supported payload."""
+    # Tool imports Executable, which imports this module; resolve the carrier only at use time.
+    from framework.tools.tool import is_private_artifact_read_result
+
+    if is_private_artifact_read_result(payload):
+        return None
     payload_type = _payload_type(payload)
     return payload_type if payload_type in LIVE_STREAM_CONTENT_TYPES else None
 

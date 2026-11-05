@@ -34,6 +34,7 @@ from framework.services.chat_configuration_events import write_root_agent_chat_c
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [
     pytest.mark.integration,
@@ -166,7 +167,6 @@ def _make_metric(
 @pytest.mark.asyncio
 async def test_single_regenerate_replaces_user_and_assistant_pair():
     """Regenerate at U1 in [U1, A1] marks both as replaced and excludes them from the active view."""
-    db = await get_database()
     base_ts = utc_now_naive()
     conv = await ConversationService.create_conversation(
         title="single regenerate",
@@ -191,8 +191,8 @@ async def test_single_regenerate_replaces_user_and_assistant_pair():
             call_id="call_a1",
             base_ts=base_ts,
         )
-        await db.create_conversation_part(u1)
-        await db.create_conversation_part(a1)
+        await insert_historical_conversation_parts(u1)
+        await insert_historical_conversation_parts(a1)
 
         active_before = await ConversationService.get_conversation_parts(conversation_id, limit=None)
         assert {p.id for p in active_before} == {"p_u1", "p_a1"}
@@ -222,8 +222,8 @@ async def test_single_regenerate_replaces_user_and_assistant_pair():
             call_id="call_a1_prime",
             base_ts=base_ts,
         )
-        await db.create_conversation_part(u1_prime)
-        await db.create_conversation_part(a1_prime)
+        await insert_historical_conversation_parts(u1_prime)
+        await insert_historical_conversation_parts(a1_prime)
 
         active = await ConversationService.get_conversation_parts(conversation_id, limit=None)
         assert {p.id for p in active} == {"p_u1_prime", "p_a1_prime"}
@@ -241,7 +241,6 @@ async def test_single_regenerate_replaces_user_and_assistant_pair():
 @pytest.mark.asyncio
 async def test_mid_conversation_regenerate_cascades_forward():
     """Regenerate at U2 in [U1, A1, U2, A2, U3, A3] replaces U2..A3 and leaves U1, A1 active."""
-    db = await get_database()
     base_ts = utc_now_naive()
     conv = await ConversationService.create_conversation(
         title="mid regenerate",
@@ -258,7 +257,7 @@ async def test_mid_conversation_regenerate_cascades_forward():
             ("p_a3", "agent_text", 6),
         ]
         for part_id, part_type, seq in rows:
-            await db.create_conversation_part(
+            await insert_historical_conversation_parts(
                 _make_part(
                     conversation_id=conversation_id,
                     part_id=part_id,
@@ -276,7 +275,7 @@ async def test_mid_conversation_regenerate_cascades_forward():
         assert replaced_count == 4
 
         # New turn at fresh seqs
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_u2_prime",
@@ -286,7 +285,7 @@ async def test_mid_conversation_regenerate_cascades_forward():
                 base_ts=base_ts,
             )
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_a2_prime",
@@ -306,7 +305,6 @@ async def test_mid_conversation_regenerate_cascades_forward():
 @pytest.mark.asyncio
 async def test_mark_replaced_skips_already_replaced_rows():
     """A second mark_parts_replaced_from_seq leaves earlier replaced_at timestamps intact."""
-    db = await get_database()
     base_ts = utc_now_naive()
     conv = await ConversationService.create_conversation(
         title="double regenerate",
@@ -320,7 +318,7 @@ async def test_mark_replaced_skips_already_replaced_rows():
             ("p_u2", "user", 3),
             ("p_a2", "agent_text", 4),
         ]:
-            await db.create_conversation_part(
+            await insert_historical_conversation_parts(
                 _make_part(
                     conversation_id=conversation_id,
                     part_id=part_id,
@@ -364,7 +362,7 @@ async def test_execution_metrics_survive_regenerate():
     conversation_id = conv.id
 
     try:
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_u1",
@@ -373,7 +371,7 @@ async def test_execution_metrics_survive_regenerate():
                 base_ts=base_ts,
             )
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_a1",
@@ -399,7 +397,7 @@ async def test_execution_metrics_survive_regenerate():
             from_seq=1,
         )
 
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_a1_prime",
@@ -431,7 +429,6 @@ async def test_execution_metrics_survive_regenerate():
 @pytest.mark.asyncio
 async def test_sub_agent_history_excludes_replaced_invocations():
     """A regenerate that supersedes a sub-agent invocation hides its history from the next run."""
-    db = await get_database()
     base_ts = utc_now_naive()
     conv = await ConversationService.create_conversation(
         title="subagent history",
@@ -440,7 +437,7 @@ async def test_sub_agent_history_excludes_replaced_invocations():
 
     try:
         # Prior Tasks invocation #1 (will stay)
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_sa1",
@@ -452,7 +449,7 @@ async def test_sub_agent_history_excludes_replaced_invocations():
                 base_ts=base_ts,
             )
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_sa1_user",
@@ -464,7 +461,7 @@ async def test_sub_agent_history_excludes_replaced_invocations():
             )
         )
         # User turn boundary
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_u_mid",
@@ -475,7 +472,7 @@ async def test_sub_agent_history_excludes_replaced_invocations():
             )
         )
         # Tasks invocation #2 (will be replaced)
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_sa2",
@@ -487,7 +484,7 @@ async def test_sub_agent_history_excludes_replaced_invocations():
                 base_ts=base_ts,
             )
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_sa2_user",
@@ -526,7 +523,6 @@ async def test_sub_agent_history_excludes_replaced_invocations():
 @pytest.mark.asyncio
 async def test_pending_injections_excludes_replaced_parts():
     """Active-view injection lookup ignores replaced rows."""
-    db = await get_database()
     base_ts = utc_now_naive()
     conv = await ConversationService.create_conversation(
         title="injections",
@@ -534,7 +530,7 @@ async def test_pending_injections_excludes_replaced_parts():
     conversation_id = conv.id
 
     try:
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_inject_old",
                 conversation_id=conversation_id,
@@ -546,7 +542,7 @@ async def test_pending_injections_excludes_replaced_parts():
                 extra_metadata={"injected": True},
             )
         )
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_inject_new",
                 conversation_id=conversation_id,
@@ -565,7 +561,7 @@ async def test_pending_injections_excludes_replaced_parts():
         )
 
         # Re-create the new injection at a fresh seq above the replaced range
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             ConversationPartData(
                 id="p_inject_replay",
                 conversation_id=conversation_id,
@@ -590,7 +586,6 @@ async def test_pending_injections_excludes_replaced_parts():
 @pytest.mark.asyncio
 async def test_seq_reservation_monotonic_after_regenerate():
     """reserve_conversation_part_seq_block returns seqs greater than the max replaced seq."""
-    db = await get_database()
     base_ts = utc_now_naive()
     conv = await ConversationService.create_conversation(
         title="seq monotonicity",
@@ -610,7 +605,7 @@ async def test_seq_reservation_monotonic_after_regenerate():
                 ("p_a3", "agent_text"),
             ]
         ):
-            await db.create_conversation_part(
+            await insert_historical_conversation_parts(
                 _make_part(
                     conversation_id=conversation_id,
                     part_id=part_id,
@@ -678,7 +673,7 @@ async def test_active_view_message_count_excludes_replaced():
             ("p_u2", "user", 3),
             ("p_a2", "agent_text", 4),
         ]:
-            await db.create_conversation_part(
+            await insert_historical_conversation_parts(
                 _make_part(
                     conversation_id=conversation_id,
                     part_id=part_id,
@@ -722,7 +717,7 @@ async def test_get_conversation_parts_include_replaced_returns_all_rows():
             ("p_u1", "user", 1),
             ("p_a1", "agent_text", 2),
         ]:
-            await db.create_conversation_part(
+            await insert_historical_conversation_parts(
                 _make_part(
                     conversation_id=conversation_id,
                     part_id=part_id,
@@ -769,7 +764,7 @@ async def test_mark_parts_replaced_clears_last_response_metadata():
     conversation_id = conv.id
 
     try:
-        await db.create_conversation_part(
+        await insert_historical_conversation_parts(
             _make_part(
                 conversation_id=conversation_id,
                 part_id="p_u1",
@@ -823,7 +818,7 @@ async def test_concurrent_split_target_regenerates_serialize_at_conversation_row
             ("p_u2", "user", 3),
             ("p_a2", "agent_text", 4),
         ]:
-            await db.create_conversation_part(
+            await insert_historical_conversation_parts(
                 _make_part(
                     conversation_id=conversation_id,
                     part_id=part_id,

@@ -55,6 +55,7 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [
@@ -308,7 +309,7 @@ def _persistence_patches():
 async def _run(agent: _ReflectionDraftAgent, **extra: Any) -> list[Event]:
     events: list[Event] = []
     p1, p2, p3, p4 = _persistence_patches()
-    with p1, p2, p3, p4:
+    with nonpersistent_agent_admission(), p1, p2, p3, p4:
         async for event in agent.run(
             input="summarise Q3 revenue",
             stream=True,
@@ -430,6 +431,7 @@ async def test_refinement_event_persist_failure_surfaces_on_final_metadata(store
     events: list[Event] = []
     p1, p2, p3, p4 = _persistence_patches()
     with (
+        nonpersistent_agent_admission(),
         patch(
             "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new=AsyncMock(side_effect=_fail_on_refinement_event),

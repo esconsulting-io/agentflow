@@ -25,10 +25,12 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.agent_models import AgentConfig
 from framework.services.background_follow_up_jobs import background_follow_up_job_id
+from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.conversation_serializer import hold_root_turn
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import BatchJobWorker
 from tests.integration.conftest import CompletionIntent, provider_user_text
@@ -81,64 +83,77 @@ def _tool_names(call: dict) -> set[str]:
 
 
 async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
-    """The persisted shape a root's non-blocking dispatch of the manager leaves behind."""
+    """Admit a real root and persist its dispatch before the real child worker claims it."""
     call_id = f"manager_{uuid.uuid4().hex}"
     job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
     query = "MANAGE_TASK: collect both leaf findings and report their total."
     started_at = datetime.now(timezone.utc)
     with bound_scope_partition(state.partition):
-        request_seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
-        await ExecutionService.start_execution_part(
-            call_id,
-            state.cid,
-            state.child_name,
-            "sub_agent_request",
-            {"message": query, "blocking": False},
-            parent_call_id=ROOT,
-            root_call_id=ROOT,
-            seq=request_seq,
-            status="queued",
+        run = await ConversationService.create_run(
+            conversation_id=state.cid, root_call_id=ROOT, user_id=state.owner, message_id=None
         )
-        block = await ConversationService.reserve_conversation_part_seq_block(state.cid)
-        await ExecutionService.record_delegated_query(
-            conversation_id=state.cid,
-            parent_call_id=call_id,
-            root_call_id=ROOT,
-            content=query,
-            seq=block,
-            started_at=started_at,
-        )
-    await job_store.create_job(
-        job_id,
-        state.owner,
-        [{"tool_call_id": call_id, "tool_name": state.child_name, "input": {"message": query, "blocking": False}}],
-        job_store.JobMetadata(
-            operation="sub_agent_async",
-            tenant_id=state.tenant,
-            config={
-                "operation": "sub_agent_async",
-                "mode": "non_blocking",
-                "agent_id": state.agent_id,
-                "conversation_id": state.cid,
-                "message_id": None,
-                "tool_call_id": call_id,
-                "tool_name": state.child_name,
-                "parent_call_id": ROOT,
-                "root_call_id": ROOT,
-                "raw_args": json.dumps({"message": query, "blocking": False}),
-                "persist_trace_phases": False,
-                "request_context": _background_child_context(
-                    RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT).for_child_agent(), task_id=job_id
-                ).to_payload(),
-                "scoped_history": [],
-                "initial_seq": block + 1,
-                "skip_initial_pending_injection_check": True,
-                "user_turn_started_at": started_at.isoformat(),
-                "depth": 1,
-                "background_auth_mode": "internal_proxy",
-            },
-        ),
-    )
+        async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid, run_id=run.id) as lease:
+            with bind_root_turn(lease):
+                request_seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+                await ExecutionService.start_execution_part(
+                    call_id,
+                    state.cid,
+                    state.child_name,
+                    "sub_agent_request",
+                    {"message": query, "blocking": False},
+                    parent_call_id=ROOT,
+                    root_call_id=ROOT,
+                    seq=request_seq,
+                    status="queued",
+                )
+                block = await ConversationService.reserve_conversation_part_seq_block(state.cid)
+                await ExecutionService.record_delegated_query(
+                    conversation_id=state.cid,
+                    parent_call_id=call_id,
+                    root_call_id=ROOT,
+                    content=query,
+                    seq=block,
+                    started_at=started_at,
+                )
+                await job_store.create_job(
+                    job_id,
+                    state.owner,
+                    [
+                        {
+                            "tool_call_id": call_id,
+                            "tool_name": state.child_name,
+                            "input": {"message": query, "blocking": False},
+                        }
+                    ],
+                    job_store.JobMetadata(
+                        operation="sub_agent_async",
+                        tenant_id=state.tenant,
+                        config={
+                            "operation": "sub_agent_async",
+                            "mode": "non_blocking",
+                            "agent_id": state.agent_id,
+                            "conversation_id": state.cid,
+                            "message_id": None,
+                            "tool_call_id": call_id,
+                            "tool_name": state.child_name,
+                            "parent_call_id": ROOT,
+                            "root_call_id": ROOT,
+                            "raw_args": json.dumps({"message": query, "blocking": False}),
+                            "persist_trace_phases": False,
+                            "request_context": _background_child_context(
+                                RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT).for_child_agent(),
+                                task_id=job_id,
+                            ).to_payload(),
+                            "scoped_history": [],
+                            "initial_seq": block + 1,
+                            "skip_initial_pending_injection_check": True,
+                            "user_turn_started_at": started_at.isoformat(),
+                            "depth": 1,
+                            "background_auth_mode": "internal_proxy",
+                        },
+                    ),
+                )
+                await ConversationService.finalize_run(run.id, status="completed")
     return call_id, job_id
 
 

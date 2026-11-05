@@ -1,4 +1,8 @@
-"""A committed child result must survive lost dispatch without repeating child work."""
+"""A committed child result survives lost dispatch without repeating child work.
+
+The completed child's rows are explicitly historical setup. Follow-up delivery
+uses the actual worker, root admission and generated persistence owners.
+"""
 
 from __future__ import annotations
 
@@ -17,16 +21,18 @@ from app.endpoints.cancellation import router as cancellation_router
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agents.agent import Agent
 from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status, recover_stale_async_jobs
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
 from framework.services import outbox_service
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
-from framework.services.execution_service import ExecutionService
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
+from framework.utils.datetime_utils import utc_now_naive
 from framework.workers.batch_worker import BatchJobWorker
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
@@ -82,21 +88,42 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
         await session.execute(sa.text("UPDATE batch_jobs SET status='completed' WHERE id=:id"), {"id": child_id})
         await session.commit()
 
+    # The completed child is pre-existing business history, not a current
+    # producer/claim proof. Only the subsequent follow-up delivery executes live.
     seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
-    await ExecutionService.start_execution_part(
-        f"call_{suffix}",
-        conversation_id,
-        "search_web",
-        "tool_request" if operation == "tool_async" else "sub_agent_request",
-        {},
-        parent_call_id=f"root_{suffix}",
-        root_call_id=f"root_{suffix}",
-        seq=seq,
-    )
-    await ExecutionService.complete_execution_part(
-        build_execution_part_id(conversation_id, f"call_{suffix}"),
-        output_data={"ok": True},
-        seq=seq + 1,
+    now = utc_now_naive()
+    call_id, root_call_id = f"call_{suffix}", f"root_{suffix}"
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=build_execution_part_id(conversation_id, call_id),
+            conversation_id=conversation_id,
+            part_type="tool_request" if operation == "tool_async" else "sub_agent_request",
+            seq=seq,
+            call_id=call_id,
+            parent_call_id=root_call_id,
+            root_call_id=root_call_id,
+            tool_name="search_web",
+            input_data={},
+            status="completed",
+            started_at=now,
+            completed_at=now,
+            duration_ms=0,
+        ),
+        ConversationPartData(
+            id=build_execution_response_part_id(build_execution_part_id(conversation_id, call_id)),
+            conversation_id=conversation_id,
+            part_type="tool_response" if operation == "tool_async" else "sub_agent_response",
+            seq=seq + 1,
+            call_id=call_id,
+            parent_call_id=root_call_id,
+            root_call_id=root_call_id,
+            tool_name="search_web",
+            output_data={"ok": True},
+            status="completed",
+            started_at=now,
+            completed_at=now,
+            duration_ms=0,
+        ),
     )
 
     # Exercise real root prompt preparation and persistence; replace only the model service.

@@ -199,7 +199,9 @@ async def test_busy_turn_keeps_admitted_input_and_returns_retryable_503(chat, mo
     assert run.status == "failed" and run.root_turn_generation is None
     user = await ConversationService.get_conversation_part(message_id, conversation_id=conversation_id)
     assert user is not None and user.content == "Summarize the account."
-    assert await _error_types(conversation_id) == ["HTTPException"]
+    assert run.error_info["error_type"] == "HTTPException"
+    # This request never owned the turn; its durable failure cannot issue a response.
+    assert await _error_types(conversation_id) == []
 
 
 async def test_cancel_while_waiting_settles_run_and_keeps_input(chat):

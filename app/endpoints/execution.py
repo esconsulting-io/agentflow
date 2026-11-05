@@ -208,6 +208,7 @@ from framework.services.conversation_root_turn_service import (
     RootTurnLease,
     bind_root_turn,
     check_current_root_turn,
+    current_root_turn,
     detached_root_turn,
 )
 from framework.services.conversation_service import (
@@ -1392,23 +1393,35 @@ async def _fail_unhanded_chat_turn(
 ) -> None:
     """Settle a chat failure before hand-off, then release its root-turn lease.
 
-    The run row and error message are written while the turn still owns the
-    conversation. The SSE slot and conversation-turn lock are freed first and
+    An owned turn writes its error before sealing its run. A request that never
+    acquired ownership records its failure on the run without generating text.
+    The SSE slot and conversation-turn lock are freed first and
     the remaining guards in ``finally``, so cancellation during persistence
     strands no capacity.
     """
     try:
         lifecycle.release_sse_lease()
         await lifecycle.release_conversation_turn_lock()
-        await lifecycle.fail(status=status, error_info=error_info)
-        if error_conversation_id and error_type is not None and error_message is not None and not lifecycle.handed_off:
-            await _persist_error_assistant_message(
-                error_conversation_id,
-                error_type=error_type,
-                error_message=error_message,
-                error_info=error_info,
-                root_call_id=lifecycle.runtime_call_id,
-            )
+        try:
+            lease = current_root_turn()
+            if (
+                lease is not None
+                and lease.run_id is not None
+                and lease.run_id == lifecycle.run_id
+                and error_conversation_id
+                and error_type is not None
+                and error_message is not None
+                and not lifecycle.handed_off
+            ):
+                await _persist_error_assistant_message(
+                    error_conversation_id,
+                    error_type=error_type,
+                    error_message=error_message,
+                    error_info=error_info,
+                    root_call_id=lifecycle.runtime_call_id,
+                )
+        finally:
+            await lifecycle.fail(status=status, error_info=error_info)
     finally:
         await lifecycle.release_lock_if_unhanded()
 
@@ -1629,13 +1642,29 @@ async def _finish_conversation_run_from_events(
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
     goal_review_target: _GoalReviewTarget | None = None,
+    persist_error_on_failure: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
     final_status, error_info = agent_chat_runtime.derive_run_status_from_events(events, root_call_id=root_call_id)
-    settlement_failure = await agent_chat_runtime.settle_conversation_run(
-        run_id=run_id,
-        status=final_status,
-        error_info=error_info,
-    )
+    try:
+        if final_status == "failed" and persist_error_on_failure:
+            failure_info = error_info or {
+                "error_type": "ExecutionError",
+                "error_message": "Agent run failed.",
+                "root_call_id": root_call_id,
+            }
+            await _persist_error_assistant_message(
+                conversation_id,
+                error_type=failure_info.get("error_type") or "ExecutionError",
+                error_message=failure_info.get("error_message") or "Agent run failed.",
+                error_info=failure_info,
+                root_call_id=root_call_id,
+            )
+    finally:
+        settlement_failure = await agent_chat_runtime.settle_conversation_run(
+            run_id=run_id,
+            status=final_status,
+            error_info=error_info,
+        )
     if settlement_failure is not None:
         final_status, error_info = "failed", settlement_failure
     review_goal_id = goal_review_target.goal_id if goal_review_target is not None else active_goal_id
@@ -2680,6 +2709,7 @@ async def _execute_non_stream_run(
             active_goal_id=active_goal_id,
             active_goal_version=active_goal_version,
             goal_review_target=goal_review_target,
+            persist_error_on_failure=persist_error_on_failure,
         )
         run_finalized = True
         # Mirror the detached streaming path: only schedule sleep-time
@@ -2692,19 +2722,6 @@ async def _execute_non_stream_run(
                 user_id,
                 tenant_name,
                 agent_id=agent_id,
-            )
-        if final_status == "failed" and persist_error_on_failure:
-            failure_info = error_info or {
-                "error_type": "ExecutionError",
-                "error_message": "Agent run failed.",
-                "root_call_id": root_call_id,
-            }
-            await _persist_error_assistant_message(
-                conversation_id,
-                error_type=failure_info.get("error_type") or "ExecutionError",
-                error_message=failure_info.get("error_message") or "Agent run failed.",
-                error_info=failure_info,
-                root_call_id=root_call_id,
             )
         return await build_response(events, final_status, error_info)
     except (asyncio.CancelledError, Exception) as exc:
@@ -2727,18 +2744,20 @@ async def _execute_non_stream_run(
             raise
 
         error_info = _error_info(exc, root_call_id)
-        await agent_chat_runtime.settle_conversation_run(
-            run_id=run_id,
-            status="failed",
-            error_info=error_info,
-        )
-        if persist_error_on_failure:
-            await _persist_error_assistant_message(
-                conversation_id,
-                error_type=error_info["error_type"],
-                error_message=error_info["error_message"],
+        try:
+            if persist_error_on_failure:
+                await _persist_error_assistant_message(
+                    conversation_id,
+                    error_type=error_info["error_type"],
+                    error_message=error_info["error_message"],
+                    error_info=error_info,
+                    root_call_id=root_call_id,
+                )
+        finally:
+            await agent_chat_runtime.settle_conversation_run(
+                run_id=run_id,
+                status="failed",
                 error_info=error_info,
-                root_call_id=root_call_id,
             )
         raise
     finally:

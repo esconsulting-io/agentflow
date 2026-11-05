@@ -17,6 +17,7 @@ from sqlalchemy import delete, text
 from app.endpoints import evals as evals_endpoint
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
+from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Agent, Conversation
 from framework.evals.actor import eval_actor_email, eval_actor_name
@@ -30,8 +31,9 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionSetInput,
     EvaluationRunService,
 )
-from framework.services.execution_contract import build_execution_part_id
-from framework.services.execution_service import ExecutionService
+from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.utils.datetime_utils import as_utc_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
@@ -274,56 +276,100 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
                         **canonical_usage_params(tenant_name=tenant, created_at=created_at, total_cost_usd=cost),
                     },
                 )
-        await ExecutionService.record_agent_text_segment(
-            conversation_id, root_call_id, None, root_call_id, "Let me ask RecordsAgent.", seq=50
-        )
-        await ExecutionService.start_execution_part(
-            call_id=sub_agent_call_id,
-            conversation_id=conversation_id,
-            tool_name="RecordsAgent",
-            part_type="sub_agent_request",
-            input_data={"message": "Look up the Acme Corp account.", "blocking": True},
-            parent_call_id=root_call_id,
-            root_call_id=root_call_id,
-            seq=69,
-        )
-        await ExecutionService.start_execution_part(
-            call_id=tool_call_id,
-            conversation_id=conversation_id,
-            tool_name="get_account_information",
-            part_type="tool_request",
-            input_data={"account_id": "acc-acme-001"},
-            parent_call_id=sub_agent_call_id,
-            root_call_id=root_call_id,
-            seq=65661,
-        )
-        await ExecutionService.record_agent_text_segment(
-            conversation_id,
-            sub_agent_call_id,
-            sub_agent_call_id,
-            root_call_id,
-            child_answer,
-            seq=65758,
-            extra_metadata={"final_response": True},
-        )
-        await ExecutionService.complete_execution_part(
-            build_execution_part_id(conversation_id, tool_call_id),
-            output_data={"account": {"id": "acc-acme-001", "owner": "Alex Morgan"}},
-            seq=131072,
-        )
-        await ExecutionService.complete_execution_part(
-            build_execution_part_id(conversation_id, sub_agent_call_id),
-            output_data={"type": "string", "result": child_answer},
-            seq=131080,
-        )
-        await ExecutionService.record_agent_text_segment(
-            conversation_id,
-            root_call_id,
-            None,
-            root_call_id,
-            "Acme Corp is owned by Alex Morgan.",
-            seq=131345,
-            extra_metadata={"final_response": True},
+        # This reader consumes an already completed candidate transcript, not a live producer.
+        part_time = as_utc_naive(started)
+        child_request_id = build_execution_part_id(conversation_id, sub_agent_call_id)
+        tool_request_id = build_execution_part_id(conversation_id, tool_call_id)
+        await insert_historical_conversation_parts(
+            ConversationPartData(
+                id=f"seg_{uuid4().hex}",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=50,
+                call_id=root_call_id,
+                root_call_id=root_call_id,
+                content="Let me ask RecordsAgent.",
+                started_at=part_time,
+            ),
+            ConversationPartData(
+                id=child_request_id,
+                conversation_id=conversation_id,
+                part_type="sub_agent_request",
+                seq=69,
+                call_id=sub_agent_call_id,
+                parent_call_id=root_call_id,
+                root_call_id=root_call_id,
+                tool_name="RecordsAgent",
+                input_data={"message": "Look up the Acme Corp account.", "blocking": True},
+                status="completed",
+                started_at=part_time,
+                completed_at=part_time,
+            ),
+            ConversationPartData(
+                id=tool_request_id,
+                conversation_id=conversation_id,
+                part_type="tool_request",
+                seq=65661,
+                call_id=tool_call_id,
+                parent_call_id=sub_agent_call_id,
+                root_call_id=root_call_id,
+                tool_name="get_account_information",
+                input_data={"account_id": "acc-acme-001"},
+                status="completed",
+                started_at=part_time,
+                completed_at=part_time,
+            ),
+            ConversationPartData(
+                id=f"seg_{uuid4().hex}",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=65758,
+                call_id=sub_agent_call_id,
+                parent_call_id=sub_agent_call_id,
+                root_call_id=root_call_id,
+                content=child_answer,
+                started_at=part_time,
+                extra_metadata={"final_response": True},
+            ),
+            ConversationPartData(
+                id=build_execution_response_part_id(tool_request_id),
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=131072,
+                call_id=tool_call_id,
+                parent_call_id=sub_agent_call_id,
+                root_call_id=root_call_id,
+                tool_name="get_account_information",
+                status="completed",
+                output_data={"account": {"id": "acc-acme-001", "owner": "Alex Morgan"}},
+                started_at=part_time,
+                completed_at=part_time,
+            ),
+            ConversationPartData(
+                id=build_execution_response_part_id(child_request_id),
+                conversation_id=conversation_id,
+                part_type="sub_agent_response",
+                seq=131080,
+                call_id=sub_agent_call_id,
+                parent_call_id=root_call_id,
+                root_call_id=root_call_id,
+                tool_name="RecordsAgent",
+                status="completed",
+                output_data={"type": "string", "result": child_answer},
+                started_at=part_time,
+                completed_at=part_time,
+            ),
+            ConversationPartData(
+                id=f"seg_{uuid4().hex}",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=131345,
+                call_id=root_call_id,
+                root_call_id=root_call_id,
+                content="Acme Corp is owned by Alex Morgan.",
+                started_at=part_time,
+                extra_metadata={"final_response": True},
+            ),
         )
 
         trace = curated_judge_trace(await get_conversation_trace(conversation_id), [], ["Who owns Acme Corp?"])

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import os
-from types import SimpleNamespace
 from typing import AsyncIterator
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -10,6 +9,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
+from framework.database.base import ConversationPartData
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLDatabase
@@ -113,9 +113,11 @@ async def test_advisory_review_appends_one_idempotent_flag_without_mutating_goal
             "get_conversation_parts",
             AsyncMock(
                 return_value=[
-                    SimpleNamespace(
+                    ConversationPartData(
                         id="part_agent",
+                        conversation_id=conversation_id,
                         part_type="agent_text",
+                        seq=1,
                         parent_call_id=None,
                         extra_metadata={},
                         content="I will monitor this without arming a wait.",

@@ -1908,18 +1908,32 @@ async def _cancel_background_source_in_session(
     if conversation_id is None:
         return None
     result = {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
-    await ExecutionService.complete_execution_part(
-        part_id=build_execution_part_id(conversation_id, config["tool_call_id"]),
-        output_data=background_result_output_data(result),
-        status="cancelled",
-        extra_metadata=background_result_extra_metadata(result),
-        session=session,
-    )
+    from framework.services.response_write_fences import cancelled_job_settlement_in_session
+
+    async with cancelled_job_settlement_in_session(
+        session, job_id=job_id, owner_id=user_id, metadata=metadata
+    ) as completed_at:
+        if completed_at is None:
+            logger.warning(
+                "Cancelled background job has no retained transcript target",
+                event="batch.cancelled_source_target_missing",
+                data={"job_id": job_id, "conversation_id": conversation_id, "call_id": config["tool_call_id"]},
+            )
+        else:
+            await ExecutionService.complete_execution_part(
+                part_id=build_execution_part_id(conversation_id, config["tool_call_id"]),
+                output_data=background_result_output_data(result),
+                status="cancelled",
+                extra_metadata=background_result_extra_metadata(result),
+                session=session,
+                completed_at=completed_at,
+            )
     if operation != "sub_agent_async":
         return None
     owner = require_non_empty_str(user_id, "background job owner")
     tenant_id = require_non_empty_str(metadata.get("tenant_id"), "tenant_id")
-    await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=owner)
+    if completed_at is not None:
+        await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=owner)
     subtree_job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
         session,
         tenant_id=tenant_id,
@@ -2957,6 +2971,21 @@ async def recover_stale_async_jobs(
                 )
                 request_rows_by_id = {str(request_row.id): request_row for request_row in request_result.fetchall()}
 
+            from framework.services.response_write_fences import (
+                load_recovered_job_settlements_in_session,
+                recovered_job_settlement_in_session,
+            )
+
+            recovery_sources = await load_recovered_job_settlements_in_session(
+                session,
+                [
+                    candidate.job_id
+                    for candidate in terminal_candidates
+                    if candidate.job_id in terminal_job_ids
+                    and candidate.metadata.get("operation") in _BACKGROUND_COMPLETION_ROLES_BY_OPERATION
+                    and candidate.execution_call() is not None
+                ],
+            )
             non_request_completions: dict[str, tuple[str, datetime]] = {}
             for candidate in terminal_candidates:
                 if candidate.job_id not in terminal_job_ids:
@@ -2970,7 +2999,9 @@ async def recover_stale_async_jobs(
                 tool_call_id, part_id = execution_call
                 recorded_completion_instant = candidate.last_item_processed_at
                 request_row = request_rows_by_id.get(part_id)
-                if request_row and is_execution_request_part_type(request_row.part_type):
+                if request_row is not None:
+                    if not is_execution_request_part_type(request_row.part_type):
+                        raise ValueError("Recovered async job target is not an execution request")
                     request_conversation_id = request_row.conversation_id
                     if (
                         not isinstance(request_conversation_id, str)
@@ -3000,15 +3031,25 @@ async def recover_stale_async_jobs(
                             **(recovery_extra_metadata if recovery_extra_metadata is not None else {}),
                             "completed_at_source": "stale_recovery_sweep",
                         }
-                    completed_part = await ExecutionService.complete_execution_part(
-                        part_id=part_id,
-                        output_data=output_data,
-                        error_info=error_info,
-                        status=status,
-                        extra_metadata=recovery_extra_metadata,
-                        completed_at=completion_instant,
-                        session=session,
-                    )
+                    async with recovered_job_settlement_in_session(
+                        session, recovery_sources[candidate.job_id]
+                    ) as settled_at:
+                        if settled_at is None:
+                            logger.warning(
+                                "Recovered background job has no retained transcript target",
+                                event="batch.recovered_source_target_missing",
+                                data={"job_id": candidate.job_id, "part_id": part_id},
+                            )
+                            continue
+                        completed_part = await ExecutionService.complete_execution_part(
+                            part_id=part_id,
+                            output_data=output_data,
+                            error_info=error_info,
+                            status=status,
+                            extra_metadata=recovery_extra_metadata,
+                            completed_at=completion_instant,
+                            session=session,
+                        )
                     if completed_part is None:
                         raise ValueError(f"Background execution part not found: {part_id}")
                     metadata_tenant_id = candidate.metadata.get("tenant_id")

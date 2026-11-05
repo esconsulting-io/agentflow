@@ -33,6 +33,7 @@ from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 
 pytestmark = [
     pytest.mark.core,
@@ -422,6 +423,7 @@ async def test_verifying_status_streams_before_reflection_round_trip():
 
     events: list[Event] = []
     with (
+        nonpersistent_agent_admission(),
         patch(
             "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,
@@ -785,6 +787,7 @@ async def test_refinement_event_payload_shape():
 
     events: list[Event] = []
     with (
+        nonpersistent_agent_admission(),
         patch(
             "framework.agents.agent.ExecutionService.record_agent_text_segment",
             new_callable=AsyncMock,

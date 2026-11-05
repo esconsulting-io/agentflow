@@ -23,7 +23,7 @@ from framework.agents.hydration_retention import (
 )
 from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.connection import close_database, set_current_tenant
 from framework.models.enums import MessageRole
 from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
@@ -31,6 +31,7 @@ from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 # These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.
@@ -424,7 +425,6 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(
 ):
     from tools.internal.cached_result import get_cached_result
 
-    db = await get_database()
     base_ts = utc_now_naive()
     full_output = {
         "conversation_id": "C123",
@@ -508,7 +508,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(
             ),
         ]
         for part in parts:
-            await db.create_conversation_part(part)
+            await insert_historical_conversation_parts(part)
 
         history = await history_rebuilder.rebuild(conversation_id)
         evict_stale_tool_results(history)
@@ -557,7 +557,6 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(
     reason="DATABASE_URL or TENANT not set",
 )
 async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_history_cache):
-    db = await get_database()
     base_ts = utc_now_naive()
     payload_body = "y" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"hits": [{"text": payload_body}]}
@@ -613,7 +612,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
             ),
         ]
         for part in parts:
-            await db.create_conversation_part(part)
+            await insert_historical_conversation_parts(part)
 
         history = await history_rebuilder.rebuild(conversation_id)
         evict_stale_tool_results(history)
@@ -635,7 +634,6 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
     reason="DATABASE_URL or TENANT not set",
 )
 async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_history_cache):
-    db = await get_database()
     base_ts = utc_now_naive()
     payload_body = "z" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"skill_id": "bar", "body": payload_body}
@@ -715,7 +713,7 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
             ),
         ]
         for part in parts:
-            await db.create_conversation_part(part)
+            await insert_historical_conversation_parts(part)
 
         first_history = await history_rebuilder.rebuild(conversation_id)
         evict_stale_tool_results(first_history)

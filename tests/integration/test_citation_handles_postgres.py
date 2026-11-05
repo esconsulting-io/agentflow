@@ -32,14 +32,16 @@ from framework.citations.keys import (
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.citations.web_model_view import build_web_search_model_view
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.knowledge.base import Document
 from framework.knowledge.multi_kb_search import _format_search_results
 from framework.models.agent_models import RetrievalResult
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.execution_service import ExecutionService
+from framework.services.response_write_fences import standalone_conversation_writer
 from framework.tools.result_bounding import result_page, truncated_envelope
 from framework.tools.result_serialization import tool_result_to_json_string
-from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.test_provider_cost_persistence import _create_conversation
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -181,15 +183,27 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
         }
         await assign_web_search_citations(hidden, conversation_id=conversation_id)
         assert hidden["sources"][0]["cite"] == f"c{count + 1}"
-        await ExecutionService.record_agent_text_segment(
+        owner_id = canonical_test_user_id("citation-owner")
+        set_full_context_fixture(None, get_current_tenant(), owner_id)
+        async with standalone_conversation_writer(
             conversation_id=conversation_id,
             call_id="root-call",
             parent_call_id=None,
-            root_call_id="root-call",
-            content=raw,
-            seq=1,
-            extra_metadata={CITATION_AUTHORITY_METADATA_KEY: authority.to_metadata()},
-        )
+            agent_id=None,
+            message_id=None,
+            user_id=owner_id,
+        ) as run:
+            await ExecutionService.record_agent_text_segment(
+                conversation_id=conversation_id,
+                call_id="root-call",
+                parent_call_id=None,
+                root_call_id="root-call",
+                content=raw,
+                seq=1,
+                extra_metadata={CITATION_AUTHORITY_METADATA_KEY: authority.to_metadata()},
+            )
+            assert run is not None
+            assert await settle_conversation_run(run_id=run.id, status="completed") is None
         async with db.async_session_factory() as session:
             row = (
                 (
