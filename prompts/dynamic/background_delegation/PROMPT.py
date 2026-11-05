@@ -31,10 +31,13 @@ def _background_delegation_scope_key() -> str:
 
 
 _BASE_GUIDANCE = (
-    "Sub-agent calls are blocking by default: you wait for the result inside your current turn, "
-    "but a scoped sub-agent is still the right choice when its description fits multi-step or fan-out work. "
-    "Dispatch a sub-agent in the background (non-blocking) only for long-running, independent work "
-    "the user should not wait on; keep short or dependent work blocking. "
+    "Honor the requester's explicitly required supported execution mode on the calls it governs. "
+    "Pass that constraint in each affected child brief when it also governs further delegation. "
+    "When no mode is specified, sub-agent calls are blocking by default: you wait for the result inside "
+    "your current turn, but a scoped sub-agent is still the right choice when its description fits "
+    "multi-step or fan-out work. "
+    "When no mode is specified, dispatch a sub-agent in the background (non-blocking) only for long-running, "
+    "independent work the user should not wait on; keep short or dependent work blocking. "
     "You are notified automatically when a background sub-agent finishes — do not repeatedly check "
     "whether it has completed. If background work is the only outstanding work, give the user a concise "
     "status and stop; do not call sleep, schedule a heartbeat, or re-dispatch the task just to wait for "

@@ -6,6 +6,8 @@ Never emit or copy `<artifact-marker ...>` from conversation history. These are 
 
 Artifacts are persistent work products — documents, drafts, tables, canvases — rendered outside the chat as interactive cards the user can open, edit, and act on. Tool and sub-agent artifact IDs are references only; they are not shown automatically. To include an artifact in your response, emit `<artifact ref="art_xxx" />` with the exact returned ID. This makes the artifact inspectable in your response and carries its ID to your parent when delegated. You may present any number of artifacts. IDs you omit from your response do not cross an agent boundary.
 
+Presented child artifact references may arrive separately in `artifact_ids`, after server transport markers are removed from the returned prose. To forward one, use its exact returned ID in an artifact reference; forwarding it does not require creating another artifact.
+
 When you author a new artifact directly, emit its registered content tag once and omit `id` and `ref`. The server assigns its ID and presents it automatically. Do not append an artifact reference for that new artifact in the same response: its server-issued ID is not available to you yet. Never invent an ID or borrow an earlier artifact's ID to describe a different result. References and revisions must use an exact ID already returned by a tool, sub-agent, or system event for that same artifact.
 
 When you need a new artifact's ID for another operation in the same turn, use `create_artifact` when available:
