@@ -27,7 +27,7 @@ from config.settings import settings as app_settings
 from framework.agents import history_rebuilder
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
-from framework.database.base import ConversationPartData
+from framework.database.base import ConversationPartData, ConversationPartStatus, ConversationPartType
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.prompts.system_context import system_event_block
@@ -82,7 +82,7 @@ def _conversation_versions(*, structural_version: int, append_seq: int | None = 
 
 def _part(
     seq: int,
-    part_type: str = "user",
+    part_type: ConversationPartType = "user",
     content: str = "msg",
     call_id: str | None = None,
     *,
@@ -95,9 +95,10 @@ def _part(
     extra_metadata: dict[str, Any] | None = None,
     enrichment_data: dict[str, Any] | None = None,
     started_at: datetime | None = None,
-    status: str | None = None,
-) -> SimpleNamespace:
-    return SimpleNamespace(
+    status: ConversationPartStatus | None = None,
+) -> ConversationPartData:
+    return ConversationPartData(
+        conversation_id="conv-1",
         id=f"p{seq}",
         seq=seq,
         part_type=part_type,
@@ -109,7 +110,7 @@ def _part(
         input_data=input_data,
         output_data=output_data,
         error_info=error_info,
-        extra_metadata=extra_metadata,
+        extra_metadata={} if extra_metadata is None else extra_metadata,
         enrichment_data=enrichment_data or {},
         started_at=started_at,
         status=status,
@@ -118,14 +119,15 @@ def _part(
 
 def _sub_agent_part(
     seq: int,
-    part_type: str,
+    part_type: ConversationPartType,
     content: str,
     *,
     call_id: str | None = None,
     parent_call_id: str = "sub_call_1",
     started_at: datetime | None = None,
-) -> SimpleNamespace:
-    return SimpleNamespace(
+) -> ConversationPartData:
+    return ConversationPartData(
+        conversation_id="conv-1",
         id=f"sp{seq}",
         seq=seq,
         part_type=part_type,
@@ -137,7 +139,7 @@ def _sub_agent_part(
         input_data=None,
         output_data=None,
         error_info=None,
-        extra_metadata=None,
+        extra_metadata={},
         enrichment_data={},
         status=None,
     )

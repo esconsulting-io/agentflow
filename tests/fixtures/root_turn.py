@@ -53,9 +53,28 @@ def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any, *, direct_mod: An
     async def complete_admitted_user_message(**_kwargs: Any) -> None:
         return None
 
+    async def accept_stub_chat_turn(**kwargs: Any) -> dict[str, Any]:
+        # This profile already owns conversation/run storage; do not send its
+        # non-persisted conversation IDs through the real acceptance transaction.
+        await exec_mod.agent_chat_runtime.start_conversation_run(
+            conversation_id=kwargs["conversation_id"],
+            message_id=kwargs["message_id"],
+            root_call_id=kwargs["root_call_id"],
+            user_id=kwargs["user_id"],
+            agent_id=kwargs["agent_id"],
+            stream=kwargs["stream"],
+            origin_type=kwargs["origin_type"],
+            execution_kind="foreground",
+            client_call_id=kwargs["client_call_id"],
+            accepted_request=kwargs["accepted_request"],
+            run_id=kwargs["run_id"],
+        )
+        return kwargs["accepted_request"]
+
     async def no_orphaned_run(_run: Any) -> None:
         return None
 
+    monkeypatch.setattr(exec_mod, "accept_chat_turn", accept_stub_chat_turn)
     monkeypatch.setattr(exec_mod, "hold_root_turn", owned_root_turn)
     monkeypatch.setattr(exec_mod, "bind_root_turn", unbound_root_turn)
     monkeypatch.setattr(exec_mod.ConversationService, "reap_orphaned_run", no_orphaned_run)

@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from framework.database.base import ConversationPartData
 from framework.memory import sleep_time
 from framework.memory.maintenance_progress import (
     ClaimEvidence,
@@ -271,7 +272,13 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
         return True
 
     parts = [
-        SimpleNamespace(part_type="user" if seq % 2 == 0 else "agent_text", content=f"msg {seq}", seq=seq)
+        ConversationPartData(
+            id=f"review_part_{seq}",
+            conversation_id=conversation_id,
+            part_type="user" if seq % 2 == 0 else "agent_text",
+            content=f"msg {seq}",
+            seq=seq,
+        )
         for seq in range(4)
     ]
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=parts))
@@ -382,7 +389,13 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
         return True
 
     parts = [
-        SimpleNamespace(part_type="user" if seq % 2 == 0 else "agent_text", content=f"msg {seq}", seq=seq)
+        ConversationPartData(
+            id=f"review_part_{seq}",
+            conversation_id="conv-dispatch-flag",
+            part_type="user" if seq % 2 == 0 else "agent_text",
+            content=f"msg {seq}",
+            seq=seq,
+        )
         for seq in range(4)
     ]
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=parts))

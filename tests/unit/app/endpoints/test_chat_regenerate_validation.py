@@ -37,10 +37,12 @@ from framework.agents.conversation_memory import build_memory_checkpoint_fingerp
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
+from framework.tools.tool_manager import ToolManager
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -129,7 +131,9 @@ class _StubAgent(SimpleNamespace):
 
     name = "TestAgent"
     role = ExecutionType.AGENT
-    config = SimpleNamespace(
+    tool_manager = ToolManager(agent_name=name)
+    config = AgentConfig(
+        name=name,
         keep_messages=5,
         memory_policy=MemoryPolicy(),
         kb_retrieval_options=KBRetrievalOptions(),

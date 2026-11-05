@@ -23,6 +23,7 @@ from framework.database.base import (
     DatabaseConfig,
     InternalArtifactPersistenceProjection,
 )
+from framework.database.migration_models import Artifact as ArtifactRow
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
@@ -1109,9 +1110,9 @@ def _db_artifact(
     artifact_type: str = "draft_plan",
     content: dict[str, Any] | None = None,
     state: dict[str, Any] | None = None,
-) -> SimpleNamespace:
+) -> ArtifactRow:
     now = datetime.now(timezone.utc)
-    return SimpleNamespace(
+    return ArtifactRow(
         id="art_1",
         conversation_id="conv_1",
         artifact_type=artifact_type,

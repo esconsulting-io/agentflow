@@ -219,13 +219,23 @@ async def test_foreground_admitted_mid_turn_consumes_the_receipt_and_the_rerun_i
     saved = await receipt(state, state.source_id)
     assert saved is not None
     assert await unconsumed(state) == {saved.seq}
+    async with (await get_database()).async_session_factory() as session:
+        attempt_root = (
+            await session.execute(
+                sa.text(
+                    "SELECT root_call_id FROM conversation_runs WHERE conversation_id=:id "
+                    "AND extra_metadata->>'source'='follow_up' "
+                    "AND extra_metadata->>'execution_kind'='background'"
+                ),
+                {"id": state.cid},
+            )
+        ).scalar_one()
+    assert attempt_root != saved.root_call_id
     with bound_scope_partition(state.partition):
-        yielded = await ConversationService.get_conversation_parts(
-            state.cid, root_call_id=background_follow_up.background_follow_up_call_id(state.source_id)
-        )
-    # Yielding is not a failure: the turn leaves no error or partial answer behind.
-    assert [part.part_type for part in yielded] == ["user", "tool_request", "tool_response"]
-    assert all(part.error_info is None for part in yielded)
+        yielded = await ConversationService.get_conversation_parts(state.cid, root_call_id=attempt_root)
+    # The immutable receipt belongs to its source; the yielded attempt owns only its execution parts.
+    assert [part.part_type for part in [saved, *yielded]] == ["user", "tool_request", "tool_response"]
+    assert all(part.error_info is None for part in [saved, *yielded])
 
     # The human turn's input history holds the receipt verbatim; its success consumes it.
     result = await run_human_turn(state, foreground[0])

@@ -342,13 +342,14 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
             from framework.registry import tool_registry
             from tests.integration.test_root_child_question_continuation import running_child
 
-            sibling_call, sibling_job = await running_child(state)
+            sibling_call, sibling_ownership, sibling_root = await running_child(state)
+            sibling_job = sibling_ownership.job_id
             child_agent = await (await get_database()).get_agent_by_name(state.child_name)
             assert child_agent is not None
             sibling_runtime = build_tool_runtime_context(
                 call_id=f"hydrate_sibling_{uuid4().hex}",
                 parent_call_id=sibling_call,
-                root_call_id="original_root",
+                root_call_id=sibling_root,
                 conversation_id=state.cid,
                 tenant_id=state.tenant,
                 user_id=state.owner,
@@ -400,7 +401,8 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
             from framework.tools.result_summarizers import cache_large_result
             from framework.tools.runtime_context import tool_runtime_scope
 
-            private_owner, private_owner_job = await running_child(state)
+            private_owner, private_ownership, private_root = await running_child(state)
+            private_owner_job = private_ownership.job_id
             private_call = f"private_transcript_{uuid4().hex}"
             private_payload = {
                 "videoId": "jNQXAC9IVRw",
@@ -413,34 +415,43 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                 "next_start_seconds": None,
                 "duration_seconds": 60,
             }
-            seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
-            await ExecutionService.start_execution_part(
-                private_call,
-                state.cid,
-                "get_youtube_transcript",
-                "tool_request",
-                {"video_url_or_id": "jNQXAC9IVRw"},
-                parent_call_id=private_owner,
-                root_call_id="original_root",
-                seq=seq,
-            )
-            source_runtime = replace(
-                sibling_runtime,
-                execution=replace(
-                    sibling_runtime.execution,
-                    call_id=private_call,
+            from framework.batch.job_store import job_claim_scope
+            from framework.services.conversation_root_turn_service import detached_root_turn
+
+            with job_claim_scope(private_ownership), detached_root_turn():
+                seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
+                await ExecutionService.start_execution_part(
+                    private_call,
+                    state.cid,
+                    "get_youtube_transcript",
+                    "tool_request",
+                    {"video_url_or_id": "jNQXAC9IVRw"},
                     parent_call_id=private_owner,
-                    background_task_id=private_owner_job,
-                ),
-            )
-            with tool_runtime_scope(source_runtime):
-                cached = await cache_large_result(
-                    private_payload, "get_youtube_transcript", state.cid, tool_call_id=private_call, mode="threshold"
+                    root_call_id=private_root,
+                    seq=seq,
                 )
-            assert cached is not None and cached["cache_id"].startswith("cr_")
-            await ExecutionService.complete_execution_part(
-                build_execution_part_id(state.cid, private_call), output_data=private_payload, seq=seq + 1
-            )
+                source_runtime = replace(
+                    sibling_runtime,
+                    execution=replace(
+                        sibling_runtime.execution,
+                        call_id=private_call,
+                        root_call_id=private_root,
+                        parent_call_id=private_owner,
+                        background_task_id=private_owner_job,
+                    ),
+                )
+                with tool_runtime_scope(source_runtime):
+                    cached = await cache_large_result(
+                        private_payload,
+                        "get_youtube_transcript",
+                        state.cid,
+                        tool_call_id=private_call,
+                        mode="threshold",
+                    )
+                assert cached is not None and cached["cache_id"].startswith("cr_")
+                await ExecutionService.complete_execution_part(
+                    build_execution_part_id(state.cid, private_call), output_data=private_payload, seq=seq + 1
+                )
             owner_runtime = replace(
                 source_runtime, execution=replace(source_runtime.execution, call_id=f"hydrate_owner_{uuid4().hex}")
             )

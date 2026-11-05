@@ -54,6 +54,15 @@ WORK_MS = 250
 QUEUE_WAIT_MS = 300
 
 
+@pytest.fixture(autouse=True)
+def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    # This fake row store owns timing, not admission/claim authority; the real
+    # duration integration flow exercises the corresponding persistence fences.
+    monkeypatch.setattr("framework.services.response_write_fences.fence_part_writer_in_session", AsyncMock())
+    monkeypatch.setattr("framework.services.response_write_fences.fence_execution_completion_in_session", AsyncMock())
+    monkeypatch.setattr("framework.database._conversation_parts_mixin._fence_root_turn", AsyncMock())
+
+
 class _FakePartRow:
     """Stand-in for the ``ConversationPart`` ORM row the real DB code mutates.
 

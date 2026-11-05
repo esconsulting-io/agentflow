@@ -152,6 +152,15 @@ async def test_tool_completion_reserves_response_seq_after_intervening_commits(o
             )
         )
         await session.commit()
+    owner_id = get_user_id()
+    assert owner_id is not None
+    await ConversationService.upsert_grant(
+        conversation_id=conversation_id,
+        grantee_type="user",
+        grantee_id=owner_id,
+        access_level="editor",
+        granted_by_user_id=owner_id,
+    )
 
     async with _actual_writer(conversation_id, root_call_id):
         request = await ExecutionService.start_execution_part(
@@ -292,6 +301,15 @@ async def test_regenerate_supersedes_replaced_turn_artifacts(owned_agent_runtime
             ]
         )
         await session.commit()
+    owner_id = get_user_id()
+    assert owner_id is not None
+    await ConversationService.upsert_grant(
+        conversation_id=conversation_id,
+        grantee_type="user",
+        grantee_id=owner_id,
+        access_level="editor",
+        granted_by_user_id=owner_id,
+    )
 
     async with _actual_writer(conversation_id, f"regenerate_{suffix}"):
         # Streamed artifact: created_by_part_id == artifact_creator_part_id(call_id).
@@ -383,6 +401,15 @@ async def test_model_output_with_nul_characters_persists_as_replacement_characte
             )
         )
         await session.commit()
+    owner_id = get_user_id()
+    assert owner_id is not None
+    await ConversationService.upsert_grant(
+        conversation_id=conversation_id,
+        grantee_type="user",
+        grantee_id=owner_id,
+        access_level="editor",
+        granted_by_user_id=owner_id,
+    )
 
     async with _actual_writer(conversation_id, root_call_id):
         await database.create_conversation_part(

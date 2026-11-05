@@ -23,6 +23,7 @@ from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.budget_warning_service import BudgetWarningPreflight, project_completed_turn
+from framework.services.conversation_root_turn_service import current_root_turn
 from framework.utils import detached_run_state
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.request_dedup import RequestLockLease
@@ -562,20 +563,34 @@ async def _fail_preflight_detached_stream(
 
     try:
         await relay.publish(_detached_stream_error_payload(root_call_id, error_info))
+        # Persistence precedes sealing. Settlement has its own deadline because
+        # a timeout cancellation delivered during persistence cannot bound a finally await.
+        # These two phases can take at most two finalization budgets (10 seconds by default).
         try:
-            finalization = [
-                agent_chat_runtime.settle_conversation_run(
-                    run_id=conversation_run_id,
-                    status="failed",
-                    error_info=error_info,
-                )
-            ]
-            if user_message_persisted:
-                finalization.append(_persist_error())
             async with asyncio.timeout(PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS):
-                await asyncio.gather(*finalization)
+                lease = current_root_turn()
+                if (
+                    user_message_persisted
+                    and lease is not None
+                    and lease.run_id is not None
+                    and lease.run_id == conversation_run_id
+                ):
+                    await _persist_error()
         except TimeoutError:
-            logger.warning(f"Timed out finalizing preflight stream failure for conversation_id={conversation_id}")
+            logger.warning(f"Timed out persisting preflight stream error for conversation_id={conversation_id}")
+        finally:
+            try:
+                async with asyncio.timeout(PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS):
+                    await agent_chat_runtime.settle_conversation_run(
+                        run_id=conversation_run_id,
+                        status="failed",
+                        error_info=error_info,
+                    )
+            except TimeoutError:
+                logger.warning(
+                    f"Timed out settling preflight stream failure for conversation_id={conversation_id}; "
+                    "orphan recovery will settle an open run"
+                )
     finally:
         await _finish_preflight_detached_stream(
             relay=relay,

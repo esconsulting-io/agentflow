@@ -63,7 +63,7 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
             job = (
                 await session.execute(
                     sa.text(
-                        "SELECT created_by_user_id, status, claim_token, "
+                        "SELECT created_by_user_id, status, claim_token, claim_generation, "
                         "lease_expires_at > CURRENT_TIMESTAMP AS lease_live "
                         "FROM batch_jobs WHERE id=:id"
                     ),
@@ -77,9 +77,11 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
         assert (run.conversation_id, run.user_id, run.root_call_id) == (
             state.cid,
             state.owner,
-            background_follow_up.background_follow_up_call_id(state.source_id),
+            lease.root_call_id,
         )
-        actual_runs.append(run.id)
+        assert run.root_call_id == f"agent_bg_follow_up_attempt_{job.claim_token.hex}_{job.claim_generation}"
+        assert run.root_call_id != background_follow_up.background_follow_up_call_id(state.source_id)
+        actual_runs.append((run.id, run.root_call_id))
         entered.set()
         await release.wait()
 
@@ -96,8 +98,9 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
     assert (change_active, snapshot_active) == (False, False)
     assert snapshot["cursor"]["pending_collaboration"] is False
     assert len(actual_runs) == 1
-    run = await ConversationService.get_run(actual_runs[0])
-    assert run is not None and run.status == "completed"
+    run_id, execution_root = actual_runs[0]
+    run = await ConversationService.get_run(run_id)
+    assert run is not None and run.status == "completed" and run.root_call_id == execution_root
     async with get_async_session() as session:
         assert (
             await session.scalar(
@@ -107,9 +110,7 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
             is None
         )
     with bound_scope_partition(state.partition):
-        parts = await ConversationService.get_conversation_parts(
-            state.cid, root_call_id=background_follow_up.background_follow_up_call_id(state.source_id)
-        )
+        parts = await ConversationService.get_conversation_parts(state.cid, root_call_id=run.root_call_id)
     assert [(part.part_type, part.content) for part in parts if part.part_type == "agent_text"] == [
         ("agent_text", "Supported finding: 17.")
     ]

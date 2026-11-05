@@ -260,6 +260,7 @@ def test_registry(monkeypatch):
         "settle_conversation_run",
         AsyncMock(return_value=None),
     )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", AsyncMock(return_value=None))
     patch_root_turn_ownership(monkeypatch, execution_endpoints, direct_mod=direct_run_endpoints)
 
     async def _reload_current_conversation(conversation_id: str, **_kwargs):
@@ -544,6 +545,14 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+
+    async def capture_admitted_enrichment(**kwargs):
+        assert len(user_parts) == 1
+        user_parts[0]["enrichment_data"] = kwargs["enrichment_data"]
+
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "complete_admitted_user_message", capture_admitted_enrichment
+    )
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "reserve_conversation_part_seq_block",
@@ -712,6 +721,14 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+
+    async def capture_admitted_enrichment(**kwargs):
+        assert len(user_parts) == 1
+        user_parts[0]["enrichment_data"] = kwargs["enrichment_data"]
+
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "complete_admitted_user_message", capture_admitted_enrichment
+    )
     monkeypatch.setattr(
         Agent,
         "_rebuild_llm_history_from_parts",
@@ -1194,7 +1211,10 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     assert any(e.get("type") == "end" for e in data.get("events", []))
 
     create_conversation_mock.assert_not_called()
-    assert conversation_lookups == [("c_direct_existing", canonical_test_user_id("auth0|test-user"))]
+    assert conversation_lookups == [
+        ("c_direct_existing", canonical_test_user_id("auth0|test-user")),
+        ("c_direct_existing", None),  # private reload after the authenticated access check and lease
+    ]
 
     assert len(user_parts) == 1
     assert user_parts[0]["conversation_id"] == "c_direct_existing"
@@ -1582,7 +1602,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
         execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE,
         owner_token=None,
     )
-    persist_error.assert_awaited_once()
+    persist_error.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2676,7 +2696,13 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
         "retry_after_seconds": 1,
         "detail": "Prompt configuration is temporarily unavailable. Retry shortly.",
     }
-    execution_endpoints.agent_chat_runtime.start_conversation_run.assert_not_awaited()
+    execution_endpoints.agent_chat_runtime.start_conversation_run.assert_awaited_once()
+    settlement = execution_endpoints.agent_chat_runtime.settle_conversation_run
+    settlement.assert_awaited_once()
+    assert settlement.await_args.kwargs["run_id"] == (
+        execution_endpoints.agent_chat_runtime.start_conversation_run.return_value
+    )
+    assert settlement.await_args.kwargs["status"] == "failed"
     execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
     release_request_lock.assert_any_await(
         "test-tenant",

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.context.tool_context import build_internal_proxy_principal
-from framework.database.base import MemoryData
+from framework.database.base import ConversationPartData, ConversationPartType, MemoryData
 from framework.identity.principal import PrincipalRef
 from framework.llm.response_formats import (
     JsonSchemaResponseValidationError,
@@ -41,11 +41,14 @@ TEST_AGENT_MEMORY_ID = "00000000-0000-4000-8000-000000000002"
 TEST_NEW_MEMORY_ID = "00000000-0000-4000-8000-000000000003"
 
 
-def _part(part_type: str, content: str | None = None, *, seq: int | None = None):
-    part = SimpleNamespace(part_type=part_type, content=content)
-    if seq is not None:
-        part.seq = seq
-    return part
+def _part(part_type: ConversationPartType, content: str | None = None, *, seq: int = 0) -> ConversationPartData:
+    return ConversationPartData(
+        id=f"memory_part_{seq}",
+        conversation_id="memory-unit-conversation",
+        part_type=part_type,
+        content=content,
+        seq=seq,
+    )
 
 
 def _memory(
@@ -74,8 +77,8 @@ def _llm_response(payload: dict) -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
 
 
-def _conversation_parts(n: int = 6, *, start_seq: int = 0) -> list[SimpleNamespace]:
-    return [_part("user" if i % 2 == 0 else "agent", f"msg {i}", seq=start_seq + i) for i in range(n)]
+def _conversation_parts(n: int = 6, *, start_seq: int = 0) -> list[ConversationPartData]:
+    return [_part("user" if i % 2 == 0 else "agent_text", f"msg {i}", seq=start_seq + i) for i in range(n)]
 
 
 def test_format_parts_filters_and_windows():
@@ -136,9 +139,9 @@ def test_select_review_parts_keeps_the_oldest_bounded_prefix(monkeypatch):
     monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
     parts = [
         _part("user", "a" * 20, seq=7),
-        _part("agent", "b" * 20, seq=8),
+        _part("agent_text", "b" * 20, seq=8),
         _part("user", "c" * 20, seq=9),
-        _part("agent", "d" * 20, seq=10),
+        _part("agent_text", "d" * 20, seq=10),
     ]
 
     selected, processed_seq = sleep_time._select_review_parts(parts)
@@ -152,7 +155,7 @@ def test_select_review_parts_keeps_the_oldest_bounded_prefix(monkeypatch):
 def test_select_review_parts_does_not_checkpoint_part_after_exhausted_budget(monkeypatch):
     monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 26)
     monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
-    parts = [_part("user", "a" * 20, seq=7), _part("agent", "b", seq=8)]
+    parts = [_part("user", "a" * 20, seq=7), _part("agent_text", "b", seq=8)]
 
     selected, processed_seq = sleep_time._select_review_parts(parts)
 
@@ -164,7 +167,7 @@ def test_select_review_parts_checkpoints_an_oversized_first_part(monkeypatch):
     monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 80)
     monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
     long_message = "context-" * 40 + "DECISION-END"
-    parts = [_part("user", long_message, seq=7), _part("agent", "after", seq=8)]
+    parts = [_part("user", long_message, seq=7), _part("agent_text", "after", seq=8)]
 
     selected, processed_seq = sleep_time._select_review_parts(parts)
 

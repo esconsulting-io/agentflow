@@ -225,7 +225,11 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
     research = _GatedResearchSubAgent(name="SiblingResearchAgent")
     master.register_sub_agent(research)
 
-    conv = await ConversationService.create_conversation(title="Background sibling memory")
+    principal = get_auth_principal()
+    assert principal is not None
+    conv = await ConversationService.create_conversation(
+        title="Background sibling memory", owner_user_id=principal.user_id
+    )
     conversation_id = conv.id
     call_a = build_call_id("research_a")
     call_b = build_call_id("research_b")

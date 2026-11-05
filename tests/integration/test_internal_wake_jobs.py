@@ -78,11 +78,12 @@ async def test_unverifiable_cancellation_at_registration_defers_without_spending
 async def test_full_wake_capacity_defers_only_after_admission_and_never_waits(completion_intent):
     """Fix 2: a saturated interim-wake semaphore defers the wake instead of queueing behind it."""
     state = completion_intent
-    child_call_id, job_id = await running_child(state)
+    child_call_id, ownership, root = await running_child(state)
+    job_id = ownership.job_id
     slot = interim_wake_slot()
     held = [await slot.acquire() for _ in range(interim_wake_concurrency())]
     try:
-        result = await ask_parent(state, child_call_id)
+        result = await ask_parent(state, child_call_id, ownership, root)
         await asyncio.wait_for(drain_background_tasks(timeout=30), timeout=30)
         wake = await wake_job(job_id, result)
         row = await job_row(wake["id"])
@@ -102,11 +103,12 @@ async def test_full_wake_capacity_defers_only_after_admission_and_never_waits(co
 async def test_busy_root_turn_defers_the_wake_without_holding_capacity(completion_intent):
     """Fix 2: a wake never holds the global slot while another owner keeps the root turn."""
     state = completion_intent
-    child_call_id, job_id = await running_child(state)
+    child_call_id, ownership, root = await running_child(state)
+    job_id = ownership.job_id
     holder = await acquire_root_turn(state.cid, "human-turn")
     assert holder is not None
     try:
-        result = await ask_parent(state, child_call_id)
+        result = await ask_parent(state, child_call_id, ownership, root)
         await asyncio.wait_for(drain_background_tasks(timeout=30), timeout=15)
         wake = await wake_job(job_id, result)
         row = await job_row(wake["id"])
@@ -191,7 +193,8 @@ async def set_child_wakes(job_id: str, count: int) -> None:
 async def test_rejected_wake_consumes_neither_budget(completion_intent, exhausted):
     """Fix 4: a rejection by either budget leaves both counters exactly as they were."""
     state = completion_intent
-    child_call_id, job_id = await running_child(state)
+    child_call_id, ownership, root = await running_child(state)
+    job_id = ownership.job_id
     redis = await get_shared_redis()
     if exhausted == "child":
         await set_child_wakes(job_id, 12)
@@ -199,7 +202,7 @@ async def test_rejected_wake_consumes_neither_budget(completion_intent, exhauste
         await redis.set(_conversation_wake_key(state.tenant, state.cid), conversation_wake_budget())
     before = await wake_budget_counts(state, job_id)
 
-    result = await ask_parent(state, child_call_id)
+    result = await ask_parent(state, child_call_id, ownership, root)
 
     assert result["sent"] is False
     assert await wake_budget_counts(state, job_id) == before
@@ -211,7 +214,8 @@ async def test_rejected_wake_consumes_neither_budget(completion_intent, exhauste
 async def test_failed_publication_consumes_neither_budget(completion_intent):
     """Fix 4: a publication that never commits returns both reserved wakes."""
     state = completion_intent
-    child_call_id, job_id = await running_child(state)
+    child_call_id, ownership, root = await running_child(state)
+    job_id = ownership.job_id
     before = await wake_budget_counts(state, job_id)
     async with get_async_session() as session, session.begin():
         await session.execute(
@@ -228,14 +232,14 @@ async def test_failed_publication_consumes_neither_budget(completion_intent):
         )
     try:
         with pytest.raises(Exception, match="outbox unavailable"):
-            await ask_parent(state, child_call_id)
+            await ask_parent(state, child_call_id, ownership, root)
     finally:
         async with get_async_session() as session, session.begin():
             await session.execute(sa.text("DROP TRIGGER reject_child_wake ON persistence_outbox"))
             await session.execute(sa.text("DROP FUNCTION reject_child_wake()"))
     assert await wake_budget_counts(state, job_id) == before
 
-    result = await ask_parent(state, child_call_id)
+    result = await ask_parent(state, child_call_id, ownership, root)
     assert result["sent"] is True
     assert await wake_budget_counts(state, job_id) == (before[0] + 1, before[1] + 1)
     await drain_background_tasks(timeout=30)

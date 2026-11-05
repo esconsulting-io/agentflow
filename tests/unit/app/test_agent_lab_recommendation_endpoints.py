@@ -11,7 +11,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import agent_lab
-from framework.database.base import ConversationData
+from framework.database.base import ConversationData, ConversationPartData
 from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabFeedback
 from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
@@ -85,8 +85,9 @@ def resource_read_boundary(monkeypatch):
     monkeypatch.setattr(agent_lab.ToolService, "list_tools_by_ids", tools)
 
 
-def _source_user(*, seq: int) -> SimpleNamespace:
-    return SimpleNamespace(
+def _source_user(*, seq: int) -> ConversationPartData:
+    return ConversationPartData(
+        conversation_id="source-conversation",
         id="user-candidate",
         part_type="user",
         content="The request that produced the disliked answer",
@@ -94,8 +95,9 @@ def _source_user(*, seq: int) -> SimpleNamespace:
     )
 
 
-def _source_assistant(*, seq: int) -> SimpleNamespace:
-    return SimpleNamespace(
+def _source_assistant(*, seq: int) -> ConversationPartData:
+    return ConversationPartData(
+        conversation_id="source-conversation",
         id="assistant-candidate",
         part_type="agent_text",
         content="The answer the user sent to Lab",
@@ -259,7 +261,8 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     source_user = _source_user(seq=151)
     source_assistant = _source_assistant(seq=152)
     transcript = [
-        SimpleNamespace(
+        ConversationPartData(
+            conversation_id="source-conversation",
             id=f"part-{index}",
             part_type="user" if index % 2 == 0 else "agent_text",
             content=f"visible part {index}",
@@ -365,7 +368,8 @@ async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_
     tool_text = json.dumps(tool_output, ensure_ascii=False)
     source_user = _source_user(seq=1)
     source_assistant = _source_assistant(seq=4)
-    tool_response = SimpleNamespace(
+    tool_response = ConversationPartData(
+        conversation_id="source-conversation",
         id="tool-response-1",
         part_type="tool_response",
         content=None,
@@ -463,8 +467,11 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
     system_prompt = "".join(f"Rule {index}: follow the operator policy for this case.\n" for index in range(500))
     pages = {f"https://example.com/page-{index}": f"Page {index} body. " * 900 for index in range(10)}
     tool_text = json.dumps(pages, ensure_ascii=False)
-    first_user = SimpleNamespace(id="user-1", part_type="user", content="Read these pages.", seq=1)
-    tool_response = SimpleNamespace(
+    first_user = ConversationPartData(
+        conversation_id="source-conversation", id="user-1", part_type="user", content="Read these pages.", seq=1
+    )
+    tool_response = ConversationPartData(
+        conversation_id="source-conversation",
         id="tool-response-1",
         part_type="tool_response",
         content=None,
@@ -472,7 +479,13 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
         output_data=pages,
         error_info=None,
     )
-    first_answer = SimpleNamespace(id="assistant-1", part_type="agent_text", content="Summary of the pages.", seq=3)
+    first_answer = ConversationPartData(
+        conversation_id="source-conversation",
+        id="assistant-1",
+        part_type="agent_text",
+        content="Summary of the pages.",
+        seq=3,
+    )
     source_user = _source_user(seq=4)
     source_assistant = _source_assistant(seq=5)
     tool_call = {
@@ -558,7 +571,8 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
 async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(monkeypatch):
     # 300 messages still exceed the evidence budget when each is cut to the smallest string cap.
     transcript = [
-        SimpleNamespace(
+        ConversationPartData(
+            conversation_id="source-conversation",
             id=f"part-{index}",
             part_type="user" if index % 2 == 0 else "agent_text",
             content="x" * 5_000,

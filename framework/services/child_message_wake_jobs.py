@@ -91,7 +91,7 @@ async def enqueue_child_message_wake_job(session: Any, *, tenant_id: str, user_i
         session,
         job_id=job_id,
         user_id=user_id,
-        items=[],
+        items=[{}],
         metadata=JobMetadata(
             operation=CHILD_MESSAGE_WAKE_OPERATION,
             tenant_id=tenant_id,

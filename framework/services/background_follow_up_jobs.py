@@ -139,7 +139,7 @@ async def enqueue_background_follow_up_job(
         session,
         job_id=job_id,
         user_id=None,
-        items=[],
+        items=[{}],
         metadata=JobMetadata(
             operation=BACKGROUND_FOLLOW_UP_OPERATION, tenant_id=tenant_id, idempotency_key=identity, config=request
         ),
@@ -330,6 +330,9 @@ async def deliver_background_completion(
         )
         await enforce_goal_turn_contract(goal_context.snapshot.goal.id, root_call_id)
 
+    # mark_processing supplies the UUID token and incremented generation. Receipt
+    # identity survives retries; each actual claimed attempt owns a distinct run.
+    attempt_root = f"agent_bg_follow_up_attempt_{ownership.token.hex}_{ownership.generation}"
     follow_up = await trigger_agent_follow_up(
         conversation_id=request.conversation_id,
         prompt="",
@@ -337,7 +340,7 @@ async def deliver_background_completion(
         trigger_type=completion.trigger_type,
         trigger_display=completion.trigger_display,
         call_id_prefix="agent_bg_follow_up",
-        root_call_id=background_follow_up_call_id(completion.job_id),
+        root_call_id=attempt_root,
         extra_metadata={"task_id": completion.job_id, "child_call_id": completion.tool_call_id},
         run_on_duplicate_seed=False,
         run_on_incomplete_duplicate_seed=True,

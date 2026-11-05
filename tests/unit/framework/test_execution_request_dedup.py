@@ -28,12 +28,14 @@ from framework.database.base import (
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.artifact_service import ArtifactService
 from framework.services.execution_contract import build_execution_part_id
+from framework.tools.tool_manager import ToolManager
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
@@ -101,7 +103,9 @@ class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
         self.role = ExecutionType.AGENT
-        self.config = SimpleNamespace(
+        self.tool_manager = ToolManager(agent_name=self.name)
+        self.config = AgentConfig(
+            name=self.name,
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
@@ -338,7 +342,8 @@ async def test_agent_text_response_payload_filters_query_to_root_agent_text(monk
         captured["conversation_id"] = conversation_id
         captured.update(kwargs)
         return [
-            SimpleNamespace(
+            ConversationPartData(
+                conversation_id="conv_1",
                 id="seg_2",
                 seq=2,
                 part_type=AGENT_TEXT_PART_TYPE,
@@ -346,7 +351,8 @@ async def test_agent_text_response_payload_filters_query_to_root_agent_text(monk
                 content="second",
                 extra_metadata={"final_response": True},
             ),
-            SimpleNamespace(
+            ConversationPartData(
+                conversation_id="conv_1",
                 id="seg_child",
                 seq=3,
                 part_type=AGENT_TEXT_PART_TYPE,
@@ -354,7 +360,8 @@ async def test_agent_text_response_payload_filters_query_to_root_agent_text(monk
                 content="child",
                 extra_metadata={},
             ),
-            SimpleNamespace(
+            ConversationPartData(
+                conversation_id="conv_1",
                 id="seg_1",
                 seq=1,
                 part_type=AGENT_TEXT_PART_TYPE,
@@ -1819,7 +1826,7 @@ async def test_chat_prompt_config_timeout_settles_the_admitted_turn_and_releases
         owner_token=None,
     )
     exec_mod.agent_chat_runtime.settle_conversation_run.assert_awaited_once_with(
-        run_id="run-prompt-timeout", status="failed", error_info=ANY
+        run_id=start_run_mock.await_args.kwargs["run_id"], status="failed", error_info=ANY
     )
 
 
@@ -2086,7 +2093,11 @@ async def test_chat_non_stream_client_disconnect_lets_run_complete(monkeypatch):
     assert len(orphaned) == 1
     await asyncio.wait_for(orphaned[0], timeout=2)
 
-    finish_run_mock.assert_awaited_once_with(run_id="run-chat-test", status="completed", error_info=None)
+    finish_run_mock.assert_awaited_once_with(
+        run_id=exec_mod.agent_chat_runtime.start_conversation_run.await_args.kwargs["run_id"],
+        status="completed",
+        error_info=None,
+    )
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
@@ -3533,42 +3544,26 @@ async def test_day_at_a_glance_stream_hands_off_without_title_or_memory(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_reports_conversation_run_start_failure_after_early_handoff(monkeypatch):
-    from app.endpoints import execution as exec_mod
-
+async def test_chat_stream_reports_run_start_failure_without_generated_error_write(monkeypatch):
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     start_run_mock = AsyncMock(side_effect=RuntimeError("conversation run tracking could not start"))
-    persistence_started = asyncio.Event()
-    # The finalization deadline is measured on the event loop's clock. The test owns
-    # that clock, so the deadline passes exactly when the stuck persistence has started
-    # and never because of how long the machine took to get there.
-    loop = asyncio.get_running_loop()
-    loop_clock = {"now": loop.time()}
+    persist_error = AsyncMock()
+    captured = {}
+    scheduled = []
 
-    async def _blocked_error_persistence(*_args: Any, **_kwargs: Any) -> None:
-        persistence_started.set()
-        loop_clock["now"] += det_mod.PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS
-        await asyncio.Event().wait()
-
-    persist_error_mock = AsyncMock(side_effect=_blocked_error_persistence)
-    captured: dict[str, Any] = {}
-
-    def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
-        captured["event_generator"] = event_generator
+    def create_sse(event_generator, **kwargs):
+        captured["events"] = event_generator
         captured["kwargs"] = kwargs
         return {"stream": True}
 
+    def schedule(coro, *, description, on_error=None):
+        scheduled.append((description, coro))
+
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
-    monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
-    monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error_mock)
-    scheduled: list[tuple[str, Any]] = []
-
-    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
-        scheduled.append((description, coro))
-        return None
-
-    monkeypatch.setattr(det_mod, "fire_and_forget", _capture_fire_and_forget)
+    monkeypatch.setattr(det_mod, "create_sse_response", create_sse)
+    monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(det_mod, "fire_and_forget", schedule)
 
     response = await exec_mod.chat_with_agent(
         _build_request(exec_mod, stream=True, origin_type="system_chat"),
@@ -3580,20 +3575,84 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     assert response == {"stream": True}
     assert captured["kwargs"]["cancel_on_disconnect"] is False
     assert [description for description, _ in scheduled] == ["detached chat execution conv-lock"]
-    monkeypatch.setattr(loop, "time", lambda: loop_clock["now"])
     await scheduled[0][1]
-    monkeypatch.delattr(loop, "time")
-    assert persistence_started.is_set()
-    events = await _collect_until_event(captured["event_generator"], "error")
-
+    events = await _collect_until_event(captured["events"], "error")
     assert events[0]["type"] == "stream_accepted"
-    assert events[-1]["type"] == "error"
     assert events[-1]["content"]["error_type"] == "RuntimeError"
     assert events[-1]["content"]["error_message"] == "We couldn't complete your request. Please try again."
     assert events[-1]["content"]["error_category"] == "internal_error"
+    start_run_mock.assert_awaited_once()
+    # The stream was accepted, but run admission failed before any root writer existed.
+    persist_error.assert_not_awaited()
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
-    persist_error_mock.assert_awaited_once()
-    assert persist_error_mock.await_args.args[2] == events[-1]["content"]["error_message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(5)
+async def test_preflight_failure_bounds_persistence_then_settlement_and_releases_delivery(monkeypatch):
+    """Real cleanup coordinator/relay/lock with mocked storage and owner introspection, not PG writer proof."""
+    run_id, root_call_id = "run-preflight", "root-preflight"
+    phases = []
+    loop = asyncio.get_running_loop()
+    clock = {"now": loop.time()}
+    budget = det_mod.PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS
+
+    async def blocked_persistence(*_args, **_kwargs):
+        phases.append("persist")
+        clock["now"] += budget
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            phases.append("persist_cancelled")
+            raise
+
+    async def blocked_settlement(**_kwargs):
+        assert phases == ["persist", "persist_cancelled"]
+        phases.append("settle")
+        clock["now"] += budget
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            phases.append("settle_cancelled")
+            raise
+
+    persist_error = AsyncMock(side_effect=blocked_persistence)
+    settle = AsyncMock(side_effect=blocked_settlement)
+    release = AsyncMock()
+    finish_watchdog = AsyncMock()
+    monkeypatch.setattr(det_mod, "current_root_turn", lambda: SimpleNamespace(run_id=run_id))
+    monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(det_mod.agent_chat_runtime, "settle_conversation_run", settle)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release)
+    monkeypatch.setattr(det_mod, "_finish_detached_run_watchdog", finish_watchdog)
+    relay = det_mod._DetachedSseRelay()
+    lock = RequestLockLease("syncly", "conv-lock:agent:AnyAgent", "msg-lock", "preflight-owner")
+
+    with monkeypatch.context() as deadline_clock:
+        deadline_clock.setattr(loop, "time", lambda: clock["now"])
+        await det_mod._fail_preflight_detached_stream(
+            relay=relay,
+            conversation_id="conv-lock",
+            root_call_id=root_call_id,
+            lock_lease=lock,
+            conversation_run_id=run_id,
+            user_message_persisted=True,
+            exc=RuntimeError("preparation failed"),
+        )
+
+    assert phases == ["persist", "persist_cancelled", "settle", "settle_cancelled"]
+    persist_error.assert_awaited_once()
+    assert persist_error.await_args.args[0] == "conv-lock"
+    assert persist_error.await_args.kwargs == {"root_call_id": root_call_id}
+    settle.assert_awaited_once_with(run_id=run_id, status="failed", error_info=persist_error.await_args.args[3])
+    assert lock.released is True
+    release.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token="preflight-owner")
+    finish_watchdog.assert_awaited_once_with(root_call_id)
+    events = [event async for event in relay.stream()]
+    assert [event["type"] for event in events] == ["error"]
+    assert events[0]["content"]["error_type"] == "RuntimeError"
+    assert events[0]["content"]["error_message"] == "We couldn't complete your request. Please try again."
+    assert events[0]["content"]["error_category"] == "internal_error"
 
 
 @pytest.mark.asyncio
@@ -3655,7 +3714,7 @@ async def test_chat_stream_prompt_config_timeout_emits_error_and_settles_admitte
     assert _patch_common_chat_dependencies.last_persist_kwargs["message_id"] == "msg-lock"
     await asyncio.wait_for(detached_task, timeout=1)
     exec_mod.agent_chat_runtime.settle_conversation_run.assert_any_await(
-        run_id="run-prompt-timeout", status="failed", error_info=ANY
+        run_id=start_run_mock.await_args.kwargs["run_id"], status="failed", error_info=ANY
     )
     persist_error_mock.assert_awaited_once()
     release_lock_mock.assert_awaited_once_with(
@@ -3934,7 +3993,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
     await asyncio.wait_for(_drain_response(), timeout=1)
 
     finish_run_mock.assert_awaited_once_with(
-        run_id="run-chat-test",
+        run_id=exec_mod.agent_chat_runtime.start_conversation_run.await_args.kwargs["run_id"],
         status="cancelled",
         error_info=None,
     )

@@ -58,6 +58,7 @@ from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 
 
 def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
@@ -1620,16 +1621,17 @@ async def test_reflection_buffered_content_stream_timeout_retries_without_leakin
     run_state.effective_reflection = True
     run_state.max_reflection_attempts = 1
 
-    events = [
-        event
-        async for event in agent.run(
-            "do the work",
-            stream=True,
-            verbose=True,
-            call_id="reflection_buffered_retry",
-            conversation_id="conv_reflection_buffered_retry",
-        )
-    ]
+    with nonpersistent_agent_admission():
+        events = [
+            event
+            async for event in agent.run(
+                "do the work",
+                stream=True,
+                verbose=True,
+                call_id="reflection_buffered_retry",
+                conversation_id="conv_reflection_buffered_retry",
+            )
+        ]
 
     retry_events = [
         event
@@ -1738,16 +1740,17 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
     agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=2)
     _patch_prepared_run(monkeypatch, agent, max_turns=2)
 
-    events = [
-        event
-        async for event in agent.run(
-            "do the work",
-            stream=True,
-            verbose=True,
-            call_id="visible_timeout",
-            conversation_id="conv_visible_timeout",
-        )
-    ]
+    with nonpersistent_agent_admission():
+        events = [
+            event
+            async for event in agent.run(
+                "do the work",
+                stream=True,
+                verbose=True,
+                call_id="visible_timeout",
+                conversation_id="conv_visible_timeout",
+            )
+        ]
 
     retry_events = [
         event

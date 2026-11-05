@@ -12,6 +12,7 @@ from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import EventType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
@@ -19,6 +20,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+from framework.tools.tool_manager import ToolManager
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
@@ -792,7 +794,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     class _FakeStreamingAgent:
         name = "TestAgent"
         role = ExecutionType.AGENT
-        config = SimpleNamespace(
+        tool_manager = ToolManager(agent_name=name)
+        config = AgentConfig(
+            name=name,
             keep_messages=5,
             memory_policy=MemoryPolicy(),
             kb_retrieval_options=KBRetrievalOptions(),

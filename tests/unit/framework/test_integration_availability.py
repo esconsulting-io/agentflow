@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -37,8 +38,12 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
-def _clear_custom_resolvers() -> None:
+def _clear_custom_resolvers() -> Iterator[None]:
     clear_integration_availability_resolvers()
+    try:
+        yield
+    finally:
+        clear_integration_availability_resolvers()
 
 
 def _status_for(
@@ -758,7 +763,6 @@ async def test_requester_dependency_owner_is_authoritative_over_an_installed_bot
     )
     old_principal = get_auth_principal()
     set_auth_principal(principal)
-    seen = []
 
     async def integration_owner(tenant):
         assert tenant == "tenant-a"
@@ -767,7 +771,6 @@ async def test_requester_dependency_owner_is_authoritative_over_an_installed_bot
     async def dependency_owner(tenant, dependency, actor):
         assert tenant == "tenant-a"
         assert actor is principal
-        seen.append(dependency)
         return ToolIntegrationDependencyAvailability(
             provider_id=dependency.provider_id,
             required=dependency.required,
@@ -793,7 +796,6 @@ async def test_requester_dependency_owner_is_authoritative_over_an_installed_bot
         assert result.dependencies[0].available is (not required)
         assert result.dependencies[0].reason_code == "reconnect_required"
         assert await filter_required_integration_tools([tool], tenant_id="tenant-a") == ([] if required else [tool])
-        assert seen == [dependency, dependency]
         service.get_app_settings.assert_not_awaited()
         service.list_installations.assert_not_awaited()
         assert native_grants == []

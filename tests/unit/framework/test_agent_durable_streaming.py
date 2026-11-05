@@ -30,6 +30,7 @@ from framework.services.artifact_service import ArtifactPresentationContractErro
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
 from framework.utils.event_collection import collect_events_to_json
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = pytest.mark.unit
@@ -2485,16 +2486,17 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
         await run_state.response_chain.drain_persistence()
 
     monkeypatch.setattr(agent, "_do", run_turns)
-    events = [
-        event
-        async for event in agent.run(
-            "Create the region dashboard.",
-            call_id="call_repair",
-            conversation_id="conv_repair",
-            conversation_history=[{"role": "user", "content": "Create the region dashboard."}],
-            verbose=True,
-        )
-    ]
+    with nonpersistent_agent_admission():
+        events = [
+            event
+            async for event in agent.run(
+                "Create the region dashboard.",
+                call_id="call_repair",
+                conversation_id="conv_repair",
+                conversation_history=[{"role": "user", "content": "Create the region dashboard."}],
+                verbose=True,
+            )
+        ]
     await run_state.response_chain.drain_persistence()
     assert dispatched_calls == []
     if not forced_final and repair_succeeds:

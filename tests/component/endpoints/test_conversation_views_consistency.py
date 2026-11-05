@@ -28,6 +28,13 @@ def _isolate_history_cache(monkeypatch):
     monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
     fresh = SharedCache(cache_name="conversation_views_consistency_test", ttl_sec=60)
     monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
+    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+
+    monkeypatch.setattr(
+        conversations,
+        "load_artifact_privacy_context",
+        AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
+    )
     yield fresh
 
 

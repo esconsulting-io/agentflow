@@ -10,6 +10,7 @@ import pytest
 
 from framework.batch import processor
 from framework.batch.job_store import RetryProcessingOutcome
+from framework.database.base import ConversationPartData, ConversationPartType
 from framework.goals.models import (
     GoalEventData,
     GoalRunData,
@@ -51,8 +52,12 @@ def _snapshot(*, status: str = "in_progress", version: int = 2) -> GoalSnapshot:
     )
 
 
-def _part(part_id: str, part_type: str, content: str, *, call_id: str | None = None) -> Any:
-    return SimpleNamespace(
+def _part(
+    part_id: str, part_type: ConversationPartType, content: str, *, call_id: str | None = None, seq: int = 1
+) -> ConversationPartData:
+    return ConversationPartData(
+        conversation_id="conv_1",
+        seq=seq,
         id=part_id,
         part_type=part_type,
         parent_call_id=None,
@@ -137,7 +142,7 @@ async def test_review_accepts_checkpoint_written_by_the_reviewed_turn(
         AsyncMock(
             return_value=[
                 _part("part_agent", "agent_text", "I updated the goal.", call_id="root_1"),
-                _part("part_tool", "tool_response", "", call_id="tool_checkpoint"),
+                _part("part_tool", "tool_response", "", call_id="tool_checkpoint", seq=2),
             ]
         ),
     )
@@ -340,7 +345,7 @@ async def test_evaluate_goal_turn_attributes_llm_usage_to_the_agent(monkeypatch:
 
 
 def test_review_evidence_redacts_tool_error_secrets() -> None:
-    part = _part("part_tool", "tool_result", "")
+    part = _part("part_tool", "tool_response", "")
     part.error_info = {
         "message": "Request failed",
         "details": {"authorization": "Bearer secret-token"},

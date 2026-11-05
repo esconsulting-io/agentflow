@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
 from framework.tools.result_cache import CachedResultSource
@@ -84,7 +84,10 @@ def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, 
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == cache_id
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id=cache_id,
+            seq=1,
             status="completed",
             tool_name="search_records",
             call_id=cache_id,
@@ -154,7 +157,10 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
     if outcome == "not_ready":
 
         async def _response(_conversation_id: str, _call_id: str):
-            return SimpleNamespace(
+            return ConversationPartData(
+                conversation_id="conv_current",
+                id="call_refetch",
+                seq=1,
                 status="completed",
                 tool_name="search_records",
                 call_id="call_refetch",
@@ -342,7 +348,10 @@ async def test_get_cached_result_returns_persisted_execution_response_without_re
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_persisted"
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_persisted",
+            seq=1,
             status="completed",
             tool_name="search_records",
             call_id="call_persisted",
@@ -390,7 +399,10 @@ async def test_refetching_a_knowledge_base_search_returns_the_model_view(monkeyp
     }
 
     async def _response(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_search",
+            seq=1,
             status="completed",
             tool_name="retrieval",
             call_id="call_search",
@@ -421,7 +433,10 @@ async def test_refetching_a_failed_knowledge_base_search_returns_its_error(monke
     error_payload = {"error_message": "Retrieval failed: timeout", "error_type": "RETRIEVAL_TIMEOUT", "retryable": True}
 
     async def _response(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_search",
+            seq=1,
             status="failed",
             tool_name="retrieval",
             call_id="call_search",
@@ -451,8 +466,14 @@ async def test_get_cached_result_raises_retryable_error_for_response_without_out
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_without_output"
-        return SimpleNamespace(
-            tool_name="search_records", call_id="call_without_output", output_data=None, part_type=part_type
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_without_output",
+            seq=1,
+            tool_name="search_records",
+            call_id="call_without_output",
+            output_data=None,
+            part_type=part_type,
         )
 
     async def _pending_request(_conversation_id: str, _call_id: str):
@@ -480,7 +501,10 @@ async def test_get_cached_result_raises_retryable_error_for_response_without_out
 @pytest.mark.asyncio
 async def test_get_cached_result_exposes_not_ready_through_the_tool_error_envelope(monkeypatch):
     async def _response(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_without_output",
+            seq=1,
             status="completed",
             tool_name="search_records",
             call_id="call_without_output",
@@ -515,7 +539,10 @@ async def test_get_cached_result_rejects_unknown_persisted_response_part_type(mo
     async def _response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_persisted_unknown"
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_persisted_unknown",
+            seq=1,
             tool_name="search_records",
             call_id="call_persisted_unknown",
             output_data={"answer": "nope"},
@@ -561,8 +588,14 @@ async def test_get_cached_result_raises_retryable_error_when_live_hint_races_res
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending"
-        return SimpleNamespace(
-            tool_name="search_records", call_id="call_pending", part_type=request_part_type, status="completed"
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_pending",
+            seq=1,
+            tool_name="search_records",
+            call_id="call_pending",
+            part_type=request_part_type,
+            status="completed",
         )
 
     monkeypatch.setattr(
@@ -594,7 +627,14 @@ async def test_get_cached_result_rejects_unknown_pending_request_part_type(monke
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending_unknown"
-        return SimpleNamespace(tool_name="search_records", call_id="call_pending_unknown", part_type="agent_text")
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_pending_unknown",
+            seq=1,
+            tool_name="search_records",
+            call_id="call_pending_unknown",
+            part_type="agent_text",
+        )
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -655,8 +695,14 @@ async def test_get_cached_result_running_request_raises_not_ready_without_waitin
     async def _running_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_inflight"
-        return SimpleNamespace(
-            tool_name="search_records", call_id="call_inflight", part_type="tool_request", status="running"
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_inflight",
+            seq=1,
+            tool_name="search_records",
+            call_id="call_inflight",
+            part_type="tool_request",
+            status="running",
         )
 
     monkeypatch.setattr(
@@ -688,8 +734,14 @@ async def test_get_cached_result_unknown_request_status_raises_not_ready_without
         return None
 
     async def _unknown_status_request(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(
-            tool_name="search_records", call_id="call_unknown_status", part_type="tool_request", status=None
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_unknown_status",
+            seq=1,
+            tool_name="search_records",
+            call_id="call_unknown_status",
+            part_type="tool_request",
+            status=None,
         )
 
     monkeypatch.setattr(
@@ -720,7 +772,10 @@ async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_res
         lookups["count"] += 1
         if lookups["count"] < 2:
             return None
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_outbox",
+            seq=1,
             status="completed",
             tool_name="search_records",
             call_id="call_outbox",
@@ -729,8 +784,14 @@ async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_res
         )
 
     async def _completed_request(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(
-            tool_name="search_records", call_id="call_outbox", part_type="tool_request", status="completed"
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_outbox",
+            seq=1,
+            tool_name="search_records",
+            call_id="call_outbox",
+            part_type="tool_request",
+            status="completed",
         )
 
     async def _capture_cursor(_conversation_id: str):
@@ -762,7 +823,10 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
         lookups["count"] += 1
         if lookups["count"] < 3:
             return None
-        return SimpleNamespace(
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_outbox",
+            seq=1,
             status="completed",
             tool_name="search_records",
             call_id="call_outbox",
@@ -771,8 +835,14 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
         )
 
     async def _completed_request(_conversation_id: str, _call_id: str):
-        return SimpleNamespace(
-            tool_name="search_records", call_id="call_outbox", part_type="tool_request", status="completed"
+        return ConversationPartData(
+            conversation_id="conv_current",
+            id="call_outbox",
+            seq=1,
+            tool_name="search_records",
+            call_id="call_outbox",
+            part_type="tool_request",
+            status="completed",
         )
 
     async def _capture_cursor(_conversation_id: str):
@@ -816,7 +886,10 @@ async def test_shortened_authored_summary_pages_its_own_saved_view(notes, monkey
     monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 4_000)
     original = {"meetings": [{"notes": notes}]}
     summary = {"cache_id": "cr_0123456789ab", "summary": {"total": 1, "preview": original["meetings"]}}
-    part = SimpleNamespace(
+    part = ConversationPartData(
+        conversation_id="conv_current",
+        id="call_meetings",
+        seq=1,
         status="completed",
         part_type="tool_response",
         call_id="call_meetings",

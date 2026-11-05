@@ -439,9 +439,9 @@ def test_main_rebuilder_carries_reasoning_items_only_when_the_row_persisted_them
     carried none."""
     from framework.agents.history_rebuilder import _HistoryRebuilder
 
-    tool_part = SimpleNamespace(
+    tool_part = ConversationPartData(
+        conversation_id="conv_main",
         id="tc_1",
-        part_id="tc_1",
         part_type="tool_request",
         seq=3,
         call_id="tc_1",
@@ -497,10 +497,10 @@ def test_rebuild_restores_thought_signatures_per_tool_call():
 def test_main_rebuilder_restores_thought_signatures_per_tool_call():
     from framework.agents.history_rebuilder import _HistoryRebuilder
 
-    def _part(call_id: str, extra_metadata: dict) -> SimpleNamespace:
-        return SimpleNamespace(
+    def _part(call_id: str, extra_metadata: dict) -> ConversationPartData:
+        return ConversationPartData(
+            conversation_id="conv_main",
             id=call_id,
-            part_id=call_id,
             part_type="tool_request",
             seq=3,
             call_id=call_id,

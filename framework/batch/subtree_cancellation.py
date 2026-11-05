@@ -229,7 +229,7 @@ async def enqueue_subtree_cancellation_job_in_session(
         session,
         job_id=job_id,
         user_id=require_non_empty_str(user_id, "user_id"),
-        items=[],
+        items=[{}],
         metadata=JobMetadata(
             operation=SUBTREE_CANCELLATION_OPERATION,
             tenant_id=tenant_id,

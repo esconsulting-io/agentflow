@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.observability.usage_context import LLMUsageContext
 from framework.slack import follow_up_prompts
@@ -104,9 +104,20 @@ def test_follow_up_suggestion_to_slack_prompt_titles_generated_text() -> None:
 @pytest.mark.asyncio
 async def test_build_slack_follow_up_messages_uses_persisted_history_and_current_answer(monkeypatch) -> None:
     parts = [
-        SimpleNamespace(part_type="user", content="Earlier question"),
-        SimpleNamespace(part_type=AGENT_TEXT_PART_TYPE, content="Earlier answer"),
-        SimpleNamespace(part_type="user", content="Current user request"),
+        ConversationPartData(
+            id="user-1", conversation_id="conv-slack", seq=0, part_type="user", content="Earlier question"
+        ),
+        ConversationPartData(
+            id="answer-1",
+            conversation_id="conv-slack",
+            seq=1,
+            part_type=AGENT_TEXT_PART_TYPE,
+            call_id="root-1",
+            content="Earlier answer",
+        ),
+        ConversationPartData(
+            id="user-2", conversation_id="conv-slack", seq=2, part_type="user", content="Current user request"
+        ),
     ]
 
     async def count_parts(conversation_id: str) -> int:

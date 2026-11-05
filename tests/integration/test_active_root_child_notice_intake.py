@@ -120,13 +120,14 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
         from framework.registry import tool_registry
         from tests.integration.test_root_child_question_continuation import running_child
 
-        sibling_call, sibling_job = await running_child(state)
+        sibling_call, sibling_ownership, sibling_root = await running_child(state)
+        sibling_job = sibling_ownership.job_id
         child_agent = await db.get_agent_by_name(state.child_name)
         assert child_agent is not None
         sibling_runtime = build_tool_runtime_context(
             call_id=f"artifact_alias_{uuid4().hex}",
             parent_call_id=sibling_call,
-            root_call_id="original_root",
+            root_call_id=sibling_root,
             conversation_id=state.cid,
             agent_id=child_agent.id,
             tenant_id=state.tenant,

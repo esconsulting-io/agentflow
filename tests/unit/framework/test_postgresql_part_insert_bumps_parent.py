@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from pydantic import ValidationError
 import pytest
@@ -26,6 +27,14 @@ from sqlalchemy.dialects import postgresql
 
 from framework.database.base import ConversationPartData
 from tests.utils.postgresql_helpers import make_postgresql_db
+
+
+@pytest.fixture(autouse=True)
+def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These sessions record SQL shape, not writer admission. Actual PG ownership
+    # and parent timestamp behavior have their own integration flows.
+    monkeypatch.setattr("framework.services.response_write_fences.fence_part_writer_in_session", AsyncMock())
+    monkeypatch.setattr("framework.services.response_write_fences.fence_execution_completion_in_session", AsyncMock())
 
 
 class _FakePartRow:
@@ -122,6 +131,9 @@ class _CapturingSession:
     async def execute(self, stmt, params=None):
         self._captured.append({"op": "execute", "stmt": stmt, "params": params})
         sql = str(stmt)
+        if "SELECT conversation_parts.id" in sql and "FROM conversation_parts" in sql:
+            lookup_id = next(iter(stmt.compile().params.values()), None)
+            return SimpleNamespace(scalar_one_or_none=lambda: self._part_rows.get(lookup_id))
         if "SELECT conversation_parts.conversation_id" in sql and "FROM conversation_parts" in sql:
             lookup_id = next(iter(stmt.compile().params.values()), None)
             row = self._part_rows.get(lookup_id)
@@ -683,7 +695,8 @@ async def test_complete_execution_part_atomic_does_not_rewrite_after_terminal_re
     # bookkeeping for the notification-ordering tests, not a statement.
     statements = [entry for entry in captured if entry["op"] == "execute"]
     assert len(statements) == 2
-    assert "SELECT conversation_parts.conversation_id" in str(statements[0]["stmt"])
+    assert "SELECT conversation_parts.id" in str(statements[0]["stmt"])
+    assert request_row.id in statements[0]["stmt"].compile().params.values()
     assert "FOR UPDATE" in str(statements[1]["stmt"])
     assert not [entry for entry in captured if entry.get("op") in {"add", "flush", "commit"}]
     assert len(_bump_executes(captured)) == 0

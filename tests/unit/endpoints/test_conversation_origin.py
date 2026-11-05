@@ -19,7 +19,7 @@ from app.endpoints.shared import (
     ToolCallRequest,
     conversation_access_policy_to_grants,
 )
-from framework.database.base import validate_conversation_origin_type_filter
+from framework.database.base import ConversationData, validate_conversation_origin_type_filter
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE
 
 
@@ -143,7 +143,7 @@ async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> 
     require_main_agent = AsyncMock(return_value=SimpleNamespace(_db_agent_id="main-agent-db-id"))
     get_agent_by_id = AsyncMock()
     create_conversation = AsyncMock(
-        return_value=SimpleNamespace(
+        return_value=ConversationData(
             id="conv_123",
             title="New Conversation",
             agent_id="main-agent-db-id",
@@ -192,7 +192,7 @@ async def test_create_conversation_rejects_missing_default_agent_db_id(monkeypat
 async def test_create_conversation_accepts_explicit_agent_id_before_persisting(monkeypatch) -> None:
     get_agent_by_id = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
     create_conversation = AsyncMock(
-        return_value=SimpleNamespace(
+        return_value=ConversationData(
             id="conv_123",
             title="New Conversation",
             agent_id="agent-db-id",

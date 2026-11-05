@@ -15,7 +15,8 @@ from framework.models.executable import Event, EventType
 from framework.services import root_agent_follow_up_service
 from framework.services.conversation_service import is_duplicate_conversation_part_error
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
-from tests.fixtures.root_turn import owned_root_turn
+from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.root_turn import owned_root_turn, unbound_root_turn
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -23,11 +24,23 @@ pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 # ``<sent_at/>`` anchor from this exact value so the anchor a later rebuild
 # renders from the same row is byte-identical.
 _SEED_STARTED_AT = datetime(2026, 4, 20, 9, 0, 0)
+_USER = canonical_test_user_id("auth0|user_123")
+_GOAL_OWNER = canonical_test_user_id("auth0|goal_owner")
 
 
 @pytest.fixture(autouse=True)
 def _owned_root_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(root_agent_follow_up_service, "hold_root_turn", owned_root_turn)
+    # This module mocks conversation/seed/agent storage. Its lease stays unbound,
+    # and admission/settlement are observed at their actual storage boundaries.
+    monkeypatch.setattr(root_agent_follow_up_service, "bind_root_turn", unbound_root_turn)
+    monkeypatch.setattr(root_agent_follow_up_service, "get_tenant_context", lambda: ("tenant-a", _USER))
+    monkeypatch.setattr(
+        root_agent_follow_up_service.ConversationService,
+        "create_run",
+        AsyncMock(return_value=SimpleNamespace(id="run_fixture")),
+    )
+    monkeypatch.setattr(root_agent_follow_up_service, "settle_conversation_run", AsyncMock(return_value=None))
 
 
 @pytest.fixture(autouse=True)
@@ -106,7 +119,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
         ) as factory_mock,
         patch(
             "framework.services.root_agent_follow_up_service.get_tenant_context",
-            return_value=("tenant-a", "auth0|user_123"),
+            return_value=("tenant-a", _USER),
         ),
         patch(
             "framework.services.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
@@ -155,9 +168,19 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
     assert run_kwargs["conversation_history"] == [{"role": "assistant", "content": "Pick one.", SEQ_KEY: 7}]
     assert "conversation_history_seq_map" not in run_kwargs
     assert run_kwargs["history_preloaded"] is True
-    assert run_kwargs["user_id"] == "auth0|user_123"
+    assert run_kwargs["user_id"] == _USER
     # Guardrail audits link to the run the follow-up owns, never a caller-supplied one.
-    assert run_kwargs["guardrail_run_id"] == conversation_run_id
+    create_run = root_agent_follow_up_service.ConversationService.create_run
+    if conversation_run_id is None:
+        create_run.assert_awaited_once()
+        assert create_run.await_args.kwargs["message_id"] is None
+        assert create_run.await_args.kwargs["user_id"] == _USER
+        assert create_run.await_args.kwargs["root_call_id"] == "follow_up_call"
+        expected_run_id = create_run.return_value.id
+    else:
+        create_run.assert_not_awaited()
+        expected_run_id = conversation_run_id
+    assert run_kwargs["guardrail_run_id"] == expected_run_id
 
 
 @pytest.mark.asyncio
@@ -209,14 +232,14 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
             trigger_display="Continuing goal",
             call_id_prefix="goal_progress",
             conversation_run_id="run_123",
-            run_user_id="auth0|goal_owner",
+            run_user_id=_GOAL_OWNER,
         )
 
-    assert fake_agent.run_calls[0]["user_id"] == "auth0|goal_owner"
+    assert fake_agent.run_calls[0]["user_id"] == _GOAL_OWNER
     record_markers.assert_awaited_once_with(
         event=question_event,
         conversation_id="conv_123",
-        user_id="auth0|goal_owner",
+        user_id=_GOAL_OWNER,
         run_id="run_123",
     )
 
@@ -348,7 +371,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
         ),
         patch(
             "framework.services.root_agent_follow_up_service.get_tenant_context",
-            return_value=("tenant-a", "auth0|user_123"),
+            return_value=("tenant-a", _USER),
         ),
         patch(
             "framework.services.root_agent_follow_up_service.record_conversation_run_event_markers",
@@ -370,7 +393,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
     record_markers.assert_awaited_once_with(
         event=question_event,
         conversation_id="conv_123",
-        user_id="auth0|user_123",
+        user_id=_USER,
         run_id="run_123",
     )
 
@@ -654,7 +677,7 @@ async def _serialization_patches(events: list[str]):
         ),
         patch(
             "framework.services.root_agent_follow_up_service.get_tenant_context",
-            return_value=("tenant-a", "user-1"),
+            return_value=("tenant-a", _USER),
         ),
         patch(
             "framework.services.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
@@ -716,7 +739,7 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
         ),
         patch(
             "framework.services.root_agent_follow_up_service.get_tenant_context",
-            return_value=("tenant-a", "auth0|user_123"),
+            return_value=("tenant-a", _USER),
         ),
         patch(
             "framework.services.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",

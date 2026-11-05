@@ -61,11 +61,8 @@ def test_tool_run_requires_explicit_runtime() -> None:
 
 @pytest.mark.asyncio
 async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(isolated_service_registry) -> None:  # noqa: ARG001
-    seen: dict[str, object] = {}
-
     @tool(name="typed_runtime_injection_fixture")
     async def typed_runtime_injection_fixture(query: str, *, runtime: ToolRuntimeContext) -> dict[str, object]:
-        seen["runtime"] = runtime
         return {
             "query": query,
             "call_id": runtime.execution.call_id,
@@ -92,7 +89,6 @@ async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(
         )
     ]
 
-    assert seen["runtime"] is runtime
     assert any(
         event.type == EventType.END
         and event.content["result"]

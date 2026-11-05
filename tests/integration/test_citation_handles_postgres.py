@@ -37,24 +37,22 @@ from framework.knowledge.base import Document
 from framework.knowledge.multi_kb_search import _format_search_results
 from framework.models.agent_models import RetrievalResult
 from framework.services.agent_chat_runtime import settle_conversation_run
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import standalone_conversation_writer
 from framework.tools.result_bounding import result_page, truncated_envelope
 from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tests.integration.test_provider_cost_persistence import _create_conversation
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
 
 @pytest.mark.parametrize("count", [1, 100])
 async def test_admitted_sources_survive_stream_and_reload_without_disclosing_guessed_sources(count, monkeypatch):
-    conversation_id = str(uuid4())
-    await _create_conversation(
-        conversation_id=conversation_id,
-        owner_user_id=canonical_test_user_id("citation-owner"),
-        title="Citation admission",
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=canonical_test_user_id("citation-owner"), title="Citation admission"
     )
+    conversation_id = conversation.id
     result = {
         "type": "search_web_result",
         "sources": [
