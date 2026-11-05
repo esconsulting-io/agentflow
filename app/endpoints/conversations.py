@@ -721,6 +721,16 @@ class ConversationMessageCreateRequest(BaseModel):
     message_id: str | None = None
     metadata: dict[str, Any] | None = None
 
+    @field_validator("metadata")
+    @classmethod
+    def _reject_child_notice_metadata(cls, metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+        from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
+        from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
+
+        if metadata is not None and {CHILD_NOTICE_RESULT_KEY, CHILD_NOTICE_RECEIPT_KEY}.intersection(metadata):
+            raise ValueError("Child-notice metadata is reserved for canonical delivery")
+        return metadata
+
 
 class ConversationMessageResponse(BaseModel):
     """Flat user/assistant message response."""

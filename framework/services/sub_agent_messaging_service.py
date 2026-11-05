@@ -26,13 +26,14 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import Field
+import sqlalchemy as sa
 
 from framework.batch.job_store import (
+    get_results,
     get_status,
     increment_child_message_wake_count_in_session,
     is_running_async_job_status,
     is_terminal_async_job_status,
-    list_runnable_sub_agent_jobs,
     mark_cancelled,
     public_async_job_status,
     sub_agent_async_job_id,
@@ -45,9 +46,12 @@ from framework.batch.wake_throttle import (
     increment_conversation_wake_count,
 )
 from framework.cancellation import cancel_call, queue_call_cancellation
+from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import get_database
+from framework.database.connection import get_async_session, get_database
+from framework.database.migration_models import BatchJob, Conversation
 from framework.exceptions import ToolError
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -166,6 +170,8 @@ def require_runtime_scope(runtime: ToolRuntimeContext, tool_name: str) -> Runtim
             MISSING_CONTEXT,
             f"{tool_name} requires an authenticated user, agent and conversation.",
         )
+    if not runtime.execution.parent_call_id or not runtime.execution.root_call_id:
+        raise_task_error(tool_name, MISSING_CONTEXT, f"{tool_name} requires an executing parent agent.")
     return RuntimeScope(user_id=user_id, tenant_id=tenant_id, agent_id=agent_id, conversation_id=conversation_id)
 
 
@@ -183,15 +189,86 @@ def _sub_agent_job(task_id: str, job: dict[str, Any], config: dict[str, Any]) ->
     )
 
 
-async def raise_task_not_found(tool_name: str, task_id: str, scope: RuntimeScope) -> NoReturn:
-    """``TASK_NOT_FOUND`` listing the caller's runnable tasks in this conversation (one bounded query)."""
-    available, total = await list_runnable_sub_agent_jobs(
-        user_id=scope.user_id,
-        tenant_id=scope.tenant_id,
-        conversation_id=scope.conversation_id,
-        agent_id=scope.agent_id,
-        limit=AVAILABLE_TASK_LIMIT,
+def owned_background_jobs(
+    scope: RuntimeScope, runtime: ToolRuntimeContext, *, operations: tuple[str, ...]
+) -> sa.Select:
+    """One authority predicate for lookup and the bounded not-found catalog."""
+    config = BatchJob.job_metadata["config"]
+    parent = runtime.execution.parent_call_id
+    root = runtime.execution.root_call_id
+    parent_scope = (
+        config["parent_call_id"].astext == config["root_call_id"].astext
+        if parent == root
+        else sa.and_(config["parent_call_id"].astext == parent, config["root_call_id"].astext == root)
     )
+    return (
+        sa.select(
+            BatchJob.id,
+            BatchJob.created_by_user_id,
+            BatchJob.status,
+            BatchJob.total_items,
+            BatchJob.processed_items,
+            BatchJob.created_at,
+            BatchJob.started_at,
+            BatchJob.claim_started_at,
+            BatchJob.heartbeat_at,
+            BatchJob.lease_expires_at,
+            BatchJob.completed_at,
+            BatchJob.error,
+            BatchJob.job_metadata.label("metadata"),
+        )
+        .join(Conversation, Conversation.id == config["conversation_id"].astext)
+        .where(
+            BatchJob.created_by_user_id == scope.user_id,
+            BatchJob.job_metadata["operation"].astext.in_(operations),
+            BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
+            config["agent_id"].astext == scope.agent_id,
+            Conversation.id == scope.conversation_id,
+            Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
+            sa.or_(
+                Conversation.owner_user_id == scope.user_id,
+                _GrantsMixin._conversation_grant_exists(user_id=scope.user_id, required_access_level="editor"),
+            ),
+            parent_scope,
+            *(
+                sa.and_(
+                    sa.func.jsonb_typeof(config[key]) == "string",
+                    sa.func.btrim(config[key].astext) != "",
+                    sa.func.btrim(config[key].astext) == config[key].astext,
+                )
+                for key in (
+                    "agent_id",
+                    "conversation_id",
+                    "tool_call_id",
+                    "tool_name",
+                    "parent_call_id",
+                    "root_call_id",
+                )
+            ),
+        )
+    )
+
+
+async def raise_task_not_found(
+    tool_name: str, task_id: str, scope: RuntimeScope, runtime: ToolRuntimeContext
+) -> NoReturn:
+    """List only currently authorized runnable tasks; one bounded window-count query."""
+    stmt = (
+        owned_background_jobs(scope, runtime, operations=(_SUB_AGENT_OPERATION,))
+        .with_only_columns(
+            BatchJob.id.label("task_id"),
+            BatchJob.job_metadata["config"]["tool_name"].astext.label("tool_name"),
+            sa.func.count().over().label("total_count"),
+            maintain_column_froms=True,
+        )
+        .where(BatchJob.status.in_(("queued", "processing")))
+        .order_by(BatchJob.created_at.desc(), BatchJob.id)
+        .limit(AVAILABLE_TASK_LIMIT)
+    )
+    async with get_async_session() as session:
+        rows = (await session.execute(stmt)).mappings().all()
+    total = rows[0]["total_count"] if rows else 0
+    available = [{"task_id": row["task_id"], "tool_name": row["tool_name"]} for row in rows]
     available.sort(key=lambda entry: entry["task_id"])
     truncated = total > len(available)
     if available:
@@ -225,9 +302,21 @@ async def load_owned_sub_agent_job(task_id: str, runtime: ToolRuntimeContext, *,
     raise ``TASK_NOT_FOUND``.
     """
     scope = require_runtime_scope(runtime, tool_name)
-    job = await get_status(task_id)
-    if job is None or job.get("created_by_user_id") != scope.user_id:
-        await raise_task_not_found(tool_name, task_id, scope)
+    async with get_async_session() as session:
+        row = (
+            (
+                await session.execute(
+                    owned_background_jobs(scope, runtime, operations=(_SUB_AGENT_OPERATION,)).where(
+                        BatchJob.id == task_id
+                    )
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if row is None:
+        await raise_task_not_found(tool_name, task_id, scope, runtime)
+    job = dict(row)
     try:
         metadata = validate_async_job_access(
             job,
@@ -238,7 +327,7 @@ async def load_owned_sub_agent_job(task_id: str, runtime: ToolRuntimeContext, *,
             required_config_fields=("agent_id", "conversation_id", "tool_call_id", "tool_name"),
         )
     except (PermissionError, ValueError):
-        await raise_task_not_found(tool_name, task_id, scope)
+        await raise_task_not_found(tool_name, task_id, scope, runtime)
     return _sub_agent_job(task_id, job, metadata["config"])
 
 
@@ -370,21 +459,45 @@ async def wait_for_scoped_reply(
         await asyncio.sleep(min(MESSAGE_WAIT_POLL_SECONDS, remaining))
 
 
-async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
-    """Whether the parent's interim-message wake turn actually ran.
+async def _parent_observed_child_message(*, job_id: str, message_part: ConversationPartData) -> bool:
+    """Require durable receipt consumption or completed manager delivery, never a queued seed."""
+    from framework.services.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
+    from framework.services.child_notice_receipts import (
+        UNCONSUMED_RECEIPT_SEQS_KEY,
+        is_root_receipt,
+        unconsumed_receipt_seqs,
+    )
 
-    ``wake_parent_with_child_message`` persists a deterministic root-scope seed
-    part before running the parent turn, so its presence means the parent was
-    woken and ran; its absence means the wake has not run yet. Lets a timed-out
-    ``send_and_wait`` child distinguish "parent ran but chose not to reply" from
-    "wake never ran" instead of silently guessing.
-    """
-    from framework.services.child_message_wake_jobs import child_message_wake_seed_part_id
-
-    seed_part_id = child_message_wake_seed_part_id(job_id, seq)
+    seed_part_id = child_message_wake_seed_part_id(job_id, message_part.seq)
     db = await get_database()
     seed_part = await db.get_conversation_part(seed_part_id)
-    return seed_part is not None
+    if seed_part is None or seed_part.replaced_at is not None:
+        return False
+    if is_root_receipt(
+        part_type=seed_part.part_type, parent_call_id=seed_part.parent_call_id, extra_metadata=seed_part.extra_metadata
+    ):
+        async with get_async_session() as session:
+            metadata = await session.scalar(
+                sa.select(Conversation.extra_metadata).where(Conversation.id == seed_part.conversation_id)
+            )
+        return (
+            metadata is not None
+            and isinstance(metadata.get(UNCONSUMED_RECEIPT_SEQS_KEY), list)
+            and seed_part.seq not in unconsumed_receipt_seqs(metadata)
+        )
+    if seed_part.parent_call_id is None or seed_part.extra_metadata.get("message_kind") != "child_agent_message":
+        return False
+    # Internal wake jobs also finish successfully for skipped work; their saved
+    # work result distinguishes actual manager delivery from a no-op.
+    results = await get_results(
+        child_message_wake_job_id(child_job_id=job_id, message_part_id=message_part.id), offset=0, limit=1
+    )
+    return (
+        bool(results)
+        and results[0]["index"] == 0
+        and results[0]["status"] == "completed"
+        and results[0]["result"] == {"status": "completed"}
+    )
 
 
 async def deliver_to_sub_agent(
@@ -701,7 +814,7 @@ async def deliver_to_parent(
     if outcome.no_reply_reason != "timeout":
         response["no_reply_reason"] = outcome.no_reply_reason
         response["note"] = "Your task was stopped while waiting; finish now."
-    elif await _parent_wake_turn_ran(job_id=job_id, seq=persisted.seq):
+    elif await _parent_observed_child_message(job_id=job_id, message_part=persisted):
         response["no_reply_reason"] = "parent_ran_no_reply"
         response["note"] = (
             "The parent agent ran but did not reply before the wait timed out. Do NOT keep waiting: proceed with "

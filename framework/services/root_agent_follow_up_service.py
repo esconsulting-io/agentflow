@@ -24,7 +24,7 @@ from framework.services.agent_chat_runtime import (
     root_end_error_info,
     settle_conversation_run,
 )
-from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
+from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY, child_notice_metadata
 from framework.services.conversation_root_turn_service import (
     RootTurnLease,
     bind_root_turn,
@@ -357,12 +357,14 @@ async def _run_follow_up_turn(
     # be read back on turn N+1. Both branches below have that row.
     seed_started_at: datetime | None = None
     receipt_seq: int | None = None
+    receipt_input = None
     if run_existing_seed:
         if receipt:
             # The saved seed is immutable evidence; a rerun delivers exactly it.
             prompt = require_non_empty_str(existing_seed.content, "follow-up seed content")
             if existing_seed.extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True:
                 receipt_seq = existing_seed.seq
+                receipt_input = existing_seed
         seed_started_at = getattr(existing_seed, "started_at", None)
         history = await remove_seed_part_from_history(
             conversation_id=conversation_id,
@@ -378,7 +380,11 @@ async def _run_follow_up_turn(
         if extra_metadata:
             metadata.update(extra_metadata)
         if receipt:
-            metadata[CHILD_NOTICE_RECEIPT_KEY] = True
+            metadata = child_notice_metadata(
+                trigger_type=trigger_type,
+                trigger_display=trigger_display,
+                source={} if extra_metadata is None else extra_metadata,
+            )
 
         try:
             seed_part = await ConversationService.add_user_message_part(
@@ -392,6 +398,7 @@ async def _run_follow_up_turn(
             seed_started_at = seed_part.started_at
             if receipt:
                 receipt_seq = seed_part.seq
+                receipt_input = seed_part
                 lease.unconsumed_receipt_seqs.add(receipt_seq)
         except Exception as exc:
             if not is_duplicate_conversation_part_error(exc):
@@ -413,6 +420,8 @@ async def _run_follow_up_turn(
                 history=history,
             )
 
+    if receipt_input is not None:
+        run_options["child_notice_input"] = receipt_input
     if receipt_seq is not None:
         # The receipt is this run's input; a successful run consumes it.
         lease.input_receipt_seqs.add(receipt_seq)

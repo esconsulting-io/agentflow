@@ -29,6 +29,7 @@ from pydantic import Field
 
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
+from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
@@ -901,6 +902,12 @@ def fit_tool_message_to_model(
     """
     from framework.models.enums import CACHED_TOOL_RESULT_KEY
 
+    result = message.get(CHILD_NOTICE_RESULT_KEY)
+    if result is not None:
+        if message.get("role") != "user" or not isinstance(result, ChildNoticeResult):
+            raise ValueError("Only a canonical child-notice result may use the internal result sidecar")
+        fitted = fit_tool_message_to_model(result.tool_message(), model=model, count_tokens=count_tokens)
+        return {**message, CHILD_NOTICE_RESULT_KEY: result.model_copy(update={"fitted_content": fitted["content"]})}
     content = message.get("content")
     if message.get("role") != "tool" or not isinstance(content, str):
         return message

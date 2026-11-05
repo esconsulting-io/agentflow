@@ -19,6 +19,7 @@ from framework.database.migration_models import (
     ConversationGrant,
     ConversationPart,
 )
+from framework.exceptions import ToolError
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
@@ -394,15 +395,17 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
         restored = await get_sub_agent_progress(task_id, runtime=runtime)
         assert restored["completed_descendant_tool_executions"] == large["completed_descendant_tool_executions"]
 
-        with bound_scope_partition("wrong-partition"), pytest.raises(PermissionError, match="no longer authorized"):
-            await get_sub_agent_progress(task_id, runtime=runtime)
+        async def denied(selected_task, caller):
+            with pytest.raises(ToolError) as rejected:
+                await get_sub_agent_progress(selected_task, runtime=caller)
+            assert rejected.value.error_type == "TASK_NOT_FOUND"
+            assert rejected.value.details["available_tasks"] == []
+
+        with bound_scope_partition("wrong-partition"):
+            await denied(task_id, runtime)
         wrong_parent = replace(runtime, execution=replace(runtime.execution, parent_call_id="another-manager"))
-        with pytest.raises(PermissionError, match="immediate delegating parent"):
-            await get_sub_agent_progress(task_id, runtime=wrong_parent)
-        with pytest.raises(PermissionError, match="immediate delegating parent"):
-            await get_sub_agent_progress(
-                sub_agent_async_job_id(conversation.id, "same-agent-foreign-parent"), runtime=runtime
-            )
+        await denied(task_id, wrong_parent)
+        await denied(sub_agent_async_job_id(conversation.id, "same-agent-foreign-parent"), runtime)
         if access == "editor":
             async with get_async_session() as session, session.begin():
                 await session.execute(
@@ -410,13 +413,11 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
                     .where(ConversationGrant.conversation_id == conversation.id, ConversationGrant.grantee_id == user)
                     .values(access_level="viewer")
                 )
-            with pytest.raises(PermissionError, match="no longer authorized"):
-                await get_sub_agent_progress(task_id, runtime=runtime)
+            await denied(task_id, runtime)
             async with get_async_session() as session, session.begin():
                 await session.execute(
                     sa.update(ConversationGrant)
                     .where(ConversationGrant.conversation_id == conversation.id, ConversationGrant.grantee_id == user)
                     .values(revoked_at=now.replace(tzinfo=None))
                 )
-            with pytest.raises(PermissionError, match="no longer authorized"):
-                await get_sub_agent_progress(task_id, runtime=runtime)
+            await denied(task_id, runtime)

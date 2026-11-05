@@ -219,28 +219,70 @@ async def test_source_that_lost_its_owner_never_reaches_the_model(completion_int
         )
 
 
-async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(completion_intent):
-    """Fails if a completion seed written before receipts existed breaks its replay or runs twice."""
+@pytest.mark.parametrize("answer_state", ["pending", "completed", "legacy_completed_at", "wrong_root"])
+async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(completion_intent, answer_state):
+    """The actual pre-receipt seed upgrades once; an already-completed answer never reruns."""
+    answered = answer_state in {"completed", "legacy_completed_at"}
     state = completion_intent
     seed_id = background_follow_up.background_follow_up_seed_part_id(state.source_id)
     with bound_scope_partition(state.partition):
-        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
         await ConversationService.add_user_message_part(
             conversation_id=state.cid,
             content="A non-blocking sub-agent call you initiated has finished.",
             seq=seq,
             part_id=seed_id,
-            root_call_id=background_follow_up.background_follow_up_call_id(state.source_id),
-            extra_metadata={"ui_hidden": True, "trigger_type": "background_sub_agent"},
+            root_call_id="foreign_root"
+            if answer_state == "wrong_root"
+            else background_follow_up.background_follow_up_call_id(state.source_id),
+            extra_metadata={
+                "ui_hidden": True,
+                "trigger_type": "background_sub_agent",
+                "trigger_display": state.payload["trigger_display"],
+            },
         )
+        if answered:
+            from framework.services.execution_service import ExecutionService
+            from framework.utils.datetime_utils import utc_now_naive
+
+            answer = await ExecutionService.record_agent_text_segment(
+                conversation_id=state.cid,
+                call_id=background_follow_up.background_follow_up_call_id(state.source_id),
+                parent_call_id=None,
+                root_call_id=background_follow_up.background_follow_up_call_id(state.source_id),
+                content="Previously delivered supported finding: 17.",
+                seq=seq + 1,
+                extra_metadata={"final_response": True},
+                status="completed" if answer_state == "completed" else None,
+                completed_at=utc_now_naive(),
+            )
+            assert answer.status == ("completed" if answer_state == "completed" else None)
+            assert answer.completed_at is not None
     await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, state.payload, apply_inline=False)
     assert await cold_poll(state) == 1
     await drain_background_tasks(timeout=30)
 
     job_id = background_follow_up_jobs.background_follow_up_job_id(state.source_id)
+    if answer_state == "wrong_root":
+        assert (await job_store.get_status(job_id))["status"] == "queued"
+        assert state.provider_calls == []
+        with bound_scope_partition(state.partition):
+            unchanged = await ConversationService.get_conversation_part(seed_id)
+        assert "child_notice_receipt" not in unchanged.extra_metadata
+        assert unconsumed_receipt_seqs(await conversation_metadata(state)) == frozenset()
+        return
     assert (await job_store.get_status(job_id))["status"] == "completed"
-    assert len(state.provider_calls) == 1
-    assert "A non-blocking sub-agent call you initiated has finished." in provider_user_text(state.provider_calls[0])
+    assert len(state.provider_calls) == int(not answered)
+    if not answered:
+        assert "A non-blocking sub-agent call you initiated has finished." in provider_user_text(
+            state.provider_calls[0]
+        )
+    with bound_scope_partition(state.partition):
+        upgraded = await ConversationService.get_conversation_part(seed_id)
+    assert upgraded.extra_metadata["child_notice_receipt"] is True
+    assert upgraded.extra_metadata["task_id"] == state.source_id
+    assert f"- task_id: {state.source_id}" in upgraded.content
+    assert f"- call_id: {state.call_id}" in upgraded.content
     assert unconsumed_receipt_seqs(await conversation_metadata(state)) == frozenset()
 
     # Its answer now exists, so a replayed intent's job is skipped.
@@ -252,7 +294,7 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
     assert await cold_poll(state) == 1
     await drain_background_tasks(timeout=30)
     assert (await job_store.get_status(job_id))["status"] == "completed"
-    assert len(state.provider_calls) == 1
+    assert len(state.provider_calls) == int(not answered)
 
 
 @pytest.fixture

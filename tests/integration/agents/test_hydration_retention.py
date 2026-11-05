@@ -419,7 +419,9 @@ def _isolated_history_cache(monkeypatch):
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
 )
-async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_isolated_history_cache):
+async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(
+    _isolated_history_cache, owned_agent_runtime
+):
     from tools.internal.cached_result import get_cached_result
 
     db = await get_database()
@@ -430,6 +432,8 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
     }
     conv = await ConversationService.create_conversation(
         title="hydration retention integration",
+        owner_user_id=owned_agent_runtime.identity.user_id,
+        agent_id=owned_agent_runtime.identity.agent_id,
     )
     conversation_id = conv.id
 
@@ -524,6 +528,11 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 runtime=build_tool_runtime_context(
                     call_id="hydrate-retained",
                     conversation_id=conversation_id,
+                    parent_call_id="root_1",
+                    root_call_id="root_1",
+                    tenant_id=owned_agent_runtime.identity.tenant_id,
+                    user_id=owned_agent_runtime.identity.user_id,
+                    agent_id=owned_agent_runtime.identity.agent_id,
                     conversation_history=history,
                     result_model="anthropic/claude-sonnet-4-5",
                     result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),

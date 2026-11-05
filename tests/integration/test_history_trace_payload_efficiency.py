@@ -35,7 +35,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 
 @pytest.fixture
-async def traced_conversation(requires_database, monkeypatch):
+async def traced_conversation(owned_agent_runtime, monkeypatch):
     db = await get_database()
     tenant_token = current_tenant_id.set(resolved_tenant_name())
     conversation_id = f"history-trace-{uuid4().hex}"
@@ -43,7 +43,15 @@ async def traced_conversation(requires_database, monkeypatch):
     monkeypatch.setattr(config_settings, "REDIS_URL", None)
     monkeypatch.setattr(history_rebuilder, "_history_cache", SharedCache(cache_name=conversation_id, ttl_sec=60))
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, structural_version=1, append_seq=2))
+        session.add(
+            Conversation(
+                id=conversation_id,
+                structural_version=1,
+                append_seq=2,
+                owner_user_id=owned_agent_runtime.identity.user_id,
+                agent_id=owned_agent_runtime.identity.agent_id,
+            )
+        )
         await session.flush()
         session.add_all(
             [
@@ -171,7 +179,9 @@ async def test_trace_only_append_advances_cache_cursor_without_full_rebuild(trac
 
 
 @pytest.mark.parametrize("large_array", [False, True], ids=["object", "oversized-json-array"])
-async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_reads(traced_conversation, large_array):
+async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_reads(
+    traced_conversation, large_array, owned_agent_runtime
+):
     db, conversation_id, append_phase = traced_conversation
     await append_phase(3)
     call_id = f"{conversation_id}-tool"
@@ -185,6 +195,7 @@ async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_rea
                 seq=4,
                 call_id=call_id,
                 parent_call_id=f"{conversation_id}-root",
+                root_call_id=f"{conversation_id}-root",
                 tool_name="read_fixture",
                 input_data={"key": "fixture"},
                 status="running",
@@ -203,6 +214,7 @@ async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_rea
                 seq=6,
                 call_id=call_id,
                 parent_call_id=f"{conversation_id}-root",
+                root_call_id=f"{conversation_id}-root",
                 tool_name="read_fixture",
                 output_data=tool_result_to_storage(output),
                 extra_metadata=tool_result_storage_metadata(output),
@@ -239,6 +251,11 @@ async def test_late_tool_response_full_rebuild_keeps_pair_without_trace_blob_rea
             runtime = build_tool_runtime_context(
                 call_id="late-replay-page",
                 conversation_id=conversation_id,
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                tenant_id=owned_agent_runtime.identity.tenant_id,
+                user_id=owned_agent_runtime.identity.user_id,
+                agent_id=owned_agent_runtime.identity.agent_id,
                 result_model=model,
                 result_budget_tokens=budget,
             )

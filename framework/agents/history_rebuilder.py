@@ -36,6 +36,7 @@ from framework.prompts.context_aggregation import (
 )
 from framework.prompts.system_context import escape_context_body, wrap_turn_context
 from framework.prompts.utils import xml_attr
+from framework.services.child_notice_receipts import attach_child_notice_result
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     is_execution_request_part_type,
@@ -1439,6 +1440,7 @@ class _HistoryRebuilder:
         else:
             user_content = replay_content if replay_content is not None else (part.content or "")
         message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
+        attach_child_notice_result(message, part)
         stamp_user_message(message, part.started_at)
         # Parent-agent continuation injections replay as user-role rows but are
         # not real user turns. Carry the hydration-retention marker so the

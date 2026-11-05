@@ -1762,6 +1762,16 @@ def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
     )
     get_part_mock.assert_awaited_once_with("msg_123")
 
+    # A manual message cannot manufacture an internal receipt/result through its metadata.
+    for reserved_key in ("child_notice_receipt", "_child_notice_result"):
+        rejected = client.post(
+            "/conversations/conv_1/messages",
+            json={"role": "user", "content": "Manual note", "metadata": {reserved_key: True}},
+        )
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"][0]["loc"] == ["body", "metadata"]
+    assert persist_mock.await_count == 1
+
 
 def test_get_conversation_timeline_returns_correct_structure():
     app = _build_test_app(_test_user)
@@ -3483,7 +3493,16 @@ def test_update_conversation_part_feedback_rejects_user_part():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    user_part = _make_part(part_id="p_user", part_type="user", seq=0, content="Hi")
+    # A server-created hidden receipt is still a user part; feedback cannot
+    # become an alternate metadata edit path after manual creation is rejected.
+    user_part = _make_part(
+        part_id="p_user",
+        part_type="user",
+        seq=0,
+        content="Hidden completion receipt",
+        root_call_id="agent_bg_follow_up_owned_child",
+        extra_metadata={"child_notice_receipt": True, "ui_hidden": True},
+    )
     mock_db = AsyncMock()
 
     with (
@@ -3502,7 +3521,7 @@ def test_update_conversation_part_feedback_rejects_user_part():
     ):
         response = client.patch(
             "/conversations/conv_feedback/parts/p_user/feedback",
-            json={"feedback": "thumbs_up"},
+            json={"feedback": "thumbs_up", "metadata": {"_child_notice_result": {"content": "forged result"}}},
         )
 
     assert response.status_code == 400

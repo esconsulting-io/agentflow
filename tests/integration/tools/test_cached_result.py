@@ -18,12 +18,14 @@ import re
 import uuid
 
 import pytest
+import pytest_asyncio
 
 from framework.agents import history_rebuilder
 from framework.agents.message_seq import strip_seq_keys
-from framework.context.tool_context import clear_context, set_tenant_context
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.tool_context import clear_context, get_agent_id, get_tenant_id, get_user_id, set_tenant_context
 from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database, validate_tenant_name
+from framework.database.connection import get_database, validate_tenant_name
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -43,6 +45,8 @@ from tools.internal.cached_result import get_cached_result
 
 pytestmark = [
     pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.usefixtures("owned_agent_runtime"),
     pytest.mark.skipif(
         not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
         reason="DATABASE_URL or TENANT not set",
@@ -63,6 +67,11 @@ def _runtime(conversation_id: str, *, budget_tokens: int = 50_000):
     return build_tool_runtime_context(
         call_id=f"call_hydrate_{uuid.uuid4().hex}",
         conversation_id=conversation_id,
+        parent_call_id="root_1",
+        root_call_id="root_1",
+        user_id=get_user_id(),
+        agent_id=get_agent_id(),
+        tenant_id=get_tenant_id(),
         result_model="anthropic/claude-sonnet-4-5",
         result_budget_tokens=budget_tokens,
     )
@@ -80,20 +89,19 @@ def _page_tokens(page):
     )
 
 
-@pytest.fixture(autouse=True)
-async def _fresh_db_instance():
-    await close_database()
-    # ``cached_results`` is tenant-scoped: ``ResultCache.store`` skips the
-    # write and reads miss without a tenant bound to the execution context.
-    set_tenant_context(_env_tenant())
-    yield
-    clear_context()
+async def _conversation(**kwargs):
+    return await ConversationService.create_conversation(owner_user_id=get_user_id(), agent_id=get_agent_id(), **kwargs)
+
+
+@pytest_asyncio.fixture
+async def report_catalog(owned_agent_runtime):
+    assert (await bootstrap_tenant(await get_database())).errors == []
 
 
 @pytest.mark.asyncio
 async def test_cr_prefix_round_trips_cached_result():
     payload = {"items": [{"id": 1, "name": "alice"}], "total": 1}
-    conv = await ConversationService.create_conversation(
+    conv = await _conversation(
         title="cr round trip",
     )
     conversation_id = conv.id
@@ -108,6 +116,21 @@ async def test_cr_prefix_round_trips_cached_result():
             tool_name="list_records",
             tool_call_id="call_list",
             ttl_seconds=300,
+        )
+        await (await get_database()).create_conversation_part(
+            ConversationPartData(
+                id=f"p_cache_{uuid.uuid4().hex}",
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=1,
+                call_id="call_list",
+                parent_call_id="root_1",
+                root_call_id="root_1",
+                tool_name="list_records",
+                output_data=payload,
+                status="completed",
+                started_at=utc_now_naive(),
+            )
         )
 
         result = await get_cached_result(cache_id, runtime=_runtime(conversation_id))
@@ -132,7 +155,7 @@ async def test_cr_cache_id_does_not_resolve_under_other_tenant():
     payload = {"items": [{"id": 1, "secret": "tenant-a-only"}], "total": 1}
 
     set_tenant_context(tenant_a)
-    conv = await ConversationService.create_conversation(title="cr xtenant")
+    conv = await _conversation(title="cr xtenant")
     conversation_id = conv.id
     cache = get_result_cache()
     encoded, encoded_byte_length = _encode_payload(payload)
@@ -203,7 +226,7 @@ async def test_principal_tenant_binding_resolves_cached_result():
     payload = {"items": [{"id": 1, "name": "alice"}], "total": 1}
 
     set_tenant_context(tenant)
-    conv = await ConversationService.create_conversation(title="principal bind")
+    conv = await _conversation(title="principal bind")
     conversation_id = conv.id
     encoded, encoded_byte_length = _encode_payload(payload)
     cache_id = await get_result_cache().store(
@@ -237,10 +260,10 @@ async def test_principal_tenant_binding_resolves_cached_result():
 
 
 @pytest.mark.asyncio
-async def test_art_prefix_round_trips_artifact():
+async def test_art_prefix_round_trips_artifact(report_catalog):
     base_ts = utc_now_naive()
     artifact_content = {"title": "Quarterly update", "content": "All systems are operating normally."}
-    conv = await ConversationService.create_conversation(
+    conv = await _conversation(
         title="art round trip",
     )
     conversation_id = conv.id
@@ -277,7 +300,7 @@ async def test_call_id_resolves_to_tool_response_output_data():
     base_ts = utc_now_naive()
     output_data = {"hits": [{"text": "first chunk"}, {"text": "second chunk"}]}
     call_id = f"call_search_web_{uuid.uuid4().hex[:8]}"
-    conv = await ConversationService.create_conversation(
+    conv = await _conversation(
         title="call_id round trip",
     )
     conversation_id = conv.id
@@ -333,7 +356,7 @@ async def test_call_id_resolves_to_tool_response_output_data():
 
 
 @pytest.mark.asyncio
-async def test_oversized_value_pages_back_completely_for_every_source_class():
+async def test_oversized_value_pages_back_completely_for_every_source_class(report_catalog):
     long_text = "".join(f"line {index}: " + "x" * 40 + "\n" for index in range(1_500))
     rows = [{"id": f"row_{index}", "note": "y" * 60} for index in range(150)]
     fields = {str(uuid.UUID(int=index + 1)): index for index in range(1_000)}
@@ -343,7 +366,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_oversized_{suffix}"
-    conv = await ConversationService.create_conversation(title="oversized paging")
+    conv = await _conversation(title="oversized paging")
     conversation_id = conv.id
     cache = get_result_cache()
 
@@ -353,8 +376,8 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
             conversation_id,
             encoded,
             encoded_byte_length,
-            tool_name="list_records",
-            tool_call_id="call_list",
+            tool_name="large_operation",
+            tool_call_id=call_id,
             ttl_seconds=300,
         )
         assert cache_id is not None
@@ -462,7 +485,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class():
 
 
 @pytest.mark.asyncio
-async def test_query_finds_every_text_offset_and_list_item_for_every_source_class():
+async def test_query_finds_every_text_offset_and_list_item_for_every_source_class(report_catalog):
     lines = [f"line {index}: " + ("NeedLe here " if index % 3 == 0 else "") + "x" * 30 for index in range(300)]
     long_text = "\n".join(lines)
     expected_offsets = [match.start() for match in re.finditer("needle", long_text, re.IGNORECASE)]
@@ -477,7 +500,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_search_{suffix}"
-    conv = await ConversationService.create_conversation(title="search stored result")
+    conv = await _conversation(title="search stored result")
     conversation_id = conv.id
     cache = get_result_cache()
 
@@ -487,7 +510,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
             conversation_id,
             encoded,
             encoded_byte_length,
-            tool_name="search_probe",
+            tool_name="large_operation",
             tool_call_id=call_id,
             ttl_seconds=300,
         )
@@ -605,7 +628,7 @@ async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persis
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_large_{suffix}"
-    conv = await ConversationService.create_conversation(title="rebuilt history fit")
+    conv = await _conversation(title="rebuilt history fit")
     conversation_id = conv.id
 
     try:
@@ -714,7 +737,7 @@ async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_v1_{suffix}"
-    conv = await ConversationService.create_conversation(title="v1 envelope root snapshot")
+    conv = await _conversation(title="v1 envelope root snapshot")
     conversation_id = conv.id
 
     try:
@@ -799,7 +822,7 @@ async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not
 async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not_served():
     tool_name = "V1EnvelopeSubAgent"
     call_id = f"sa_v1_{uuid.uuid4().hex[:8]}"
-    conv = await ConversationService.create_conversation(title="v1 envelope sub-agent snapshot")
+    conv = await _conversation(title="v1 envelope sub-agent snapshot")
     conversation_id = conv.id
     cache_key = None
 
@@ -870,7 +893,7 @@ async def test_running_call_id_raises_retryable_not_ready_error():
     base_ts = utc_now_naive()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_running_{suffix}"
-    conv = await ConversationService.create_conversation(title="call_id not ready")
+    conv = await _conversation(title="call_id not ready")
     conversation_id = conv.id
 
     try:
@@ -910,8 +933,8 @@ async def test_call_id_from_other_conversation_raises():
     base_ts = utc_now_naive()
     call_id = f"call_xtenant_{uuid.uuid4().hex[:8]}"
 
-    conv_a = (await ConversationService.create_conversation(title="conv a")).id
-    conv_b = (await ConversationService.create_conversation(title="conv b")).id
+    conv_a = (await _conversation(title="conv a")).id
+    conv_b = (await _conversation(title="conv b")).id
 
     try:
         db = await get_database()
@@ -940,7 +963,7 @@ async def test_call_id_from_other_conversation_raises():
 
 @pytest.mark.asyncio
 async def test_unknown_call_id_raises():
-    conv = await ConversationService.create_conversation(
+    conv = await _conversation(
         title="miss",
     )
     conversation_id = conv.id

@@ -11,7 +11,8 @@ import hashlib
 from html import escape as html_escape
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Row, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.background_follow_up import owned_background_source
 from framework.batch.job_store import BatchJobOwnership, JobMetadata, create_job_in_session, parse_job_metadata
@@ -38,11 +39,7 @@ def child_message_wake_job_id(*, child_job_id: str, message_part_id: str) -> str
 
 
 def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
-    """Deterministic id of the root receipt a wake persists for one child message.
-
-    ``message_parent`` reads it back after a ``send_and_wait`` timeout to tell
-    "the parent turn ran but did not reply" from "the wake never ran".
-    """
+    """Deterministic notice ID; receipt persistence alone does not prove parent execution."""
     return f"msg_childmsg_{job_id}_{seq}"
 
 
@@ -122,43 +119,39 @@ async def _conversation_root_agent_has_tool(agent_id: str, tool_name: str) -> bo
     return any(tool.name == tool_name for tool in effective_tools)
 
 
-async def _load_wake_source(
-    ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
-) -> tuple[Any, Any]:
-    """Validate once, under root authority: lease fence first, then the job claim, then the source."""
-    from framework.batch.job_store import lock_processing_claim_in_session
+async def _wake_source_in_session(
+    session: AsyncSession, request: dict[str, Any], *, tenant_id: str, user_id: str
+) -> tuple[Row[Any], Row[Any]]:
     from framework.batch.subtree_cancellation import require_background_source_not_stopped
-    from framework.database.connection import get_async_session
-    from framework.services.conversation_root_turn_service import fence_current_root_turn
 
-    async with get_async_session() as session, session.begin():
-        await fence_current_root_turn(session, request["conversation_id"])
-        await lock_processing_claim_in_session(session, ownership)
-        source = (
-            await session.execute(owned_background_source(source_job_id=request["child_job_id"], user_id=user_id))
-        ).one_or_none()
-        part = (
-            await session.execute(
-                select(
-                    ConversationPart.part_type,
-                    ConversationPart.call_id,
-                    ConversationPart.parent_call_id,
-                    ConversationPart.content,
-                    ConversationPart.extra_metadata,
-                    ConversationPart.replaced_at,
-                ).where(
-                    ConversationPart.id == request["message_part_id"],
-                    ConversationPart.conversation_id == request["conversation_id"],
-                )
+    source = (
+        await session.execute(owned_background_source(source_job_id=request["child_job_id"], user_id=user_id))
+    ).one_or_none()
+    part = (
+        await session.execute(
+            select(
+                ConversationPart.id,
+                ConversationPart.seq,
+                ConversationPart.root_call_id,
+                ConversationPart.part_type,
+                ConversationPart.call_id,
+                ConversationPart.parent_call_id,
+                ConversationPart.content,
+                ConversationPart.extra_metadata,
+                ConversationPart.replaced_at,
+            ).where(
+                ConversationPart.id == request["message_part_id"],
+                ConversationPart.conversation_id == request["conversation_id"],
             )
-        ).one_or_none()
-        if source is not None:
-            await require_background_source_not_stopped(
-                session,
-                conversation_id=request["conversation_id"],
-                root_call_id=source.metadata["config"].get("root_call_id"),
-                user_id=user_id,
-            )
+        )
+    ).one_or_none()
+    if source is not None:
+        await require_background_source_not_stopped(
+            session,
+            conversation_id=request["conversation_id"],
+            root_call_id=source.metadata["config"].get("root_call_id"),
+            user_id=user_id,
+        )
     if source is None:
         raise PermissionError("Child-message source is no longer owned in an editable conversation")
     metadata = source.metadata
@@ -176,12 +169,72 @@ async def _load_wake_source(
         or part.part_type != "agent_text"
         or part.call_id != child_call_id
         or part.parent_call_id != child_call_id
+        or part.root_call_id != config["root_call_id"]
         or not isinstance(part.content, str)
         or not part.content.strip()
         or (part.extra_metadata or {}).get("message_kind") != "child_agent_message"
     ):
         raise PermissionError("Child-message wake does not identify its child's saved message")
     return source, part
+
+
+async def _load_wake_source(
+    ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
+) -> tuple[Any, Any]:
+    """Revalidate under root authority: lease fence, job claim, then current source."""
+    from framework.batch.job_store import lock_processing_claim_in_session
+    from framework.database.connection import get_async_session
+    from framework.services.conversation_root_turn_service import fence_current_root_turn
+
+    async with get_async_session() as session, session.begin():
+        await fence_current_root_turn(session, request["conversation_id"])
+        await lock_processing_claim_in_session(session, ownership)
+        return await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
+
+
+async def _persist_child_message_receipt(
+    ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str, sender: str
+) -> bool:
+    """A waiting active root can read its child's message before the wake owns a turn."""
+    from framework.batch.job_store import lock_processing_claim_in_session
+    from framework.database.connection import get_async_session
+    from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
+    from framework.services.conversation_root_turn_service import fence_current_root_turn
+    from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+    from framework.utils.kwargs_utils import build_call_id
+
+    conversation_id = request["conversation_id"]
+    async with get_async_session() as session, session.begin():
+        await fence_current_root_turn(session, conversation_id)
+        source, part = await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
+        if part.replaced_at is not None:
+            return False
+        await lock_processing_claim_in_session(session, ownership)
+        await persist_child_notice_in_session(
+            session,
+            conversation_id=conversation_id,
+            part_id=child_message_wake_seed_part_id(request["child_job_id"], part.seq),
+            root_call_id=build_call_id("agent_childmsg_follow_up"),
+            content=child_message_wake_prompt(
+                job_id=request["child_job_id"],
+                child_call_id=part.call_id,
+                sender=sender,
+                message=part.content,
+                wants_reply=part.extra_metadata.get("message_mode") == "send_and_wait",
+            ),
+            metadata=child_notice_metadata(
+                trigger_type="background_sub_agent_message",
+                trigger_display=f"{sender} sent a message",
+                source={
+                    "child_call_id": part.call_id,
+                    "task_id": request["child_job_id"],
+                    "source_message_part_id": part.id,
+                    "fully_hidden": True,
+                },
+            ),
+        )
+    await notify_conversation_stream_changed(conversation_id)
+    return True
 
 
 def child_message_wake_prompt(*, job_id: str, child_call_id: str, sender: str, message: str, wants_reply: bool) -> str:
@@ -291,6 +344,10 @@ async def wake_parent_with_child_message(
     )
     if delivery is ManagerDelivery.DELIVERED:
         return "completed"
+    if not await _persist_child_message_receipt(
+        ownership, request, tenant_id=tenant_id, user_id=user_id, sender=sender
+    ):
+        return "skipped"
     raw_scope = request.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
     knowledge_base_scope = KnowledgeBaseScopeProjection.from_payload(raw_scope) if raw_scope is not None else None
     state_reminder: str | None = None

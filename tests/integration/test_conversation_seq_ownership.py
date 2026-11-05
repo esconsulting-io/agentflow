@@ -24,6 +24,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 import json
 import logging
+import re
 from typing import Any
 import uuid
 
@@ -43,6 +44,7 @@ from tests.integration.tools.background_children import (
     ScriptedAnthropic,
     ToolUse,
     background_children,
+    block_text,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.sub_agents]
@@ -232,15 +234,24 @@ def _inline_reply_script(
         planned = dispatch(call)
         if planned is not None:
             return planned
-        if results:
-            return ["noted"]
-        prompt = call.last_user_text()
-        if "<sub_agent_message" in prompt:
-            child = next(marker for marker in _COLORS if f"Which color for {marker}?" in prompt)
-            task_id = TASK_ID_RE.search(prompt)
-            assert task_id is not None, prompt
-            return [
-                ToolUse(
+        answered = {
+            block["input"]["task_id"]
+            for message in call.messages
+            if message["role"] == "assistant" and isinstance(message["content"], list)
+            for block in message["content"]
+            if block.get("type") == "tool_use" and block.get("name") == "message_sub_agent"
+        }
+        prompt = "\n".join(block_text(message["content"]) for message in call.messages if message["role"] == "user")
+        notices = re.findall(r"<sub_agent_message\b[^>]*>.*?</sub_agent_message>", prompt, flags=re.DOTALL)
+        replies = {}
+        for notice in notices:
+            child = next((marker for marker in _COLORS if f"Which color for {marker}?" in notice), None)
+            if child is None:
+                continue  # Progress notices do not request a color decision.
+            task_id = TASK_ID_RE.search(notice)
+            assert task_id is not None, notice
+            if task_id.group(1) not in answered:
+                replies[task_id.group(1)] = ToolUse(
                     "message_sub_agent",
                     {
                         "task_id": task_id.group(1),
@@ -249,7 +260,12 @@ def _inline_reply_script(
                         "timeout_seconds": 90,
                     },
                 )
-            ]
+        if replies:
+            # Intake can provide several user receipts, followed by tool results or
+            # progress. The model sees all of them, including its prior reply calls.
+            return list(replies.values())
+        if results:
+            return ["noted"]
         return ["ack"]
 
     return script

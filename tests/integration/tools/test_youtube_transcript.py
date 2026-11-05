@@ -11,6 +11,7 @@ reads live captions; transcripts need no API key.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,8 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id
+from framework.services.execution_service import ExecutionService
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -240,47 +243,71 @@ async def test_get_youtube_transcript_largest_page_is_cached_and_readable_throug
     tenant: str,
     youtube_web: RecordedYouTubeWeb,
 ) -> None:
-    """Fails when the largest allowed page crosses the cache threshold but cannot be read back whole."""
-    async with tenant_context(tenant):
-        conversation = await ConversationService.create_conversation(
-            owner_user_id=_USER_ID, title="transcript cache read"
-        )
+    """The largest recorded download survives its real saved execution and owned cache read."""
     arguments = {"video_url_or_id": "LongTalk001", "max_chars": MAX_YOUTUBE_TRANSCRIPT_CHARS}
-    page = _final_result(await _run(tenant, arguments, conversation_id=conversation.id))
-
-    assert MAX_YOUTUBE_TRANSCRIPT_CHARS - 1000 < len(page["transcript"]) <= MAX_YOUTUBE_TRANSCRIPT_CHARS
-    assert len(json.dumps(page)) >= CACHE_THRESHOLD
-
-    # The result cache is scoped by the tool-execution tenant, which the agent's executor binds in production.
     set_tenant_context(tenant)
     try:
         async with tenant_context(tenant):
+            agent = await (await get_database()).get_agent_by_name("MainAgent")
+            assert agent is not None
+            conversation = await ConversationService.create_conversation(
+                owner_user_id=_USER_ID, agent_id=agent.id, title="transcript cache read"
+            )
+            root_id = RealTestDataFactory.create_unique_id("transcript-root")
+            call_id = RealTestDataFactory.create_unique_id("transcript-call")
+            seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id, block_size=2)
+            await ExecutionService.start_execution_part(
+                call_id,
+                conversation.id,
+                "get_youtube_transcript",
+                "tool_request",
+                arguments,
+                parent_call_id=root_id,
+                root_call_id=root_id,
+                seq=seq,
+            )
+            runtime = build_tool_runtime_context(
+                call_id=call_id,
+                parent_call_id=root_id,
+                root_call_id=root_id,
+                tenant_id=tenant,
+                user_id=_USER_ID,
+                agent_id=agent.id,
+                conversation_id=conversation.id,
+                result_model="anthropic/claude-sonnet-4-5",
+                result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),
+            )
+            page = _final_result(
+                [event async for event in get_youtube_transcript.get().run(arguments, runtime=runtime)]
+            )
+            assert MAX_YOUTUBE_TRANSCRIPT_CHARS - 1000 < len(page["transcript"]) <= MAX_YOUTUBE_TRANSCRIPT_CHARS
+            assert len(json.dumps(page)) >= CACHE_THRESHOLD
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(conversation.id, call_id),
+                output_data=page,
+                seq=seq + 1,
+            )
             cached = await cache_large_result(
                 page,
                 "get_youtube_transcript",
                 conversation.id,
-                tool_call_id=RealTestDataFactory.create_unique_id("transcript-call"),
+                tool_call_id=call_id,
                 mode="threshold",
             )
             assert cached is not None
             assert cached["summary"]["next_start_seconds"] == page["next_start_seconds"]
             assert cached["summary"]["total_chars"] == page["total_chars"]
-            runtime = build_tool_runtime_context(
-                call_id=RealTestDataFactory.create_unique_id("cache-read"),
-                tenant_id=tenant,
-                user_id=_USER_ID,
-                agent_id="MainAgent",
-                conversation_id=conversation.id,
-                result_model="anthropic/claude-sonnet-4-5",
-                result_budget_tokens=tool_result_budget_tokens("anthropic/claude-sonnet-4-5"),
+            retrieval = replace(
+                runtime,
+                execution=replace(runtime.execution, call_id=RealTestDataFactory.create_unique_id("cache-read")),
             )
             events = [
-                event async for event in get_cached_result.get().run({"cache_id": cached["cache_id"]}, runtime=runtime)
+                event
+                async for event in get_cached_result.get().run({"cache_id": cached["cache_id"]}, runtime=retrieval)
             ]
+            assert _final_result(events) == page
     finally:
         clear_context()
-
-    assert _final_result(events) == page
 
 
 async def test_get_youtube_transcript_lists_available_languages_when_none_match(

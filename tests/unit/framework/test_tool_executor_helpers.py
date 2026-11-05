@@ -6,6 +6,7 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
@@ -74,6 +75,7 @@ from framework.services.execution_contract import (
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, retrieval_hint
+from framework.tools.result_cache import CachedResultSource
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     sub_agent_result_for_parent,
@@ -2735,15 +2737,58 @@ async def test_read_kb_document_result_fits_the_real_recent_history_budget(monke
     assert complete_request_tokens <= int(context_window - 20_000)
 
 
+def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_type="tool_response"):
+    """Supply the persistence boundary for serialization tests; execute the real access predicate.
+
+    Real PostgreSQL authorization/privacy cases remain authoritative in the
+    integration suite. These unit cases exercise result fitting and paging.
+    """
+    part = SimpleNamespace(
+        id=f"part_{call_id}",
+        call_id=call_id,
+        tool_name=tool_name,
+        part_type=part_type,
+        status="completed",
+        output_data=payload,
+        extra_metadata={},
+        parent_call_id="agent_call",
+        root_call_id="agent_call",
+        replaced_at=None,
+    )
+
+    async def _response(conversation_id, requested_call_id):
+        assert (conversation_id, requested_call_id) == ("conv_1", call_id)
+        return part
+
+    async def _scalar(statement):
+        values = statement.compile().params.values()
+        assert all(value in values for value in (part.id, "conv_1", "cache-user", "cache-agent"))
+        return part.id
+
+    @asynccontextmanager
+    async def _session():
+        yield SimpleNamespace(scalar=_scalar)
+
+    monkeypatch.setattr("tools.internal.cached_result.ConversationService.get_execution_response_by_call_id", _response)
+    monkeypatch.setattr("framework.database.connection.get_async_session", _session)
+    monkeypatch.setattr("framework.database.connection.resolved_tenant_name", lambda: "cache-tenant")
+
+
 @pytest.mark.asyncio
 async def test_get_cached_result_fitting_payload_reaches_live_tool_history_complete(monkeypatch):
     payload = {"rows": [{"id": "one"}, {"id": "two"}], "total": 2}
+    _owned_retrieval_fixture(monkeypatch, call_id="call_cached_source", tool_name="search_records", payload=payload)
 
     class _Cache:
-        async def get(self, conversation_id: str, cache_id: str):
+        async def get_source(self, conversation_id: str, cache_id: str):
             assert conversation_id == "conv_1"
             assert cache_id == "cr_123456abcdef"
-            return payload
+            return CachedResultSource(payload, "search_records", "call_cached_source", datetime.now(timezone.utc))
+
+    def _authenticated_runtime(**kwargs):
+        return build_tool_runtime_context(**{**kwargs, "agent_id": "cache-agent"})
+
+    monkeypatch.setattr("framework.agents.tool_executor.build_tool_runtime_context", _authenticated_runtime)
 
     async def _skip_cache_large_result(**_kwargs):
         return None
@@ -2761,7 +2806,14 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
         ),
         agent_name="TestAgent",
     )
-    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", conversation_id="conv_1", verbose=True)
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_1",
+        verbose=True,
+        tenant_id="cache-tenant",
+        user_id="cache-user",
+    )
 
     ctx.active_model = "anthropic/claude-sonnet-4-5"
 
@@ -2841,19 +2893,12 @@ async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monke
         live_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
         live_payload = json.loads(live_message["content"])
 
-        async def _get_execution_response_by_call_id(conversation_id: str, call_id: str):
-            assert conversation_id == "conv_1"
-            assert call_id == "call_subagent"
-            return SimpleNamespace(
-                status="completed",
-                tool_name="writer_agent",
-                output_data={"result": oversized, "type": "string"},
-                part_type="sub_agent_response",
-            )
-
-        budget_patch.setattr(
-            "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
-            _get_execution_response_by_call_id,
+        _owned_retrieval_fixture(
+            budget_patch,
+            call_id="call_subagent",
+            tool_name="writer_agent",
+            payload={"result": oversized, "type": "string"},
+            part_type="sub_agent_response",
         )
 
         async def _unexpected_request_lookup(_conversation_id: str, _call_id: str):
@@ -2867,7 +2912,12 @@ async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monke
 
         runtime = build_tool_runtime_context(
             call_id="hydrate_test",
+            parent_call_id="agent_call",
+            root_call_id="agent_call",
             conversation_id="conv_1",
+            agent_id="cache-agent",
+            tenant_id="cache-tenant",
+            user_id="cache-user",
             result_model="anthropic/claude-sonnet-4-5",
             result_budget_tokens=256,
         )

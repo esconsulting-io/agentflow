@@ -6,6 +6,8 @@ compaction, checkpoints and Agent.run use their real paths.
 
 from __future__ import annotations
 
+from html import unescape
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -34,8 +36,9 @@ from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent, create_completed_sub_agent_source, provider_user_text
-from tests.integration.test_background_completion_coalescing import queue_follow_up, unconsumed
+from tests.integration.test_background_completion_coalescing import queue_follow_up, start_foreground_run, unconsumed
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
+from tests.integration.test_sub_agent_closed_progress import statements_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
 
@@ -250,3 +253,213 @@ async def test_conversation_persisted_on_main_replays_and_windows(completion_int
     await deliver(state, state.payload)
     assert len(state.provider_calls) == 1
     assert await unconsumed(state) == frozenset()
+
+
+@pytest.mark.parametrize("receipt_count", [1, 5], ids=["one-retrievable-result", "pinned-burst-over-budget"])
+async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(completion_intent, receipt_count):
+    """Real result receipts retain valid retrieval paths; a burst cannot evade the whole-prompt limit."""
+    from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
+    from framework.tools.result_bounding import tool_result_budget_tokens
+    from framework.tools.runtime_context import build_tool_runtime_context
+    from tools.internal.cached_result import get_cached_result
+
+    state = completion_intent
+    model = SMALL_WINDOW_MODEL
+    text = "PRIVATE-PEER-CACHE-RESULT:" + "你好世界🙂" * 100_000
+    await start_foreground_run(state, "large_receipts")
+    payloads = []
+    for _ in range(receipt_count):
+        payload = await create_completed_sub_agent_source(state, finding=text)
+        payloads.append(payload)
+        await deliver(state, payload)
+    assert state.provider_calls == []
+    await ordinary_turns(state, turns=2, filler_tokens=10)
+    with bound_scope_partition(state.partition):
+        history = await Agent._rebuild_llm_history_from_parts(state.cid, parent_call_id=None)
+        manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=2))
+        async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid) as lease:
+            assert len(lease.unconsumed_receipt_seqs) == receipt_count
+            with bind_root_turn(lease):
+                if receipt_count > 1:
+                    with pytest.raises(HistoryBudgetExceeded) as exceeded:
+                        await manager.manage_conversation_history(
+                            history, conversation_id=state.cid, active_model=model
+                        )
+                    assert exceeded.value.message_tokens > exceeded.value.budget_tokens
+                else:
+                    managed = await manager.manage_conversation_history(
+                        history, conversation_id=state.cid, active_model=model
+                    )
+                    with statements_for(await get_database()) as fit_reads:
+                        fitted = await manager.fit_tool_messages_to_model(managed, model=model)
+                    assert fit_reads == []
+                    for message in fitted:
+                        litellm_service._strip_internal_message_keys(message)
+                    assert all(CHILD_NOTICE_RESULT_KEY not in message for message in fitted)
+                    wire = unescape(
+                        next(
+                            message["content"]
+                            for message in fitted
+                            if "<background_result" in message.get("content", "")
+                        )
+                    )
+                    envelope, _ = json.JSONDecoder().raw_decode(
+                        wire[wire.index("{", wire.index("<background_result")) :]
+                    )
+                    assert envelope["retrieval"]["cache_id"] == payloads[0]["tool_call_id"]
+                    assert envelope["retrieval"]["source"] == "sub_agent_response"
+                    assert envelope["budget_tokens"] == tool_result_budget_tokens(model)
+                    assert any(cut["path"] == "finding" for cut in envelope["truncations"])
+        assert len(await unconsumed(state)) == receipt_count
+        if receipt_count == 1:
+            runtime = build_tool_runtime_context(
+                call_id=f"hydrate_{uuid4().hex}",
+                conversation_id=state.cid,
+                tenant_id=state.tenant,
+                user_id=state.owner,
+                agent_id=state.agent_id,
+                parent_call_id="large_receipts_root",
+                root_call_id="large_receipts_root",
+                result_model=model,
+                result_budget_tokens=tool_result_budget_tokens(model),
+            )
+            recovered = []
+            start = 0
+            while start is not None:
+                page = await get_cached_result(
+                    payloads[0]["tool_call_id"], path="finding", start_char=start, runtime=runtime
+                )
+                recovered.append(page["text"])
+                following = page["next_start_char"]
+                assert following is None or following > start
+                start = following
+            assert "".join(recovered) == text
+
+            # The ID is a retrieval locator, not permission for a parallel child.
+            # Exercise the actual registered tool with a genuine running sibling.
+            from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+            from framework.models.executable import EventType
+            from framework.registry import tool_registry
+            from tests.integration.test_root_child_question_continuation import running_child
+
+            sibling_call, sibling_job = await running_child(state)
+            child_agent = await (await get_database()).get_agent_by_name(state.child_name)
+            assert child_agent is not None
+            sibling_runtime = build_tool_runtime_context(
+                call_id=f"hydrate_sibling_{uuid4().hex}",
+                parent_call_id=sibling_call,
+                root_call_id="original_root",
+                conversation_id=state.cid,
+                tenant_id=state.tenant,
+                user_id=state.owner,
+                agent_id=child_agent.id,
+                request_context=RuntimeContext(
+                    agent_invocation_mode=AgentInvocationMode.DELEGATED,
+                    background_task_id=sibling_job,
+                    interactive_client=False,
+                ),
+                result_model=model,
+                result_budget_tokens=tool_result_budget_tokens(model),
+            )
+            tool = tool_registry.get_tool("get_cached_result")
+            assert tool is not None
+            events = [
+                event
+                async for event in tool.run(
+                    {"cache_id": payloads[0]["tool_call_id"], "path": "finding", "start_char": 0},
+                    runtime=sibling_runtime,
+                )
+            ]
+            assert "PRIVATE-PEER-CACHE-RESULT:" not in str([event.content for event in events])
+            assert any(
+                event.type == EventType.ERROR and event.content.get("error_type") == "CachedResultNotFound"
+                for event in events
+            )
+
+            from dataclasses import replace
+
+            grandchild = await create_completed_sub_agent_source(
+                state, finding="AUTHORIZED-DIRECT-CHILD-RESULT", parent_call_id=sibling_call, agent_id=child_agent.id
+            )
+            direct_runtime = replace(
+                sibling_runtime, execution=replace(sibling_runtime.execution, call_id=f"hydrate_direct_{uuid4().hex}")
+            )
+            direct_events = [
+                event
+                async for event in tool.run(
+                    {"cache_id": grandchild["tool_call_id"], "path": "finding", "start_char": 0}, runtime=direct_runtime
+                )
+            ]
+            assert not [event for event in direct_events if event.type == EventType.ERROR]
+            assert "AUTHORIZED-DIRECT-CHILD-RESULT" in str([event.content for event in direct_events])
+
+            # The canonical post-execution cache must not turn the same private
+            # child scope into an unrestricted cr_ alias.
+            from framework.services.execution_contract import build_execution_part_id
+            from framework.services.execution_service import ExecutionService
+            from framework.tools.result_summarizers import cache_large_result
+            from framework.tools.runtime_context import tool_runtime_scope
+
+            private_owner, private_owner_job = await running_child(state)
+            private_call = f"private_transcript_{uuid4().hex}"
+            private_payload = {
+                "videoId": "jNQXAC9IVRw",
+                "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+                "transcript": text,
+                "total_chars": len(text),
+                "language_code": "en",
+                "is_generated": False,
+                "truncated": False,
+                "next_start_seconds": None,
+                "duration_seconds": 60,
+            }
+            seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
+            await ExecutionService.start_execution_part(
+                private_call,
+                state.cid,
+                "get_youtube_transcript",
+                "tool_request",
+                {"video_url_or_id": "jNQXAC9IVRw"},
+                parent_call_id=private_owner,
+                root_call_id="original_root",
+                seq=seq,
+            )
+            source_runtime = replace(
+                sibling_runtime,
+                execution=replace(
+                    sibling_runtime.execution,
+                    call_id=private_call,
+                    parent_call_id=private_owner,
+                    background_task_id=private_owner_job,
+                ),
+            )
+            with tool_runtime_scope(source_runtime):
+                cached = await cache_large_result(
+                    private_payload, "get_youtube_transcript", state.cid, tool_call_id=private_call, mode="threshold"
+                )
+            assert cached is not None and cached["cache_id"].startswith("cr_")
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(state.cid, private_call), output_data=private_payload, seq=seq + 1
+            )
+            owner_runtime = replace(
+                source_runtime, execution=replace(source_runtime.execution, call_id=f"hydrate_owner_{uuid4().hex}")
+            )
+            owner_events = [
+                event
+                async for event in tool.run(
+                    {"cache_id": cached["cache_id"], "path": "transcript", "start_char": 0}, runtime=owner_runtime
+                )
+            ]
+            assert not [event for event in owner_events if event.type == EventType.ERROR]
+            assert "PRIVATE-PEER-CACHE-RESULT:" in str([event.content for event in owner_events])
+            alias_runtime = replace(
+                sibling_runtime, execution=replace(sibling_runtime.execution, call_id=f"hydrate_alias_{uuid4().hex}")
+            )
+            alias_events = [
+                event
+                async for event in tool.run(
+                    {"cache_id": cached["cache_id"], "path": "transcript", "start_char": 0}, runtime=alias_runtime
+                )
+            ]
+            assert "PRIVATE-PEER-CACHE-RESULT:" not in str([event.content for event in alias_events])
+            assert any(event.type == EventType.ERROR for event in alias_events)

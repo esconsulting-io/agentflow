@@ -6,7 +6,9 @@ Only the provider SDK is substituted.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import re
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -106,6 +108,64 @@ async def run_human_turn(state: CompletionIntent, run_id: str):
         )
 
 
+async def test_active_root_reads_completed_peer_evidence_and_a_completion_seam_result(completion_intent):
+    """A running root reads actual newly completed peer results before its decisions and final answer."""
+    from framework.services.conversation_root_turn_service import detached_root_turn
+
+    state = completion_intent
+    await assign_calculator(state.agent_id)
+    state.calculator_calls = {1}
+    foreground = await start_foreground_run(state, "active_evidence")
+    deliveries: list[str] = []
+    source_jobs: list[str] = []
+
+    async def complete_peer(finding: int) -> None:
+        async def notify_from_worker() -> None:
+            payload = await create_completed_sub_agent_source(state, finding=finding)
+            source_jobs.append(payload["job_id"])
+            deliveries.append(await queue_follow_up(state, payload))
+            await run_queued_jobs(state)
+
+        # A real worker owns its own context; it cannot inherit the active parent's lease/principal.
+        with detached_root_turn():
+            worker = asyncio.create_task(notify_from_worker())
+        await worker
+
+    async def peer_finished() -> None:
+        await complete_peer(731)
+
+    async def final_peer_finished() -> None:
+        await complete_peer(947)
+
+    state.on_call[1] = peer_finished
+    state.on_call[2] = final_peer_finished
+    result = await run_human_turn(state, foreground)
+
+    assert result.error is None and not result.skipped
+    second_input = str(state.provider_calls[1]["input"])
+    assert re.search(r'"finding"\s*:\s*731\b', second_input)
+    assert len(state.provider_calls) == 3
+    final_input = str(state.provider_calls[2]["input"])
+    assert re.search(r'"finding"\s*:\s*947\b', final_input)
+    assert state.provider_calls[1]["previous_response_id"] == state.provider_response_ids[0]
+    assert state.provider_calls[2]["previous_response_id"] == state.provider_response_ids[1]
+    assert "_child_notice_result" not in str(state.provider_calls)
+    assert await unconsumed(state) == frozenset()
+    for source_job, provider_call in zip(source_jobs, state.provider_calls[1:], strict=True):
+        saved = await receipt(state, source_job)
+        assert saved is not None
+        assert provider_user_text(provider_call).count(saved.content) == 1
+
+    calls_after_success = len(state.provider_calls)
+    for job_id in deliveries:
+        await make_runnable(job_id)
+        await run_queued_jobs(state)
+    assert len(state.provider_calls) == calls_after_success
+    assert {job_id: (await job_store.get_status(job_id))["status"] for job_id in deliveries} == dict.fromkeys(
+        deliveries, "completed"
+    )
+
+
 async def test_admitted_foreground_run_defers_the_job_without_spending_attempts(completion_intent):
     """Fails if a background turn waits for, races or fails against an admitted foreground run."""
     state = completion_intent
@@ -123,7 +183,9 @@ async def test_admitted_foreground_run_defers_the_job_without_spending_attempts(
         ).one()
     assert (job.status, job.failed_attempts) == ("queued", 0) and job.run_after is not None
     assert state.provider_calls == []
-    assert await receipt(state, state.source_id) is None
+    saved = await receipt(state, state.source_id)
+    assert saved is not None
+    assert await unconsumed(state) == {saved.seq}
 
     await ConversationService.finalize_run(foreground, status="completed")
     await make_runnable(job_id)
@@ -199,8 +261,11 @@ async def test_failed_root_run_does_not_consume_its_receipt(completion_intent):
     assert await unconsumed(state) == frozenset()
 
 
-async def test_one_successful_turn_consumes_every_receipt_in_its_input(completion_intent):
-    """Fails if receipts already delivered together still cost one model call each."""
+async def test_one_successful_turn_consumes_every_receipt_in_its_input(completion_intent, monkeypatch):
+    """Each receipt reaches provider input once, including one saved after lease acquisition."""
+    from framework.services import root_agent_follow_up_service as follow_up
+    from framework.services.conversation_root_turn_service import detached_root_turn
+
     state = completion_intent
     await assign_calculator(state.agent_id)
     second_payload = await create_completed_sub_agent_source(state, finding=23)
@@ -229,16 +294,49 @@ async def test_one_successful_turn_consumes_every_receipt_in_its_input(completio
             sa.text("UPDATE batch_jobs SET run_after=NOW()+INTERVAL '1 hour' WHERE id=:id"), {"id": first_job}
         )
         await session.commit()
+    late_payloads: list[dict] = []
+    late_jobs: list[str] = []
+    run_follow_up = follow_up._run_follow_up_turn
+
+    async def receipt_arrives_before_history_rebuild(**kwargs):
+        if not late_jobs:
+
+            async def notify_from_worker():
+                payload = await create_completed_sub_agent_source(state, finding=37)
+                late_payloads.append(payload)
+                late_jobs.append(await queue_follow_up(state, payload))
+                await run_queued_jobs(state)
+
+            # The lease's pending set precedes this durable arrival, but the
+            # upcoming history rebuild already contains its canonical receipt.
+            with detached_root_turn():
+                worker = asyncio.create_task(notify_from_worker())
+            await worker
+        return await run_follow_up(**kwargs)
+
+    monkeypatch.setattr(follow_up, "_run_follow_up_turn", receipt_arrives_before_history_rebuild)
     await run_queued_jobs(state)
     assert len(state.provider_calls) == worker_calls + 1
     second = await receipt(state, second_payload["job_id"])
     wire = provider_user_text(state.provider_calls[-1])
-    assert first.content in wire and second.content in wire
+    late = await receipt(state, late_payloads[0]["job_id"])
+    assert late is not None
+    for saved in (first, second, late):
+        assert wire.count(saved.content) == 1
     assert await unconsumed(state) == frozenset()
 
-    await make_runnable(first_job)
-    await run_queued_jobs(state)
-    assert (await job_store.get_status(first_job))["status"] == "completed"
+    # Replay each consumed job independently; concurrent claims may correctly
+    # defer on each other's root lease even though neither needs a model call.
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE batch_jobs SET run_after=NOW()+INTERVAL '1 hour' WHERE id=ANY(:ids)"),
+            {"ids": [first_job, *late_jobs]},
+        )
+        await session.commit()
+    for job_id in (first_job, *late_jobs):
+        await make_runnable(job_id)
+        await run_queued_jobs(state)
+        assert (await job_store.get_status(job_id))["status"] == "completed"
     assert len(state.provider_calls) == worker_calls + 1
 
 

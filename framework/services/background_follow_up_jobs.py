@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.background_follow_up import (
     BACKGROUND_FOLLOW_UP_OPERATION,
@@ -27,7 +28,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, get_database, resolved_tenant_name
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_root_turn_service import fence_current_root_turn
@@ -148,25 +149,112 @@ async def enqueue_background_follow_up_job(
     return job_id, request
 
 
+async def _completion_source_in_session(session: AsyncSession, request: BackgroundFollowUpPayload) -> sa.Row[Any]:
+    source = (
+        await session.execute(owned_background_source(source_job_id=request.child_job_id, user_id=request.user_id))
+    ).one_or_none()
+    if source is None:
+        raise PermissionError("Background completion source is no longer owned in an editable conversation")
+    config = source.metadata["config"]
+    if (
+        source.metadata["tenant_id"] != resolved_tenant_name()
+        or source.metadata["operation"]
+        != ("sub_agent_async" if request.completion.role == "sub-agent" else "tool_async")
+        or config["conversation_id"] != request.conversation_id
+        or config["tool_call_id"] != request.completion.tool_call_id
+        or config["tool_name"] != request.completion.tool_name
+        or source.conversation_agent_id != request.agent_id
+        or (config["parent_call_id"] == config["root_call_id"] and config["agent_id"] != request.agent_id)
+    ):
+        raise PermissionError("Background completion does not match its current source")
+    if not is_terminal_async_job_status(source.status):
+        raise PermissionError("Background completion source has not finished")
+    await require_background_source_not_stopped(
+        session,
+        conversation_id=request.conversation_id,
+        root_call_id=config["root_call_id"],
+        user_id=request.user_id,
+    )
+    return source
+
+
 async def _validate_completion_source(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
-    """Validate once, under root authority: lease fence first, then the job claim, then the source."""
+    """Revalidate under root authority: lease fence first, then job claim and source."""
     async with get_async_session() as session, session.begin():
         await fence_current_root_turn(session, request.conversation_id)
         await lock_processing_claim_in_session(session, ownership)
-        source = (
-            await session.execute(owned_background_source(source_job_id=request.child_job_id, user_id=request.user_id))
-        ).one_or_none()
-        if source is None:
-            raise PermissionError("Background completion source is no longer owned in an editable conversation")
-        if not is_terminal_async_job_status(source.status):
-            raise PermissionError("Background completion source has not finished")
-        # A late notification from a Stopped root's subtree must not wake the conversation.
-        await require_background_source_not_stopped(
+        await _completion_source_in_session(session, request)
+
+
+async def _persist_completion_receipt(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
+    """Persist immutable evidence without waiting for the parent's running turn."""
+    from framework.agents.history_rebuilder import format_tool_response_content
+    from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+    from framework.models.enums import CACHED_TOOL_RESULT_KEY
+    from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
+    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+
+    db = await get_database()
+    completion = request.completion
+    async with get_async_session() as session, session.begin():
+        await fence_current_root_turn(session, request.conversation_id)
+        # Stop locks its source run before cancelling delivery jobs. Independent
+        # receipt writers take that same order, then retain their claim through insert.
+        source = await _completion_source_in_session(session, request)
+        await lock_processing_claim_in_session(session, ownership)
+        prompt = background_completion_prompt(
+            role=completion.role,
+            tool_name=completion.tool_name,
+            tool_call_id=completion.tool_call_id,
+            job_id=completion.job_id,
+            result=completion.result,
+            success=completion.success,
+        )
+        config = source.metadata["config"]
+        result_metadata: dict[str, Any] = {}
+        if config["parent_call_id"] == config["root_call_id"]:
+            response = await db.get_conversation_part(
+                build_execution_response_part_id(
+                    build_execution_part_id(request.conversation_id, completion.tool_call_id)
+                ),
+                conversation_id=request.conversation_id,
+                session=session,
+            )
+            if (
+                response is None
+                or response.replaced_at is not None
+                or response.call_id != completion.tool_call_id
+                or response.tool_name != config["tool_name"]
+                or response.parent_call_id != config["parent_call_id"]
+                or response.root_call_id != config["root_call_id"]
+                or response.status != source.status
+                or response.part_type != ("sub_agent_response" if completion.role == "sub-agent" else "tool_response")
+            ):
+                raise PermissionError("Background completion has no current persisted result")
+            result_metadata[CHILD_NOTICE_RESULT_KEY] = ChildNoticeResult(
+                content=format_tool_response_content(response),
+                tool_call_id=completion.tool_call_id,
+                tool_name=completion.tool_name,
+                cached_summary=isinstance(response.extra_metadata.get(CACHED_TOOL_RESULT_KEY), dict)
+                and bool(response.extra_metadata[CACHED_TOOL_RESULT_KEY]),
+            ).model_dump(exclude_none=True)
+        # Descendant output remains private to its manager; its root receipt
+        # retains the existing completion metadata, not the descendant's result.
+        await persist_child_notice_in_session(
             session,
             conversation_id=request.conversation_id,
-            root_call_id=source.metadata["config"].get("root_call_id"),
-            user_id=request.user_id,
+            part_id=background_follow_up_seed_part_id(completion.job_id),
+            root_call_id=background_follow_up_call_id(completion.job_id),
+            content=prompt,
+            upgrade_pre_receipt_completion=True,
+            metadata=child_notice_metadata(
+                trigger_type=completion.trigger_type,
+                trigger_display=completion.trigger_display,
+                source={"task_id": completion.job_id, "child_call_id": completion.tool_call_id, **result_metadata},
+            ),
         )
+    await notify_conversation_stream_changed(request.conversation_id)
 
 
 async def deliver_background_completion(
@@ -201,6 +289,7 @@ async def deliver_background_completion(
     if delivery is ManagerDelivery.MANAGER_FINISHED and is_cancelled_background_result(completion.result):
         # The manager's own Stop or terminal state already settled this child.
         return "skipped"
+    await _persist_completion_receipt(ownership, request)
     request_context = RuntimeContext.from_payload(request.request_context)
     goal_context: GoalFollowUpContext | None = None
 

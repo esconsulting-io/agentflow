@@ -13,8 +13,11 @@ import sqlalchemy as sa
 from framework.agents.manager_wait import _UNFINISHED_CHILDREN_SQL
 from framework.batch.background_follow_up import build_background_completion_follow_up_payload
 from framework.database.connection import get_async_session
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-from tests.integration.conftest import CompletionIntent
+from framework.execution.runtime_partition import bound_scope_partition
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
+from framework.services.execution_service import ExecutionService
+from tests.integration.conftest import CompletionIntent, provider_user_text
 from tests.integration.test_background_completion_coalescing import queue_follow_up
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 from tests.integration.test_root_background_cancellation import background_child, statuses
@@ -40,6 +43,14 @@ async def nested_completion(state: CompletionIntent, *, manager: str, child: str
         await _settle(manager_job, manager)
     child_call, child_job = await background_child(state, parent_call_id=manager_call, depth=2, status="queued")
     await _settle(child_job, child)
+    if child == "completed":
+        with bound_scope_partition(state.partition):
+            seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(state.cid, child_call),
+                output_data={"finding": "private descendant finding 23"},
+                seq=seq,
+            )
     cancelled = child == "cancelled"
     payload = build_background_completion_follow_up_payload(
         job_id=child_job,
@@ -51,7 +62,7 @@ async def nested_completion(state: CompletionIntent, *, manager: str, child: str
         result=(
             {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
             if cancelled
-            else {"finding": 23}
+            else {"finding": "private descendant finding 23"}
         ),
         trigger_display="Background sub-agent cancelled" if cancelled else None,
     )
@@ -90,7 +101,14 @@ async def test_nested_completion_queued_before_its_manager_finished_drains_to_th
 
     assert await notice_owner(state, child_job) == [None]
     assert (await statuses(follow_up))[follow_up] == "completed"
+    saved = await ConversationService.get_conversation_part(f"msg_bg_{child_job}")
+    assert saved is not None
+    assert "_child_notice_result" not in saved.extra_metadata
+    assert "private descendant finding 23" not in json.dumps(saved.extra_metadata)
     assert len(state.provider_calls) == 1
+    wire = provider_user_text(state.provider_calls[0])
+    assert child_job in wire
+    assert "private descendant finding 23" not in wire
 
 
 async def test_cancelled_nested_child_of_a_finished_manager_wakes_no_one(completion_intent):

@@ -32,7 +32,7 @@ async def stop(state: CompletionIntent, job_id: str) -> dict:
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
     runtime = build_tool_runtime_context(
         call_id=f"stop_{uuid.uuid4().hex}",
-        parent_call_id=None,
+        parent_call_id=ROOT,
         root_call_id=ROOT,
         conversation_id=state.cid,
         agent_id=state.agent_id,

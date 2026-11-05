@@ -15,6 +15,8 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.base import ConversationPartData
+
 CHILD_NOTICE_RECEIPT_KEY = "child_notice_receipt"
 UNCONSUMED_RECEIPT_SEQS_KEY = "unconsumed_receipt_seqs"
 
@@ -46,6 +48,338 @@ REGISTER_RECEIPT_SQL = (
     + UNCONSUMED_RECEIPT_SEQS_KEY
     + "', '[]'::jsonb) || to_jsonb(CAST(:receipt_seq AS int)))"
 )
+
+
+def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Mapping[str, Any]) -> dict[str, Any]:
+    """The immutable provenance shared by ordinary and active-turn receipt delivery."""
+    return {
+        "ui_hidden": True,
+        "trigger_type": trigger_type,
+        "trigger_display": trigger_display,
+        **source,
+        CHILD_NOTICE_RECEIPT_KEY: True,
+    }
+
+
+def attach_child_notice_result(message: dict[str, Any], part: Any) -> None:
+    """Project only a canonical persisted root receipt, never client message metadata."""
+    from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+
+    if part.extra_metadata is None or CHILD_NOTICE_RESULT_KEY not in part.extra_metadata:
+        return
+    if is_root_receipt(
+        part_type=part.part_type, parent_call_id=part.parent_call_id, extra_metadata=part.extra_metadata
+    ):
+        from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
+
+        task_id = part.extra_metadata["task_id"]
+        result = ChildNoticeResult.model_validate(part.extra_metadata[CHILD_NOTICE_RESULT_KEY])
+        if (
+            part.id != background_follow_up_seed_part_id(task_id)
+            or part.root_call_id != background_follow_up_call_id(task_id)
+            or result.tool_call_id != part.extra_metadata["child_call_id"]
+        ):
+            raise ValueError("Child notice result requires its canonical persisted source identity")
+        message[CHILD_NOTICE_RESULT_KEY] = result
+
+
+async def _upgrade_pre_receipt_completion_seed(
+    session: AsyncSession,
+    *,
+    existing: ConversationPartData,
+    conversation_id: str,
+    part_id: str,
+    root_call_id: str,
+    content: str,
+    metadata: dict[str, Any],
+) -> ConversationPartData | None:
+    """Upgrade only the deterministic seed emitted by the pre-receipt completion producer."""
+    from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
+    from framework.database.connection import get_database
+    from framework.database.migration_models import Conversation, ConversationPart
+
+    task_id = metadata.get("task_id")
+    legacy_metadata = {key: metadata[key] for key in ("ui_hidden", "trigger_type", "trigger_display")}
+    if (
+        not isinstance(task_id, str)
+        or not task_id
+        or part_id != background_follow_up_seed_part_id(task_id)
+        or root_call_id != background_follow_up_call_id(task_id)
+        or metadata["trigger_type"] not in {"background_tool", "background_sub_agent"}
+        or existing.extra_metadata.get("ui_hidden") is not True
+        or existing.extra_metadata != legacy_metadata
+    ):
+        return None
+    # All part mutations take the conversation lock first. Re-read afterward:
+    # a public edit/replacement may have committed while this writer waited.
+    await session.execute(sa.select(Conversation.id).where(Conversation.id == conversation_id).with_for_update())
+    db = await get_database()
+    current = await db.get_conversation_part(part_id, session=session)
+    if (
+        current is None
+        or current.conversation_id != conversation_id
+        or current.replaced_at is not None
+        or current.part_type != "user"
+        or current.parent_call_id is not None
+        or current.call_id is not None
+        or current.root_call_id != root_call_id
+        or current.extra_metadata != legacy_metadata
+    ):
+        raise ValueError("Legacy completion seed changed before its receipt upgrade")
+    answered = await session.scalar(
+        sa.select(
+            sa.exists().where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.root_call_id == root_call_id,
+                ConversationPart.parent_call_id.is_(None),
+                ConversationPart.part_type == "agent_text",
+                ConversationPart.replaced_at.is_(None),
+                ConversationPart.seq > current.seq,
+                ConversationPart.extra_metadata.contains({"final_response": True}),
+                sa.or_(
+                    ConversationPart.status == "completed",
+                    sa.and_(ConversationPart.status.is_(None), ConversationPart.completed_at.is_not(None)),
+                ),
+            )
+        )
+    )
+    upgraded = await db.update_conversation_part(
+        part_id, {"content": content, "extra_metadata": metadata}, session=session
+    )
+    if upgraded is None:
+        raise ValueError("Legacy completion seed disappeared during its receipt upgrade")
+    if not answered:
+        await session.execute(
+            sa.text("UPDATE conversations SET " + REGISTER_RECEIPT_SQL + " WHERE id=:conversation_id"),
+            {"conversation_id": conversation_id, "receipt_seq": current.seq},
+        )
+    return upgraded
+
+
+async def persist_child_notice_in_session(
+    session: AsyncSession,
+    *,
+    conversation_id: str,
+    part_id: str,
+    root_call_id: str,
+    content: str,
+    metadata: dict[str, Any],
+    upgrade_pre_receipt_completion: bool = False,
+) -> ConversationPartData:
+    """Commit a validated notice before its background turn can acquire the root.
+
+    The caller owns source/claim validation in this transaction. A retry uses
+    the exact saved receipt; it never replaces evidence or registers it twice.
+    Only a completion caller that validated its source may enable the exact
+    pre-receipt seed upgrade; ordinary messages never use that transition.
+    """
+    from framework.database.connection import get_database
+    from framework.utils.datetime_utils import utc_now_naive
+
+    db = await get_database()
+    existing = await db.get_conversation_part(part_id, session=session)
+    if existing is not None:
+        if upgrade_pre_receipt_completion:
+            upgraded = await _upgrade_pre_receipt_completion_seed(
+                session,
+                existing=existing,
+                conversation_id=conversation_id,
+                part_id=part_id,
+                root_call_id=root_call_id,
+                content=content,
+                metadata=metadata,
+            )
+            if upgraded is not None:
+                return upgraded
+        if (
+            existing.conversation_id != conversation_id
+            or existing.replaced_at is not None
+            or not is_root_receipt(
+                part_type=existing.part_type,
+                parent_call_id=existing.parent_call_id,
+                extra_metadata=existing.extra_metadata,
+            )
+            or any(
+                existing.extra_metadata.get(key) != metadata.get(key)
+                for key in ("task_id", "child_call_id", "source_message_part_id")
+            )
+        ):
+            raise ValueError("Child notice conflicts with its durable receipt identity")
+        return existing
+    seq = await db.reserve_conversation_part_seq_block(conversation_id, 1, session=session)
+    return await db.create_conversation_part(
+        ConversationPartData(
+            id=part_id,
+            conversation_id=conversation_id,
+            part_type="user",
+            seq=seq,
+            content=content,
+            root_call_id=root_call_id,
+            extra_metadata=metadata,
+            started_at=utc_now_naive(),
+        ),
+        session=session,
+    )
+
+
+async def pending_root_child_notices(
+    *,
+    conversation_id: str,
+    agent_id: str,
+    user_id: str,
+    excluded_part_ids: set[str],
+    input_history: Iterable[dict[str, Any]],
+) -> list[ConversationPartData]:
+    """Current owned receipt input for a running root; two bounded reads, never per-child I/O."""
+    from sqlalchemy.orm import aliased
+
+    from framework.database._grants_mixin import _GrantsMixin
+    from framework.database.connection import get_async_session, resolved_tenant_name
+    from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+    from framework.execution.runtime_partition import current_runtime_scope_partition
+    from framework.services.conversation_root_turn_service import current_root_turn, fence_current_root_turn
+
+    lease = current_root_turn()
+    if lease is None or lease.authority.conversation_id != conversation_id:
+        return []
+    child_message = aliased(ConversationPart)
+    response = aliased(ConversationPart)
+    job_config = BatchJob.job_metadata["config"]
+    editable_by_user = sa.or_(
+        Conversation.owner_user_id == user_id,
+        _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+    )
+    async with get_async_session() as session, session.begin():
+        await fence_current_root_turn(session, conversation_id)
+        metadata = await session.scalar(
+            sa.select(Conversation.extra_metadata).where(
+                Conversation.id == conversation_id,
+                Conversation.agent_id == agent_id,
+                Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
+                editable_by_user,
+            )
+        )
+        if metadata is None:
+            return []
+        pending = unconsumed_receipt_seqs(metadata)
+        lease.unconsumed_receipt_seqs = set(pending)
+        # History may have read receipts that arrived after lease acquisition.
+        # Count those actual inputs against the refreshed tracker before intake.
+        lease.input_receipt_seqs |= input_receipt_seqs(input_history, pending)
+        unseen = pending - lease.input_receipt_seqs
+        if not unseen:
+            return []
+        valid_result = sa.exists(
+            sa.select(1).where(
+                response.conversation_id == conversation_id,
+                response.call_id == job_config["tool_call_id"].astext,
+                response.tool_name == job_config["tool_name"].astext,
+                response.parent_call_id == job_config["parent_call_id"].astext,
+                response.root_call_id == job_config["root_call_id"].astext,
+                response.part_type
+                == sa.case(
+                    (BatchJob.job_metadata["operation"].astext == "sub_agent_async", "sub_agent_response"),
+                    else_="tool_response",
+                ),
+                response.status == BatchJob.status,
+                response.replaced_at.is_(None),
+            )
+        )
+        completion = sa.and_(
+            ConversationPart.id == sa.func.concat("msg_bg_", BatchJob.id),
+            ConversationPart.root_call_id == sa.func.concat("agent_bg_follow_up_", BatchJob.id),
+            BatchJob.status.in_(("completed", "failed", "cancelled")),
+            valid_result,
+        )
+        message = sa.and_(
+            ConversationPart.id == sa.func.concat("msg_childmsg_", BatchJob.id, "_", child_message.seq),
+            child_message.id == ConversationPart.extra_metadata["source_message_part_id"].astext,
+            child_message.conversation_id == conversation_id,
+            child_message.call_id == job_config["tool_call_id"].astext,
+            child_message.parent_call_id == job_config["tool_call_id"].astext,
+            child_message.root_call_id == job_config["root_call_id"].astext,
+            child_message.part_type == "agent_text",
+            child_message.extra_metadata["message_kind"].astext == "child_agent_message",
+            child_message.replaced_at.is_(None),
+        )
+        rows = await session.execute(
+            sa.select(
+                ConversationPart.id,
+                ConversationPart.seq,
+                ConversationPart.content,
+                ConversationPart.root_call_id,
+                ConversationPart.started_at,
+                ConversationPart.extra_metadata,
+            )
+            .join(Conversation, Conversation.id == ConversationPart.conversation_id)
+            .join(BatchJob, BatchJob.id == ConversationPart.extra_metadata["task_id"].astext)
+            .outerjoin(
+                child_message, child_message.id == ConversationPart.extra_metadata["source_message_part_id"].astext
+            )
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                Conversation.agent_id == agent_id,
+                Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
+                editable_by_user,
+                ConversationPart.parent_call_id.is_(None),
+                ConversationPart.part_type == "user",
+                ConversationPart.replaced_at.is_(None),
+                sa.or_(ConversationPart.status.is_(None), ConversationPart.status == "completed"),
+                ConversationPart.error_info.is_(None),
+                ConversationPart.extra_metadata.contains({CHILD_NOTICE_RECEIPT_KEY: True}),
+                ConversationPart.seq.in_(unseen),
+                ConversationPart.id.not_in(excluded_part_ids),
+                ConversationPart.extra_metadata["child_call_id"].astext == job_config["tool_call_id"].astext,
+                BatchJob.created_by_user_id == user_id,
+                BatchJob.job_metadata["tenant_id"].astext == resolved_tenant_name(),
+                BatchJob.job_metadata["operation"].astext.in_(("sub_agent_async", "tool_async")),
+                job_config["conversation_id"].astext == conversation_id,
+                sa.or_(
+                    job_config["parent_call_id"].astext != job_config["root_call_id"].astext,
+                    job_config["agent_id"].astext == agent_id,
+                ),
+                *(
+                    sa.and_(
+                        sa.func.jsonb_typeof(job_config[key]) == "string",
+                        sa.func.btrim(job_config[key].astext) == job_config[key].astext,
+                        job_config[key].astext != "",
+                    )
+                    for key in (
+                        "agent_id",
+                        "conversation_id",
+                        "tool_call_id",
+                        "tool_name",
+                        "parent_call_id",
+                        "root_call_id",
+                    )
+                ),
+                sa.func.jsonb_typeof(ConversationPart.extra_metadata["task_id"]) == "string",
+                sa.func.jsonb_typeof(ConversationPart.extra_metadata["child_call_id"]) == "string",
+                sa.or_(completion, message),
+                ~sa.exists(
+                    sa.select(1).where(
+                        ConversationRun.conversation_id == conversation_id,
+                        ConversationRun.root_call_id == job_config["root_call_id"].astext,
+                        ConversationRun.user_id == user_id,
+                        ConversationRun.extra_metadata.contains({"background_cancelled": True}),
+                    )
+                ),
+            )
+            .order_by(sa.case((message, 0), else_=1), ConversationPart.seq)
+        )
+        return [
+            ConversationPartData(
+                id=row.id,
+                conversation_id=conversation_id,
+                part_type="user",
+                seq=row.seq,
+                content=row.content,
+                root_call_id=row.root_call_id,
+                started_at=row.started_at,
+                extra_metadata=row.extra_metadata,
+            )
+            for row in rows
+        ]
 
 
 async def consume_receipts_in_session(session: AsyncSession, *, conversation_id: str, seqs: Iterable[int]) -> None:
@@ -131,6 +465,9 @@ __all__ = [
     "CHILD_NOTICE_RECEIPT_KEY",
     "REGISTER_RECEIPT_SQL",
     "UNCONSUMED_RECEIPT_SEQS_KEY",
+    "child_notice_metadata",
+    "persist_child_notice_in_session",
+    "pending_root_child_notices",
     "consume_receipts_in_session",
     "consume_turn_receipts",
     "input_receipt_seqs",

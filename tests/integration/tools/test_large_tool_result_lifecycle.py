@@ -2,7 +2,6 @@
 
 from contextlib import asynccontextmanager
 import json
-import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -36,12 +35,11 @@ from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.principals import canonical_test_user_id
 from tools.internal.cached_result import get_cached_result
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 MODEL = "anthropic/claude-sonnet-4-5"
-TENANT = os.getenv("TENANT", "syncly")
 
 
 @asynccontextmanager
@@ -183,12 +181,16 @@ async def _source_tool(kind, payload, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["javascript", "javascript_text", "javascript_array", "custom_api", "mcp"])
 @pytest.mark.parametrize("document_chars", [100, 600_000], ids=["small", "above-client-and-history-caps"])
-async def test_real_tool_execution_replays_and_pages_the_complete_result(kind, document_chars, monkeypatch):
+async def test_real_tool_execution_replays_and_pages_the_complete_result(
+    kind, document_chars, monkeypatch, owned_agent_runtime
+):
     """Detect truncation before persistence, source-specific fitting bypasses, and broken retrieval paths."""
-    await close_database()
-    set_current_tenant(TENANT)
-    principal = set_full_context_fixture(None, TENANT, canonical_test_user_id("large-result-reader"))
-    conversation = await ConversationService.create_conversation(title="Large result lifecycle")
+    tenant = owned_agent_runtime.identity.tenant_id
+    user_id = owned_agent_runtime.identity.user_id
+    agent_id = owned_agent_runtime.identity.agent_id
+    conversation = await ConversationService.create_conversation(
+        title="Large result lifecycle", owner_user_id=user_id, agent_id=agent_id
+    )
     call_id = f"call_{uuid4().hex}"
     payload = {"document": "x" * document_chars + "END_OF_DOCUMENT", "status": "ok"}
     try:
@@ -199,8 +201,8 @@ async def test_real_tool_execution_replays_and_pages_the_complete_result(kind, d
             context = ExecutionContext(
                 call_id=f"root_{uuid4().hex}",
                 conversation_id=conversation.id,
-                tenant_id=TENANT,
-                user_id=principal.user_id,
+                tenant_id=tenant,
+                user_id=user_id,
                 conversation_history=[],
                 verbose=True,
             )
@@ -249,8 +251,11 @@ async def test_real_tool_execution_replays_and_pages_the_complete_result(kind, d
             runtime = build_tool_runtime_context(
                 call_id=f"hydrate_{uuid4().hex}",
                 conversation_id=conversation.id,
-                tenant_id=TENANT,
-                user_id=principal.user_id,
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                agent_id=agent_id,
+                tenant_id=tenant,
+                user_id=user_id,
                 result_model=MODEL,
                 result_budget_tokens=budget,
             )

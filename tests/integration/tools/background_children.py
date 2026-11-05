@@ -398,10 +398,12 @@ class BackgroundChildren:
             artifacts=artifacts,
             goal_mode_active=goal_mode_active,
         )
+        # Direct tool calls still run inside a root invocation, just as the agent's tool loop does.
+        invocation_id = "orch_test_root" if parent_call_id is None else parent_call_id
         return build_tool_runtime_context(
             call_id=f"call_test_{uuid.uuid4().hex[:12]}",
-            parent_call_id=parent_call_id,
-            root_call_id=parent_call_id,
+            parent_call_id=invocation_id,
+            root_call_id=invocation_id,
             conversation_id=self.conversation_id if conversation_id is ... else conversation_id,  # type: ignore[arg-type]
             agent_id=self.agent_ids[agent],
             tenant_id=self.tenant,

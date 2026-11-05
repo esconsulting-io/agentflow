@@ -194,6 +194,7 @@ async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkey
     owns the conversation, starving another conversation's wake."""
     monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "2")
     wake_gate = asyncio.Event()
+    first_wake_started = asyncio.Event()
 
     async def script(call: ProviderCall) -> list[Any]:
         if call.agent == "MainAgent":
@@ -205,6 +206,7 @@ async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkey
             if "START-Y" in prompt:
                 return [ToolUse("ResearchAgent", {"message": "Child Y reports.", "blocking": False})]
             if _is_wake(call) and "X first." in prompt:
+                first_wake_started.set()
                 await wake_gate.wait()
             return ["noted"]
         text = call.all_text()
@@ -213,6 +215,10 @@ async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkey
             sent = list(call._tool_names_by_id().values()).count("message_parent")
             if sent >= 2:
                 return ["finished"]
+            if sent:
+                # A later saved message may join the active wake's input. Publish it
+                # only after the first request is held, so this case tests queued permits.
+                await first_wake_started.wait()
             return [ToolUse("message_parent", {"message": "X second." if sent else "X first."})]
         if "Child Y reports." in text and not call.last_tool_results():
             return [ToolUse("message_parent", {"message": "Y only."})]
@@ -248,6 +254,7 @@ async def test_queued_wakes_of_one_chat_hold_one_interim_permit(children, monkey
         )
         assert not any(_is_wake(call) and "X second." in call.last_user_text() for call in harness.provider.calls)
     finally:
+        first_wake_started.set()
         wake_gate.set()
     await _until(
         lambda: any(_is_wake(call) and "X second." in call.last_user_text() for call in harness.provider.calls),

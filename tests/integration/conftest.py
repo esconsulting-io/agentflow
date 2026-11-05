@@ -314,6 +314,7 @@ class CompletionIntent:
     source_id: str
     payload: dict
     provider_calls: list[dict] = field(default_factory=list)
+    provider_response_ids: list[str] = field(default_factory=list)
     replies: list[str] = field(default_factory=list)
     # 1-based provider call numbers that answer with a calculator call instead of text.
     calculator_calls: set[int] = field(default_factory=set)
@@ -322,9 +323,14 @@ class CompletionIntent:
 
 
 async def create_completed_sub_agent_source(
-    state: CompletionIntent, *, finding: int = 17, status: str = "completed"
+    state: CompletionIntent,
+    *,
+    finding: int | str = 17,
+    status: str = "completed",
+    parent_call_id: str = "original_root",
+    agent_id: str | None = None,
 ) -> dict:
-    """Persist one more root-level background sub-agent and return its completion payload."""
+    """Persist a background child dispatched by the explicit calling agent/scope."""
     from framework.batch import background_follow_up, job_store
     from framework.execution.runtime_context import RuntimeContext
     from framework.execution.runtime_partition import bound_scope_partition
@@ -342,11 +348,11 @@ async def create_completed_sub_agent_source(
             operation="sub_agent_async",
             tenant_id=state.tenant,
             config={
-                "agent_id": state.agent_id,
+                "agent_id": state.agent_id if agent_id is None else agent_id,
                 "conversation_id": state.cid,
                 "tool_call_id": call_id,
                 "tool_name": state.child_name,
-                "parent_call_id": "original_root",
+                "parent_call_id": parent_call_id,
                 "root_call_id": "original_root",
                 "depth": 1,
                 "request_context": RuntimeContext(background_task_id=source_id).to_payload(),
@@ -361,7 +367,7 @@ async def create_completed_sub_agent_source(
             state.child_name,
             "sub_agent_request",
             {"input": "Return the supported finding"},
-            parent_call_id="original_root",
+            parent_call_id=parent_call_id,
             root_call_id="original_root",
             seq=seq,
         )
@@ -468,6 +474,7 @@ async def completion_intent(
                 output=[],
                 usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
             )
+            state.provider_response_ids.append(response.id)
             yield SimpleNamespace(type="response.created", response=response)
             if number in state.calculator_calls:
                 item_id, call_id = f"fc_{uuid.uuid4().hex}", f"call_{uuid.uuid4().hex}"
@@ -540,3 +547,27 @@ def provider_user_text(call: dict) -> str:
         elif isinstance(content, list):
             texts.extend(block.get("text", "") for block in content if isinstance(block, dict))
     return "\n".join(texts)
+
+
+@pytest_asyncio.fixture
+async def owned_agent_runtime(processing_tenant, monkeypatch):
+    """A real owner/agent for stored-result flows, in the canonical disposable tenant."""
+    from framework.context.tool_context import clear_context
+    from framework.models.agent_models import AgentConfig
+    from framework.tools.runtime_context import build_tool_runtime_context
+    from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+    user_id = canonical_test_user_id(f"result_owner_{uuid.uuid4().hex}")
+    agent_id = f"result_agent_{uuid.uuid4().hex}"
+    monkeypatch.setenv("TENANT", processing_tenant)
+    set_full_context_fixture(None, processing_tenant, user_id, agent_id=agent_id)
+    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    yield build_tool_runtime_context(
+        call_id=f"result_fixture_{uuid.uuid4().hex}",
+        parent_call_id="root_1",
+        root_call_id="root_1",
+        agent_id=agent_id,
+        tenant_id=processing_tenant,
+        user_id=user_id,
+    )
+    clear_context()

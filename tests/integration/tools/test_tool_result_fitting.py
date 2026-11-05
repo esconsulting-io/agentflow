@@ -24,7 +24,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
-from framework.database.connection import close_database, set_current_tenant
+from framework.database.connection import close_database, get_database, resolved_tenant_name, set_current_tenant
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import (
@@ -101,8 +101,17 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
     """Run a native tool returning ``payload`` and expose its live, persisted, and paged forms."""
     await close_database()
     set_current_tenant(TENANT)
-    principal = set_full_context_fixture(None, TENANT, canonical_test_user_id("result-fitting-reader"))
-    conversation = await ConversationService.create_conversation(title="Tool result fitting")
+    tenant = resolved_tenant_name()
+    assert tenant is not None
+    set_current_tenant(tenant)
+    agent = await (await get_database()).get_agent_by_name("MainAgent")
+    assert agent is not None
+    principal = set_full_context_fixture(
+        None, tenant, canonical_test_user_id("result-fitting-reader"), agent_id=agent.id
+    )
+    conversation = await ConversationService.create_conversation(
+        owner_user_id=principal.user_id, agent_id=agent.id, title="Tool result fitting"
+    )
     call_id = call_id or f"call_{uuid4().hex}"
     name = f"payload_{uuid4().hex[:12]}"
 
@@ -115,7 +124,7 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
         context = ExecutionContext(
             call_id=f"root_{uuid4().hex}",
             conversation_id=conversation.id,
-            tenant_id=TENANT,
+            tenant_id=tenant,
             user_id=principal.user_id,
             conversation_history=[],
             verbose=True,
@@ -141,8 +150,11 @@ async def _executed(payload: Any, *, call_id: str | None = None, execution_model
         assert live["content"] == format_tool_response_content(persisted)
         runtime = build_tool_runtime_context(
             call_id=f"hydrate_{uuid4().hex}",
+            agent_id=agent.id,
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
             conversation_id=conversation.id,
-            tenant_id=TENANT,
+            tenant_id=tenant,
             user_id=principal.user_id,
             result_model=MODEL,
             result_budget_tokens=tool_result_budget_tokens(MODEL),

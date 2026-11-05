@@ -162,8 +162,18 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.services.artifact_service import ArtifactPresentationContractError, artifact_creator_part_id
-from framework.services.child_notice_receipts import record_input_receipts
-from framework.services.conversation_root_turn_service import check_current_root_turn, detached_root_turn
+from framework.services.child_notice_receipts import (
+    attach_child_notice_result,
+    is_root_receipt,
+    pending_root_child_notices,
+    record_input_receipts,
+)
+from framework.services.conversation_root_turn_service import (
+    RootTurnAuthorityLost,
+    RootTurnAuthorityUnavailable,
+    check_current_root_turn,
+    detached_root_turn,
+)
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, terminal_outcome_from_metadata
 from framework.services.execution_service import ExecutionService
@@ -3766,6 +3776,7 @@ class Agent(PromptMixin, Executable):
         last_response_prechecked: bool = False,
         allow_background_cold_start_summary: bool = False,
         user_turn_started_at: datetime | None = None,
+        child_notice_input: ConversationPartData | None = None,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
         guardrail_execution_plan: GuardrailExecutionPlan | None = None,
@@ -3850,6 +3861,7 @@ class Agent(PromptMixin, Executable):
                 last_response_prechecked=last_response_prechecked,
                 allow_background_cold_start_summary=allow_background_cold_start_summary,
                 user_turn_started_at=user_turn_started_at,
+                child_notice_input=child_notice_input,
                 skip_initial_pending_injection_check=skip_initial_pending_injection_check,
                 is_blocking_sub_agent=is_blocking_sub_agent,
                 guardrail_execution_plan=guardrail_execution_plan,
@@ -4168,6 +4180,7 @@ class Agent(PromptMixin, Executable):
         last_response_prechecked: bool,
         allow_background_cold_start_summary: bool,
         user_turn_started_at: datetime | None = None,
+        child_notice_input: ConversationPartData | None = None,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
         guardrail_execution_plan: GuardrailExecutionPlan | None = None,
@@ -4454,6 +4467,20 @@ class Agent(PromptMixin, Executable):
         # system_event) would silently suppress the real user input. The fresh
         # user turn has no DB part seq yet, so it carries no ``_seq``.
         user_message: dict[str, Any] = {"role": MessageRole.USER, "content": history_user_content}
+        if child_notice_input is not None:
+            if (
+                not isinstance(child_notice_input, ConversationPartData)
+                or child_notice_input.id != context.message_id
+                or child_notice_input.conversation_id != context.conversation_id
+                or child_notice_input.content != input
+                or not is_root_receipt(
+                    part_type=child_notice_input.part_type,
+                    parent_call_id=child_notice_input.parent_call_id,
+                    extra_metadata=child_notice_input.extra_metadata,
+                )
+            ):
+                raise ValueError("Child notice input must identify this run's canonical receipt")
+            attach_child_notice_result(user_message, child_notice_input)
         # Time reaches the model only through ``<sent_at/>`` anchors, so this
         # message is always stamped -- there is no trailing datetime block left
         # to cover a run whose trigger was never persisted. The conversation
@@ -4953,6 +4980,20 @@ class Agent(PromptMixin, Executable):
             raise wait_error
         yield None, resumed
 
+    async def _pending_child_notice_receipts(
+        self, context: ExecutionContext, excluded_part_ids: set[str]
+    ) -> list[ConversationPartData]:
+        user_id = get_user_id()
+        if context.conversation_id is None or self._db_agent_id is None or user_id is None:
+            return []
+        return await pending_root_child_notices(
+            conversation_id=context.conversation_id,
+            agent_id=self._db_agent_id,
+            user_id=user_id,
+            excluded_part_ids=excluded_part_ids,
+            input_history=context.conversation_history,
+        )
+
     async def _has_pending_continuation_parts(
         self,
         *,
@@ -4980,6 +5021,8 @@ class Agent(PromptMixin, Executable):
             if run_state.root_user_message_seq is None:
                 return False, None
             try:
+                if await self._pending_child_notice_receipts(context, conversation_part_ids_appended_as_continuations):
+                    return True, None
                 pending_root_user_event_parts = (
                     await ConversationService.get_root_deliverable_system_event_parts_after_seq(
                         conversation_id=context.conversation_id,
@@ -4988,6 +5031,8 @@ class Agent(PromptMixin, Executable):
                         exclude_part_ids=conversation_part_ids_appended_as_continuations,
                     )
                 )
+            except (RootTurnAuthorityLost, RootTurnAuthorityUnavailable):
+                raise
             except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
                 logger.warning(
                     "Completion-seam root user-event recheck failed",
@@ -5265,8 +5310,24 @@ class Agent(PromptMixin, Executable):
         # as user-role continuations, exactly as sub-agent injections are
         # appended above, so hydration/compaction handle them.
         turn_continuation_error: BaseException | None = None
+        child_notice_parts: list[ConversationPartData] = []
         if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
             try:
+                child_notice_parts = await self._pending_child_notice_receipts(
+                    context, conversation_part_ids_appended_as_continuations
+                )
+                for part in child_notice_parts:
+                    message: dict[str, Any] = {
+                        "role": "user",
+                        "content": part.content,
+                        INJECTED_CONTINUATION_KEY: True,
+                        SEQ_KEY: part.seq,
+                    }
+                    attach_child_notice_result(message, part)
+                    stamp_user_message(message, part.started_at)
+                    context.conversation_history.append(message)
+                    conversation_part_ids_appended_as_continuations.add(part.id)
+                record_input_receipts(context.conversation_id, context.conversation_history)
                 root_user_event_parts = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
                     conversation_id=context.conversation_id,
                     after_seq=run_state.root_user_message_seq,
@@ -5300,7 +5361,7 @@ class Agent(PromptMixin, Executable):
                         answer_part_ids=delivered_question_answer_part_ids,
                         root_call_id=context.root_call_id,
                     )
-            except asyncio.CancelledError as exc:
+            except (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable) as exc:
                 turn_continuation_error = exc
             except Exception as exc:  # noqa: BLE001 — must not crash the loop
                 turn_continuation_error = exc
@@ -5321,8 +5382,14 @@ class Agent(PromptMixin, Executable):
                 ),
                 None,
             )
-            if isinstance(turn_continuation_error, asyncio.CancelledError):
+            if isinstance(
+                turn_continuation_error, (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable)
+            ):
                 raise turn_continuation_error
+        if child_notice_parts:
+            # The receipt writer owns a later seq block. Reply after that
+            # independently committed input, without replacing in-flight history.
+            await adopt_owned_seq_block(context)
 
         # Root scope: nudge if the plan has gone stale (non-plan tool work has
         # outpaced status updates). Runs after mid-turn artifact actions are

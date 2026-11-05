@@ -34,6 +34,7 @@ from framework.llm.litellm_service import _litellm_token_counter, _preserve_reas
 from framework.llm.model_registry import ReasoningConfig, get_model_context_window
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
 from framework.prompts.system_context import conversation_summary_event
@@ -177,6 +178,7 @@ def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, A
     countable block cannot drift out of step with the branch that sends it, and
     its reasoning is priced exactly once.
     """
+    message = render_child_notice_message(message)
     provider = extract_provider(model, default=None)
     reasoning_blocks: list[dict[str, Any]] = []
     if provider == "anthropic":
@@ -612,7 +614,11 @@ class ConversationMemoryManager:
         """Fit in one worker hop, warming the same memo used by the final outbound guard."""
         from framework.tools.result_bounding import fit_tool_messages_to_model
 
-        if not any(message.get("role") == "tool" and isinstance(message.get("content"), str) for message in messages):
+        if not any(
+            (message.get("role") == "tool" and isinstance(message.get("content"), str))
+            or CHILD_NOTICE_RESULT_KEY in message
+            for message in messages
+        ):
             return messages
         return await asyncio.to_thread(
             fit_tool_messages_to_model,
@@ -2202,7 +2208,7 @@ Summary:"""
         formatted: list[str] = []
         for msg in messages:
             role = msg.get("role", "unknown")
-            content_text = self._normalize_content(msg.get("content", ""))
+            content_text = self._normalize_content(render_child_notice_message(msg).get("content", ""))
             if role in (MessageRole.USER, "user"):
                 if content_text:
                     formatted.append(f"User: {content_text}")

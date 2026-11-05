@@ -7,6 +7,9 @@ substituted.
 
 from __future__ import annotations
 
+import asyncio
+import re
+
 import pytest
 import sqlalchemy as sa
 
@@ -27,6 +30,7 @@ from tests.integration.conftest import (
 )
 from tests.integration.test_background_completion_coalescing import (
     make_runnable,
+    queue_follow_up,
     run_human_turn,
     start_foreground_run,
     unconsumed,
@@ -140,3 +144,48 @@ async def test_question_preempted_by_a_human_turn_is_read_by_that_turn_once(comp
             sa.text("SELECT failed_attempts FROM batch_jobs WHERE id=:id"), {"id": wake["id"]}
         )
     assert attempts == 0
+
+
+async def test_active_root_prioritizes_a_child_question_over_a_peer_completion(completion_intent):
+    """A question arriving during inference precedes peer evidence at the next decision, without another root turn."""
+    from framework.services.conversation_root_turn_service import detached_root_turn
+
+    state = completion_intent
+    await assign_calculator(state.agent_id)
+    state.calculator_calls = {1}
+    foreground = await start_foreground_run(state, "active_question")
+    deliveries: list[str] = []
+
+    async def publish_notices() -> None:
+        async def worker() -> None:
+            payload = await create_completed_sub_agent_source(state, finding=731)
+            deliveries.append(await queue_follow_up(state, payload))
+            await run_queued_jobs(state)
+            call_id, job_id = await running_child(state)
+            result = await ask_parent(state, call_id, mode="send_and_wait")
+            await drain_background_tasks(timeout=30)
+            assert result["sent"] is True
+            deliveries.append((await wake_job(job_id, result))["id"])
+
+        with detached_root_turn():
+            task = asyncio.create_task(worker())
+        await task
+
+    state.on_call[1] = publish_notices
+    result = await run_human_turn(state, foreground)
+
+    assert result.error is None and not result.skipped
+    assert len(state.provider_calls) == 2
+    wire = provider_user_text(state.provider_calls[1])
+    finding = re.search(r'"finding"\s*:\s*731\b', wire)
+    assert finding is not None
+    assert wire.count(QUESTION) == 1
+    assert wire.index(QUESTION) < finding.start()
+    assert "The sub-agent requested a reply." in wire
+    assert state.provider_calls[1]["previous_response_id"] == state.provider_response_ids[0]
+    assert await unconsumed(state) == frozenset()
+    for job_id in deliveries:
+        await make_runnable(job_id)
+        await run_queued_jobs(state)
+        assert (await job_store.get_status(job_id))["status"] == "completed"
+    assert len(state.provider_calls) == 2

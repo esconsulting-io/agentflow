@@ -20,6 +20,9 @@ from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs,
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
 from framework.services import outbox_service
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import build_execution_part_id
+from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
@@ -78,6 +81,23 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
     async with db.async_session_factory() as session:
         await session.execute(sa.text("UPDATE batch_jobs SET status='completed' WHERE id=:id"), {"id": child_id})
         await session.commit()
+
+    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
+    await ExecutionService.start_execution_part(
+        f"call_{suffix}",
+        conversation_id,
+        "search_web",
+        "tool_request" if operation == "tool_async" else "sub_agent_request",
+        {},
+        parent_call_id=f"root_{suffix}",
+        root_call_id=f"root_{suffix}",
+        seq=seq,
+    )
+    await ExecutionService.complete_execution_part(
+        build_execution_part_id(conversation_id, f"call_{suffix}"),
+        output_data={"ok": True},
+        seq=seq + 1,
+    )
 
     # Exercise real root prompt preparation and persistence; replace only the model service.
     runs = []
@@ -324,7 +344,7 @@ async def test_root_changed_while_delivery_is_deferred_is_rejected_before_agent_
     await deliver(completion, job)
     assert completion.runs == []
     assert (await get_status(job["id"]))["status"] == "queued"
-    assert (await get_status(job["id"]))["error"] == "Background follow-up root agent changed"
+    assert (await get_status(job["id"]))["error"] == "Background completion does not match its current source"
     assert (await get_status(completion.child_id))["status"] == "completed"
 
 
@@ -526,7 +546,7 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
     elif failure == "parent_lease":
         assert status["error"] == "Unexpected runtime context fields: root_turn_lease"
     else:
-        assert status["error"] == "Background follow-up root agent changed"
+        assert status["error"] == "Background completion does not match its current source"
     async with completion.db.async_session_factory() as session:
         assert (
             await session.scalar(

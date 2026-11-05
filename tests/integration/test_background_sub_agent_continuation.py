@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 import pytest
+import sqlalchemy as sa
 
 from framework.agents.sub_agent import SubAgent
 from framework.batch.job_store import (
@@ -23,9 +24,11 @@ from framework.batch.job_store import (
 )
 from framework.batch.processor import _approved_sub_agent_runner, _validate_sub_agent_approval_arguments
 from framework.context.tool_context import clear_context, set_tool_approval_policies
-from framework.database.connection import get_current_tenant, get_database
+from framework.database.connection import get_async_session, get_current_tenant, get_database
+from framework.database.migration_models import ConversationGrant
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.services import executable_approval
@@ -304,3 +307,161 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
     finally:
         await delete_job(successor_id)
         await ConversationService.delete_conversation(conv.id)
+
+
+@pytest.mark.asyncio
+async def test_continuation_rechecks_current_editor_scope_before_exposing_or_copying_history(owned_tenant):
+    """Revoked grants/foreign invocations cannot read history, launch a successor, or discover task IDs."""
+    tenant = owned_tenant
+    actor = canonical_test_user_id(f"continuation-editor-{uuid4().hex}")
+    owner = canonical_test_user_id(f"continuation-owner-{uuid4().hex}")
+    set_full_context_fixture(None, tenant, actor, agent_id="parent-agent")
+    set_tool_approval_policies("always")
+    partition = f"continuation:{uuid4().hex}"
+    try:
+        with bound_scope_partition(partition):
+            conv = await ConversationService.create_conversation(owner_user_id=owner)
+            db = await get_database()
+            call_id, root, parent = (f"{name}_{uuid4().hex}" for name in ("child", "root", "manager"))
+            task_id = sub_agent_async_job_id(conv.id, call_id)
+            successor_call_id = f"continue_{sha256(task_id.encode()).hexdigest()[:32]}"
+            successor_id = sub_agent_async_job_id(conv.id, successor_call_id)
+            runtime = ToolRuntimeContext(
+                execution=ToolExecutionContext(call_id="message", parent_call_id=parent, root_call_id=root),
+                conversation=ToolConversationContext(conversation_id=conv.id),
+                identity=ToolPrincipalContext(tenant_id=tenant, user_id=actor, agent_id="parent-agent"),
+            )
+            config = {
+                "agent_id": "parent-agent",
+                "parent_call_id": parent,
+                "root_call_id": root,
+                "conversation_id": conv.id,
+                "tool_call_id": call_id,
+                "tool_name": "Counter",
+                "scoped_history": [{"role": "user", "content": "PRIVATE RETAINED HISTORY"}],
+                "request_context": RuntimeContext(background_task_id=task_id).to_payload(),
+            }
+            await create_job(
+                task_id, actor, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant)
+            )
+            seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
+            await ExecutionService.start_execution_part(
+                call_id=call_id,
+                conversation_id=conv.id,
+                tool_name="Counter",
+                part_type="sub_agent_request",
+                input_data={"ticket_id": "approved-ticket", "blocking": False},
+                parent_call_id=parent,
+                root_call_id=root,
+                seq=seq,
+            )
+            # Keep an identically scoped runnable task so every rejection also tests the discovery catalog.
+            runnable_call = f"runnable_{uuid4().hex}"
+            runnable_id = sub_agent_async_job_id(conv.id, runnable_call)
+            await create_job(
+                runnable_id,
+                actor,
+                [],
+                JobMetadata(
+                    operation="sub_agent_async", config={**config, "tool_call_id": runnable_call}, tenant_id=tenant
+                ),
+            )
+            # JSON numbers must not become apparently valid task coordinates through SQL text extraction.
+            for field in ("tool_name", "tool_call_id"):
+                malformed_call = f"malformed_{uuid4().hex}"
+                await create_job(
+                    sub_agent_async_job_id(conv.id, malformed_call),
+                    actor,
+                    [],
+                    JobMetadata(
+                        operation="sub_agent_async",
+                        config={**config, "tool_call_id": malformed_call, field: 123},
+                        tenant_id=tenant,
+                    ),
+                )
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(conv.id, call_id),
+                output_data={"result": "Finished the selected private task"},
+                status="completed",
+            )
+            ownership = await mark_processing(task_id)
+            assert ownership is not None
+            await mark_completed(ownership)
+            baseline = await get_status(task_id)
+            grant_id = f"grant_{uuid4().hex}"
+
+            async def grant(level):
+                async with get_async_session() as session, session.begin():
+                    await session.execute(sa.delete(ConversationGrant).where(ConversationGrant.id == grant_id))
+                    if level:
+                        session.add(
+                            ConversationGrant(
+                                id=grant_id,
+                                conversation_id=conv.id,
+                                grantee_type="user",
+                                grantee_id=actor,
+                                access_level=level,
+                                granted_by_user_id=owner,
+                            )
+                        )
+
+            async def rejected(caller):
+                before = await db.get_conversation_parts(conv.id)
+                statements = []
+
+                def record(_conn, _cursor, statement, *_args):
+                    statements.append(statement)
+
+                sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
+                try:
+                    with pytest.raises(ToolError) as caught:
+                        await message_sub_agent(task_id, "Copy private history", runtime=caller)
+                finally:
+                    sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
+                assert len(statements) == 2 and all(s.lstrip().startswith("SELECT") for s in statements)
+                assert caught.value.error_type == "TASK_NOT_FOUND"
+                assert caught.value.details["available_tasks"] == []
+                assert caught.value.details["available_tasks_total"] == 0
+                assert await get_status(successor_id) is None
+                assert await get_status(task_id) == baseline
+                assert [p.id for p in await db.get_conversation_parts(conv.id)] == [p.id for p in before]
+
+            await rejected(runtime)  # No grant.
+            await grant("viewer")
+            await rejected(runtime)
+            await grant("editor")
+            with pytest.raises(ToolError) as available:
+                await message_sub_agent("Counter", "Exact task id required", runtime=runtime)
+            assert available.value.details["available_tasks"] == [{"task_id": runnable_id, "tool_name": "Counter"}]
+            assert available.value.details["available_tasks_total"] == 1
+            with bound_scope_partition("foreign-partition"):
+                await rejected(runtime)
+            foreign_tenant = ToolRuntimeContext(
+                execution=runtime.execution,
+                conversation=runtime.conversation,
+                identity=ToolPrincipalContext(tenant_id="foreign-tenant", user_id=actor, agent_id="parent-agent"),
+            )
+            await rejected(foreign_tenant)
+            for caller_parent, caller_root in [("sibling", root), (parent, "foreign-root"), (root, root)]:
+                await rejected(
+                    ToolRuntimeContext(
+                        execution=ToolExecutionContext(
+                            call_id="message", parent_call_id=caller_parent, root_call_id=caller_root
+                        ),
+                        conversation=runtime.conversation,
+                        identity=runtime.identity,
+                    )
+                )
+            await grant(None)
+            await rejected(runtime)  # Current revocation, despite original ownership of the job.
+            await grant("editor")
+            accepted = await message_sub_agent(task_id, "Continue with current approval", runtime=runtime)
+            assert accepted["task_id"] == successor_id
+            successor = await get_status(successor_id)
+            resumed = successor["metadata"]["config"]
+            assert resumed["parent_call_id"] == parent and resumed["root_call_id"] == root
+            assert resumed["continuation_approval_policy"] == "always"
+            assert resumed["scoped_history"][0] == config["scoped_history"][0]
+            assert await get_status(task_id) == baseline
+    finally:
+        clear_context()

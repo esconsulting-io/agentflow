@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -6,6 +7,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
+from framework.tools.result_cache import CachedResultSource
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result as cached_result_module
 from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, MAX_RESULT_PATH_CHARS, get_cached_result
@@ -54,12 +56,13 @@ def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, 
     if cache_id.startswith("cr_"):
 
         class _Cache:
-            async def get(self, conversation_id: str, requested_cache_id: str):
+            async def get_source(self, conversation_id: str, requested_cache_id: str):
                 assert conversation_id == "conv_current"
                 assert requested_cache_id == cache_id
-                return payload
+                return CachedResultSource(payload, "search_records", "call_cached_source", datetime.now(timezone.utc))
 
         monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+        _install_resolved_payload(monkeypatch, cache_id="call_cached_source", payload=payload)
         return
 
     if cache_id.startswith("art_"):
@@ -109,6 +112,13 @@ def _assert_not_ready(error: ToolError, *, source: str, tool_call_id: str) -> No
 def _fast_outbox_wait(monkeypatch):
     """Unit tests should not wait through the production outbox race window."""
     monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 0)
+
+    # These paging/serialization cases supply synthetic response rows. The
+    # real registered-tool authority/privacy path is covered with PostgreSQL.
+    async def authorized_fixture_row(_part, _runtime):
+        return None
+
+    monkeypatch.setattr(cached_result_module, "_require_execution_result_access", authorized_fixture_row)
 
 
 @pytest.mark.asyncio
@@ -606,7 +616,7 @@ async def test_get_cached_result_miss_recovery_does_not_blindly_replay_original_
     if cache_id.startswith("cr_"):
 
         class _Cache:
-            async def get(self, _conversation_id: str, _cache_id: str):
+            async def get_source(self, _conversation_id: str, _cache_id: str):
                 return None
 
         monkeypatch.setattr(cached_result_module, "get_result_cache", lambda: _Cache())

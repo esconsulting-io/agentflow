@@ -15,6 +15,7 @@ import re
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
+import sqlalchemy as sa
 
 from framework import ToolRuntimeContext
 from framework.agents.hydration_retention import is_active_eviction_stub
@@ -34,7 +35,11 @@ from framework.tools.result_bounding import (
     result_search,
 )
 from framework.tools.result_cache import get_result_cache
-from framework.tools.result_serialization import model_visible_tool_result, tool_result_from_storage
+from framework.tools.result_serialization import (
+    model_visible_tool_result,
+    sub_agent_result_for_parent,
+    tool_result_from_storage,
+)
 from framework.utils.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
@@ -109,12 +114,12 @@ def _model_visible_output(part: Any, *, view: str = "result") -> Any:
         if not isinstance(summary, dict) or not summary:
             raise ToolError("This tool response has no saved summary.", tool_name="get_cached_result")
         return summary
-    if part.status == "failed":
+    if part.status == "failed" and part.part_type != "sub_agent_response":
         return part.output_data
-    return model_visible_tool_result(
-        tool_result_from_storage(part.output_data, metadata=getattr(part, "extra_metadata", None)),
-        tool_name=part.tool_name,
-    )
+    result = tool_result_from_storage(part.output_data, metadata=getattr(part, "extra_metadata", None))
+    if part.part_type == "sub_agent_response":
+        result = sub_agent_result_for_parent(result)
+    return model_visible_tool_result(result, tool_name=part.tool_name)
 
 
 async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) -> Any | None:
@@ -149,6 +154,97 @@ async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) 
             _response_source(part, tool_call_id=tool_call_id)
             return part if part.output_data is not None else None
         cursor = await capture_conversation_stream_wake_cursor(conversation_id)
+
+
+def _execution_result_not_found(tool_call_id: str) -> ToolError:
+    return ToolError(
+        f"No tool or sub-agent response found for call_id '{tool_call_id}' in this agent's scope. "
+        "Use durable state or request a narrower derived result. "
+        "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
+        tool_name="get_cached_result",
+        error_type="CachedResultNotFound",
+    )
+
+
+async def _require_execution_result_access(part: Any, runtime: ToolRuntimeContext) -> None:
+    """Revalidate this exact active result under the same parent/source authority as task lookup.
+
+    Blocking executions have no batch job. Their saved parent/root identity is
+    still mandatory; an asynchronous source additionally retains its exact
+    creator, agent, tenant and job provenance. One query per explicit retrieval.
+    """
+    from framework.batch.job_store import (
+        SUB_AGENT_ASYNC_JOB_ID_PREFIX,
+        TOOL_ASYNC_JOB_ID_PREFIX,
+        async_job_id,
+    )
+    from framework.database._grants_mixin import _GrantsMixin
+    from framework.database.connection import get_async_session, resolved_tenant_name
+    from framework.database.migration_models import BatchJob, Conversation, ConversationPart
+    from framework.execution.runtime_partition import current_runtime_scope_partition
+    from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
+
+    scope = require_runtime_scope(runtime, "get_cached_result")
+    if scope.tenant_id != resolved_tenant_name() or any(
+        not isinstance(value, str) or not value or value != value.strip()
+        for value in (runtime.execution.parent_call_id, runtime.execution.root_call_id)
+    ):
+        raise _execution_result_not_found(part.call_id)
+    config = BatchJob.job_metadata["config"]
+    source_id = async_job_id(
+        SUB_AGENT_ASYNC_JOB_ID_PREFIX
+        if part.part_type in {"sub_agent_request", "sub_agent_response"}
+        else TOOL_ASYNC_JOB_ID_PREFIX,
+        scope.conversation_id,
+        part.call_id,
+    )
+    any_source = sa.exists(sa.select(1).where(BatchJob.id == source_id))
+    owned_source = sa.exists(
+        owned_background_jobs(scope, runtime, operations=("sub_agent_async", "tool_async")).where(
+            BatchJob.id == source_id,
+            config["tool_call_id"].astext == ConversationPart.call_id,
+            config["tool_name"].astext == ConversationPart.tool_name,
+            config["parent_call_id"].astext == ConversationPart.parent_call_id,
+            config["root_call_id"].astext == ConversationPart.root_call_id,
+        )
+    )
+    caller_is_root = runtime.execution.parent_call_id == runtime.execution.root_call_id
+    parent_scope = (
+        sa.and_(
+            ConversationPart.parent_call_id == ConversationPart.root_call_id, Conversation.agent_id == scope.agent_id
+        )
+        if caller_is_root
+        else sa.and_(
+            ConversationPart.parent_call_id == runtime.execution.parent_call_id,
+            ConversationPart.root_call_id == runtime.execution.root_call_id,
+        )
+    )
+    statement = (
+        sa.select(ConversationPart.id)
+        .join(Conversation, Conversation.id == ConversationPart.conversation_id)
+        .where(
+            ConversationPart.id == part.id,
+            ConversationPart.conversation_id == scope.conversation_id,
+            ConversationPart.replaced_at.is_(None),
+            ConversationPart.parent_call_id.is_not(None),
+            ConversationPart.root_call_id.is_not(None),
+            *(
+                sa.and_(sa.func.btrim(column) != "", sa.func.btrim(column) == column)
+                for column in (ConversationPart.parent_call_id, ConversationPart.root_call_id)
+            ),
+            Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
+            sa.or_(
+                Conversation.owner_user_id == scope.user_id,
+                _GrantsMixin._conversation_grant_exists(user_id=scope.user_id, required_access_level="editor"),
+            ),
+            parent_scope,
+            sa.or_(~any_source, owned_source),
+        )
+    )
+    async with get_async_session() as session:
+        allowed = await session.scalar(statement)
+    if allowed is None:
+        raise _execution_result_not_found(part.call_id)
 
 
 async def _resolve_cached_result(
@@ -210,8 +306,8 @@ async def _resolve_cached_result(
                 tool_name="get_cached_result",
             )
         cache = get_result_cache()
-        data = await cache.get(conversation_id, cache_id)
-        if data is None:
+        source = await cache.get_source(conversation_id, cache_id)
+        if source is None:
             raise ToolError(
                 f"Cache entry '{cache_id}' not found or expired. "
                 "If an artifact_id (art_...) was shown alongside this cache_id, "
@@ -220,7 +316,13 @@ async def _resolve_cached_result(
                 tool_name="get_cached_result",
                 error_type="CachedResultNotFound",
             )
-        return data
+        part = await ConversationService.get_execution_response_by_call_id(conversation_id, source.tool_call_id)
+        if part is None:
+            part = await ConversationService.get_execution_request_by_call_id(conversation_id, source.tool_call_id)
+        if part is None or part.tool_name != source.tool_name:
+            raise _execution_result_not_found(source.tool_call_id)
+        await _require_execution_result_access(part, runtime)
+        return source.data
 
     # Intentionally use the bounded execution-response lookup here: it is the
     # previous tool_response path plus sub_agent_response, which lets live
@@ -228,6 +330,7 @@ async def _resolve_cached_result(
     tool_call_id = cache_id
     part = await ConversationService.get_execution_response_by_call_id(conversation_id, tool_call_id)
     if part is not None:
+        await _require_execution_result_access(part, runtime)
         retrieval_source = _response_source(part, tool_call_id=tool_call_id)
         if part.output_data is not None:
             return _model_visible_output(part, view=view)
@@ -239,13 +342,8 @@ async def _resolve_cached_result(
 
     request_part = await ConversationService.get_execution_request_by_call_id(conversation_id, tool_call_id)
     if request_part is None:
-        raise ToolError(
-            f"No tool or sub-agent response found for call_id '{tool_call_id}' in this conversation. "
-            "Use durable state or request a narrower derived result. "
-            "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
-            tool_name="get_cached_result",
-            error_type="CachedResultNotFound",
-        )
+        raise _execution_result_not_found(tool_call_id)
+    await _require_execution_result_access(request_part, runtime)
     request_part_type = getattr(request_part, "part_type", None)
     retrieval_source = _RESPONSE_SOURCE_BY_REQUEST_TYPE.get(request_part_type)
     if retrieval_source is None:
@@ -266,6 +364,7 @@ async def _resolve_cached_result(
     if request_status in _TERMINAL_REQUEST_STATUSES:
         waited = await _wait_for_execution_response(conversation_id, tool_call_id)
         if waited is not None:
+            await _require_execution_result_access(waited, runtime)
             return _model_visible_output(waited, view=view)
 
     raise _tool_result_not_ready_error(

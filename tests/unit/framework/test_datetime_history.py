@@ -43,24 +43,23 @@ class _MixinHost(PromptMixin):
 # ---------------------------------------------------------------------------
 
 
-def _make_rebuilder_instance(parts):
+def _make_rebuilder_instance(parts: list[ConversationPartData]):
     """Import here to avoid triggering DB imports at module load."""
     from framework.agents.history_rebuilder import _HistoryRebuilder
 
-    return _HistoryRebuilder(conversation_id=str(uuid4()), parent_call_id=None, all_parts=parts)
+    return _HistoryRebuilder(conversation_id=parts[0].conversation_id, parent_call_id=None, all_parts=parts)
 
 
 def test_rebuilder_keeps_historical_sent_at_timezone_independent():
     from framework.agents.history_rebuilder import _HistoryRebuilder
 
-    part = SimpleNamespace(
-        part_id="p1",
+    part = ConversationPartData(
+        id="p1",
+        conversation_id="conv",
         part_type="user",
         seq=0,
         content="hello",
-        enrichment_data=None,
         started_at=datetime(2026, 4, 20, 14, 30, 0),
-        parent_call_id=None,
     )
     rb = _HistoryRebuilder(
         conversation_id="conv",
@@ -75,23 +74,21 @@ def test_rebuilder_keeps_historical_sent_at_timezone_independent():
 
 
 def test_rebuilder_wraps_each_user_part_with_its_started_at():
-    user_part_a = SimpleNamespace(
-        part_id="p1",
+    user_part_a = ConversationPartData(
+        id="p1",
+        conversation_id="conv",
         part_type="user",
         seq=0,
         content="first question",
-        enrichment_data=None,
         started_at=datetime(2026, 4, 20, 9, 0, 0),
-        parent_call_id=None,
     )
-    user_part_b = SimpleNamespace(
-        part_id="p2",
+    user_part_b = ConversationPartData(
+        id="p2",
+        conversation_id="conv",
         part_type="user",
         seq=2,
         content="follow_up",
-        enrichment_data=None,
         started_at=datetime(2026, 4, 21, 10, 0, 0),
-        parent_call_id=None,
     )
     rb = _make_rebuilder_instance([user_part_a, user_part_b])
     rb._append_user_message(user_part_a)
@@ -104,24 +101,14 @@ def test_rebuilder_wraps_each_user_part_with_its_started_at():
     assert "follow_up" in msg_b["content"]
 
 
-def test_rebuilder_preserves_multipart_vision_content_with_sent_at_anchor():
+def test_stamping_preserves_multipart_vision_content_with_sent_at_anchor():
     content = [
         {"type": "text", "text": "describe this image"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
     ]
-    part = SimpleNamespace(
-        part_id=str(uuid4()),
-        part_type="user",
-        seq=0,
-        content=content,
-        enrichment_data=None,
-        started_at=datetime(2026, 4, 20, 14, 30, 0),
-        parent_call_id=None,
-    )
-    rebuilder = _make_rebuilder_instance([part])
-    rebuilder._append_user_message(part)
+    message = {"role": MessageRole.USER, "content": content}
+    stamp_user_message(message, datetime(2026, 4, 20, 14, 30, 0))
 
-    (message,) = rebuilder._history
     assert message["content"][0] == {
         "type": "text",
         "text": '<turn_context>\n<sent_at utc="2026-04-20T14:30:00+00:00"/>\n</turn_context>',
