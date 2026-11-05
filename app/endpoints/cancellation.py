@@ -12,13 +12,17 @@ This module provides endpoints for cancelling active agent executions:
 """
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Path, Security
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import (
+    MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_CANCELLATIONS_SCOPE,
     is_tenant_admin_user_principal,
     require_user_or_scoped_machine_principal,
@@ -32,12 +36,6 @@ from framework.batch.job_store import (
     mark_cancelled,
     validate_async_job_access,
 )
-from framework.batch.processor import process_async_job
-from framework.batch.subtree_cancellation import (
-    RootCancellationScope,
-    enqueue_subtree_cancellation_job_in_session,
-    subtree_stopped_since,
-)
 from framework.cancellation import (
     cancel_all_calls,
     cancel_call,
@@ -48,19 +46,24 @@ from framework.cancellation import (
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
+from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.models.executable import EventType
+from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
 from framework.security.redaction import redact_value
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import conversation_interaction_marker_id
 from framework.services.approval_manager import get_approval_manager
+from framework.services.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
 )
 from framework.services.execution_service import ExecutionService
+from framework.services.retained_run_cancellation import stop_retained_run
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -262,8 +265,56 @@ async def get_cancellation_principal(
 class CancelConversationMessageRequest(BaseModel):
     """Request payload for cancelling a run before the root call id is known client-side."""
 
+    model_config = ConfigDict(extra="forbid", strict=True)
+
     conversation_id: str = Field(..., min_length=1, max_length=128)
     message_id: str = Field(..., min_length=1, max_length=128)
+    run_id: str | None = Field(default=None, min_length=1, max_length=128)
+    require_unique_run: StrictBool = False
+
+    @field_validator("conversation_id", "message_id", "run_id")
+    @classmethod
+    def exact_run_selector(cls, value: str | None) -> str | None:
+        if value is not None and value != value.strip():
+            raise ValueError("Conversation run selectors must be exact identities")
+        return value
+
+    @model_validator(mode="after")
+    def one_run_selector(self) -> "CancelConversationMessageRequest":
+        if self.run_id is not None and self.require_unique_run:
+            raise ValueError("Pass run_id or require_unique_run, not both")
+        return self
+
+
+class PrepareClientRequest(BaseModel):
+    """Inert preparation under the actual authenticated execution identity."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    client_call_id: str = Field(min_length=1, max_length=255)
+
+    @field_validator("client_call_id")
+    @classmethod
+    def exact_correlation(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("client_call_id must be an exact identity")
+        return value
+
+
+class CancelClientRequest(PrepareClientRequest):
+    """An explicit prepared scope, never an arbitrary server call handle."""
+
+    scope_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    execution_principal_id: str = Field(min_length=1, max_length=255)
+    after_admission_id: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    )
+
+    @field_validator("execution_principal_id")
+    @classmethod
+    def exact_principal(cls, value: str) -> str:
+        parse_canonical_principal_id(value)
+        return value
 
 
 async def tenant_admin_cancellation_authority(current_user: AuthenticatedPrincipal) -> CancellationAuthority:
@@ -290,74 +341,13 @@ async def _require_conversation_in_current_partition(conversation_id: str) -> No
         raise HTTPException(status_code=404, detail="Conversation not found")
 
 
-async def _stop_terminal_run_descendants(
-    run: ConversationRunData,
-    current_user: AuthenticatedPrincipal,
-    *,
-    authority: CancellationAuthority,
-) -> tuple[bool, bool]:
-    """Stop a terminal root's background descendants; returns ``(settled, stopped_any)``.
-
-    The subtree belongs to the run's owner, so the Stop job runs as that owner. Only the
-    owner, or a tenant admin whose authority the caller already resolved, may start it.
-    The Stop is a durable job: an attempt that cannot settle within its bound
-    stays queued, and the batch worker retries it.
-    """
-    owner_user_id = run.user_id
-    if owner_user_id is None or (authority != "tenant_admin" and owner_user_id != current_user.user_id):
-        raise HTTPException(status_code=403, detail="Background cancellation requires the run's exact owner")
-    agent_id = run.metadata.get("agent_id")
-    if not run.root_call_id or not isinstance(agent_id, str):
-        # A run persisted without its root identity predates subtree Stop; its children settled above.
-        return True, False
-    scope = RootCancellationScope(
-        root_call_id=run.root_call_id,
-        agent_id=agent_id,
-        scope_partition_key=current_runtime_scope_partition(),
-    )
-    db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
-        job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
-            session,
-            tenant_id=current_user.tenant_name,
-            user_id=owner_user_id,
-            conversation_id=run.conversation_id,
-            parent_call_id=scope.root_call_id,
-            root_scope=scope,
-        )
-    try:
-        # Own task: the job binds its internal principal in a context copy, not this request's.
-        await asyncio.create_task(
-            process_async_job(
-                job_id,
-                request_payload=request_payload,
-                tenant_id=current_user.tenant_name,
-                user_id=owner_user_id,
-            )
-        )
-    except Exception as exc:  # noqa: BLE001 — the queued job stays durable; report Stop as unconfirmed
-        logger.warning(f"Background cancellation attempt failed for run {run.id}: {redact_value(str(exc))}")
-    job = await get_status(job_id)
-    if job is None:
-        raise RuntimeError(f"Subtree cancellation job disappeared: {job_id}")
-    stopped_any = await subtree_stopped_since(
-        conversation_id=run.conversation_id,
-        parent_call_id=scope.root_call_id,
-        tenant_id=current_user.tenant_name,
-        user_id=owner_user_id,
-        since=job["created_at"],
-        root_scope=scope,
-    )
-    return job["status"] == "completed", stopped_any
-
-
 async def _cancel_conversation_run(
     run_id: str,
     current_user: AuthenticatedPrincipal,
     *,
     authority: CancellationAuthority,
     conversation_access_checked: bool = False,
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     """Cancel a conversation run using its server-side lifecycle row.
 
     An owner-authority caller needs a conversation write grant and, for an owned run,
@@ -396,7 +386,9 @@ async def _cancel_conversation_run(
             raise HTTPException(status_code=403, detail="Not authorized to cancel this conversation run")
         execution_user_id = current_user.user_id
 
-    async def cancellation_response(fully_cancelled: bool) -> dict[str, Any]:
+    async def cancellation_response(
+        fully_cancelled: bool, *, receipt: RetainedRunCancellationReceipt | None = None
+    ) -> dict[str, Any]:
         system_event_written = False
         if fully_cancelled:
             system_event_written = await _record_user_cancellation_event(
@@ -408,7 +400,7 @@ async def _cancel_conversation_run(
                 root_call_id=run.root_call_id,
                 run_id=run_id,
             )
-        return {
+        response: dict[str, Any] = {
             "success": True,
             "message": f"Conversation run '{run_id}' cancelled"
             if fully_cancelled
@@ -423,8 +415,13 @@ async def _cancel_conversation_run(
             "system_event_written": system_event_written,
             "authority": authority,
         }
+        if receipt is not None:
+            response["cancellation_receipt"] = receipt.model_dump(mode="json")
+        return response
 
-    async def terminal_response(terminal_run: ConversationRunData, *, conflict_detail: str) -> dict[str, Any]:
+    async def terminal_response(
+        terminal_run: ConversationRunData, *, conflict_detail: str
+    ) -> dict[str, Any] | JSONResponse:
         # The root's in-process children and approvals settle with the root (#1110); its
         # background subtree settles through a durable Stop job.
         children_settled = (
@@ -437,14 +434,22 @@ async def _cancel_conversation_run(
             if terminal_run.status == "cancelled" and terminal_run.root_call_id
             else True
         )
-        subtree_settled, stopped_any = await _stop_terminal_run_descendants(
-            terminal_run, current_user, authority=authority
-        )
+        try:
+            stopped = await stop_retained_run(terminal_run, current_user, authority=authority)
+        except PermissionError as exc:
+            raise HTTPException(status_code=404, detail="The owned terminal run source is no longer available") from exc
+        except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError) as exc:
+            raise HTTPException(status_code=503, detail="Retained run cancellation evidence is unavailable") from exc
+        receipt = stopped.receipt
+        if not children_settled:
+            receipt = receipt.model_copy(
+                update={"status": "UNKNOWN", "confirmed": False, "reason_code": "CHILD_DRAIN_UNAVAILABLE"}
+            )
         if terminal_run.status == "cancelled":
-            return await cancellation_response(children_settled and subtree_settled)
+            return await cancellation_response(receipt.confirmed, receipt=receipt)
         # A root that completed or failed won the race with Stop: its answer is not
         # cancelled (the SPA reconciles on 409), but its remaining background work is.
-        if stopped_any:
+        if stopped.stopped_any:
             await _record_user_cancellation_event(
                 conversation_id=run.conversation_id,
                 cancelled_call_ids=[],
@@ -454,7 +459,10 @@ async def _cancel_conversation_run(
                 root_call_id=run.root_call_id,
                 run_id=run_id,
             )
-        raise HTTPException(status_code=409, detail=conflict_detail)
+        return JSONResponse(
+            status_code=409,
+            content={"detail": conflict_detail, "cancellation_receipt": receipt.model_dump(mode="json")},
+        )
 
     def already_finished(status: str) -> str:
         return f"Conversation run '{run_id}' is already {status} and cannot be cancelled"
@@ -837,11 +845,23 @@ async def cancel_conversation_message(
             current_user.user_id,
             required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
         )
+    if request.run_id is not None:
+        exact_run = await ConversationService.get_run(request.run_id)
+        if (
+            exact_run is None
+            or exact_run.conversation_id != request.conversation_id
+            or exact_run.message_id != request.message_id
+        ):
+            raise HTTPException(status_code=404, detail="The exact conversation run was not found")
+        return await _cancel_conversation_run(
+            exact_run.id, current_user, authority=authority, conversation_access_checked=True
+        )
     # Filter `message_id` in SQL so a conversation with many active runs cannot
     # bury the target row past a pagination ceiling.
     matching_runs = await ConversationService.list_runs(
         request.conversation_id,
         message_id=request.message_id,
+        **({"limit": 2} if request.require_unique_run else {}),
     )
     if not matching_runs:
         raise HTTPException(
@@ -851,6 +871,8 @@ async def cancel_conversation_message(
                 f"conversation_id='{request.conversation_id}' and message_id='{request.message_id}'"
             ),
         )
+    if request.require_unique_run and len(matching_runs) != 1:
+        raise HTTPException(status_code=409, detail="Conversation run target is ambiguous; provide its exact run_id")
     # ``list_runs`` orders by ``updated_at`` for the inbox view, but "newest run"
     # for cancellation must be the most recently *started* one — sort explicitly.
     # `started_at` is NOT NULL on `conversation_runs` (migration 0040 sets a
@@ -962,6 +984,46 @@ async def cancel_background_task(
     }
 
 
+@router.post("/client-request/prepare", response_model=PreparedClientRequestScope)
+async def prepare_durable_client_request(
+    request: PrepareClientRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])],
+) -> PreparedClientRequestScope:
+    """Inspect the real execution namespace without starting or stopping a root."""
+    require_user_or_scoped_machine_principal(
+        current_user,
+        required_scope=MACHINE_AGENT_CHAT_SCOPE,
+        detail="Machine principals require agentflow:agent:chat for durable client-request preparation.",
+    )
+    try:
+        return await prepare_client_request_scope(request.client_call_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Client-request execution identity is unavailable.") from exc
+    except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Client-request scope preparation is unavailable.") from exc
+
+
+@router.post("/client-request", response_model=ClientRequestCancellationReceipt)
+async def cancel_durable_client_request(
+    request: CancelClientRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_cancellation_principal)],
+) -> ClientRequestCancellationReceipt:
+    """Commit durable suppression and advance one finite producer-drain page."""
+    authority = await tenant_admin_cancellation_authority(current_user)
+    try:
+        return await cancel_client_request_scope(
+            client_call_id=request.client_call_id,
+            scope_id=request.scope_id,
+            execution_principal_id=request.execution_principal_id,
+            authority=authority,
+            after_admission_id=UUID(request.after_admission_id) if request.after_admission_id is not None else None,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="Client-request cancellation scope was not found.") from exc
+    except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Client-request cancellation state is unavailable.") from exc
+
+
 @router.post("/{call_id}")
 async def cancel_execution(
     call_id: str = Path(..., description="The call ID of the execution to cancel", min_length=1, max_length=128),
@@ -986,6 +1048,8 @@ async def cancel_execution(
     if run is not None:
         authority = await tenant_admin_cancellation_authority(current_user)
         response = await _cancel_conversation_run(run.id, current_user, authority=authority)
+        if isinstance(response, JSONResponse):
+            return response
         return {**response, "call_id": call_id}
 
     success = await cancel_call(

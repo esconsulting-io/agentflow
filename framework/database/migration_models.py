@@ -995,6 +995,52 @@ class ConversationUserState(Base):
     )
 
 
+class ConversationCitationHandle(Base):
+    """A short citation handle (``c<ordinal>``) the server assigned to one source in a conversation.
+
+    The model cites ``<cite ref="c3"/>``; egress expands it from ``citation``,
+    the canonical attributes of the source. A source keeps its handle for the
+    life of the conversation, and delegated sub-agents share the root
+    conversation's handles.
+    """
+
+    __tablename__ = "conversation_citation_handles"
+
+    conversation_id = Column(
+        String(255),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    ordinal = Column(BigInteger, primary_key=True)
+    citation_type = Column(String(16), nullable=False)
+    source_identity = Column(Text, nullable=False)
+    source_identity_digest = Column(String(64), nullable=False)
+    citation = Column(JSONB, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("ordinal BETWEEN 1 AND 999999999", name="check_conversation_citation_handles_ordinal_positive"),
+        CheckConstraint(
+            "citation_type IN ('kb', 'web')",
+            name="check_conversation_citation_handles_citation_type",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(citation) = 'object'",
+            name="check_conversation_citation_handles_citation_object",
+        ),
+        CheckConstraint(
+            "source_identity_digest ~ '^[0-9a-f]{64}$'",
+            name="check_conversation_citation_handles_digest",
+        ),
+        UniqueConstraint(
+            "conversation_id",
+            "citation_type",
+            "source_identity_digest",
+            name="uq_conversation_citation_handles_source",
+        ),
+    )
+
+
 class ConversationContextRef(Base):
     """Generic external refs associated with a conversation."""
 
@@ -1338,6 +1384,95 @@ class NonblockingQuestion(Base):
         ),
         Index("idx_nonblocking_questions_conversation", "conversation_id"),
         Index("idx_nonblocking_questions_answer_part", "answer_part_id", unique=True),
+    )
+
+
+class ClientRequestCancellationFence(Base):
+    """Durable Stop for explicit actor/tenant/partition client-correlation scope."""
+
+    __tablename__ = "client_request_cancellation_fences"
+
+    id = Column(String(64), primary_key=True)
+    tenant_id = Column(String(255), nullable=False)
+    user_id = Column(String(255), nullable=False)
+    scope_partition_key = Column(Text, nullable=True)
+    client_call_id = Column(String(255), nullable=False)
+    authorization_scope_key = Column(String(96), nullable=False)
+    authorization_scope_path = Column(JSONB, nullable=False)
+    stop_requested_at = Column(DateTime(timezone=True), nullable=True)
+    stop_requested_by_user_id = Column(String(255), nullable=True)
+    stop_authority = Column(String(32), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "tenant_id <> '' AND tenant_id = btrim(tenant_id) "
+            "AND user_id <> '' AND user_id = btrim(user_id) "
+            "AND client_call_id <> '' AND client_call_id = btrim(client_call_id) "
+            "AND (scope_partition_key IS NULL "
+            "OR (scope_partition_key <> '' AND scope_partition_key = btrim(scope_partition_key)))",
+            name="ck_client_request_fence_exact_scope",
+        ),
+        CheckConstraint(
+            "authorization_scope_key <> '' AND authorization_scope_key = btrim(authorization_scope_key) "
+            "AND jsonb_typeof(authorization_scope_path) = 'array'",
+            name="ck_client_request_fence_authorization_scope",
+        ),
+        CheckConstraint(
+            "(stop_requested_at IS NULL AND stop_requested_by_user_id IS NULL AND stop_authority IS NULL) OR "
+            "(stop_requested_at IS NOT NULL AND stop_requested_by_user_id IS NOT NULL "
+            "AND stop_authority IN ('owner', 'tenant_admin') "
+            "AND (stop_authority = 'tenant_admin' OR stop_requested_by_user_id = user_id))",
+            name="ck_client_request_fence_stop_authority",
+        ),
+        Index(
+            "uq_client_request_cancellation_scope",
+            "tenant_id",
+            "user_id",
+            sa.text("COALESCE(scope_partition_key, '')"),
+            "authorization_scope_key",
+            "client_call_id",
+            unique=True,
+        ),
+    )
+
+
+class ClientRequestExecutionAdmission(Base):
+    """Immutable real server-root coordinates; drain is written only by its actual producer."""
+
+    __tablename__ = "client_request_execution_admissions"
+
+    id = Column(sa.Uuid(), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    fence_id = Column(String(64), ForeignKey("client_request_cancellation_fences.id"), nullable=False)
+    conversation_id = Column(String(255), nullable=False)
+    root_call_id = Column(String(255), nullable=False)
+    agent_id = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    execution_started_at = Column(DateTime(timezone=True), nullable=True)
+    drained_at = Column(DateTime(timezone=True), nullable=True)
+    stop_job_id = Column(String(255), nullable=True)
+    stop_confirmed_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        sa.UniqueConstraint("fence_id", "root_call_id", name="uq_client_request_admission_root"),
+        CheckConstraint(
+            "conversation_id <> '' AND conversation_id = btrim(conversation_id) "
+            "AND root_call_id <> '' AND root_call_id = btrim(root_call_id) "
+            "AND agent_id <> '' AND agent_id = btrim(agent_id)",
+            name="ck_client_request_admission_exact_coordinates",
+        ),
+        CheckConstraint(
+            "stop_confirmed_at IS NULL OR "
+            "(drained_at IS NOT NULL AND (execution_started_at IS NULL OR stop_job_id IS NOT NULL))",
+            name="ck_client_request_admission_stop_proof",
+        ),
+        Index(
+            "idx_client_request_admissions_pending_stop",
+            "fence_id",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("stop_confirmed_at IS NULL"),
+        ),
     )
 
 

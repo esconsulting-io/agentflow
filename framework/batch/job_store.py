@@ -9,13 +9,13 @@ import asyncio
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import contextvars
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 import json
 import os
 import socket
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -140,6 +140,14 @@ class BatchJobOwnership:
     generation: int
     owner_id: str
     lease_expires_at: datetime
+    # Hints projected by the claim UPDATE, never authority: native resume
+    # re-locks and validates the current slot and exact claim before writing.
+    has_native_event_wait: bool = False
+    native_event_binding_id: str | None = None
+    admitted_runtime_identity: dict[str, Any] | None = field(default=None, compare=False, repr=False)
+    # Shared only by this attempt's executor/tool tasks. It is an I/O hint;
+    # every checkpoint write still revalidates the actual PG claim and slot.
+    native_wait_registered: asyncio.Event = field(default_factory=asyncio.Event, compare=False, repr=False)
 
 
 _current_job_claim: contextvars.ContextVar[BatchJobOwnership | None] = contextvars.ContextVar(
@@ -186,6 +194,10 @@ class BatchJobClaimLost(RuntimeError):
 
 class BatchJobAlreadyExists(RuntimeError):
     """Raised when claimed creation loses an idempotency or ID race."""
+
+
+class BatchJobDeletionConflict(RuntimeError):
+    """A job is not safely deletable under its current persisted state."""
 
 
 class RetryProcessingOutcome(StrEnum):
@@ -308,6 +320,9 @@ def _ownership_from_row(row: Any) -> BatchJobOwnership:
         generation=int(mapping["claim_generation"]),
         owner_id=str(mapping["claim_owner_id"]),
         lease_expires_at=mapping["lease_expires_at"],
+        has_native_event_wait=mapping["has_native_event_wait"],
+        native_event_binding_id=mapping["native_event_binding_id"],
+        admitted_runtime_identity=mapping["admitted_runtime_identity"],
     )
 
 
@@ -525,6 +540,8 @@ async def create_job_in_session(
     now = datetime.now(timezone.utc)
     started_at = None
     metadata_payload = json.loads(metadata.to_json())
+    if "_writer_intents" in metadata_payload:
+        raise ValueError("Job metadata cannot supply private writer intents")
     metadata_json = json.dumps(metadata_payload)
 
     inserted = await session.execute(
@@ -666,7 +683,10 @@ async def reset_failed_job_to_queued_in_session(
 ) -> bool:
     """Reset a deterministic failed job so replaying the same external event retries it."""
     item_list = list(items)
-    metadata_json = json.dumps(json.loads(metadata.to_json()))
+    metadata_payload = json.loads(metadata.to_json())
+    if "_writer_intents" in metadata_payload:
+        raise ValueError("Job metadata cannot supply private writer intents")
+    metadata_json = json.dumps(metadata_payload)
     result = await session.execute(
         sa.text(
             """
@@ -675,7 +695,10 @@ async def reset_failed_job_to_queued_in_session(
                 status = 'queued',
                 total_items = :total,
                 processed_items = 0,
-                metadata = CAST(:metadata AS jsonb),
+                metadata = CAST(:metadata AS jsonb) || CASE
+                    WHEN metadata ? '_writer_intents'
+                    THEN jsonb_build_object('_writer_intents', metadata->'_writer_intents')
+                    ELSE '{}'::jsonb END,
                 started_at = NULL,
                 completed_at = NULL,
                 error = NULL,
@@ -1037,7 +1060,10 @@ async def _claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership 
             WHERE id = :job_id
               AND status = 'queued'
               AND (run_after IS NULL OR run_after <= :now)
-            RETURNING id, claim_token, claim_generation, claim_owner_id, lease_expires_at
+            RETURNING id, claim_token, claim_generation, claim_owner_id, lease_expires_at,
+                      COALESCE(metadata->'config' ? 'event_wait', false) AS has_native_event_wait,
+                      metadata->'config'->'event_wait'->>'binding_id' AS native_event_binding_id,
+                      metadata->'config'->'admitted_runtime_identity' AS admitted_runtime_identity
             """
         ),
         {
@@ -1130,12 +1156,21 @@ async def mark_async_job_terminal_in_session(
     *,
     ownership: BatchJobOwnership,
     status: str,
+    producer_outcome: Literal["completed", "failed"] | None,
     error: str | None,
     completed_at: datetime | None = None,
 ) -> bool:
     """Mark an async job terminal inside the caller's transaction."""
     if status not in ASYNC_JOB_TERMINAL_STATUSES:
         raise ValueError(f"Unsupported async job terminal status: {status!r}")
+    # The background lifecycle calls this only after closing and deregistering
+    # its actual producer, with all terminal writes in this same transaction.
+    if producer_outcome is not None:
+        if producer_outcome not in {"completed", "failed"} or producer_outcome != status:
+            raise ValueError("Producer seal must match its normal terminal outcome")
+        from framework.services.response_write_fences import seal_job_writer_in_session
+
+        await seal_job_writer_in_session(session, ownership, outcome=producer_outcome)
     now = completed_at or datetime.now(timezone.utc)
     result = await session.execute(
         sa.text(
@@ -1151,10 +1186,15 @@ async def mark_async_job_terminal_in_session(
             WHERE id = :job_id
               AND status = 'processing'
               AND claim_token = :claim_token
+              AND claim_generation = :claim_generation
+              AND claim_owner_id = :claim_owner_id
+              AND lease_expires_at > clock_timestamp()
             """
         ),
         {
             **_ownership_params(ownership),
+            "claim_generation": ownership.generation,
+            "claim_owner_id": ownership.owner_id,
             "status": status,
             "completed_at": now,
             "error": error,
@@ -1220,15 +1260,49 @@ async def retry_processing_job(
     *,
     max_attempts: int,
     retry_backoff_seconds: int | None = None,
+    normal_producer_outcome: Literal["deferred"] | None = None,
 ) -> RetryProcessingOutcome:
     """Move a processing job back to queued when it still has retry budget."""
     if max_attempts <= 0:
         raise ValueError("max_attempts must be positive")
     if retry_backoff_seconds is not None and retry_backoff_seconds <= 0:
         raise ValueError("retry_backoff_seconds must be positive")
+    if normal_producer_outcome is not None and (
+        normal_producer_outcome != "deferred" or not ownership.has_native_event_wait
+    ):
+        raise ValueError("Only an actual drained native producer can seal a controlled deferral")
     db = await get_database()
     now = datetime.now(timezone.utc)
     async with db.async_session_factory() as session:
+        if normal_producer_outcome is not None:
+            # This explicit call is made only after runner close and deregistration.
+            # Decide the finite retry under the same claim lock as its seal/requeue.
+            owned = (
+                (
+                    await session.execute(
+                        sa.text("""
+                    SELECT status = 'processing' AND claim_token = :claim_token
+                           AND claim_generation = :claim_generation AND claim_owner_id = :claim_owner_id
+                           AND lease_expires_at > clock_timestamp() AS owns_claim, failed_attempts
+                    FROM batch_jobs WHERE id = :job_id FOR UPDATE
+                """),
+                        {
+                            **_ownership_params(ownership),
+                            "claim_generation": ownership.generation,
+                            "claim_owner_id": ownership.owner_id,
+                        },
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if owned is None or owned["owns_claim"] is not True:
+                return RetryProcessingOutcome.CLAIM_LOST
+            if owned["failed_attempts"] + 1 >= max_attempts:
+                return RetryProcessingOutcome.EXHAUSTED
+            from framework.services.response_write_fences import seal_job_writer_in_session
+
+            await seal_job_writer_in_session(session, ownership, outcome="deferred")
         result = await session.execute(
             sa.text(
                 """
@@ -1256,12 +1330,17 @@ async def retry_processing_job(
                   AND status = 'processing'
                   AND claim_token = :claim_token
                   AND failed_attempts + 1 < :max_attempts
+                  AND claim_generation = :claim_generation
+                  AND claim_owner_id = :claim_owner_id
+                  AND lease_expires_at > clock_timestamp()
                 """
             ),
             {
                 **_ownership_params(ownership),
                 "error": error,
                 "max_attempts": max_attempts,
+                "claim_generation": ownership.generation,
+                "claim_owner_id": ownership.owner_id,
                 "retry_at": now,
                 "retry_backoff_seconds": retry_backoff_seconds,
             },
@@ -1270,16 +1349,27 @@ async def retry_processing_job(
             await session.commit()
             return RetryProcessingOutcome.REQUEUED
 
+        if normal_producer_outcome is not None:
+            # A lease can expire while this transaction runs. No failed transition
+            # may leave a producer seal committed without its actual requeue.
+            await session.rollback()
+            return RetryProcessingOutcome.CLAIM_LOST
         candidate = await session.execute(
             sa.text(
                 """
-                SELECT status = 'processing' AND claim_token = :claim_token AS owns_claim
+                SELECT status = 'processing' AND claim_token = :claim_token
+                       AND claim_generation = :claim_generation AND claim_owner_id = :claim_owner_id
+                       AND lease_expires_at > clock_timestamp() AS owns_claim
                 FROM batch_jobs
                 WHERE id = :job_id
                 FOR UPDATE
                 """
             ),
-            _ownership_params(ownership),
+            {
+                **_ownership_params(ownership),
+                "claim_generation": ownership.generation,
+                "claim_owner_id": ownership.owner_id,
+            },
         )
         row = candidate.mappings().one_or_none()
         await session.commit()
@@ -1959,9 +2049,14 @@ async def lock_processing_claim_in_session(session: Any, ownership: BatchJobOwne
     owned = await session.execute(
         sa.text(
             "SELECT id FROM batch_jobs WHERE id = :job_id AND status = 'processing' "
-            "AND claim_token = :claim_token FOR UPDATE"
+            "AND claim_token = :claim_token AND claim_generation = :claim_generation "
+            "AND claim_owner_id = :claim_owner_id AND lease_expires_at > clock_timestamp() FOR UPDATE"
         ),
-        _ownership_params(ownership),
+        {
+            **_ownership_params(ownership),
+            "claim_generation": ownership.generation,
+            "claim_owner_id": ownership.owner_id,
+        },
     )
     if owned.first() is None:
         raise BatchJobClaimLost(
@@ -2353,11 +2448,33 @@ async def list_jobs(
 
 
 async def delete_job(job_id: str) -> bool:
-    """Delete a batch job and its items."""
+    """Delete only a terminal job with no retained protected writes, under its row lock."""
     db = await get_database()
     async with db.async_session_factory() as session:
+        job = (
+            (
+                await session.execute(
+                    sa.text("SELECT status, metadata FROM batch_jobs WHERE id=:job_id FOR UPDATE"),
+                    {"job_id": job_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if job is None:
+            return False
+        if job["status"] not in ASYNC_JOB_TERMINAL_STATUSES or job["status"] == "submission_unknown":
+            raise BatchJobDeletionConflict("Cancel the batch before deleting it")
+        metadata = job["metadata"]
+        if metadata is not None:
+            if not isinstance(metadata, dict):
+                raise BatchJobDeletionConflict("Job write retention metadata is invalid; deletion is blocked")
+            if "_writer_intents" in metadata:
+                pending = metadata["_writer_intents"]
+                if not isinstance(pending, dict) or pending:
+                    raise BatchJobDeletionConflict("Job has pending or invalid protected writes; deletion is blocked")
         result = await session.execute(
-            sa.text("DELETE FROM batch_jobs WHERE id = :job_id AND status <> 'submission_unknown'"),
+            sa.text("DELETE FROM batch_jobs WHERE id=:job_id"),
             {"job_id": job_id},
         )
         await session.commit()

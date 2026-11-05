@@ -614,7 +614,8 @@ async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(m
 
 
 @pytest.mark.asyncio
-async def test_prepare_manual_compression_job_retries_after_terminal_create_race(monkeypatch):
+@pytest.mark.parametrize("deletion", ["deleted", "protected_writes", "requeued"])
+async def test_prepare_manual_compression_job_retries_after_terminal_create_race(monkeypatch, deletion):
     create_calls = 0
     deleted_jobs: list[str] = []
 
@@ -630,20 +631,33 @@ async def test_prepare_manual_compression_job_retries_after_terminal_create_race
 
     async def _delete_job(job_id: str):
         deleted_jobs.append(job_id)
+        if deletion != "deleted":
+            raise jobs_mod.BatchJobDeletionConflict(
+                "Job has pending or invalid protected writes; deletion is blocked"
+                if deletion == "protected_writes"
+                else "Cancel the batch before deleting it"
+            )
 
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(jobs_mod, "delete_job", _delete_job)
 
-    await jobs_mod.prepare_manual_compression_job(
+    request = jobs_mod.prepare_manual_compression_job(
         job_id="manual_conversation_compression:new-job",
         tenant_id="test-tenant",
         user_id=canonical_test_user_id("auth0|test"),
         conversation_id="conv-manual",
         agent_id="MainAgent",
     )
-
-    assert create_calls == 2
+    if deletion == "deleted":
+        await request
+    else:
+        with pytest.raises(HTTPException) as exc_info:
+            await request
+        assert exc_info.value.status_code == 409
+        assert "cannot yet be replaced" in exc_info.value.detail["message"]
+        assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:finished-job"
+    assert create_calls == (2 if deletion == "deleted" else 1)
     assert deleted_jobs == ["manual_conversation_compression:finished-job"]
 
 

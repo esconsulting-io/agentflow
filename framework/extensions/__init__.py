@@ -6,6 +6,7 @@ from framework.execution.runtime_session_tokens import RuntimeSessionError
 from framework.identity.principal import PrincipalRef
 
 if TYPE_CHECKING:
+    from framework.services.delegation_events import bind_current_delegation_event_target
     from framework.services.runtime_session_service import (
         MachineRuntimeSessionRequest,
         RuntimeSessionResult,
@@ -72,6 +73,7 @@ from framework.extensions.contributions import (
     register_resource_policy,
     register_tool_runtime_policy,
 )
+from framework.extensions.delegation_events import DelegatedExecutionTarget, DelegationEventConflict
 from framework.extensions.eval_environments import (
     EvalEnvironmentArgumentPhase,
     EvalEnvironmentArgumentRequest,
@@ -173,6 +175,9 @@ __all__ = [
     "MachineRuntimeSessionRequest",
     "PrincipalRef",
     "RuntimeSessionResult",
+    "DelegatedExecutionTarget",
+    "DelegationEventConflict",
+    "bind_current_delegation_event_target",
     "RuntimeSessionError",
     "issue_machine_runtime_session",
     "EXTENSION_API_VERSION",
@@ -312,6 +317,10 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
+    if name == "bind_current_delegation_event_target":
+        from framework.services.delegation_events import bind_current_delegation_event_target
+
+        return bind_current_delegation_event_target
     # Runtime issuance depends on services which themselves use extension registries.
     # Load this facade only when requested to avoid initializing runtime infrastructure
     # while the extension contribution contracts are being imported.

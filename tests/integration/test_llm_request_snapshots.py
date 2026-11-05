@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import asynccontextmanager
 import gzip
 import os
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.services.llm_request_snapshot_service import (
     _compress_b64,
     _redacted_canonical_bytes,
@@ -81,6 +82,43 @@ async def _cleanup_tables(processing_tenant):
             yield
 
 
+@pytest.fixture
+def snapshot_writer():
+    from framework.services.conversation_root_turn_service import bind_root_turn
+    from framework.services.conversation_service import ConversationService
+    from framework.services.execution_service import ExecutionService
+    from framework.utils.conversation_serializer import hold_root_turn
+    from tests.fixtures.principals import canonical_test_user_id
+
+    @asynccontextmanager
+    async def opened(call_id, *, parent_call_id=None):
+        user_id = canonical_test_user_id("auth0|snapshot-writer")
+        conversation = await ConversationService.create_conversation(owner_user_id=user_id, title="Snapshot fidelity")
+        root = parent_call_id if parent_call_id is not None else call_id
+        run = await ConversationService.create_run(
+            conversation_id=conversation.id, root_call_id=root, user_id=user_id, message_id=None
+        )
+        async with hold_root_turn(
+            tenant_id=get_current_tenant(), conversation_id=conversation.id, run_id=run.id
+        ) as lease:
+            with bind_root_turn(lease):
+                if parent_call_id is not None:
+                    await ExecutionService.start_execution_part(
+                        call_id=call_id,
+                        conversation_id=conversation.id,
+                        tool_name="DefaultSubAgent",
+                        part_type="sub_agent_request",
+                        input_data={"task": "Snapshot context"},
+                        parent_call_id=parent_call_id,
+                        root_call_id=root,
+                        seq=0,
+                    )
+                yield conversation.id
+                await ConversationService.finalize_run(run.id, status="completed")
+
+    return opened
+
+
 def _payload(
     *,
     messages,
@@ -96,6 +134,7 @@ def _payload(
     messages_bytes = _redacted_canonical_bytes(messages)
     payload = {
         "usage_event_key": usage_event_key,
+        "conversation_id": None,
         "call_id": call_id,
         "system_hash": _sha256(system_bytes).hex(),
         "messages_hash": _sha256(messages_bytes).hex(),
@@ -314,72 +353,74 @@ class TestRecordLlmRequestSnapshotHandler:
         assert len(await _fetch_snapshots()) == 1
 
     @pytest.mark.asyncio
-    async def test_delegated_scope_is_persisted_and_read_without_legacy_marker(self):
-        await _insert_usage_event(
-            usage_event_key="usage_delegated_scope",
-            call_id="call_delegated_scope",
-            conversation_id="conv_delegated_scope",
-        )
-        await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
-            context=SimpleNamespace(
+    async def test_delegated_scope_is_persisted_and_read_without_legacy_marker(self, snapshot_writer):
+        async with snapshot_writer("call_delegated_scope", parent_call_id="call_parent") as conversation_id:
+            await _insert_usage_event(
+                usage_event_key="usage_delegated_scope",
                 call_id="call_delegated_scope",
-                parent_call_id="call_parent",
-                conversation_id="conv_delegated_scope",
-            ),
-            usage_event_key="usage_delegated_scope",
-            messages=[
-                {"role": "system", "content": "Child system."},
-                {"role": "user", "content": "Delegated task."},
-            ],
-            tools=None,
-            params={"model": "openai/gpt-5.4"},
-        )
-        await _drain_until_clear()
+                conversation_id=conversation_id,
+            )
+            await record_llm_request_snapshot(
+                tenant_id=get_current_tenant(),
+                context=SimpleNamespace(
+                    call_id="call_delegated_scope",
+                    parent_call_id="call_parent",
+                    conversation_id=conversation_id,
+                ),
+                usage_event_key="usage_delegated_scope",
+                messages=[
+                    {"role": "system", "content": "Child system."},
+                    {"role": "user", "content": "Delegated task."},
+                ],
+                tools=None,
+                params={"model": "openai/gpt-5.4"},
+            )
+            await _drain_until_clear()
 
-        snapshot = await get_request_snapshot("call_delegated_scope")
-        assert snapshot is not None
-        assert snapshot.history_scope == "delegated"
-        assert "history_reconstruction" not in snapshot.params
-        assert snapshot.reconstructed_messages == [{"role": "system", "content": "Child system."}]
-        assert snapshot.fidelity == "unknown"
+            snapshot = await get_request_snapshot("call_delegated_scope")
+            assert snapshot is not None
+            assert snapshot.history_scope == "delegated"
+            assert "history_reconstruction" not in snapshot.params
+            assert snapshot.reconstructed_messages == [{"role": "system", "content": "Child system."}]
+            assert snapshot.fidelity == "unknown"
 
     @pytest.mark.asyncio
-    async def test_responses_continuation_snapshot_is_unknown_not_false_mismatch(self):
-        await _insert_usage_event(
-            usage_event_key="usage_responses_continuation",
-            call_id="call_responses_continuation",
-            conversation_id="conv_responses_continuation",
-        )
-        await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
-            context=SimpleNamespace(
+    async def test_responses_continuation_snapshot_is_unknown_not_false_mismatch(self, snapshot_writer):
+        async with snapshot_writer("call_responses_continuation") as conversation_id:
+            await _insert_usage_event(
+                usage_event_key="usage_responses_continuation",
                 call_id="call_responses_continuation",
-                conversation_id="conv_responses_continuation",
-            ),
-            usage_event_key="usage_responses_continuation",
-            messages=[
-                {"role": "system", "content": "Conversation prefix."},
-                {"role": "user", "content": "Only the new turn."},
-            ],
-            tools=None,
-            params={
-                "api": "responses",
-                "uses_previous_response_id": True,
-                "provider_request": {
-                    "previous_response_id": "resp_previous",
-                    "input": [{"role": "user", "content": "Only the new turn."}],
+                conversation_id=conversation_id,
+            )
+            await record_llm_request_snapshot(
+                tenant_id=get_current_tenant(),
+                context=SimpleNamespace(
+                    call_id="call_responses_continuation",
+                    conversation_id=conversation_id,
+                ),
+                usage_event_key="usage_responses_continuation",
+                messages=[
+                    {"role": "system", "content": "Conversation prefix."},
+                    {"role": "user", "content": "Only the new turn."},
+                ],
+                tools=None,
+                params={
+                    "api": "responses",
+                    "uses_previous_response_id": True,
+                    "provider_request": {
+                        "previous_response_id": "resp_previous",
+                        "input": [{"role": "user", "content": "Only the new turn."}],
+                    },
                 },
-            },
-        )
-        await _drain_until_clear()
+            )
+            await _drain_until_clear()
 
-        snapshot = await get_request_snapshot("call_responses_continuation")
+            snapshot = await get_request_snapshot("call_responses_continuation")
 
-        assert snapshot is not None
-        assert snapshot.capture_reason == "continuation"
-        assert snapshot.fidelity == "unknown"
-        assert snapshot.provider_request["previous_response_id"] == "resp_previous"
+            assert snapshot is not None
+            assert snapshot.capture_reason == "continuation"
+            assert snapshot.fidelity == "unknown"
+            assert snapshot.provider_request["previous_response_id"] == "resp_previous"
 
     @pytest.mark.asyncio
     async def test_legacy_delegated_marker_is_read_as_explicit_scope(self):
@@ -412,7 +453,7 @@ class TestRequestSnapshotRedaction:
         ]
         ctx = SimpleNamespace(call_id="call_redact")
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=ctx,
             usage_event_key="usage_redact",
             messages=messages,
@@ -459,7 +500,7 @@ class TestRequestSnapshotRedaction:
 
         ctx = SimpleNamespace(call_id="call_deep_params")
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=ctx,
             usage_event_key="usage_deep_params",
             messages=[{"role": "system", "content": "Return structured output."}],
@@ -479,7 +520,7 @@ class TestRequestSnapshotRedaction:
 
         ctx = SimpleNamespace(call_id="call_calculator_schema")
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=ctx,
             usage_event_key="usage_calculator_schema",
             messages=[{"role": "system", "content": "Use tools when useful."}],
@@ -507,7 +548,7 @@ class TestGetRequestSnapshotReadPath:
         messages = [{"role": "system", "content": "Be helpful and concise."}]
         ctx = SimpleNamespace(call_id="call_match")
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=ctx,
             usage_event_key="usage_match",
             messages=messages,
@@ -529,7 +570,7 @@ class TestGetRequestSnapshotReadPath:
         messages = [{"role": "developer", "content": "Use the tenant support style.", "name": "tenant_style"}]
         ctx = SimpleNamespace(call_id="call_developer_prefix")
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=ctx,
             usage_event_key="usage_developer_prefix",
             messages=messages,
@@ -568,7 +609,7 @@ class TestGetRequestSnapshotReadPath:
         messages = [{"role": "system", "content": system_prompt}]
         ctx = SimpleNamespace(call_id="call_roundtrip")
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=ctx,
             usage_event_key="usage_roundtrip",
             messages=messages,
@@ -601,7 +642,7 @@ class TestGetRequestSnapshotReadPath:
         ]
         ctx = SimpleNamespace(call_id="call_drift")
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=ctx,
             usage_event_key="usage_drift",
             messages=messages,
@@ -618,73 +659,77 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot.fidelity == "mismatch_at_capture"
 
     @pytest.mark.asyncio
-    async def test_broken_rebuild_flips_verdict_to_mismatch_at_capture(self, monkeypatch):
-        # An intentionally-broken rebuilder that drops the user turn must flip the
-        # stored capture-time verdict to False (real drift), independent of the
-        # read-path re-check.
-        import framework.agents.history_rebuilder as history_rebuilder
+    async def test_broken_rebuild_flips_verdict_to_mismatch_at_capture(self, monkeypatch, snapshot_writer):
+        async with snapshot_writer("call_broken") as conversation_id:
+            # An intentionally-broken rebuilder that drops the user turn must flip the
+            # stored capture-time verdict to False (real drift), independent of the
+            # read-path re-check.
+            import framework.agents.history_rebuilder as history_rebuilder
 
-        async def _broken_rebuild(conversation_id, *args, **kwargs):
-            return []  # drops every turn
+            async def _broken_rebuild(conversation_id, *args, **kwargs):
+                return []  # drops every turn
 
-        monkeypatch.setattr(history_rebuilder, "rebuild", _broken_rebuild)
+            monkeypatch.setattr(history_rebuilder, "rebuild", _broken_rebuild)
 
-        await _insert_usage_event(usage_event_key="usage_broken", call_id="call_broken", conversation_id="conv_broken")
-        messages = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "hello"}]
-        await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
-            context=SimpleNamespace(call_id="call_broken", conversation_id="conv_broken"),
-            usage_event_key="usage_broken",
-            messages=messages,
-            tools=None,
-            params={"model": "openai/gpt-5.4"},
-        )
-        await _drain_until_clear()
+            await _insert_usage_event(
+                usage_event_key="usage_broken", call_id="call_broken", conversation_id=conversation_id
+            )
+            messages = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "hello"}]
+            await record_llm_request_snapshot(
+                tenant_id=get_current_tenant(),
+                context=SimpleNamespace(call_id="call_broken", conversation_id=conversation_id),
+                usage_event_key="usage_broken",
+                messages=messages,
+                tools=None,
+                params={"model": "openai/gpt-5.4"},
+            )
+            await _drain_until_clear()
 
-        rows = await _fetch_snapshots()
-        assert rows[0]["capture_reason"] == "mismatch"
-        snapshot = await get_request_snapshot("call_broken")
-        assert snapshot is not None
-        assert snapshot.capture_reason == "mismatch"
-        assert snapshot.fidelity == "mismatch_at_capture"
+            rows = await _fetch_snapshots()
+            assert rows[0]["capture_reason"] == "mismatch"
+            snapshot = await get_request_snapshot("call_broken")
+            assert snapshot is not None
+            assert snapshot.capture_reason == "mismatch"
+            assert snapshot.fidelity == "mismatch_at_capture"
 
     @pytest.mark.asyncio
-    async def test_advanced_conversation_reports_conversation_advanced(self, monkeypatch):
-        # The rebuild reproduces the sent history at capture (verdict True), but by
-        # read time the conversation has advanced, so the read-path re-check differs.
-        # That is benign advancement, not drift.
-        import framework.agents.history_rebuilder as history_rebuilder
+    async def test_advanced_conversation_reports_conversation_advanced(self, monkeypatch, snapshot_writer):
+        async with snapshot_writer("call_adv") as conversation_id:
+            # The rebuild reproduces the sent history at capture (verdict True), but by
+            # read time the conversation has advanced, so the read-path re-check differs.
+            # That is benign advancement, not drift.
+            import framework.agents.history_rebuilder as history_rebuilder
 
-        sent_history = [{"role": "user", "content": "q1"}]
-        advanced_history = [
-            {"role": "user", "content": "q1"},
-            {"role": "assistant", "content": "a1"},
-            {"role": "user", "content": "q2"},
-        ]
-        calls = {"n": 0}
+            sent_history = [{"role": "user", "content": "q1"}]
+            advanced_history = [
+                {"role": "user", "content": "q1"},
+                {"role": "assistant", "content": "a1"},
+                {"role": "user", "content": "q2"},
+            ]
+            calls = {"n": 0}
 
-        async def _advancing_rebuild(conversation_id, *args, **kwargs):
-            calls["n"] += 1
-            return sent_history if calls["n"] == 1 else advanced_history
+            async def _advancing_rebuild(conversation_id, *args, **kwargs):
+                calls["n"] += 1
+                return sent_history if calls["n"] == 1 else advanced_history
 
-        monkeypatch.setattr(history_rebuilder, "rebuild", _advancing_rebuild)
+            monkeypatch.setattr(history_rebuilder, "rebuild", _advancing_rebuild)
 
-        await _insert_usage_event(usage_event_key="usage_adv", call_id="call_adv", conversation_id="conv_adv")
-        messages = [{"role": "system", "content": "Be helpful."}, *sent_history]
-        await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
-            context=SimpleNamespace(call_id="call_adv", conversation_id="conv_adv"),
-            usage_event_key="usage_adv",
-            messages=messages,
-            tools=None,
-            params={"model": "openai/gpt-5.4"},
-        )
-        await _drain_until_clear()
+            await _insert_usage_event(usage_event_key="usage_adv", call_id="call_adv", conversation_id=conversation_id)
+            messages = [{"role": "system", "content": "Be helpful."}, *sent_history]
+            await record_llm_request_snapshot(
+                tenant_id=get_current_tenant(),
+                context=SimpleNamespace(call_id="call_adv", conversation_id=conversation_id),
+                usage_event_key="usage_adv",
+                messages=messages,
+                tools=None,
+                params={"model": "openai/gpt-5.4"},
+            )
+            await _drain_until_clear()
 
-        snapshot = await get_request_snapshot("call_adv")
-        assert snapshot is not None
-        assert snapshot.capture_reason == "verified"
-        assert snapshot.fidelity == "conversation_advanced"
+            snapshot = await get_request_snapshot("call_adv")
+            assert snapshot is not None
+            assert snapshot.capture_reason == "verified"
+            assert snapshot.fidelity == "conversation_advanced"
 
     @pytest.mark.asyncio
     async def test_unknown_call_id_returns_none(self):
@@ -693,7 +738,7 @@ class TestGetRequestSnapshotReadPath:
     @pytest.mark.asyncio
     async def test_missing_snapshot_blob_returns_none(self):
         await record_llm_request_snapshot(
-            tenant_id=os.getenv("TENANT", "syncly"),
+            tenant_id=get_current_tenant(),
             context=SimpleNamespace(call_id="call_missing_blob"),
             usage_event_key="usage_missing_blob",
             messages=[{"role": "system", "content": "This blob will disappear."}],
@@ -729,7 +774,7 @@ class TestGetRequestSnapshotReadPath:
             ("call_batch_b", "usage_batch_b", "Prompt B."),
         ):
             await record_llm_request_snapshot(
-                tenant_id=os.getenv("TENANT", "syncly"),
+                tenant_id=get_current_tenant(),
                 context=SimpleNamespace(call_id=call_id),
                 usage_event_key=usage_key,
                 messages=[{"role": "system", "content": prompt}],
@@ -751,7 +796,7 @@ class TestGetRequestSnapshotReadPath:
             ("usage_same_call_2", "second delta"),
         ):
             await record_llm_request_snapshot(
-                tenant_id=os.getenv("TENANT", "syncly"),
+                tenant_id=get_current_tenant(),
                 context=SimpleNamespace(call_id="call_same_call"),
                 usage_event_key=usage_event_key,
                 messages=[{"role": "system", "content": "Prompt."}],

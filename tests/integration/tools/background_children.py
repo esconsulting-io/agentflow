@@ -80,6 +80,7 @@ class ProviderCall:
     tool_names: frozenset[str]
     messages: list[dict[str, Any]]
     system: str
+    tool_choice: Any = None
 
     @property
     def agent(self) -> str:
@@ -168,6 +169,7 @@ class ScriptedAnthropic:
             tool_names=frozenset(tool["name"] for tool in body.get("tools", [])),
             messages=body["messages"],
             system=_system_text(body),
+            tool_choice=body.get("tool_choice"),
         )
         self.calls.append(call)
         try:

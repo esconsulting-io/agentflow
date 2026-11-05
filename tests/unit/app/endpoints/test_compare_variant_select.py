@@ -32,6 +32,7 @@ CONVERSATION_ID = RealTestDataFactory.create_unique_id("compare-conversation")
 USER_ID = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('compare-selector')}")
 TENANT = "syncly"
 BASE_ROOT_CALL_ID = "agent_compare_root"
+PRODUCER_USER_ID = canonical_test_user_id("compare-original-producer")
 
 
 def _user() -> AuthenticatedPrincipal:
@@ -103,14 +104,7 @@ async def test_discarded_variant_artifacts_are_superseded():
 
 
 class _FakeCompareVariantRuns:
-    """The losing variants as the select endpoint can observe them.
-
-    Models the only property that matters for durability: a root execution that
-    is still alive keeps inserting ``replaced_at IS NULL`` rows, so any replace
-    pass that runs while it lives leaves a fresh active row behind — the row
-    that reappears on reload. Cancelling is what stops the inserts, and a run
-    only goes inactive once it has been asked to stop and has wound down.
-    """
+    """Wire-only selection results and cancellation delivery; PG owns actual fencing."""
 
     def __init__(self, root_call_ids: Sequence[str], *, waits_until_settled: int = 1) -> None:
         self.active = dict.fromkeys(root_call_ids, True)
@@ -124,6 +118,7 @@ class _FakeCompareVariantRuns:
     async def cancel_call(self, call_id: str, *, tenant: str | None = None, user_id: str | None = None) -> bool:
         self.events.append(f"cancel:{call_id}")
         self.cancelled_with.append((call_id, tenant, user_id))
+        call_id = call_id.removesuffix("_response")
         if not self.active.get(call_id, False):
             return False
         self.cancel_requested[call_id] = True
@@ -131,6 +126,7 @@ class _FakeCompareVariantRuns:
 
     async def wait_for_call_inactive(self, call_id: str, *, timeout: float, poll_interval: float) -> bool:
         self.events.append(f"wait:{call_id}")
+        call_id = call_id.removesuffix("_response")
         if not self.active.get(call_id, False):
             return True
         if not self.cancel_requested[call_id]:
@@ -146,8 +142,7 @@ class _FakeCompareVariantRuns:
         replaced = 0
         for root_call_id in root_call_ids:
             replaced += self.active_rows[root_call_id]
-            # A run the UPDATE did not stop writes rows its snapshot never saw.
-            self.active_rows[root_call_id] = 1 if self.active[root_call_id] else 0
+            self.active_rows[root_call_id] = 0
         return replaced
 
 
@@ -163,18 +158,23 @@ def _install_compare_variant_world(
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(origin_type=None, metadata={})),
     )
-    monkeypatch.setattr(
-        conversations.ConversationService,
-        "list_compare_variant_root_call_ids",
-        AsyncMock(return_value=list(group)),
-    )
+
+    async def select_variant(conversation_id, kept_root_call_id, *, selector_user_id):
+        assert selector_user_id == USER_ID
+        discarded = [root for root in group if root != kept_root_call_id]
+        replaced = await runs.mark_parts_replaced_by_root_call_ids(conversation_id, discarded)
+        return (
+            list(group),
+            replaced,
+            SimpleNamespace(
+                actor_id=PRODUCER_USER_ID,
+                cancellation_handles=tuple((root, f"{root}_response") for root in discarded),
+            ),
+        )
+
+    monkeypatch.setattr(conversations.ConversationService, "select_compare_variant", select_variant)
     monkeypatch.setattr(conversations, "cancel_call", runs.cancel_call)
     monkeypatch.setattr(conversations, "wait_for_call_inactive", runs.wait_for_call_inactive)
-    monkeypatch.setattr(
-        conversations.ConversationService,
-        "mark_parts_replaced_by_root_call_ids",
-        runs.mark_parts_replaced_by_root_call_ids,
-    )
 
 
 @pytest.mark.asyncio
@@ -186,7 +186,7 @@ async def test_selection_stops_if_authorized_conversation_disappears(
     get_conversation = AsyncMock(return_value=None)
     monkeypatch.setattr(conversations.ConversationService, "get_conversation", get_conversation)
     list_variants = AsyncMock()
-    monkeypatch.setattr(conversations.ConversationService, "list_compare_variant_root_call_ids", list_variants)
+    monkeypatch.setattr(conversations.ConversationService, "select_compare_variant", list_variants)
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations.select_compare_variant(
@@ -200,14 +200,10 @@ async def test_selection_stops_if_authorized_conversation_disappears(
     list_variants.assert_not_awaited()
 
 
-async def test_selecting_mid_stream_cancels_losers_before_replacing_their_parts(
+async def test_selecting_mid_stream_delivers_private_handles_after_durable_selection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Picking early is the point, so the losers are usually still streaming.
-
-    Without the cancel, every row the loser writes after the UPDATE stays active
-    and comes back on reload — the bug this endpoint exists to fix.
-    """
+    """The selecting editor is not the execution identity that owns cancellation."""
     kept = BASE_ROOT_CALL_ID
     loser = f"{BASE_ROOT_CALL_ID}__v1"
     runs = _FakeCompareVariantRuns([loser])
@@ -221,15 +217,15 @@ async def test_selecting_mid_stream_cancels_losers_before_replacing_their_parts(
 
     assert response.discarded_root_call_ids == [loser]
     assert runs.active_rows[loser] == 0
-    assert runs.cancelled_with == [(loser, TENANT, USER_ID)]
-    assert runs.events.index(f"cancel:{loser}") < runs.events.index("replace")
+    assert runs.cancelled_with == [(f"{loser}_response", TENANT, PRODUCER_USER_ID)]
+    assert runs.events.index("replace") < runs.events.index(f"cancel:{loser}_response")
     assert response.parts_replaced == 1
 
 
-async def test_selecting_mid_stream_sweeps_rows_an_unsettled_loser_wrote_after_the_update(
+async def test_draining_revoked_loser_does_not_trigger_another_replacement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A loser that outlives the first settle window still gets swept."""
+    """Delivery can remain unsettled without a second selection or guessed cleanup pass."""
     kept = BASE_ROOT_CALL_ID
     loser = f"{BASE_ROOT_CALL_ID}__v1"
     runs = _FakeCompareVariantRuns([loser], waits_until_settled=2)
@@ -242,9 +238,8 @@ async def test_selecting_mid_stream_sweeps_rows_an_unsettled_loser_wrote_after_t
     )
 
     assert runs.active_rows[loser] == 0
-    assert runs.replaced_with == [[loser], [loser]]
-    # The row the loser inserted around the first UPDATE is counted by the sweep.
-    assert response.parts_replaced == 2
+    assert runs.replaced_with == [[loser]]
+    assert response.parts_replaced == 1
 
 
 async def test_selection_never_cancels_the_kept_variant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,7 +256,10 @@ async def test_selection_never_cancels_the_kept_variant(monkeypatch: pytest.Monk
     )
 
     assert response.kept_root_call_id == kept
-    assert [call_id for call_id, _tenant, _user_id in runs.cancelled_with] == [variants[0], variants[2]]
+    assert [call_id for call_id, _tenant, _user_id in runs.cancelled_with] == [
+        f"{variants[0]}_response",
+        f"{variants[2]}_response",
+    ]
     assert runs.replaced_with == [[variants[0], variants[2]]]
 
 
@@ -281,5 +279,5 @@ async def test_selecting_after_the_losers_finished_skips_the_settle_wait(
         current_user=_user(),
     )
 
-    assert runs.events == [f"cancel:{loser}", "replace"]
+    assert runs.events == ["replace", f"cancel:{loser}_response"]
     assert response.parts_replaced == 1

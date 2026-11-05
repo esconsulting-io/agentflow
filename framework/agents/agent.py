@@ -6,7 +6,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Mapping
 import contextlib
 import dataclasses
 from datetime import datetime
@@ -71,6 +71,14 @@ from framework.artifacts.child_drafts import ArtifactAuthoringScope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.artifacts.runtime import list_runtime_artifacts
 from framework.cancellation import OperationCancelled
+from framework.citations.authority import CitationAuthority, admitted_citation_authority, response_source_hint
+from framework.citations.egress import CitationInvocation, expand_citation_arguments, prepare_citation_invocation
+from framework.citations.handles import CitationHandleContractError
+from framework.citations.keys import (
+    CITATION_AUTHORITY_METADATA_KEY,
+    CITATION_CONTENT_FORMAT_KEY,
+    CITATION_SOURCE_HINT_KEY,
+)
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
@@ -607,7 +615,7 @@ def _is_client_visible_content_delta(event: Event) -> bool:
 
 def _response_format_validation_error_event(
     context: ExecutionContext,
-    error: ResponseFormatValidationError,
+    error: ResponseFormatValidationError | CitationHandleContractError,
 ) -> Event:
     logger.warning(
         "Generated response did not satisfy its output contract",
@@ -690,13 +698,24 @@ def _active_turn_system_message(content: str) -> dict[str, Any]:
     }
 
 
+def _public_turn_content(result: ChatTurnResult) -> str:
+    """The guardrail/judge input must match the text this exact turn publishes."""
+    if result.canonical_structured_response is not None:
+        return result.canonical_structured_response
+    if result.citation_invocation is not None:
+        return result.citation_invocation.expand(result.content)
+    return result.content
+
+
 def _build_final_response_delta(context: ExecutionContext, turn_result: ChatTurnResult) -> Event:
     """Give the final delta and persisted turn one sequence identity."""
+    if turn_result.canonical_structured_response is None:
+        raise RuntimeError("Structured response must pass its public schema gate before publication")
     published_seq = context.next_seq()
     turn_result.content_start_seq = published_seq
     return Event.delta(
         call_id=context.call_id,
-        content=turn_result.content,
+        content=turn_result.canonical_structured_response,
         parent_call_id=context.parent_call_id,
         root_call_id=context.root_call_id,
         metadata=context.metadata,
@@ -1181,8 +1200,58 @@ class Agent(PromptMixin, Executable):
                 kwargs.get("request_context"), configured_retrieval_mode=self.config.retrieval_mode
             )
             agent = await self.with_runtime_tool_catalog() if required_run_tools else self
-            async for event in super(Agent, agent).run(input=input, **kwargs):
-                yield event
+            from framework.services.agent_chat_runtime import derive_run_status_from_events, settle_conversation_run
+            from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+            from framework.utils.kwargs_utils import build_call_id
+
+            conversation_id = kwargs.get("conversation_id")
+            call_id = kwargs.get("call_id")
+            if conversation_id is not None and call_id is None:
+                call_id = build_call_id("agent")
+                kwargs["call_id"] = call_id
+            async with standalone_conversation_writer(
+                conversation_id=conversation_id,
+                call_id=call_id,
+                parent_call_id=kwargs.get("parent_call_id"),
+                user_id=kwargs.get("user_id"),
+                message_id=kwargs.get("message_id"),
+                agent_id=self._db_agent_id,
+            ) as standalone_run:
+                response_root = kwargs.get("root_call_id") or call_id
+                binding = bind_response_root(response_root) if conversation_id is not None else contextlib.nullcontext()
+                terminal_events = []
+                observed_outcome = []
+                with binding:
+                    if conversation_id is not None:
+                        from framework.database.connection import get_async_session
+                        from framework.services.response_write_fences import fence_generated_writer_in_session
+
+                        async with get_async_session() as session, session.begin():
+                            await fence_generated_writer_in_session(
+                                session,
+                                conversation_id,
+                                root_call_id=response_root,
+                                call_id=call_id,
+                                parent_call_id=kwargs.get("parent_call_id"),
+                                required=True,
+                            )
+                    async for event in super(Agent, agent).run(input=input, **kwargs):
+                        if standalone_run is not None:
+                            if event.type in {EventType.ERROR, EventType.END}:
+                                observed_outcome.append(event)
+                            if event.type == EventType.END and event.call_id == call_id:
+                                terminal_events.append(event)
+                                continue
+                        yield event
+                    if standalone_run is not None:
+                        status, error_info = derive_run_status_from_events(observed_outcome, root_call_id=call_id)
+                        failure = await settle_conversation_run(
+                            run_id=standalone_run.id, status=status, error_info=error_info
+                        )
+                        if failure is not None:
+                            raise RuntimeError("Standalone conversation run could not finalize")
+                        for event in terminal_events:
+                            yield event
         finally:
             set_agent_id(previous_agent_id)
             set_agent_name(previous_agent_name)
@@ -2314,6 +2383,11 @@ class Agent(PromptMixin, Executable):
                 open_stream_result["attempts"] += 1
                 try:
                     await _ensure_provider_context_budget()
+                    if context.conversation_id:
+                        authority = admitted_citation_authority(
+                            working_messages, conversation_id=context.conversation_id, call_id=context.call_id
+                        )
+                        context.citation_invocation = await prepare_citation_invocation(authority, surface="live")
                     stream = await asyncio.wait_for(
                         self.llm_service.create_response(**create_response_kwargs),
                         timeout=self._llm_timeout,
@@ -2594,6 +2668,7 @@ class Agent(PromptMixin, Executable):
                     msg_id_for_artifacts,
                     expand_cache_refs=(context.depth == 0),
                     allowed_artifact_types=allowed_artifact_types,
+                    citation_invocation=context.citation_invocation,
                     authoring_scope=ArtifactAuthoringScope(
                         conversation_id=context.conversation_id,
                         agent_call_id=context.call_id,
@@ -3262,6 +3337,35 @@ class Agent(PromptMixin, Executable):
         last_durable_checkpoint_len = 0
         durable_write_task: asyncio.Task[Any] | None = None
         preserved_artifact_markers = ""
+        context.citation_invocation = None
+        turn_citations: CitationInvocation | None = None
+        citation_stream_events: dict[str, Event] = {}
+        outward_content_length = 0
+
+        def _citation_metadata() -> dict[str, Any]:
+            if turn_citations is None:
+                return {}
+            return {CITATION_AUTHORITY_METADATA_KEY: turn_citations.authority.to_metadata()}
+
+        def _outward_delta(event: Event, channel: str) -> Event:
+            nonlocal turn_citations, outward_content_length
+            if turn_citations is None:
+                turn_citations = context.citation_invocation
+            if turn_citations is None and context.conversation_id is not None:
+                # Custom chat producers without admitted input cannot resolve
+                # guessed refs, even when their conversation is accessible.
+                turn_citations = CitationInvocation(
+                    CitationAuthority(context.conversation_id, context.call_id, (), ()),
+                    {},
+                    surface="unadmitted_stream",
+                )
+            rendered = event.content
+            if turn_citations is not None and not (channel == "text" and params is not None and params.response_format):
+                citation_stream_events[channel] = event
+                rendered = turn_citations.feed(channel, event.content)
+            if channel == "text":
+                outward_content_length += len(rendered)
+            return dataclasses.replace(event, content=rendered)
 
         async def _run_durable_write(coro: Awaitable[Any], stream_state: str) -> None:
             try:
@@ -3306,6 +3410,7 @@ class Agent(PromptMixin, Executable):
                         "part_id": part_id,
                         "status": "pending_reflection" if pending_reflection else "streaming",
                         "extra_metadata": {
+                            **_citation_metadata(),
                             "content_type": "text",
                             "stream_state": "pending_reflection" if pending_reflection else "streaming",
                             "partial": True,
@@ -3358,6 +3463,7 @@ class Agent(PromptMixin, Executable):
                             content=content_buffer,
                             started_at=content_started_at,
                             stream_state=persisted_stream_state,
+                            extra_metadata=_citation_metadata(),
                         )
                         await _run_durable_write(begin_coro, "streaming")
                     else:
@@ -3467,6 +3573,8 @@ class Agent(PromptMixin, Executable):
             ) as owned_stream:
                 async for event, payload in owned_stream:
                     if payload is not None:
+                        if turn_citations is None:
+                            turn_citations = context.citation_invocation
                         saw_terminal_payload = True
                         turn_completion_phase = payload.turn_completion_phase
                         final_response = payload.final_response
@@ -3479,13 +3587,16 @@ class Agent(PromptMixin, Executable):
                                 content_completed_at = content_started_at
                                 await _checkpoint_durable_text()
                                 yield (
-                                    Event.delta(
-                                        call_id=context.call_id,
-                                        content=final_response,
-                                        parent_call_id=context.parent_call_id,
-                                        root_call_id=context.root_call_id,
-                                        metadata=context.metadata,
-                                        seq=synthetic_seq,
+                                    _outward_delta(
+                                        Event.delta(
+                                            call_id=context.call_id,
+                                            content=final_response,
+                                            parent_call_id=context.parent_call_id,
+                                            root_call_id=context.root_call_id,
+                                            metadata=context.metadata,
+                                            seq=synthetic_seq,
+                                        ),
+                                        "text",
                                     ),
                                     None,
                                 )
@@ -3498,13 +3609,16 @@ class Agent(PromptMixin, Executable):
                                     content_enclosing_phase.sample()
                                     await _checkpoint_durable_text()
                                     yield (
-                                        Event.delta(
-                                            call_id=context.call_id,
-                                            content=missing_suffix,
-                                            parent_call_id=context.parent_call_id,
-                                            root_call_id=context.root_call_id,
-                                            metadata=context.metadata,
-                                            seq=synthetic_seq,
+                                        _outward_delta(
+                                            Event.delta(
+                                                call_id=context.call_id,
+                                                content=missing_suffix,
+                                                parent_call_id=context.parent_call_id,
+                                                root_call_id=context.root_call_id,
+                                                metadata=context.metadata,
+                                                seq=synthetic_seq,
+                                            ),
+                                            "text",
                                         ),
                                         None,
                                     )
@@ -3533,6 +3647,8 @@ class Agent(PromptMixin, Executable):
                     reasoning_enclosing_phase.observe(event)
                     if event.type == EventType.DELTA:
                         if isinstance(event.content, str):
+                            if turn_citations is None:
+                                turn_citations = context.citation_invocation
                             if is_reasoning_content_type(getattr(event.metadata, "content_type", None)):
                                 if reasoning_segment_start_seq is None:
                                     reasoning_segment_start_seq = (
@@ -3542,7 +3658,7 @@ class Agent(PromptMixin, Executable):
                                 reasoning_completed_at = event.timestamp
                                 reasoning_buffer += event.content
                                 reasoning_enclosing_phase.sample()
-                                yield event, None
+                                yield _outward_delta(event, "reasoning"), None
                                 continue
                             if not content_buffer:
                                 content_segment_start_seq = event.seq if type(event.seq) is int else context.next_seq()
@@ -3551,7 +3667,7 @@ class Agent(PromptMixin, Executable):
                             content_completed_at = event.timestamp
                             content_enclosing_phase.sample()
                             await _checkpoint_durable_text()
-                            yield event, None
+                            yield _outward_delta(event, "text"), None
                         elif isinstance(event.content, dict) and get_live_stream_content_type(event.content):
                             yield event, None
                     elif event.type == EventType.ERROR:
@@ -3663,6 +3779,15 @@ class Agent(PromptMixin, Executable):
                         raise_on_failure=False,
                     )
 
+        # Complete this provider round before another request can admit sources.
+        if turn_citations is not None:
+            for channel, source_event in citation_stream_events.items():
+                tail = turn_citations.finish(channel)
+                if tail:
+                    if channel == "text":
+                        outward_content_length += len(tail)
+                    yield dataclasses.replace(source_event, content=tail, seq=context.next_seq()), None
+
         if turn_generation_feedback and content_buffer:
             # Public control frame: trace phases can be omitted from SSE. The
             # range/count lets clients retract even coalesced text deltas while
@@ -3674,7 +3799,7 @@ class Agent(PromptMixin, Executable):
                         "status": "repairing_generated_content",
                         RESULT_SEGMENT_DISCARD_KEY: context.call_id,
                         "result_segment_start_seq": content_segment_start_seq,
-                        "result_segment_characters": len(content_buffer),
+                        "result_segment_characters": outward_content_length,
                     },
                 ),
                 None,
@@ -3738,6 +3863,7 @@ class Agent(PromptMixin, Executable):
                 reasoning_started_at=reasoning_started_at,
                 reasoning_completed_at=reasoning_completed_at,
                 durable_text_part_id=durable_text_part_id,
+                citation_invocation=turn_citations,
                 thinking_blocks=turn_thinking_blocks,
                 reasoning_items=turn_reasoning_items,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
@@ -4359,6 +4485,10 @@ class Agent(PromptMixin, Executable):
             raise ValueError("max_turns must be an integer")
         if resolved_max_turns < 0:
             raise ValueError("max_turns must be greater than or equal to 0")
+        resumed_turn_budget = self._native_turn_budget_resume(context)
+        if resumed_turn_budget is not None:
+            admitted_budget, _state = _RunState.parse_turn_budget_checkpoint(resumed_turn_budget)
+            resolved_max_turns = admitted_budget.base_max_turns
 
         resolved_tenant_model = None
         if resolved_max_turns > 0:
@@ -4619,6 +4749,8 @@ class Agent(PromptMixin, Executable):
 
         max_reflection_attempts = self.config.max_reflection_attempts
         effective_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection
+        if resumed_turn_budget is not None:
+            effective_reflection = cast(bool, resumed_turn_budget["effective_reflection"])
 
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
@@ -4711,7 +4843,7 @@ class Agent(PromptMixin, Executable):
         # anything else slipped between span-open and return) would
         # otherwise leak the span.
         try:
-            return _RunState(
+            run_state = _RunState(
                 request_context=request_context,
                 response_chain=response_chain,
                 executor=executor,
@@ -4754,6 +4886,9 @@ class Agent(PromptMixin, Executable):
                     else None
                 ),
             )
+            if resumed_turn_budget is not None:
+                run_state.restore_turn_budget_checkpoint(resumed_turn_budget)
+            return run_state
         except Exception as exc:
             mark_llmobs_span_error(
                 span=llmobs_handle.span,
@@ -4799,6 +4934,8 @@ class Agent(PromptMixin, Executable):
                         yield event
                     if turn_outcome is not None:
                         outcome = turn_outcome
+
+            await self._checkpoint_native_turn_budget(context, run_state)
 
             if outcome == TurnOutcome.COMPLETED:
                 take_turn = False
@@ -4901,6 +5038,44 @@ class Agent(PromptMixin, Executable):
                     ),
                     seq=context.next_seq(),
                 )
+
+    @staticmethod
+    def _native_turn_budget_resume(context: ExecutionContext) -> Mapping[str, int | bool] | None:
+        if context.parent_call_id is None or context.conversation_id is None:
+            return None
+        from framework.batch.job_store import current_job_claim, sub_agent_async_job_id
+        from framework.execution.delegation_events import resumed_delegation
+
+        task_id = sub_agent_async_job_id(context.conversation_id, context.call_id)
+        state = resumed_delegation(task_id)
+        if state is None:
+            return None
+        claim = current_job_claim()
+        if (
+            claim is None
+            or claim.job_id != task_id
+            or claim.token != state.claim_token
+            or claim.generation != state.claim_generation
+        ):
+            raise PermissionError("Native turn-budget resume lost its exact processing claim")
+        return state.turn_budget_checkpoint
+
+    @staticmethod
+    async def _checkpoint_native_turn_budget(context: ExecutionContext, run_state: _RunState) -> None:
+        if context.parent_call_id is None or context.conversation_id is None:
+            return
+        from framework.batch.job_store import current_job_claim, sub_agent_async_job_id
+
+        claim = current_job_claim()
+        if (
+            claim is None
+            or claim.job_id != sub_agent_async_job_id(context.conversation_id, context.call_id)
+            or not claim.native_wait_registered.is_set()
+        ):
+            return
+        from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
+
+        await save_delegation_turn_budget_checkpoint(claim, run_state.capture_turn_budget_checkpoint())
 
     async def _reclaimed_scope_parts(self, context: ExecutionContext) -> list[ConversationPartData]:
         """A reclaimed background invocation's own persisted scope, so it resumes instead of starting over.
@@ -5203,6 +5378,7 @@ class Agent(PromptMixin, Executable):
         if context.cancellation_token and context.cancellation_token.is_set():
             raise OperationCancelled(context.call_id)
         ts.turn += 1
+        await self._checkpoint_native_turn_budget(context, run_state)
 
         should_check_pending_injections = bool(context.parent_call_id and context.conversation_id)
         if should_check_pending_injections and run_state.is_blocking_sub_agent:
@@ -5565,6 +5741,7 @@ class Agent(PromptMixin, Executable):
                 # stream made no client-visible progress, so reuse the same
                 # budget slot on the next loop iteration.
                 ts.refund_unproductive_turn()
+                await self._checkpoint_native_turn_budget(context, run_state)
                 backoff_seconds = 0.5 * ts.turn_stream_retries
                 async for retry_event in self._emit_turn_retry_backoff(
                     context=context,
@@ -5591,6 +5768,7 @@ class Agent(PromptMixin, Executable):
                 ts.artifact_contract_repaired = True
                 await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
                 ts.refund_unproductive_turn()
+                await self._checkpoint_native_turn_budget(context, run_state)
                 context.conversation_history.append(
                     _active_turn_system_message(
                         f"Your reply was not delivered: {exc} Create the artifact with its tool before "
@@ -5674,6 +5852,7 @@ class Agent(PromptMixin, Executable):
             # Reevaluate co-emitted tool calls after repairing the rejected candidate;
             # dispatching them now could act on content that failed validation.
             ts.refund_unproductive_turn()
+            await self._checkpoint_native_turn_budget(context, run_state)
             yield None, TurnOutcome.CONTINUE
             return
 
@@ -5749,6 +5928,7 @@ class Agent(PromptMixin, Executable):
                 context.conversation_history.append(_active_turn_system_message(assessment.feedback))
                 if assessment.generation_rejected:
                     ts.refund_unproductive_turn()
+                    await self._checkpoint_native_turn_budget(context, run_state)
                 elif assessment.reflection_rejected:
                     run_state.turn_budget.grant_reflection_extension()
                 else:
@@ -5801,7 +5981,7 @@ class Agent(PromptMixin, Executable):
                 None,
             )
             self._schedule_background_response_guardrails(
-                content=turn_result.content,
+                content=_public_turn_content(turn_result),
                 context=context,
                 run_state=run_state,
             )
@@ -5839,6 +6019,7 @@ class Agent(PromptMixin, Executable):
             # same number and the retry reuses this budget slot instead of
             # silently consuming one of the user's ``max_turns``.
             ts.refund_unproductive_turn()
+            await self._checkpoint_native_turn_budget(context, run_state)
             backoff_seconds = _empty_response_retry_backoff(ts.empty_response_retries)
             async for retry_event in self._emit_turn_retry_backoff(
                 context=context,
@@ -5975,6 +6156,15 @@ class Agent(PromptMixin, Executable):
                                 "parent_call_id": text_parent,
                                 "root_call_id": context.root_call_id,
                                 "content": turn_result.reasoning,
+                                "extra_metadata": (
+                                    {
+                                        CITATION_AUTHORITY_METADATA_KEY: (
+                                            turn_result.citation_invocation.authority.to_metadata()
+                                        )
+                                    }
+                                    if turn_result.citation_invocation is not None
+                                    else {}
+                                ),
                                 "seq": turn_result.reasoning_start_seq,
                                 "fallback_content_seq": turn_result.content_start_seq,
                                 "started_at": iso_or_none(turn_result.reasoning_started_at),
@@ -6011,6 +6201,7 @@ class Agent(PromptMixin, Executable):
             # text is persisted under the deterministic outbox part id below.
             outbox_part_id = _segment_part_id(context, "outbox_text", turn_result.content_start_seq)
             run_state.turn_state.last_assistant_content = turn_result.content
+            run_state.turn_state.last_assistant_citations = turn_result.citation_invocation
             run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id or outbox_part_id
             run_state.turn_state.last_assistant_finish_reason = turn_result.finish_reason
             run_state.turn_state.last_assistant_content_streamed = True
@@ -6091,6 +6282,7 @@ class Agent(PromptMixin, Executable):
                     # this phase, so the largest span in a turn stops being a
                     # single opaque bar.
                     trace_parent_call_id=dispatch_phase.call_id,
+                    turn_budget_checkpoint=run_state.capture_turn_budget_checkpoint(),
                 ):
                     if context.cancellation_token and context.cancellation_token.is_set():
                         # The executor drains the in-flight batch on cancel so every
@@ -6180,8 +6372,9 @@ class Agent(PromptMixin, Executable):
         reflection_result = None
         judge_errored = False
         try:
+            response_for_reflection = expand_citation_arguments(turn_result.content, turn_result.citation_invocation)
             async for event in self.reflect(
-                turn_result.content,
+                response_for_reflection,
                 run_state.original_user_content,
                 context.conversation_history,
                 call_id=reflection_call_id,
@@ -6309,7 +6502,13 @@ class Agent(PromptMixin, Executable):
         if response_format is not None:
             try:
                 validate_response(turn_result.content, response_format)
-            except ResponseFormatValidationError as exc:
+                payload = json.loads(turn_result.content)
+                expanded = expand_citation_arguments(payload, turn_result.citation_invocation)
+                canonical = json.dumps(expanded, ensure_ascii=False) if expanded != payload else turn_result.content
+                if canonical != turn_result.content:
+                    validate_response(canonical, response_format)
+                turn_result.canonical_structured_response = canonical
+            except (ResponseFormatValidationError, CitationHandleContractError) as exc:
                 await self._discard_candidate_response(
                     context=context,
                     run_state=run_state,
@@ -6351,7 +6550,7 @@ class Agent(PromptMixin, Executable):
         response_guardrail_task = (
             asyncio.create_task(
                 evaluate_guardrails(
-                    turn_result.content,
+                    _public_turn_content(turn_result),
                     response_guardrails,
                     stage="response",
                     tenant=get_tenant_id(),
@@ -6467,7 +6666,7 @@ class Agent(PromptMixin, Executable):
         reflection_rejected = reflection_request == "refine"
         try:
             evaluation = await self._evaluate_blocking_response_guardrails(
-                content=turn_result.content,
+                content=_public_turn_content(turn_result),
                 guardrails=response_guardrails,
                 context=context,
                 run_id=run_state.guardrail_run_id,
@@ -6842,6 +7041,11 @@ class Agent(PromptMixin, Executable):
                 seq=turn_result.reasoning_start_seq,
                 fallback_content_seq=turn_result.content_start_seq,
                 phase=phase_reasoning,
+                citation_metadata=(
+                    {CITATION_AUTHORITY_METADATA_KEY: turn_result.citation_invocation.authority.to_metadata()}
+                    if turn_result.citation_invocation is not None
+                    else None
+                ),
                 started_at=turn_result.reasoning_started_at,
                 completed_at=turn_result.reasoning_completed_at,
             )
@@ -6914,7 +7118,13 @@ class Agent(PromptMixin, Executable):
             and last_turn.get("content") == turn_result.content
         ):
             return
-        context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
+        message: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": turn_result.content}
+        if turn_result.citation_invocation is not None:
+            message[CITATION_SOURCE_HINT_KEY] = response_source_hint(
+                turn_result.citation_invocation.authority,
+                content_format="json" if turn_result.canonical_structured_response is not None else "text",
+            )
+        context.conversation_history.append(message)
 
     async def _run_forced_final_turn(
         self,
@@ -6967,17 +7177,19 @@ class Agent(PromptMixin, Executable):
 
         forced_result: ChatTurnResult | None = None
         forced_buffered_events: list[Event] = []
-        empty_retries = 0
-        guardrail_retries = 0
+        ts = run_state.turn_state
         try:
-            total_attempts = (
-                1
-                + _EMPTY_RESPONSE_MAX_RETRIES
-                + run_state.max_response_guardrail_retries
-                + remaining_reflection_attempts
-                + run_state.turn_state.generation_repairs_remaining
-            )
-            for _forced_attempt in range(total_attempts):
+            if ts.forced_final_attempt_limit == 0:
+                ts.forced_final_attempt_limit = (
+                    1
+                    + _EMPTY_RESPONSE_MAX_RETRIES
+                    + run_state.max_response_guardrail_retries
+                    + remaining_reflection_attempts
+                    + run_state.turn_state.generation_repairs_remaining
+                )
+            for _forced_attempt in range(ts.forced_final_attempts, ts.forced_final_attempt_limit):
+                ts.forced_final_attempts += 1
+                await self._checkpoint_native_turn_budget(context, run_state)
                 will_reflect = (
                     run_state.effective_reflection
                     and run_state.turn_state.reflection_attempts < run_state.max_reflection_attempts
@@ -7044,7 +7256,7 @@ class Agent(PromptMixin, Executable):
                         response_format=response_format,
                         response_guardrails=response_guardrails,
                         will_reflect=will_reflect,
-                        response_guardrail_attempts=guardrail_retries,
+                        response_guardrail_attempts=ts.forced_final_guardrail_retries,
                     ):
                         if assessment_event is not None:
                             yield assessment_event
@@ -7052,7 +7264,7 @@ class Agent(PromptMixin, Executable):
                             assessment = assessment_result
                     if assessment is None:
                         raise RuntimeError("Final candidate assessment did not return a result")
-                    guardrail_retries = assessment.response_guardrail_attempts
+                    ts.forced_final_guardrail_retries = assessment.response_guardrail_attempts
                     if assessment.terminal_event is not None:
                         yield assessment.terminal_event
                         return
@@ -7071,11 +7283,15 @@ class Agent(PromptMixin, Executable):
                         temporary_messages.append(feedback_message)
                         continue
                     break
-                if empty_retries < _EMPTY_RESPONSE_MAX_RETRIES:
-                    empty_retries += 1
-                    logger.warning(f"Forced final turn returned empty response, retrying (attempt {empty_retries})")
-                    yield self._turn_status_event(context, _empty_response_retry_status_content(empty_retries))
-                    await asyncio.sleep(_empty_response_retry_backoff(empty_retries))
+                if ts.forced_final_empty_retries < _EMPTY_RESPONSE_MAX_RETRIES:
+                    ts.forced_final_empty_retries += 1
+                    logger.warning(
+                        f"Forced final turn returned empty response, retrying (attempt {ts.forced_final_empty_retries})"
+                    )
+                    yield self._turn_status_event(
+                        context, _empty_response_retry_status_content(ts.forced_final_empty_retries)
+                    )
+                    await asyncio.sleep(_empty_response_retry_backoff(ts.forced_final_empty_retries))
                     continue
                 break
         finally:
@@ -7121,7 +7337,7 @@ class Agent(PromptMixin, Executable):
                 },
             )
             self._schedule_background_response_guardrails(
-                content=forced_result.content,
+                content=_public_turn_content(forced_result),
                 context=context,
                 run_state=run_state,
             )
@@ -7140,6 +7356,7 @@ class Agent(PromptMixin, Executable):
             fallback_seq = context.next_seq()
             fallback_result = ChatTurnResult(
                 content=fallback_content,
+                citation_invocation=run_state.turn_state.last_assistant_citations,
                 tool_calls=[],
                 reasoning="",
                 content_start_seq=fallback_seq,
@@ -7150,11 +7367,11 @@ class Agent(PromptMixin, Executable):
             if response_guardrails:
                 try:
                     evaluation = await self._evaluate_blocking_response_guardrails(
-                        content=fallback_content,
+                        content=_public_turn_content(fallback_result),
                         guardrails=response_guardrails,
                         context=context,
                         run_id=run_state.guardrail_run_id,
-                        attempt=guardrail_retries + 1,
+                        attempt=ts.forced_final_guardrail_retries + 1,
                         started_at=time.perf_counter(),
                     )
                 except _ResponseGuardrailEvaluationError:
@@ -7171,9 +7388,22 @@ class Agent(PromptMixin, Executable):
                     return
             logger.warning("Forced final turn empty after retry; falling back to last streamed assistant answer.")
             if not run_state.turn_state.last_assistant_content_streamed:
+                from framework.citations.egress import expand_visible_citation_parts
+
+                published_fallback = fallback_content
+                if run_state.turn_state.last_assistant_part_id is not None:
+                    source = await ConversationService.get_conversation_part(
+                        run_state.turn_state.last_assistant_part_id, conversation_id=context.conversation_id
+                    )
+                    if source is None or source.content != fallback_content:
+                        raise RuntimeError("Preloaded fallback does not match its owned assistant segment")
+                    [visible_source] = await expand_visible_citation_parts([source], surface="resumed_fallback")
+                    published_fallback = visible_source.content
+                else:
+                    published_fallback = expand_citation_arguments(fallback_content, None)
                 yield Event.delta(
                     call_id=context.call_id,
-                    content=fallback_content,
+                    content=published_fallback,
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     metadata=context.metadata,
@@ -7192,7 +7422,7 @@ class Agent(PromptMixin, Executable):
             if fallback_result.finish_reason == "length":
                 yield self._response_length_limit_event(context)
             self._schedule_background_response_guardrails(
-                content=fallback_content,
+                content=_public_turn_content(fallback_result),
                 context=context,
                 run_state=run_state,
             )
@@ -7547,6 +7777,17 @@ class Agent(PromptMixin, Executable):
         if not turn_result.content or not context.conversation_id:
             return
 
+        if turn_result.citation_invocation is not None:
+            extra_metadata = {
+                **(extra_metadata if extra_metadata is not None else {}),
+                CITATION_AUTHORITY_METADATA_KEY: turn_result.citation_invocation.authority.to_metadata(),
+            }
+        if turn_result.canonical_structured_response is not None:
+            extra_metadata = {
+                **(extra_metadata if extra_metadata is not None else {}),
+                CITATION_CONTENT_FORMAT_KEY: "json",
+            }
+
         # Anthropic extended-thinking blocks are signed by the provider and
         # MUST be replayed verbatim on chained calls; persist them on the
         # assistant text row so ``build_sub_agent_scoped_history`` can replay
@@ -7703,6 +7944,7 @@ class Agent(PromptMixin, Executable):
         seq: int | None,
         fallback_content_seq: int | None,
         phase: str,
+        citation_metadata: dict[str, Any] | None = None,
         started_at: datetime | None = None,
         completed_at: datetime | None = None,
     ) -> None:
@@ -7722,7 +7964,10 @@ class Agent(PromptMixin, Executable):
                 root_call_id=context.root_call_id,
                 content=content,
                 seq=reasoning_seq,
-                extra_metadata={"show_in_timeline": bool(parent_call_id)},
+                extra_metadata={
+                    **(citation_metadata if citation_metadata is not None else {}),
+                    "show_in_timeline": bool(parent_call_id),
+                },
                 started_at=started_at,
                 completed_at=completed_at,
             )

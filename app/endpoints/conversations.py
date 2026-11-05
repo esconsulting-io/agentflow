@@ -74,6 +74,7 @@ from app.schemas.goals import (
 from framework.agents.agent import Agent
 from framework.budget.context import budget_context_scope
 from framework.cancellation import cancel_call, wait_for_call_inactive
+from framework.citations.egress import expand_visible_citation_parts
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
@@ -130,7 +131,12 @@ from framework.observability.tracing import tag_span
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_candidate_conversation
-from framework.services.artifact_draft_projection import withhold_drafts_from_parts
+from framework.services.artifact_draft_projection import (
+    load_artifact_privacy_context,
+    public_model_messages,
+    public_request_snapshot_payload,
+    withhold_drafts_from_parts,
+)
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
@@ -155,6 +161,7 @@ from framework.services.goal_start_follow_up import (
     run_goal_start_follow_up,
 )
 from framework.services.llm_request_snapshot_service import get_request_snapshot
+from framework.services.response_write_fences import public_writer_metadata
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.datasets import DatasetColumn
 from framework.tools.result_cache import get_result_cache
@@ -164,7 +171,7 @@ from framework.utils.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
@@ -970,7 +977,7 @@ def _conversation_run_to_response(run: ConversationRunData) -> ConversationRunRe
         updated_at=_to_iso(run.updated_at) or "",
         completed_at=_to_iso(run.completed_at),
         error_info=run.error_info,
-        metadata=run.metadata,
+        metadata=public_writer_metadata(run.metadata),
     )
 
 
@@ -984,7 +991,7 @@ def _conversation_marker_to_response(marker: ConversationMarkerData) -> Conversa
         source_type=marker.source_type,
         source_id=marker.source_id,
         value=marker.value,
-        created_at=_to_iso(marker.created_at) or "",
+        created_at=as_utc_aware(marker.created_at).isoformat(),
         updated_at=_to_iso(marker.updated_at) or "",
         resolved_at=_to_iso(marker.resolved_at),
     )
@@ -1102,7 +1109,11 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
         "message_count": getattr(conversation, "message_count", None),
         "attention_status": getattr(conversation, "attention_status", None),
-        "active_goal_attention_since": _to_iso(getattr(conversation, "active_goal_attention_since", None)),
+        "active_goal_attention_since": (
+            as_utc_aware(conversation.active_goal_attention_since).isoformat()
+            if conversation.active_goal_attention_since is not None
+            else None
+        ),
         **_goal_summary(metadata),
         "access_level": getattr(conversation, "access_level", None),
     }
@@ -1597,16 +1608,18 @@ async def _build_conversation_stream_snapshot(
         ),
         asyncio.gather(
             list_budget_warnings_for_viewer(conversation_id, user_id),
-            db.get_artifact_draft_ids(conversation_id),
+            load_artifact_privacy_context(conversation_id),
             return_exceptions=True,
         ),
     )
     metrics = _unwrap_gathered_result(metrics_result)
     attachments = _unwrap_gathered_result(attachments_result)
+    artifact_privacy = _unwrap_gathered_result(draft_ids_result)
     parts = withhold_drafts_from_parts(
         _unwrap_gathered_result(parts_result),
-        _unwrap_gathered_result(draft_ids_result),
+        artifact_privacy,
     )
+    parts = await expand_visible_citation_parts(parts, surface="conversation_stream")
     run_result = _unwrap_gathered_result(run_result_value)
     markers = _unwrap_gathered_result(markers_result)
     budget_warnings = _unwrap_gathered_result(budget_warnings_result)
@@ -2618,12 +2631,14 @@ async def _cancel_compare_variant_runs(
     tenant: str | None,
     user_id: str | None,
 ) -> list[str]:
-    """Flip the cancel token on each losing variant; return the ones that were live.
+    """Deliver recorded private response handles; return those still live.
 
     Compare variants are sibling root executions of a single turn and only
     variant 0 owns the turn's ``conversation_runs`` row, so the conversation-wide
     helper cannot express "stop these two, keep that one" — each loser is
-    cancelled by its own handle. A handle the registry no longer knows has
+    cancelled by its saved private handle under the producer's actor. The public
+    turn root is never substituted for an unproven historical handle. A handle
+    the registry no longer knows has
     already finished and needs no settle wait.
     """
     cancelled: list[str] = []
@@ -2670,10 +2685,9 @@ async def select_compare_variant(
     active-view readers stop showing them, while cost and usage rows survive —
     the variants really were generated and really were billed.
 
-    Picking early is the point of the feature, so the common case is selecting
-    mid-stream: the losing runs are cancelled before their parts are replaced,
-    because a run that outlives the UPDATE keeps inserting fresh active rows
-    that reappear on reload.
+    Selection atomically revokes the recorded losing response scopes and replaces
+    their active parts before cancellation delivery. A delayed loser cannot
+    append new active rows after selection, even if delivery is unavailable.
     """
     # Selecting discards the sibling variants, so this is a write.
     conversation = await _require_conversation_mutation_access(
@@ -2684,37 +2698,34 @@ async def select_compare_variant(
     if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-    sibling_root_call_ids = await ConversationService.list_compare_variant_root_call_ids(
-        conversation_id=conversation_id,
-        root_call_id=payload.root_call_id,
-    )
-    if payload.root_call_id not in sibling_root_call_ids:
+    try:
+        from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
+
+        sibling_root_call_ids, parts_replaced, writer = await ConversationService.select_compare_variant(
+            conversation_id, payload.root_call_id, selector_user_id=current_user.user_id
+        )
+    except RootTurnAuthorityLost as exc:
+        raise HTTPException(status_code=409, detail="Selected compare response is no longer available.") from exc
+    except ValueError as exc:
         raise HTTPException(
             status_code=404,
             detail=f"No compare variant {payload.root_call_id!r} in conversation {conversation_id}.",
-        )
+        ) from exc
 
-    discarded = [root_call_id for root_call_id in sibling_root_call_ids if root_call_id != payload.root_call_id]
-    # Cancel before replacing. In-flight part inserts take no lock on the
-    # conversation row, so an UPDATE that lands first cannot stop a losing run
-    # from writing more ``replaced_at IS NULL`` rows behind it.
+    discarded = [root for root in sibling_root_call_ids if root != payload.root_call_id]
+    # Historical groups have no registered private handles. Do not guess an
+    # active cancellation token from a public root or the selecting editor.
     cancelled = await _cancel_compare_variant_runs(
-        discarded,
+        [handle for _root, handle in writer.cancellation_handles] if writer is not None else [],
         tenant=current_user.tenant_name,
-        user_id=current_user.user_id,
+        user_id=writer.actor_id if writer is not None else None,
     )
     unsettled = await _wait_for_compare_variant_runs_to_stop(cancelled)
-    parts_replaced = await ConversationService.mark_parts_replaced_by_root_call_ids(conversation_id, discarded)
-    if unsettled:
-        # A loser still running when the UPDATE ran may have inserted rows that
-        # UPDATE could not see, so give it one more settle window and sweep.
-        unsettled = await _wait_for_compare_variant_runs_to_stop(unsettled)
-        parts_replaced += await ConversationService.mark_parts_replaced_by_root_call_ids(conversation_id, discarded)
     if unsettled:
         logger.warning(
-            "Compare variant runs did not settle before their parts were replaced",
+            "Revoked compare responses are still draining",
             event="compare_variant_cancellation_not_settled",
-            data={"conversation_id": conversation_id, "root_call_ids": unsettled},
+            data={"conversation_id": conversation_id, "cancellation_handles": unsettled},
         )
     logger.info(
         "Compare variant selected",
@@ -2722,7 +2733,8 @@ async def select_compare_variant(
             "conversation_id": conversation_id,
             "kept_root_call_id": payload.root_call_id,
             "discarded_root_call_ids": discarded,
-            "cancelled_root_call_ids": cancelled,
+            "cancelled_response_handles": cancelled,
+            "selected_by_user_id": current_user.user_id,
             "parts_replaced": parts_replaced,
         },
     )
@@ -3184,6 +3196,7 @@ async def list_conversation_messages(
         ),
         ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
     )
+    message_parts = await expand_visible_citation_parts(message_parts, surface="conversation_messages")
     runs_by_message_id = index_runs_by_message_id(runs)
     messages = [
         message
@@ -3252,7 +3265,7 @@ async def get_conversation_timeline(
         await _require_tenant_scope_conversation_access(current_user)
 
     db = await get_database()
-    timeline, budget_warnings, draft_ids = await asyncio.gather(
+    timeline, budget_warnings, artifact_privacy = await asyncio.gather(
         db.get_conversation_timeline_data(
             conversation_id,
             user_id=current_user.user_id,
@@ -3261,14 +3274,14 @@ async def get_conversation_timeline(
             scope_partition_key=current_runtime_scope_partition(),
         ),
         list_budget_warnings_for_viewer(conversation_id, current_user.user_id),
-        db.get_artifact_draft_ids(conversation_id),
+        load_artifact_privacy_context(conversation_id),
     )
     if timeline is None:
         detail = "Conversation not found" if scope == "visible" else f"Conversation {conversation_id} not found"
         raise HTTPException(status_code=404, detail=detail)
     conversation = timeline.conversation
     ui_messages = _build_timeline_from_parts(
-        parts=withhold_drafts_from_parts(timeline.parts, draft_ids),
+        parts=withhold_drafts_from_parts(timeline.parts, artifact_privacy),
         metrics=timeline.metrics,
         attachments=timeline.attachments,
         conversation_metadata=conversation.metadata,
@@ -3704,9 +3717,10 @@ async def get_conversation_llm_format(
         current_user.user_id,
     )
 
-    conv_parts, llm_history = await asyncio.gather(
+    conv_parts, llm_history, artifact_privacy = await asyncio.gather(
         ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
         Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None),
+        load_artifact_privacy_context(conversation_id),
     )
     llm_messages = []
     for h in llm_history:
@@ -3722,6 +3736,20 @@ async def get_conversation_llm_format(
             }
         )
 
+    from framework.artifacts.child_drafts import withhold_artifact_drafts
+
+    public_messages = withhold_artifact_drafts(
+        public_model_messages(llm_messages, artifact_privacy), artifact_privacy.draft_ids, historical_snapshots=True
+    )
+    reconstruction_note = "Reconstructed from conversation_parts"
+    if public_messages != llm_messages:
+        reconstruction_note += (
+            "; artifact-private payloads withheld from this public projection, not exact provider input"
+        )
+    # Provider messages above are diagnostic input evidence; these separate
+    # assistant-part displays use only the authority saved on each response.
+    conv_parts = withhold_drafts_from_parts(conv_parts, artifact_privacy)
+    conv_parts = await expand_visible_citation_parts(conv_parts, surface="llm_format_part_display")
     raw_parts = [
         {
             "id": p.id,
@@ -3745,8 +3773,8 @@ async def get_conversation_llm_format(
         source="conversation_parts",
         message_count=len(llm_messages),
         final_state=ConversationLlmFinalStateResponse(
-            messages=[ConversationLlmMessageResponse(**message) for message in llm_messages],
-            note="Reconstructed from conversation_parts",
+            messages=[ConversationLlmMessageResponse(**message) for message in public_messages],
+            note=reconstruction_note,
         ),
         raw_parts=[ConversationLlmRawPartResponse(**part) for part in raw_parts],
     )
@@ -3773,6 +3801,15 @@ async def get_conversation_call_request_snapshot(
         raise HTTPException(status_code=404, detail=f"Request snapshot for call {call_id} not found")
     payload = asdict(snapshot)
     payload["created_at"] = _to_iso(payload["created_at"])
+    artifact_privacy = await load_artifact_privacy_context(conversation_id)
+    if public_request_snapshot_payload(payload, artifact_privacy) is None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "artifact_private_snapshot_withheld",
+                "message": "The exact request snapshot contains private artifact authoring payloads.",
+            },
+        )
     return ConversationRequestSnapshotResponse(
         conversation_id=conversation_id,
         call_id=call_id,
@@ -4099,6 +4136,8 @@ async def get_full_conversation(
         )
 
     parts = await ConversationService.get_conversation_parts(conversation_id, omit_summarized_tool_output=True)
+    parts = [part for part in parts if _is_visible_flat_message_part(part)]
+    parts = await expand_visible_citation_parts(parts, surface="conversation_full")
 
     conversation_summary = ConversationSummary(**_conversation_summary_payload(conversation)).model_copy(
         update={

@@ -287,8 +287,10 @@ async def _fetch_provider_model_ids(
             credentials=credentials,
             timeout_s=timeout_s,
         )
-    except ProviderCredentialValidationError:
-        return None
+    except ProviderCredentialValidationError as exc:
+        # Only the provider-wide credential validator establishes rejection;
+        # transient failures and model-specific exclusions stay indeterminate.
+        return set() if exc.code == "credential_rejected" else None
 
 
 async def validate_candidate_provider_credentials(

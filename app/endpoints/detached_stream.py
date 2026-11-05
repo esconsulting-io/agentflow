@@ -411,6 +411,7 @@ async def _consume_detached_chat_stream(
     active_goal_version: int | None = None,
     active_goal_target: Any | None = None,
     budget_warning_preflight: BudgetWarningPreflight | None = None,
+    execution_resources: contextlib.AsyncExitStack | None = None,
 ) -> None:
     """Consume an agent run independently from the browser's SSE connection.
 
@@ -430,28 +431,32 @@ async def _consume_detached_chat_stream(
             preflight=budget_warning_preflight,
         )
 
-    await agent_chat_runtime.consume_agent_chat_stream(
-        event_generator=event_generator,
-        sink=relay,
-        conversation_id=conversation_id,
-        user_id=user_id,
-        tenant_name=tenant_name,
-        agent_id=agent_id,
-        root_call_id=root_call_id,
-        lock_lease=lock_lease,
-        conversation_run_id=conversation_run_id,
-        schedule_memory=schedule_memory,
-        active_goal_id=active_goal_id,
-        active_goal_version=active_goal_version,
-        active_goal_target=active_goal_target,
-        note_progress_func=detached_run_note_progress,
-        finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
-        error_event_factory=_detached_stream_error_payload,
-        finish_run_func=agent_chat_runtime.settle_conversation_run,
-        schedule_memory_func=schedule_memory_creation,
-        record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
-        budget_warning_func=_project_budget_warning,
-    )
+    try:
+        await agent_chat_runtime.consume_agent_chat_stream(
+            event_generator=event_generator,
+            sink=relay,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            tenant_name=tenant_name,
+            agent_id=agent_id,
+            root_call_id=root_call_id,
+            lock_lease=lock_lease,
+            conversation_run_id=conversation_run_id,
+            schedule_memory=schedule_memory,
+            active_goal_id=active_goal_id,
+            active_goal_version=active_goal_version,
+            active_goal_target=active_goal_target,
+            note_progress_func=detached_run_note_progress,
+            finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
+            error_event_factory=_detached_stream_error_payload,
+            finish_run_func=agent_chat_runtime.settle_conversation_run,
+            schedule_memory_func=schedule_memory_creation,
+            record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
+            budget_warning_func=_project_budget_warning,
+        )
+    finally:
+        if execution_resources is not None:
+            await execution_resources.aclose()
 
 
 async def _start_detached_sse_response(

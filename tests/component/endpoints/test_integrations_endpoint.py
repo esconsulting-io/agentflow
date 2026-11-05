@@ -9,8 +9,10 @@ import pytest
 
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.integrations import probes
 from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.credentials import (
     CredentialFallbackPolicy,
@@ -23,6 +25,7 @@ from framework.integrations.manifests import (
     INTEGRATION_MANIFESTS,
     IntegrationAgentBinding,
     IntegrationManifest,
+    IntegrationProbeBinding,
     IntegrationToolBinding,
 )
 from framework.integrations.native_provisioners import (
@@ -1430,15 +1433,90 @@ def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
     slack_service.list_installations.assert_not_awaited()
 
 
-def test_test_slack_reports_unconfigured_availability(monkeypatch):
+@pytest.mark.parametrize("mode", ["legacy_slack", "declared_managed", "undeclared_managed"])
+def test_test_managed_oauth_uses_only_declared_requester_probe(monkeypatch, mode):
+    """Test dispatch must use the current requester, not another user's or a bot's credentials."""
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
+    observed: list[tuple[str, str | None, str | None, dict[str, str]]] = []
 
-    response = client.post("/api/v1/integrations/slack_agent/test")
+    async def requester_probe(credentials: dict[str, str]) -> ProbeResult:
+        principal = get_auth_principal()
+        assert principal is not None
+        observed.append((principal.user_id, get_tenant_id(), get_bearer_token(), credentials))
+        # Only this exact requester owns a connected account. The provider callback
+        # reads request context through the existing probe registry, not a fake key.
+        if principal.user_id == canonical_test_user_id("auth0|user_123"):
+            return ProbeResult(ok=True)
+        return ProbeResult(ok=False, error="OAuth unavailable: access_token=owner-secret")
 
-    assert response.status_code == 200
-    assert response.json() == {"ok": False, "error": "Slack app credentials are not configured."}
+    monkeypatch.setattr(probes, "INTEGRATION_PROBES", dict(probes.INTEGRATION_PROBES))
+    probes.register_integration_probe("requester_managed_probe", requester_probe)
+    provider = "slack_agent" if mode == "legacy_slack" else "requester_managed"
+    if mode != "legacy_slack":
+        monkeypatch.setitem(
+            INTEGRATION_MANIFESTS,
+            provider,
+            IntegrationManifest(
+                provider_id=provider,
+                display_name="Requester managed account",
+                category="productivity",
+                description="A per-requester managed OAuth connection.",
+                auth_scheme="oauth_authorization_code",
+                fields=(),
+                docs_url="https://example.com/managed-account",
+                probe=IntegrationProbeBinding(probe_id="requester_managed_probe")
+                if mode == "declared_managed"
+                else None,
+                capabilities=("read_account",),
+                credential_mode="managed_oauth_installation",
+            ),
+        )
+    resolver = MagicMock(side_effect=AssertionError("Managed probes must resolve their own requester credentials"))
+    monkeypatch.setattr(integrations, "get_credential_resolver", resolver)
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.post(f"/api/v1/integrations/{provider}/test", headers={"Authorization": "Bearer first-token"})
+    if mode == "legacy_slack":
+        assert response.status_code == 200
+        assert response.json() == {"ok": False, "error": "Slack app credentials are not configured."}
+    elif mode == "undeclared_managed":
+        assert response.status_code == 400
+        assert response.json() == {
+            "detail": "Managed OAuth integration 'requester_managed' does not support connection tests."
+        }
+    else:
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "error": None}
+
+        async def second_requester() -> AuthenticatedPrincipal:
+            return authenticated_principal_fixture(
+                user_id=canonical_test_user_id("auth0|user_456"),
+                tenant_name="tenant-a",
+                principal_type="user",
+                token_scopes=["agentflow:admin"],
+            )
+
+        app.dependency_overrides[integrations.get_current_principal] = second_requester
+        second = client.post(f"/api/v1/integrations/{provider}/test", headers={"Authorization": "Bearer second-token"})
+        assert second.status_code == 200
+        assert second.json() == {"ok": False, "error": "OAuth unavailable: access_token=[REDACTED]"}
+        assert observed == [
+            (canonical_test_user_id("auth0|user_123"), "tenant-a", "first-token", {}),
+            (canonical_test_user_id("auth0|user_456"), "tenant-a", "second-token", {}),
+        ]
+        app.dependency_overrides[integrations.get_current_principal] = _non_admin_user_principal
+        denied = client.post(f"/api/v1/integrations/{provider}/test")
+        assert denied.status_code == 403
+        assert denied.json() == {"detail": "This endpoint requires a tenant admin principal."}
+        assert len(observed) == 2
+    if mode != "declared_managed":
+        assert observed == []
+    resolver.assert_not_called()
+    # A personal connection result must not become tenant-wide probe state.
+    service.set_integration_probe_result.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

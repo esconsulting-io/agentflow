@@ -32,7 +32,7 @@ def unbound_root_turn(_lease: RootTurnLease) -> Iterator[None]:
     yield
 
 
-def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any) -> None:
+def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any, *, direct_mod: Any | None = None) -> None:
     """Replace the lease, its conversation reload and admitted-input enrichment in stubbed chat tests.
 
     The granted lease is never bound, so writes that reach a real database run as
@@ -62,3 +62,15 @@ def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any) -> None:
     monkeypatch.setattr(exec_mod, "_resolve_chat_conversation", remember_resolved_conversation)
     monkeypatch.setattr(exec_mod, "_reload_chat_conversation_for_turn", reload_resolved_conversation)
     monkeypatch.setattr(exec_mod.ConversationService, "complete_admitted_user_message", complete_admitted_user_message)
+    if direct_mod is not None:
+        resolve_direct_conversation = direct_mod._resolve_or_create_conversation
+
+        async def remember_direct_conversation(**kwargs: Any) -> Any:
+            result = await resolve_direct_conversation(**kwargs)
+            resolved[result.conversation.id] = result.conversation
+            return result
+
+        monkeypatch.setattr(direct_mod, "hold_root_turn", owned_root_turn)
+        monkeypatch.setattr(direct_mod, "bind_root_turn", unbound_root_turn)
+        monkeypatch.setattr(direct_mod, "_resolve_or_create_conversation", remember_direct_conversation)
+        monkeypatch.setattr(direct_mod, "_reload_chat_conversation_for_turn", reload_resolved_conversation)

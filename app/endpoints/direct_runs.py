@@ -9,12 +9,15 @@ import uuid
 
 from fastapi import Depends, Header, HTTPException, Path, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.chat_preparation import (
     _prepare_agent_chat_run,
     _resolve_automated_turn,
+    admit_agent_chat_input,
 )
 from app.endpoints.execution import (
+    _ROOT_TURN_BUSY_RETRY_AFTER_SECONDS,
     _acquire_request_lock_and_slot,
     _apply_agent_defaults,
     _build_runtime_kwargs,
@@ -31,12 +34,15 @@ from app.endpoints.execution import (
     _is_duplicate_user_message_error,
     _managed_access_grant_sources_for_request,
     _prepare_tool_preflight,
+    _register_owned_chat_root,
+    _reload_chat_conversation_for_turn,
     _request_needs_conversation_turn_serialization,
     _request_needs_tool_validation,
-    _require_stream_conversation_run,
     _resolve_or_create_conversation,
     _resolve_origin_conversation_before_sync,
     _runtime_call_id,
+    _serialized_chat_run,
+    _settle_regenerated_turn,
     _stage_existing_origin_sync,
     _tool_preflight_before_conversation_create,
     _ToolPreflightState,
@@ -50,12 +56,15 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
+    AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
+    ERROR_CODE_ROOT_TURN_BUSY,
     SubAgentCallRequest,
     ToolCallRequest,
     _existing_chat_response_payload,
     _persist_error_assistant_message,
     _resolve_agent_db_id,
+    conflict_error,
     get_agent_by_id,
     logger,
     require_sub_agent,
@@ -65,6 +74,7 @@ from app.middleware.auth0_middleware import (
     get_current_principal,
     security,
 )
+from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_knowledge_base_scope,
     set_agent_id,
@@ -74,6 +84,7 @@ from framework.context.tool_context import (
     set_memory_policy,
     set_skills,
 )
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import (
@@ -98,6 +109,8 @@ from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     require_active_agent_tools,
 )
+from framework.services.client_request_cancellation import begin_client_request_execution
+from framework.services.conversation_root_turn_service import RootTurnLease, bind_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -113,6 +126,7 @@ from framework.streaming.artifact_parsers import prime_tenant_artifact_types_bes
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
 from framework.utils.request_dedup import RequestLockUnavailable
@@ -538,29 +552,15 @@ async def run_tool_directly(
             lifecycle.runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
 
-            if request.stream:
-                lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    root_call_id=lifecycle.runtime_call_id,
-                    user_id=current_user.user_id,
-                    agent_id=tool_owner_db_id,
-                    stream=True,
-                    origin_type=origin_type,
-                    execution_kind="foreground",
-                )
-                lifecycle.run_id = _require_stream_conversation_run(lifecycle.run_id, surface="Direct tool")
-            else:
-                lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    root_call_id=lifecycle.runtime_call_id,
-                    user_id=current_user.user_id,
-                    agent_id=tool_owner_db_id,
-                    stream=False,
-                    origin_type=origin_type,
-                    execution_kind="foreground",
-                )
+            turn_lease = await _adopt_direct_root(
+                lifecycle,
+                current_user,
+                conversation_id,
+                message_id=message_id,
+                agent_id=tool_owner_db_id,
+                stream=request.stream,
+                origin_type=origin_type,
+            )
 
             try:
                 tool_assignment_agent_id = tool_owner._tool_assignment_agent_id or tool_owner_db_id
@@ -636,11 +636,15 @@ async def run_tool_directly(
                 tool_names={tool.name},
                 expected_tool_fingerprints=expected_fingerprints,
             )
-            event_generator = _direct_tool_persisting_stream(
-                event_generator=tool.run(**run_kwargs),
+            event_generator = _serialized_chat_run(
                 conversation_id=conversation_id,
-                call_id=lifecycle.runtime_call_id,
-                execution_part_started=execution_part_started,
+                event_generator=_direct_tool_persisting_stream(
+                    event_generator=tool.run(**run_kwargs),
+                    conversation_id=conversation_id,
+                    call_id=lifecycle.runtime_call_id,
+                    execution_part_started=execution_part_started,
+                ),
+                turn_lease=turn_lease,
             )
 
             async def _build_direct_tool_response(
@@ -709,6 +713,8 @@ async def run_sub_agent_directly(
             required_scope=MACHINE_AGENT_CHAT_SCOPE,
             detail="Machine token is missing required scope for direct sub-agent execution.",
         )
+        if request.retry_failed_turn:
+            raise HTTPException(status_code=422, detail="Failed-turn retry is supported only by the chat endpoint.")
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
@@ -921,8 +927,56 @@ async def run_sub_agent_directly(
 
         lifecycle.runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+        direct_turn_token: asyncio.Event | None = None
+        if request.durable_cancellation:
+            lifecycle.execution_resources = contextlib.AsyncExitStack()
+            direct_turn_token, client_admission = await _register_owned_chat_root(
+                resources=lifecycle.execution_resources,
+                request=request,
+                current_user=current_user,
+                conversation_id=conversation_id,
+                root_call_id=lifecycle.runtime_call_id,
+                agent_id=sub_agent_db_id,
+            )
+            assert client_admission is not None
+            await begin_client_request_execution(client_admission)
 
+        await _settle_regenerated_turn(
+            request,
+            conversation_id=conversation_id,
+            is_new_conversation=is_new_conversation,
+            current_user=current_user,
+        )
         try:
+            # Reuse actual input admission before run creation: a duplicate is
+            # resolved by the existing accepted-response branch, before taking a lease.
+            admitted_input = await admit_agent_chat_input(
+                request=request,
+                current_user=current_user,
+                agent=sub_agent,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=lifecycle.runtime_call_id,
+            )
+            turn_lease = await _adopt_direct_root(
+                lifecycle,
+                current_user,
+                conversation_id,
+                message_id=message_id,
+                agent_id=sub_agent_db_id,
+                stream=request.stream,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            )
+            _persisted_conversation_id = conversation_id
+            if direct_turn_token is not None and direct_turn_token.is_set():
+                raise OperationCancelled(lifecycle.runtime_call_id, cancellation_token=direct_turn_token)
+            if not is_new_conversation:
+                conversation = await _reload_chat_conversation_for_turn(
+                    conversation_id,
+                    current_user=current_user,
+                    agent_id=sub_agent_db_id,
+                )
             prepared_run = await _prepare_agent_chat_run(
                 request=request,
                 current_user=current_user,
@@ -942,6 +996,7 @@ async def run_sub_agent_directly(
                 kb_failure_label="Direct sub-agent knowledge base search",
                 context_refs_failure_label="Direct sub-agent context reference resolution",
                 log_label="direct sub-agent",
+                admitted_input=admitted_input,
             )
         except HTTPException as exc:
             # Mirror the chat path: a duplicate-part retry that loses the DB
@@ -956,6 +1011,11 @@ async def run_sub_agent_directly(
             )
             if existing_response is None:
                 raise
+            if lifecycle.run_id is not None:
+                await lifecycle.fail(status="cancelled", error_info=None)
+            if lifecycle.execution_resources is not None:
+                await lifecycle.execution_resources.aclose()
+                lifecycle.execution_resources = None
             response = await _existing_chat_turn_response(
                 existing_response=existing_response,
                 stream=request.stream,
@@ -975,37 +1035,7 @@ async def run_sub_agent_directly(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        _persisted_conversation_id = conversation_id
 
-        if request.stream:
-            lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.user_id,
-                agent_id=sub_agent_db_id,
-                stream=True,
-                origin_type=origin_type,
-                execution_kind="foreground",
-                client_call_id=request.call_id,
-            )
-            lifecycle.run_id = _require_stream_conversation_run(lifecycle.run_id, surface="Direct sub-agent")
-        else:
-            lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.user_id,
-                agent_id=sub_agent_db_id,
-                stream=False,
-                origin_type=origin_type,
-                execution_kind="foreground",
-                client_call_id=request.call_id,
-            )
-        # Run row now exists — the in-flight-run query gates further submits,
-        # so drop the conversation-turn lock for the next legitimate turn
-        # instead of holding it for the run (mirrors the chat endpoint).
-        await lifecycle.release_conversation_turn_lock()
         guardrail_execution_plan = await prepare_prompt_guardrails(
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
@@ -1027,6 +1057,7 @@ async def run_sub_agent_directly(
                 verbose=request.verbose,
                 call_id=lifecycle.runtime_call_id,
                 root_call_id=lifecycle.runtime_call_id,
+                cancellation_token=direct_turn_token,
                 conversation_id=conversation_id,
                 message_id=message_id,
                 conversation_history=prepared_run.conversation_history,
@@ -1068,7 +1099,11 @@ async def run_sub_agent_directly(
             agent_id=getattr(sub_agent, "_db_agent_id", None),
             stream=request.stream,
             surface="direct_sub_agent",
-            event_generator=event_generator,
+            event_generator=_serialized_chat_run(
+                conversation_id=conversation_id,
+                event_generator=event_generator,
+                turn_lease=turn_lease,
+            ),
             schedule_memory=False,
             persist_error_on_failure=True,
             cancelled_message="Direct sub-agent request was cancelled.",
@@ -1078,6 +1113,9 @@ async def run_sub_agent_directly(
             active_goal_id=prepared_run.active_goal_id,
             active_goal_version=prepared_run.active_goal_version,
         )
+    except OperationCancelled as exc:
+        await lifecycle.fail(status="cancelled", error_info=None)
+        raise HTTPException(status_code=409, detail="Execution was cancelled before dispatch.") from exc
     except asyncio.CancelledError:
         await lifecycle.fail(status="cancelled", error_info=None)
         raise
@@ -1113,3 +1151,67 @@ async def run_sub_agent_directly(
         raise HTTPException(status_code=500, detail="Internal error") from e
     finally:
         await lifecycle.release_lock_if_unhanded()
+
+
+async def _adopt_direct_root(
+    lifecycle: _ExecutionLifecycle,
+    current_user: AuthenticatedPrincipal,
+    conversation_id: str,
+    *,
+    message_id: str,
+    agent_id: str,
+    stream: bool,
+    origin_type: str,
+    client_call_id: str | None = None,
+) -> RootTurnLease:
+    """The actual required run owns preparation, execution and outer finalization."""
+    if lifecycle.runtime_call_id is None:
+        raise RuntimeError("Direct execution has no server call identity")
+    try:
+        lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=lifecycle.runtime_call_id,
+            user_id=current_user.user_id,
+            agent_id=agent_id,
+            stream=stream,
+            origin_type=origin_type,
+            execution_kind="foreground",
+            client_call_id=client_call_id,
+        )
+    except IntegrityError as exc:
+        if sqlstate(exc) != PG_UNIQUE_VIOLATION or constraint_name(exc) != "uq_conversation_runs_open_message":
+            raise
+        raise conflict_error(
+            error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
+            message="This turn is already accepted. Attach to the conversation stream or retry after it finishes.",
+            extra={"conversation_id": conversation_id},
+        ) from exc
+    if lifecycle.run_id is None:
+        raise HTTPException(status_code=503, detail="Persisted direct execution requires its durable run")
+    await lifecycle.release_conversation_turn_lock()
+    resources = lifecycle.execution_resources
+    if resources is None:
+        resources = contextlib.AsyncExitStack()
+        await resources.__aenter__()
+        lifecycle.execution_resources = resources
+    try:
+        async with agent_chat_runtime.conversation_run_freshness(lifecycle.run_id):
+            lease = await resources.enter_async_context(
+                hold_root_turn(
+                    tenant_id=current_user.tenant_name,
+                    conversation_id=conversation_id,
+                    run_id=lifecycle.run_id,
+                )
+            )
+    except RootTurnBusy as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"{ERROR_CODE_ROOT_TURN_BUSY}: Another turn on this conversation is still running. Retry shortly.",
+            headers={
+                "Retry-After": str(_ROOT_TURN_BUSY_RETRY_AFTER_SECONDS),
+                AGENTFLOW_ERROR_CODE_HEADER: ERROR_CODE_ROOT_TURN_BUSY,
+            },
+        ) from exc
+    resources.enter_context(bind_root_turn(lease))
+    return lease

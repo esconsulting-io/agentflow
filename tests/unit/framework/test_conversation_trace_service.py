@@ -8,9 +8,19 @@ import pytest
 
 from framework.database.base import ConversationPartData
 from framework.services import conversation_trace_service
+from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 from framework.services.llm_request_snapshot_service import RequestSnapshot
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def privacy_read_boundary(monkeypatch):
+    async def no_private_artifact_rows(_conversation_id):
+        return ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())
+
+    # This suite owns joining/formatting. The real privacy read and routes are covered by the PG child-draft flow.
+    monkeypatch.setattr(conversation_trace_service, "load_artifact_privacy_context", no_private_artifact_rows)
 
 
 async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(monkeypatch):

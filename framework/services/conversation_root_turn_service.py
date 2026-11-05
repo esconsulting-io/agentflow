@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field as dataclass_field
 from datetime import timedelta
 import time
+from typing import Any
 import uuid
 
 from asyncpg import PostgresError
@@ -65,6 +66,8 @@ class RootTurnGrant:
     authority: RootTurnAuthority
     replaced_expired_owner: bool
     unconsumed_receipt_seqs: frozenset[int]
+    run_id: str | None = None
+    root_call_id: str | None = None
 
 
 def _require_identity(value: str) -> None:
@@ -150,6 +153,7 @@ async def acquire_root_turn(
     if tenant is None:
         raise ValueError("Root-turn acquisition requires a tenant")
     owner_id = uuid.uuid4()
+    run_root_call_id = None
     expires_at = sa.func.clock_timestamp() + timedelta(seconds=ROOT_TURN_LEASE_SECONDS)
     statement = (
         insert(_LEASE)
@@ -175,6 +179,12 @@ async def acquire_root_turn(
     with _authority_errors():
         async with get_async_session() as session, session.begin():
             await _bound_transaction(session)
+            from framework.batch.job_store import current_job_claim
+            from framework.services.response_write_fences import fence_active_job_claim_in_session
+
+            actual_claim = current_job_claim()
+            if actual_claim is not None:
+                await fence_active_job_claim_in_session(session, actual_claim)
             # A rejected UPSERT still locks the conflicting row. Busy waiters must
             # not queue those locks ahead of the current owner's fenced writes.
             current = (
@@ -191,16 +201,31 @@ async def acquire_root_turn(
             if generation is None:
                 return None
             if run_id is not None:
-                bound = await session.scalar(
-                    sa.text(
-                        "UPDATE conversation_runs SET root_turn_generation=:generation "
-                        "WHERE id=:run_id AND conversation_id=:conversation_id "
-                        "AND status IN ('queued','running') RETURNING id"
-                    ),
-                    {"generation": generation, "run_id": run_id, "conversation_id": conversation_id},
+                bound = (
+                    (
+                        await session.execute(
+                            sa.text(
+                                "UPDATE conversation_runs SET root_turn_generation=:generation "
+                                "WHERE id=:run_id AND conversation_id=:conversation_id "
+                                "AND status IN ('queued','running') RETURNING id, root_call_id"
+                            ),
+                            {"generation": generation, "run_id": run_id, "conversation_id": conversation_id},
+                        )
+                    )
+                    .mappings()
+                    .one_or_none()
                 )
-                if bound is None:
-                    raise RootTurnAuthorityLost("Root run is no longer executable")
+                if bound is None or not bound["root_call_id"]:
+                    raise RootTurnAuthorityLost("Root run has no actual executable root")
+                run_root_call_id = bound["root_call_id"]
+                from framework.services.response_write_fences import register_root_writer_in_session
+
+                await register_root_writer_in_session(
+                    session,
+                    RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
+                    run_id,
+                    run_root_call_id,
+                )
             conversation_metadata = await session.scalar(
                 sa.text("SELECT extra_metadata FROM conversations WHERE id=:conversation_id"),
                 {"conversation_id": conversation_id},
@@ -209,6 +234,8 @@ async def acquire_root_turn(
         RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
         replaced_expired_owner=current is not None and bool(current[0]),
         unconsumed_receipt_seqs=unconsumed_receipt_seqs(conversation_metadata or {}),
+        run_id=run_id,
+        root_call_id=run_root_call_id,
     )
 
 
@@ -261,9 +288,9 @@ async def release_root_turn(authority: RootTurnAuthority) -> None:
 class RootTurnLease:
     """One renewable owner, shared by the tasks executing its root turn.
 
-    Tasks spawned under ``bind_root_turn`` inherit the lease. Once the owner
-    releases cleanly every inherited copy detaches, so work that outlives the
-    turn writes as an independent writer. Authority loss is never silent.
+    Tasks spawned under ``bind_root_turn`` inherit the lease. Released copies
+    cannot dispatch new generated work. Only previously committed intents may
+    replay under their sealed issuer; independent server work explicitly detaches.
     """
 
     authority: RootTurnAuthority
@@ -274,8 +301,15 @@ class RootTurnLease:
     # Receipts still awaiting a successful root run, and those this turn's input history included.
     unconsumed_receipt_seqs: set[int] = dataclass_field(default_factory=set)
     input_receipt_seqs: set[int] = dataclass_field(default_factory=set)
+    run_id: str | None = None
+    root_call_id: str | None = None
+    response_root_call_ids: tuple[str, ...] = ()
+    response_outcomes: dict[str, tuple[str, dict[str, Any] | None]] = dataclass_field(default_factory=dict)
+    response_stream_finished: bool = False
 
     def check(self) -> None:
+        if self.released:
+            raise RootTurnAuthorityLost("Root-turn producer has already released its owner")
         if self.lost is not None:
             raise RootTurnAuthorityLost("Root-turn authority was lost") from self.lost
         if time.monotonic() >= self.valid_until:
@@ -302,7 +336,7 @@ def current_root_turn() -> RootTurnLease | None:
 
 
 def check_current_root_turn() -> None:
-    lease = current_root_turn()
+    lease = _current_root_turn.get()
     if lease is not None:
         lease.check()
 
@@ -343,6 +377,10 @@ async def fence_current_root_turn(session: AsyncSession, conversation_id: str) -
     Writers outside a bound turn (input admission, outbox, background children)
     and writes to other conversations are independent and not fenced.
     """
+    from framework.services.response_write_fences import fence_generated_writer_in_session
+
+    if await fence_generated_writer_in_session(session, conversation_id):
+        return
     lease = current_root_turn()
     if lease is None or conversation_id != lease.authority.conversation_id:
         return
@@ -361,15 +399,10 @@ async def fence_current_root_turn(session: AsyncSession, conversation_id: str) -
 
 
 async def fence_current_root_run(session: AsyncSession, run_id: str) -> None:
-    """Fence an ID-only run mutation when the run belongs to the bound conversation."""
-    if current_root_turn() is None:
-        return
-    conversation_id = await session.scalar(
-        sa.text("SELECT conversation_id FROM conversation_runs WHERE id=:run_id"),
-        {"run_id": run_id},
-    )
-    if conversation_id is not None:
-        await fence_current_root_turn(session, conversation_id)
+    """Fence whole-turn lifecycle writes independently of a chosen response scope."""
+    from framework.services.response_write_fences import fence_run_owner_in_session
+
+    await fence_run_owner_in_session(session, run_id)
 
 
 async def fence_root_turn_transaction(session: AsyncSession, authority: RootTurnAuthority) -> None:
@@ -406,3 +439,14 @@ async def guard_root_turn_transaction(session: AsyncSession, authority: RootTurn
         async with session.begin():
             await fence_root_turn_transaction(session, authority)
             yield
+
+
+# The response guard extends this owner; consumers must not invent another root coordinator.
+from framework.services.response_write_fences import (  # noqa: E402
+    WriterIntentTarget as WriterIntentTarget,
+    WriterIssuer as WriterIssuer,
+    capture_current_writer_in_session as capture_current_writer_in_session,
+    guard_saved_writer_in_session as guard_saved_writer_in_session,
+    register_writer_intent_in_session as register_writer_intent_in_session,
+    release_writer_intent_in_session as release_writer_intent_in_session,
+)

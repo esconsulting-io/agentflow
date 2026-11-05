@@ -20,6 +20,7 @@ from app.endpoints.files import submit_uploaded_batch_file
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
+    BatchJobDeletionConflict,
     count_kb_ingest_outcomes,
     count_results,
     delete_job,
@@ -130,6 +131,7 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
         return None
 
     public = dict(metadata_dict)
+    public.pop("_writer_intents", None)
     public.pop("webhook_secret", None)
     public.pop("knowledge_base_scope", None)
     public.pop("budget_context", None)
@@ -139,6 +141,8 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
         public_config.pop("webhook_secret", None)
         public_config.pop("managed_by", None)
         public_config.pop("knowledge_base_scope", None)
+        public_config.pop("event_wait", None)
+        public_config.pop("admitted_runtime_identity", None)
         for context_key in ("request_context", "tool_runtime"):
             context = public_config.get(context_key)
             if isinstance(context, dict):
@@ -807,7 +811,10 @@ async def delete_batch(
     _require_batch_owner(job, current_user)
     if str(job.get("status") or "") in {"queued", "processing", "submitted", "submission_unknown"}:
         raise HTTPException(status_code=409, detail="Cancel the batch before deleting it")
-    deleted = await delete_job(batch_id)
+    try:
+        deleted = await delete_job(batch_id)
+    except BatchJobDeletionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not deleted:
         raise HTTPException(status_code=404, detail="Job not found")
     return Response(status_code=204)

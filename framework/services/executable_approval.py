@@ -15,12 +15,14 @@ from datetime import datetime
 from typing import Any
 
 from config import settings
+from framework.artifacts.json_contract import json_values_equal
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     approval_can_reach_approver,
     get_agent_name,
     get_user_id,
 )
+from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -29,6 +31,7 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalResponse,
     ApprovalStatus,
+    ToolApprovalEvidence,
 )
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import redact_text, redact_value
@@ -270,6 +273,7 @@ async def handle_executable_approval_workflow(
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
     approval_preview: dict[str, Any] | None = None,
+    approval_server_evidence: dict[str, Any] | None = None,
     unattended: bool,
 ) -> AsyncIterator[Event]:
     """Gate an executable boundary with the standard approval events.
@@ -328,10 +332,36 @@ async def handle_executable_approval_workflow(
     mgr = get_approval_manager()
     timeout = approval_config.timeout_seconds
     requested_arguments = dict(arguments)
+    server_evidence = None
+    if approval_server_evidence is not None:
+        # Snapshot before waiting. Neither approver edits nor caller-owned nested
+        # dictionaries may replace the evidence that produced this card.
+        tenant = get_current_tenant()
+        actor_id = context.user_id or get_user_id()
+        conversation_id = context.conversation_id
+        if not tenant or not actor_id or not conversation_id:
+            raise ToolExecutionError(
+                message="Approval evidence requires an authenticated tenant, actor and conversation.",
+                tool_name=tool_name,
+                inputs=redact_value(arguments),
+                execution_id=event_call_id,
+                is_retryable=False,
+                error_type="APPROVAL_EVIDENCE_INVALID",
+            )
+        server_evidence = ToolApprovalEvidence(
+            tenant=tenant,
+            actor_id=actor_id,
+            conversation_id=conversation_id,
+            call_id=event_call_id,
+            tool_name=tool_name,
+            arguments=requested_arguments,
+            value=approval_server_evidence,
+        )
     approval_request = ApprovalRequest(
         tool_id=tool_id,
         tool_name=tool_name,
         arguments=requested_arguments,
+        server_evidence=server_evidence,
         description=description,
         conversation_id=context.conversation_id,
         user_id=context.user_id or get_user_id(),
@@ -543,6 +573,15 @@ async def handle_executable_approval_workflow(
         updated_args = dict(modified_arguments)
         if validate_modified_arguments is not None:
             updated_args = validate_modified_arguments(updated_args)
+        if server_evidence is not None and not json_values_equal(updated_args, server_evidence.arguments):
+            raise ToolExecutionError(
+                message="The approved arguments changed. Request a new preview and approval before retrying.",
+                tool_name=tool_name,
+                inputs=redact_value(updated_args),
+                execution_id=event_call_id,
+                is_retryable=False,
+                error_type="APPROVAL_ARGUMENTS_CHANGED",
+            )
         arguments.clear()
         arguments.update(updated_args)
 

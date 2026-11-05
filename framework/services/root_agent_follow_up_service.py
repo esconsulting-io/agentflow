@@ -12,6 +12,7 @@ from typing import Any
 from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.logging.enhanced_logger import get_logger
@@ -175,6 +176,22 @@ async def trigger_agent_follow_up(
         with bound_scope_partition(conversation.scope_partition_key):
             tenant_id, context_user_id = get_tenant_context()
             effective_user_id = _optional_exact_user_id(run_user_id) or context_user_id
+            if conversation_run_id is None:
+                if effective_user_id is None:
+                    raise ValueError("A persisted follow-up requires its actual execution actor")
+                actual_run = await ConversationService.create_run(
+                    conversation_id=conversation_id,
+                    message_id=None,
+                    root_call_id=run_call_id,
+                    user_id=effective_user_id,
+                    metadata={
+                        "source": "follow_up",
+                        "agent_id": conversation.agent_id,
+                        EXECUTION_KIND_KEY: "background" if background else "foreground",
+                    },
+                )
+                conversation_run_id = actual_run.id
+                settlement.run_id = actual_run.id
 
             # Serialize the whole seed-and-run critical section per conversation so two
             # near-simultaneous follow-ups (or a follow-up racing a foreground turn) do

@@ -136,6 +136,8 @@ _CANONICAL_COST_PATTERN = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?$")
 
 def event_to_public_dict(event: "Event") -> dict[str, Any]:
     """Convert an Event to the enriched JSON shape used by both SSE and non-stream responses."""
+    from framework.models.executable import USER_INTERACTION_EVENT_TYPES
+
     event_data = event_to_base_dict(event)
     error_content = event_data.get("content") if event_data["type"] == "error" else None
     category = error_content.get("error_category") if isinstance(error_content, dict) else None
@@ -167,6 +169,15 @@ def event_to_public_dict(event: "Event") -> dict[str, Any]:
             }
         )
         event_data["metadata"] = md
+    executable_type = event.metadata.additional_data.get("executable_type") if event.metadata else None
+    delegated = event._withhold_artifact_snapshots or (
+        executable_type == "sub_agent" and event.parent_call_id is not None
+    )
+    if delegated and event.type not in USER_INTERACTION_EVENT_TYPES:
+        from framework.artifacts.child_drafts import withhold_artifact_drafts
+
+        for field in ("content", "metadata"):
+            event_data[field] = withhold_artifact_drafts(event_data.get(field), frozenset(), historical_snapshots=True)
     return event_data
 
 

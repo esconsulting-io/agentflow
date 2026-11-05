@@ -433,8 +433,10 @@ def test_streaming_text_signature_detects_same_length_content_replacements():
     )
 
 
-def test_conversation_summary_payload_exposes_open_goal_summary():
-    attention_since = datetime(2026, 7, 1, 12, 0, tzinfo=timezone.utc)
+@pytest.mark.parametrize(
+    "attention_since", [datetime(2026, 7, 1, 12, 0), datetime(2026, 7, 1, 12, 0, tzinfo=timezone.utc)]
+)
+def test_conversation_summary_payload_exposes_open_goal_summary(attention_since):
     conversation = _make_conversation(
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
@@ -450,7 +452,10 @@ def test_conversation_summary_payload_exposes_open_goal_summary():
     assert payload["active_goal_id"] == "goal_1"
     assert payload["active_goal_status"] == "waiting"
     assert payload["active_goal_version"] == 3
-    assert payload["active_goal_attention_since"] == attention_since.isoformat()
+    assert payload["active_goal_attention_since"] == "2026-07-01T12:00:00+00:00"
+    marker = _make_marker(source_type="goal", source_id="goal_1")
+    marker.created_at = attention_since
+    assert conversations._conversation_marker_to_response(marker).created_at == payload["active_goal_attention_since"]
 
 
 def test_conversation_summary_payload_treats_paused_goal_as_open():

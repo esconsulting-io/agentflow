@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
+import json
 from typing import Any
 
 import sqlalchemy as sa
@@ -27,7 +29,9 @@ from framework.database.base import (
     ConversationRunData,
 )
 from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import ConversationPart, ConversationRun
+from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
+from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
@@ -67,14 +71,184 @@ class FailedTurnRetryInputChanged(FailedTurnRetryRefused):
 class FailedTurnRetryAdmission:
     run_id: str
     retry_of_run_id: str
-    user_seq: int
+    user_seq: int | None
     user_started_at: datetime | None
-    initial_seq: int
+    initial_seq: int | None
 
 
 def changed_accepted_fields(accepted: dict[str, Any], requested: dict[str, Any]) -> list[str]:
     """Top-level request fields whose values differ between the two snapshots."""
-    return sorted(key for key in accepted.keys() | requested.keys() if accepted.get(key) != requested.get(key))
+    receipt_fields = {"accepted_at", "user_started_at", "prior_user_seq"}
+    fields = {
+        key
+        for key in (accepted.keys() | requested.keys()) - receipt_fields - {"request"}
+        if accepted.get(key) != requested.get(key)
+    }
+    old_input, new_input = accepted["request"], requested["request"]
+    fields.update(key for key in old_input.keys() | new_input.keys() if old_input.get(key) != new_input.get(key))
+    return sorted(fields)
+
+
+async def with_prompt_fingerprint(session: AsyncSession, accepted: dict[str, Any]) -> dict[str, Any]:
+    """One tenant query, then the canonical catalog's ownership/selection projection.
+
+    Prompt bodies are transient inputs to the existing catalog validator, never part of the stored receipt.
+    All delegated catalogs reuse these rows; no per-agent reads or matching-name authority policy.
+    """
+    agents = accepted["prompt_agents"]
+    override = aliased(PromptConfig)
+    configs = sa.select(
+        sa.literal("config"),
+        sa.func.jsonb_build_object(
+            "id",
+            sa.cast(PromptConfig.id, sa.String),
+            "agent_id",
+            PromptConfig.agent_id,
+            "block_ids",
+            PromptConfig.block_ids,
+            "revision",
+            PromptConfig.revision,
+        ),
+    ).where(
+        PromptConfig.agent_id.in_(agents),
+        sa.or_(
+            PromptConfig.user_id == accepted["principal_id"],
+            sa.and_(
+                PromptConfig.user_id.is_(None),
+                ~sa.exists().where(
+                    override.agent_id == PromptConfig.agent_id,
+                    override.user_id == accepted["principal_id"],
+                ),
+            ),
+        ),
+    )
+    metadata_columns = {
+        "id": sa.cast(PromptBlock.id, sa.String),
+        "name": PromptBlock.name,
+        "description": PromptBlock.description,
+        "message": PromptBlock.message,
+        "type": PromptBlock.block_type,
+        "mode": PromptBlock.mode,
+        "scope": PromptBlock.scope,
+        "tags": PromptBlock.tags,
+        "order": PromptBlock.order_index,
+        "ttl": PromptBlock.ttl,
+        "agents": PromptBlock.agents,
+        "owner_agent_id": PromptBlock.owner_agent_id,
+        "owner_scope": PromptBlock.owner_scope,
+        "enabled": PromptBlock.enabled,
+        "revision": PromptBlock.revision,
+        "body": PromptBlock.body,
+    }
+    blocks = sa.select(
+        sa.literal("block"),
+        sa.func.jsonb_build_object(*(value for key, column in metadata_columns.items() for value in (key, column))),
+    ).where(
+        PromptBlock.is_active.is_(True),
+        sa.or_(PromptBlock.owner_agent_id.in_(agents), PromptBlock.owner_agent_id.is_(None)),
+    )
+    rows = list(await session.execute(configs.union_all(blocks)))
+    selected_configs = {payload["agent_id"]: payload for kind, payload in rows if kind == "config"}
+    block_rows = [payload for kind, payload in rows if kind == "block"]
+    revisions = []
+    for agent_id, agent in agents.items():
+        catalog = build_agent_prompt_block_catalog(
+            agent_name=agent["name"],
+            owner_agent_id=agent_id,
+            role=agent["role"],
+            db_prompt_blocks=block_rows,
+        )
+        configuration = selected_configs.get(agent_id)
+        if configuration is not None:
+            revisions.append(("config", agent_id, configuration["id"], configuration["revision"]))
+            selected = set(configuration["block_ids"])
+        else:
+            selected = set(default_prompt_block_ids(catalog, agent_name=agent["name"]))
+            # Unconfigured runtime additions use this same canonical catalog, not saved opt-outs.
+            selected.update(
+                item.id
+                for item in catalog
+                if item.block_type == "dynamic" and prompt_block_registry.get_block(item.id) is None
+            )
+        for item in catalog:
+            if item.enabled and (item.id in selected or not item.capabilities.can_remove) and item.revision is not None:
+                revisions.append(("block", agent_id, item.owner_agent_id, item.id, item.revision))
+    return {
+        **accepted,
+        "prompt_fingerprint": hashlib.sha256(
+            json.dumps(sorted(revisions, key=lambda value: json.dumps(value)), separators=(",", ":")).encode()
+        ).hexdigest(),
+    }
+
+
+async def accept_chat_turn(
+    *,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    user_id: str,
+    agent_id: str,
+    stream: bool,
+    origin_type: str,
+    client_call_id: str | None,
+    run_id: str,
+    accepted_request: dict[str, Any],
+    user_started_at: datetime,
+) -> dict[str, Any]:
+    """Commit acceptance before attachment I/O/input insertion using the existing run row."""
+    async with get_async_session() as session, session.begin():
+        await _lock_conversation(session, conversation_id)
+        active = await session.scalar(
+            sa.select(ConversationRun.id)
+            .where(
+                ConversationRun.conversation_id == conversation_id,
+                ConversationRun.id != run_id,
+                ConversationRun.status.in_(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+            )
+            .limit(1)
+        )
+        if active is not None:
+            raise FailedTurnRetryInFlight(run_id=active, root_call_id=None)
+        existing_turn = await session.scalar(
+            sa.select(ConversationRun.id)
+            .where(
+                ConversationRun.conversation_id == conversation_id,
+                ConversationRun.message_id == message_id,
+            )
+            .limit(1)
+        )
+        if existing_turn is not None:
+            raise FailedTurnRetryRefused("accepted_turn_exists", run_id=existing_turn)
+        prior_user_seq = await session.scalar(
+            sa.select(sa.func.max(ConversationPart.seq)).where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.part_type == "user",
+                ConversationPart.parent_call_id.is_(None),
+                ConversationPart.replaced_at.is_(None),
+            )
+        )
+        receipt = {
+            **await with_prompt_fingerprint(session, accepted_request),
+            "accepted_at": utc_now_naive().isoformat(),
+            "user_started_at": user_started_at.isoformat(),
+            "prior_user_seq": prior_user_seq,
+        }
+        await start_conversation_run(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=root_call_id,
+            user_id=user_id,
+            agent_id=agent_id,
+            stream=stream,
+            origin_type=origin_type,
+            execution_kind="foreground",
+            client_call_id=client_call_id,
+            accepted_request=receipt,
+            run_id=run_id,
+            session=session,
+        )
+    await notify_conversation_stream_changed(conversation_id)
+    return receipt
 
 
 async def admit_failed_turn_retry(
@@ -88,6 +262,7 @@ async def admit_failed_turn_retry(
     origin_type: str,
     client_call_id: str | None,
     accepted_request: dict[str, Any],
+    run_id: str,
 ) -> FailedTurnRetryAdmission:
     """Validate the failed turn and create the run that retries it, in one transaction.
 
@@ -97,19 +272,50 @@ async def admit_failed_turn_retry(
     """
     db = await get_database()
     async with get_async_session() as session, session.begin():
-        conversation_metadata = await _lock_conversation(session, conversation_id)
-        failed = await _latest_run_for_message(session, conversation_id, message_id)
-        await _require_retryable(session, failed, conversation_id, message_id, user_id, accepted_request)
-        user_part = await _require_original_user_part(session, failed, conversation_id, message_id, accepted_request)
-        retired = await _retire_partial_root_output(
+        # Hint only: acquire exact old run scopes before the conversation lock.
+        # Every refusal below rolls the tentative revocation back with admission.
+        retired_attempts = sa.select(ConversationRun.id, ConversationRun.root_call_id).where(
+            ConversationRun.conversation_id == conversation_id,
+            ConversationRun.message_id == message_id,
+            ConversationRun.status == "failed",
+            ConversationRun.root_call_id.is_not(None),
+        )
+        scope_hint = frozenset((row.id, row.root_call_id) for row in await session.execute(retired_attempts))
+        from framework.services.response_write_fences import revoke_response_writers_in_session
+
+        await revoke_response_writers_in_session(
             session,
             conversation_id,
-            message_id,
-            user_seq=int(user_part.seq),
-            conversation_metadata=conversation_metadata,
+            run_ids=sorted(run_id for run_id, _ in scope_hint),
         )
-        initial_seq = await db.reserve_conversation_part_seq_block(
-            conversation_id, ConversationService.DEFAULT_SEQ_BLOCK_SIZE, session=session
+        conversation_metadata = await _lock_conversation(session, conversation_id)
+        failed = await _latest_run_for_message(session, conversation_id, message_id)
+        accepted_request = await with_prompt_fingerprint(session, accepted_request)
+        await _require_retryable(session, failed, conversation_id, message_id, user_id, accepted_request)
+        actual_attempts = frozenset((row.id, row.root_call_id) for row in await session.execute(retired_attempts))
+        if actual_attempts != scope_hint:
+            # Never expand run locks after Conversation: another attempt must be
+            # re-admitted through the same lease -> run -> conversation order.
+            raise FailedTurnRetryRefused("turn_superseded", run_id=failed.id, root_call_id=failed.root_call_id)
+        receipt = failed.metadata[ACCEPTED_REQUEST_METADATA_KEY]
+        user_part = await _require_original_user_part(session, failed, conversation_id, message_id, accepted_request)
+        retired = (
+            []
+            if user_part is None
+            else await _retire_partial_root_output(
+                session,
+                conversation_id,
+                message_id,
+                user_seq=int(user_part.seq),
+                conversation_metadata=conversation_metadata,
+            )
+        )
+        initial_seq = (
+            None
+            if user_part is None
+            else await db.reserve_conversation_part_seq_block(
+                conversation_id, ConversationService.DEFAULT_SEQ_BLOCK_SIZE, session=session
+            )
         )
         run_id = await start_conversation_run(
             conversation_id=conversation_id,
@@ -121,7 +327,8 @@ async def admit_failed_turn_retry(
             origin_type=origin_type,
             execution_kind="foreground",
             client_call_id=client_call_id,
-            accepted_request=accepted_request,
+            accepted_request=receipt,
+            run_id=run_id,
             retry_of_run_id=failed.id,
             session=session,
         )
@@ -133,8 +340,10 @@ async def admit_failed_turn_retry(
     return FailedTurnRetryAdmission(
         run_id=run_id,
         retry_of_run_id=failed.id,
-        user_seq=int(user_part.seq),
-        user_started_at=user_part.started_at,
+        user_seq=int(user_part.seq) if user_part is not None else None,
+        user_started_at=user_part.started_at
+        if user_part is not None
+        else datetime.fromisoformat(receipt["user_started_at"]),
         initial_seq=initial_seq,
     )
 
@@ -145,7 +354,8 @@ async def check_failed_turn_retry(
     message_id: str,
     user_id: str,
     accepted_request: dict[str, Any],
-) -> None:
+    completed_only: bool = False,
+) -> ConversationRunData:
     """Refuse a retry before its response is accepted, with the admission's own rules.
 
     Advisory and read-only: ``admit_failed_turn_retry`` re-validates under the
@@ -153,8 +363,13 @@ async def check_failed_turn_retry(
     """
     async with get_async_session() as session, session.begin():
         failed = await _latest_run_for_message(session, conversation_id, message_id)
-        await _require_retryable(session, failed, conversation_id, message_id, user_id, accepted_request)
-        await _require_original_user_part(session, failed, conversation_id, message_id, accepted_request)
+        requested = await with_prompt_fingerprint(session, accepted_request)
+        if failed.status == "completed" or completed_only:
+            _require_accepted_identity(failed, user_id, requested)
+            return failed
+        await _require_retryable(session, failed, conversation_id, message_id, user_id, requested)
+        await _require_original_user_part(session, failed, conversation_id, message_id, requested)
+        return failed
 
 
 async def _lock_conversation(session: AsyncSession, conversation_id: str) -> dict[str, Any]:
@@ -186,6 +401,28 @@ async def _latest_run_for_message(session: AsyncSession, conversation_id: str, m
     return (await get_database())._conversation_run_to_data(failed)
 
 
+def _require_accepted_identity(failed: ConversationRunData, user_id: str, requested: dict[str, Any]) -> None:
+    run_ref = {"run_id": failed.id, "root_call_id": failed.root_call_id}
+    if failed.user_id != user_id:
+        raise FailedTurnRetryRefused("not_callers_turn", **run_ref)
+    snapshot = failed.metadata.get(ACCEPTED_REQUEST_METADATA_KEY)
+    required = {
+        "request",
+        "configuration_fingerprint",
+        "prompt_agents",
+        "principal_id",
+        "prompt_fingerprint",
+        "accepted_at",
+        "user_started_at",
+        "prior_user_seq",
+    }
+    if not isinstance(snapshot, dict) or not required.issubset(snapshot):
+        raise FailedTurnRetryRefused("accepted_input_unavailable", **run_ref)
+    changed = changed_accepted_fields(snapshot, requested)
+    if changed:
+        raise FailedTurnRetryInputChanged(fields=changed, **run_ref)
+
+
 async def _require_retryable(
     session: AsyncSession,
     failed: ConversationRunData,
@@ -195,6 +432,7 @@ async def _require_retryable(
     accepted_request: dict[str, Any],
 ) -> None:
     run_ref = {"run_id": failed.id, "root_call_id": failed.root_call_id}
+    _require_accepted_identity(failed, user_id, accepted_request)
     in_flight = (
         await session.execute(
             sa.select(ConversationRun.id, ConversationRun.root_call_id)
@@ -208,8 +446,6 @@ async def _require_retryable(
     ).first()
     if in_flight is not None:
         raise FailedTurnRetryInFlight(run_id=in_flight.id, root_call_id=in_flight.root_call_id)
-    if failed.user_id != user_id:
-        raise FailedTurnRetryRefused("not_callers_turn", **run_ref)
     if failed.status != "failed":
         raise FailedTurnRetryRefused("turn_not_failed", **run_ref)
     later_run = await session.scalar(
@@ -223,12 +459,6 @@ async def _require_retryable(
     )
     if later_run is not None:
         raise FailedTurnRetryRefused("turn_superseded", **run_ref)
-    snapshot = failed.metadata.get(ACCEPTED_REQUEST_METADATA_KEY)
-    if not isinstance(snapshot, dict):
-        raise FailedTurnRetryRefused("accepted_input_unavailable", **run_ref)
-    changed = changed_accepted_fields(snapshot, accepted_request)
-    if changed:
-        raise FailedTurnRetryInputChanged(fields=changed, **run_ref)
     if await _has_uncertain_tool_action(session, conversation_id, message_id):
         raise FailedTurnRetryRefused("uncertain_tool_action", **run_ref)
 
@@ -274,7 +504,7 @@ async def _require_original_user_part(
     conversation_id: str,
     message_id: str,
     accepted_request: dict[str, Any],
-) -> ConversationPartData:
+) -> ConversationPartData | None:
     run_ref = {"run_id": failed.id, "root_call_id": failed.root_call_id}
     user_part = await session.scalar(
         sa.select(ConversationPart).where(
@@ -282,13 +512,25 @@ async def _require_original_user_part(
         )
     )
     if user_part is None:
-        raise FailedTurnRetryRefused("accepted_user_part_unavailable", **run_ref)
+        receipt = failed.metadata[ACCEPTED_REQUEST_METADATA_KEY]
+        current_cursor = await session.scalar(
+            sa.select(sa.func.max(ConversationPart.seq)).where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.part_type == "user",
+                ConversationPart.parent_call_id.is_(None),
+                ConversationPart.replaced_at.is_(None),
+            )
+        )
+        if current_cursor != receipt["prior_user_seq"]:
+            raise FailedTurnRetryRefused("turn_superseded", **run_ref)
+        return None
     part = (await get_database())._conversation_part_to_data(user_part)
     if (
         part.part_type != "user"
         or part.parent_call_id is not None
         or part.replaced_at is not None
-        or part.content != accepted_request["message"]
+        or part.content != accepted_request["request"]["message"]
+        or part.started_at != datetime.fromisoformat(failed.metadata[ACCEPTED_REQUEST_METADATA_KEY]["user_started_at"])
     ):
         raise FailedTurnRetryRefused("accepted_user_part_unavailable", **run_ref)
     later_user = await session.scalar(

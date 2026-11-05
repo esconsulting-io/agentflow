@@ -16,6 +16,7 @@ import hashlib
 import json
 import time
 from typing import Any, NamedTuple, Protocol
+from uuid import uuid4
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
@@ -52,7 +53,12 @@ from app.endpoints.detached_stream import (
     _start_detached_sse_response,
 )
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.failed_turn_retry import accepted_chat_request, failed_turn_retry_http_error
+from app.endpoints.failed_turn_retry import (
+    accepted_chat_request,
+    accepted_execution_request,
+    authorize_retry_resources,
+    failed_turn_retry_http_error,
+)
 from app.endpoints.knowledge_base_scope import (
     bind_knowledge_base_scope_authority,
     resolve_requested_agent_knowledge_base_scope,
@@ -103,6 +109,7 @@ from app.middleware.auth0_middleware import (
     security,
 )
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from config import settings as config_settings
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
@@ -114,6 +121,7 @@ from framework.cancellation import (
     OperationCancelled,
     await_with_cancellation,
     cancel_call,
+    cancelled_outcome,
     deregister_call,
     is_call_active,
     register_call,
@@ -143,6 +151,7 @@ from framework.database.base import (
     conversation_access_satisfies,
 )
 from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope
+from framework.evals.reference import eval_environment_now
 from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
     _extract_personalization,
@@ -177,7 +186,7 @@ from framework.prompts.db_blocks import (
     registered_prompt_block_overrides,
 )
 from framework.registry import tool_registry
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_error_classifier import (
@@ -189,6 +198,12 @@ from framework.services.budget_warning_service import (
     capture_preflight,
     project_completed_turn,
 )
+from framework.services.client_request_cancellation import (
+    ClientRequestAdmission,
+    admit_client_request_root,
+    begin_client_request_execution,
+    record_client_request_producer_drained,
+)
 from framework.services.conversation_root_turn_service import (
     RootTurnLease,
     bind_root_turn,
@@ -199,7 +214,8 @@ from framework.services.conversation_service import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     ConversationService,
 )
-from framework.services.failed_turn_retry import FailedTurnRetryRefused, check_failed_turn_retry
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn, check_failed_turn_retry
 from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import resolve_tenant_model
@@ -207,6 +223,7 @@ from framework.services.tool_pre_authorization import effective_pre_authorized_t
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
+from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.event_collection import collect_events_to_json
 
 # Import execution utilities directly
@@ -1726,6 +1743,7 @@ def _tag_compare_variant_event(
         event_metadata = event.metadata or EventMetadata()
         return replace(
             event,
+            root_call_id=event.root_call_id or variant_root_call_id,
             metadata=replace(event_metadata, additional_data={**event_metadata.additional_data, **identity}),
         )
     if isinstance(event, dict):
@@ -1884,7 +1902,8 @@ def _build_chat_variant_run(
     )
 
 
-class _CompareVariantSlot(NamedTuple):
+@dataclass(slots=True)
+class _CompareVariantSlot:
     """One variant's pre-reserved execution resources."""
 
     variant_index: int
@@ -1892,6 +1911,20 @@ class _CompareVariantSlot(NamedTuple):
     initial_seq: int
     request_context: RuntimeContext
     variant: ChatResponseVariant
+    cancellation_handle: str
+    cancellation_token: asyncio.Event
+    started: bool = False
+    registration_owned: bool = True
+
+    async def release_registration(self) -> None:
+        if not self.registration_owned:
+            return
+        self.registration_owned = False
+        await deregister_call(self.cancellation_handle)
+
+    async def release_unstarted_registration(self) -> None:
+        if not self.started:
+            await self.release_registration()
 
 
 async def _allocate_compare_variant_slots(
@@ -1901,6 +1934,7 @@ async def _allocate_compare_variant_slots(
     conversation_id: str,
     base_initial_seq: int,
     base_request_context: RuntimeContext,
+    resources: contextlib.AsyncExitStack,
 ) -> list[_CompareVariantSlot]:
     """Reserve each variant's seq block, cancellation handle, and context.
 
@@ -1908,8 +1942,8 @@ async def _allocate_compare_variant_slots(
     variant's assistant seq up front — a verdict has to be able to reach all of
     them, not just the one that inherits the turn's identity.
 
-    Variant 0 inherits the turn's seq slot, handle, and prepared context; the
-    rest get their own so concurrent runs cannot collide or share mutable state.
+    Variant 0 inherits the turn's seq slot and prepared context. Every response
+    has its own cancellation handle, separate from the whole-turn handle.
     """
     slots: list[_CompareVariantSlot] = []
     for variant_index, variant in enumerate(response_variants):
@@ -1921,6 +1955,9 @@ async def _allocate_compare_variant_slots(
             await _ensure_runtime_call_id_available(variant_root_call_id)
             variant_initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
             variant_request_context = _clone_runtime_context_for_variant(base_request_context)
+        # The public primary ID remains the whole-turn Stop handle.
+        cancellation_handle = build_call_id("compare_response") if variant_index == 0 else variant_root_call_id
+        response_token = await register_call(cancellation_handle, require_distributed=True)
         slots.append(
             _CompareVariantSlot(
                 variant_index=variant_index,
@@ -1928,8 +1965,26 @@ async def _allocate_compare_variant_slots(
                 initial_seq=variant_initial_seq,
                 request_context=variant_request_context,
                 variant=variant,
+                cancellation_handle=cancellation_handle,
+                cancellation_token=response_token,
             )
         )
+        resources.push_async_callback(slots[-1].release_unstarted_registration)
+    from framework.database.connection import get_async_session
+    from framework.services.conversation_root_turn_service import RootTurnAuthorityLost, current_root_turn
+    from framework.services.response_write_fences import register_response_roots_in_session
+
+    lease = current_root_turn()
+    if lease is None or lease.run_id is None:
+        raise RootTurnAuthorityLost("Compare responses require their actual admitted root")
+    async with get_async_session() as session, session.begin():
+        await register_response_roots_in_session(
+            session,
+            lease.run_id,
+            [slot.root_call_id for slot in slots],
+            cancellation_handles={slot.root_call_id: slot.cancellation_handle for slot in slots},
+        )
+    lease.response_root_call_ids = tuple(slot.root_call_id for slot in slots)
     return slots
 
 
@@ -1951,26 +2006,65 @@ def _build_compare_variant_streams(
     Each variant replays the SAME history and the SAME persisted user part, so
     they are true alternatives from one checkpoint rather than a sequence.
 
-    Variant 0 runs on the turn's own cancellation token (registered at
-    admission); the rest register their own handles, which is
-    what lets the prompt-guardrail block path cancel a single variant by id.
+    Every response uses its pre-admitted private token. Whole-turn cancellation
+    is mirrored to all of them; selecting a winner cancels only losing tokens.
     """
     return [
         (
             slot.variant_index,
             slot.root_call_id,
-            build_run(
-                variant_root_call_id=slot.root_call_id,
-                variant_initial_seq=slot.initial_seq,
-                variant_request_context=slot.request_context,
-                variant_kwargs=_variant_runtime_kwargs(
-                    base_kwargs, slot.variant, agent_default_model=agent_default_model
+            _owned_compare_response_stream(
+                slot,
+                build_run(
+                    variant_root_call_id=slot.root_call_id,
+                    variant_initial_seq=slot.initial_seq,
+                    variant_request_context=slot.request_context,
+                    variant_kwargs=_variant_runtime_kwargs(
+                        base_kwargs, slot.variant, agent_default_model=agent_default_model
+                    ),
+                    variant_cancellation_token=slot.cancellation_token,
                 ),
-                variant_cancellation_token=turn_cancellation_token if slot.variant_index == 0 else None,
             ),
         )
         for slot in slots
     ]
+
+
+async def _owned_compare_response_stream(slot: _CompareVariantSlot, events: AsyncIterator[Any]) -> AsyncIterator[Any]:
+    from framework.services.conversation_root_turn_service import current_root_turn
+
+    lease = current_root_turn()
+    if lease is None or slot.root_call_id not in lease.response_root_call_ids:
+        raise RuntimeError("Compare response has no admitted owner")
+    slot.started = True
+    try:
+        async with contextlib.aclosing(events) as producer:
+            async for event in producer:
+                outcome = agent_chat_runtime.root_end_terminal_status(event, slot.root_call_id)
+                if agent_chat_runtime.is_root_error_event(event, slot.root_call_id):
+                    error = agent_chat_runtime.error_info_from_event(event)
+                    outcome = (
+                        ("cancelled", None) if error.get("error_type") == "OperationCancelled" else ("failed", error)
+                    )
+                elif outcome is None:
+                    error = agent_chat_runtime.root_end_error_info(
+                        event, slot.root_call_id
+                    ) or agent_chat_runtime.root_max_turns_truncation_info(event, slot.root_call_id)
+                    if error is not None:
+                        outcome = ("failed", error)
+                    elif (
+                        agent_chat_runtime.is_root_end_event(event, slot.root_call_id)
+                        and slot.root_call_id not in lease.response_outcomes
+                    ):
+                        outcome = ("completed", None)
+                if outcome is not None:
+                    lease.response_outcomes[slot.root_call_id] = outcome
+                yield event
+    except Exception as exc:
+        lease.response_outcomes[slot.root_call_id] = ("failed", error_payload_from_exception(exc))
+        raise
+    finally:
+        await slot.release_registration()
 
 
 async def _cancel_compare_variants_on_turn_cancel(
@@ -2014,13 +2108,13 @@ async def _compare_variant_fan_out(
 
     The turn registers that handle before it waits for root-turn ownership and
     keeps it until the turn settles, so a stop that lands after variant 0
-    already finished still finds something to cancel; variant 0 runs on that
-    same token, so cancelling the turn stops it directly.
+    already finished still finds something to cancel. The mirror stops every
+    response without making the primary response token the whole-turn token.
     """
     cancel_mirror = asyncio.create_task(
         _cancel_compare_variants_on_turn_cancel(
             turn_cancellation_token=turn_cancellation_token,
-            sibling_root_call_ids=[slot.root_call_id for slot in slots if slot.variant_index != 0],
+            sibling_root_call_ids=[slot.cancellation_handle for slot in slots],
         ),
         name=f"compare_variant_cancel_mirror_{turn_root_call_id}",
     )
@@ -2038,6 +2132,11 @@ async def _compare_variant_fan_out(
         async with contextlib.aclosing(merged) as guarded:
             async for event in guarded:
                 yield event
+        from framework.services.conversation_root_turn_service import current_root_turn
+
+        lease = current_root_turn()
+        if lease is not None:
+            lease.response_stream_finished = True
     finally:
         cancel_mirror.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -2146,6 +2245,51 @@ class _ChatTurnState:
     completion_callback_registered: bool = False
 
 
+async def _register_owned_chat_root(
+    *,
+    resources: contextlib.AsyncExitStack,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    conversation_id: str,
+    root_call_id: str,
+    agent_id: str,
+) -> tuple[asyncio.Event, ClientRequestAdmission | None]:
+    """Register the actual producer; opted-in drain closes after its root resources."""
+    admission = None
+    if request.durable_cancellation:
+        if not config_settings.REDIS_URL:
+            raise HTTPException(status_code=503, detail="Durable cancellation activity visibility is unavailable.")
+        # The request validator requires the exact caller correlation in this
+        # mode; it remains unrelated to the server-generated execution handle.
+        assert request.call_id is not None
+        assert request.durable_cancellation_scope_id is not None
+        try:
+            admission = await admit_client_request_root(
+                client_call_id=request.call_id,
+                scope_id=request.durable_cancellation_scope_id,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+                agent_id=agent_id,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=404, detail="Conversation was not found in the selected scope.") from exc
+        resources.push_async_callback(record_client_request_producer_drained, admission)
+        token = await register_call(
+            root_call_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.user_id,
+            require_distributed=True,
+        )
+    else:
+        token = await register_call(root_call_id, tenant=current_user.tenant_name, user_id=current_user.user_id)
+    resources.push_async_callback(deregister_call, root_call_id)
+    if admission is not None and token.is_set():
+        if cancelled_outcome(token) == TERMINAL_OUTCOME_INCOMPLETE:
+            raise HTTPException(status_code=503, detail="Durable cancellation activity registration is unavailable.")
+        raise OperationCancelled(root_call_id, cancellation_token=token)
+    return token, admission
+
+
 async def _reload_chat_conversation_for_turn(
     conversation_id: str,
     *,
@@ -2178,19 +2322,37 @@ async def _admit_and_prepare_chat_turn(
     accepted_request: dict[str, Any],
     prepare: Callable[[ConversationData, AdmittedChatInput], Awaitable[ChatRunPreparation]],
     on_wait: Callable[[], Awaitable[None]] | None = None,
+    on_accepted: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[ChatRunPreparation, RootTurnLease, asyncio.Event]:
-    """Admit input, start its run, take root-turn ownership, then prepare: every chat turn's one order.
+    """Commit acceptance, admit input, take root-turn ownership, then prepare.
 
-    The input and run row are durable before the turn can wait, so a cancel or
-    timeout while waiting settles the run without losing the message. The
+    Acceptance survives failures before input insertion. Input is durable before
+    root-turn waiting; cancellation settles only this invocation's run. The
     turn's cancellation handle, lease and binding live on ``resources``, which
     the run's finalizer closes after settling it.
     """
-    turn_token = await register_call(root_call_id, tenant=current_user.tenant_name, user_id=current_user.user_id)
-    resources.push_async_callback(deregister_call, root_call_id)
+    turn_token, client_admission = await _register_owned_chat_root(
+        resources=resources,
+        request=request,
+        current_user=current_user,
+        conversation_id=conversation.id,
+        root_call_id=root_call_id,
+        agent_id=agent_db_id,
+    )
+    # Bind cleanup before the commit await: an uncertain commit still belongs to this exact run.
+    state.run_id = f"run_{uuid4().hex[:12]}"
+    lifecycle.run_id = state.run_id
+
+    async def _run_committed(run_id: str) -> None:
+        await lifecycle.release_conversation_turn_lock()
+        if not request.stream:
+            state.completion_callback_registered = await _register_completion_callback(request, run_id)
+        if on_accepted is not None:
+            await on_accepted(run_id)
+
     if request.retry_failed_turn:
         try:
-            admitted_input, state.run_id = await admit_failed_chat_turn_retry(
+            admitted_input, _ = await admit_failed_chat_turn_retry(
                 request=request,
                 current_user=current_user,
                 agent=agent,
@@ -2200,38 +2362,43 @@ async def _admit_and_prepare_chat_turn(
                 root_call_id=root_call_id,
                 origin_type=origin_type,
                 accepted_request=accepted_request,
+                run_id=state.run_id,
+                on_accepted=_run_committed,
             )
         except FailedTurnRetryRefused as exc:
             raise failed_turn_retry_http_error(exc, conversation_id=conversation.id, message_id=message_id) from exc
         state.input_persisted = True
     else:
-        admitted_input = await admit_agent_chat_input(
-            request=request,
-            current_user=current_user,
-            agent=agent,
-            conversation_id=conversation.id,
-            message_id=message_id,
-            root_call_id=root_call_id,
-            eval_environment=eval_environment,
-        )
+        started_at = as_utc_naive(eval_environment_now(eval_environment))
+        try:
+            await accept_chat_turn(
+                conversation_id=conversation.id,
+                message_id=message_id,
+                root_call_id=root_call_id,
+                user_id=current_user.user_id,
+                agent_id=agent_db_id,
+                stream=request.stream,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+                run_id=state.run_id,
+                accepted_request=accepted_request,
+                user_started_at=started_at,
+            )
+        except FailedTurnRetryRefused as exc:
+            raise failed_turn_retry_http_error(exc, conversation_id=conversation.id, message_id=message_id) from exc
+        await _run_committed(state.run_id)
+        async with agent_chat_runtime.conversation_run_freshness(state.run_id):
+            admitted_input = await admit_agent_chat_input(
+                request=request,
+                current_user=current_user,
+                agent=agent,
+                conversation_id=conversation.id,
+                message_id=message_id,
+                root_call_id=root_call_id,
+                eval_environment=eval_environment,
+                accepted_started_at=started_at,
+            )
         state.input_persisted = True
-        state.run_id = await agent_chat_runtime.start_conversation_run(
-            conversation_id=conversation.id,
-            message_id=message_id,
-            root_call_id=root_call_id,
-            user_id=current_user.user_id,
-            agent_id=agent_db_id,
-            stream=request.stream,
-            origin_type=origin_type,
-            execution_kind="foreground",
-            client_call_id=request.call_id,
-            accepted_request=accepted_request,
-        )
-    lifecycle.run_id = state.run_id
-    if not request.stream:
-        state.completion_callback_registered = await _register_completion_callback(request, state.run_id)
-    # The run row now gates further submits; free the conversation-turn lock.
-    await lifecycle.release_conversation_turn_lock()
     try:
         async with agent_chat_runtime.conversation_run_freshness(state.run_id):
             turn_lease = await await_with_cancellation(
@@ -2256,6 +2423,8 @@ async def _admit_and_prepare_chat_turn(
             },
         ) from exc
     resources.enter_context(bind_root_turn(turn_lease))
+    if client_admission is not None:
+        await begin_client_request_execution(client_admission)
     turn_conversation = (
         conversation
         if is_new_conversation
@@ -2660,6 +2829,7 @@ async def _execute_prepared_run(
                 active_goal_id=active_goal_id,
                 active_goal_version=active_goal_version,
                 active_goal_target=goal_review_target,
+                execution_resources=lifecycle.execution_resources,
             ),
             description=detached_description,
             sse_lease=lifecycle.take_sse_lease(),
@@ -3079,6 +3249,42 @@ def _chat_experiment_origin_override(
     return EXPERIMENT_ORIGIN_TYPE, experiment_id, metadata
 
 
+async def _completed_retry_response(
+    *,
+    accepted_run: Any,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    lifecycle: _ExecutionLifecycle,
+    conversation_id: str,
+    message_id: str,
+    chat_setup_tasks: list[asyncio.Task[Any]],
+) -> Any:
+    if accepted_run.status != "completed":
+        return None
+    await authorize_retry_resources(request, current_user=current_user, agent_id=accepted_run.metadata["agent_id"])
+    existing_response = await _existing_chat_response_payload(
+        conversation_id,
+        message_id,
+        user_id=current_user.user_id,
+    )
+    if existing_response is None:
+        raise failed_turn_retry_http_error(
+            FailedTurnRetryRefused(
+                "completed_result_unavailable", run_id=accepted_run.id, root_call_id=accepted_run.root_call_id
+            ),
+            conversation_id=conversation_id,
+            message_id=message_id,
+        )
+    await _cancel_and_drain_tasks(chat_setup_tasks)
+    response = await _existing_chat_turn_lifecycle_response(
+        lifecycle=lifecycle,
+        existing_response=existing_response,
+        stream=request.stream,
+    )
+    lifecycle.hand_off()
+    return response
+
+
 async def _replay_or_serialize_chat_turn(
     *,
     request: BaseAgentRequest,
@@ -3125,6 +3331,29 @@ async def _replay_or_serialize_chat_turn(
             lifecycle.hand_off()
             return response
 
+    if request.retry_failed_turn:
+        try:
+            accepted_run = await check_failed_turn_retry(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                user_id=current_user.user_id,
+                accepted_request=accepted_request,
+                completed_only=True,
+            )
+        except FailedTurnRetryRefused as exc:
+            raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
+        completed_response = await _completed_retry_response(
+            accepted_run=accepted_run,
+            request=request,
+            current_user=current_user,
+            lifecycle=lifecycle,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            chat_setup_tasks=chat_setup_tasks,
+        )
+        if completed_response is not None:
+            return completed_response
+
     # Existing conversations serialize normally. Origin-keyed creators also
     # serialize because a unique-key race can resolve two fresh requests to
     # the same row; only non-origin fresh conversations skip this guard.
@@ -3146,7 +3375,7 @@ async def _replay_or_serialize_chat_turn(
         # it; orphaned runs were reaped by the serialization guard above.
         step_at = time.perf_counter()
         try:
-            await check_failed_turn_retry(
+            accepted_run = await check_failed_turn_retry(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 user_id=current_user.user_id,
@@ -3155,6 +3384,18 @@ async def _replay_or_serialize_chat_turn(
         except FailedTurnRetryRefused as exc:
             raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
         stamp_preflight("failed_turn_retry_check", step_at)
+
+        completed_response = await _completed_retry_response(
+            accepted_run=accepted_run,
+            request=request,
+            current_user=current_user,
+            lifecycle=lifecycle,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            chat_setup_tasks=chat_setup_tasks,
+        )
+        if completed_response is not None:
+            return completed_response
 
     return None
 
@@ -3388,6 +3629,7 @@ async def _chat_with_agent_impl(
         persist_trace_phases = request.debug
         request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
+        accepted_request = accepted_execution_request(accepted_request, agent, user_settings, current_user.user_id)
         existing_response = await _replay_or_serialize_chat_turn(
             request=request,
             current_user=current_user,
@@ -3522,6 +3764,15 @@ async def _chat_with_agent_impl(
                         admitted_input=admitted_input,
                     )
 
+                async def _publish_run_accepted(run_id: str) -> None:
+                    await relay.publish(
+                        stream_run_started_event(
+                            conversation_id=conversation_id,
+                            root_call_id=runtime_call_id,
+                            conversation_run_id=run_id,
+                        )
+                    )
+
                 try:
                     await _ensure_runtime_call_id_available(runtime_call_id)
                     prepared_run, turn_lease, turn_token = await _admit_and_prepare_chat_turn(
@@ -3541,6 +3792,7 @@ async def _chat_with_agent_impl(
                         accepted_request=accepted_request,
                         prepare=_prepare_turn,
                         on_wait=_publish_wait_status,
+                        on_accepted=_publish_run_accepted,
                     )
                     conversation_run_id = turn_state.run_id
                     budget_warning_preflight = await capture_preflight(
@@ -3574,16 +3826,6 @@ async def _chat_with_agent_impl(
                         include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
-                    # The accepted event was published before the run row
-                    # existed, so relay the run id now that it does — clients
-                    # need it to target /cancel/run/{run_id}.
-                    await relay.publish(
-                        stream_run_started_event(
-                            conversation_id=conversation_id,
-                            root_call_id=runtime_call_id,
-                            conversation_run_id=conversation_run_id,
-                        )
-                    )
                     # Reserve variant slots before guardrails so the prompt
                     # verdict can reach every variant's assistant seq, not just
                     # the one that inherits the turn's root_call_id.
@@ -3596,6 +3838,7 @@ async def _chat_with_agent_impl(
                             conversation_id=conversation_id,
                             base_initial_seq=prepared_run.initial_seq,
                             base_request_context=prepared_run.request_context,
+                            resources=resources,
                         )
                     )
                     guardrail_execution_plan = await prepare_prompt_guardrails(

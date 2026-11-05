@@ -254,7 +254,7 @@ def test_registry(monkeypatch):
         "settle_conversation_run",
         AsyncMock(return_value=None),
     )
-    patch_root_turn_ownership(monkeypatch, execution_endpoints)
+    patch_root_turn_ownership(monkeypatch, execution_endpoints, direct_mod=direct_run_endpoints)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     monkeypatch.setattr(direct_run_endpoints, "get_database", AsyncMock(return_value=object()))
@@ -1368,7 +1368,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
-    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
@@ -4101,3 +4101,28 @@ async def test_direct_tool_http_rejects_installation_policy_before_side_effect(t
         }
     finally:
         extension_contribution_registry.restore(snapshot)
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_retry_flag_refuses_before_any_admission(test_registry, monkeypatch):
+    """Wire-only gate; the genuine owner/PG proof lives in the lifecycle integration flow."""
+    admission = AsyncMock(side_effect=AssertionError("Unsupported retry cannot persist input"))
+    prepare = AsyncMock(side_effect=AssertionError("Unsupported retry cannot prepare generated work"))
+    monkeypatch.setattr(direct_run_endpoints, "admit_agent_chat_input", admission)
+    monkeypatch.setattr(direct_run_endpoints, "_prepare_agent_chat_run", prepare)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/agent/parent/subagents/child/run",
+            headers={"Authorization": "Bearer test-token"},
+            json={
+                "message": "Retry",
+                "message_id": "retry-message",
+                "conversation_id": "retry-conversation",
+                "retry_failed_turn": True,
+                "stream": False,
+            },
+        )
+    assert response.status_code == 422
+    assert "chat endpoint" in response.json()["detail"]
+    admission.assert_not_awaited()
+    prepare.assert_not_awaited()

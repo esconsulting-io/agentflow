@@ -13,6 +13,7 @@ import redis.exceptions
 
 from config import settings
 from config.settings import DEFAULT_TOOL_LLM_MODEL
+from framework.citations.egress import expand_citation_arguments, expand_visible_citation_parts
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -608,7 +609,8 @@ def schedule_memory_creation(
                 review_parts, processed_seq = _select_review_parts(parts)
                 has_more |= len(parts) == SLEEP_TIME_PART_FETCH_LIMIT or processed_seq != parts[-1].seq
                 substantive_count = sum(_format_part_line(part) is not None for part in review_parts)
-                conversation_text = _format_parts(review_parts)
+                canonical_review_parts = await expand_visible_citation_parts(review_parts, surface="sleep_time")
+                conversation_text = _format_parts(canonical_review_parts)
                 if substantive_count < MIN_NEW_PARTS:
                     # Only content-free rows can be retired without a review.
                     cursor = processed_seq if substantive_count == 0 else None
@@ -808,6 +810,7 @@ async def _run_sleep_time_creation(
         return
 
     try:
+        payload = expand_citation_arguments(payload, None)
         operations = _parse_memory_operations(
             payload, current_memories=current_memories, active_agent_id=active_agent_id
         )

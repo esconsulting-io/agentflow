@@ -14,6 +14,10 @@ import re
 from typing import Any
 
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.citations.authority import CitationSourceResult
+from framework.citations.handles import CitationHandleContractError
+from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+from framework.citations.web_model_view import build_web_search_model_view
 from framework.knowledge.kb_search_model_view import (
     KB_SEARCH_TOOL_NAME,
     build_kb_search_model_view,
@@ -123,14 +127,15 @@ def tool_result_to_storage(result: Any) -> dict[str, Any] | None:
     return None
 
 
-def tool_result_storage_metadata(result: Any) -> dict[str, str]:
+def tool_result_storage_metadata(result: Any) -> dict[str, Any]:
     """Mark JSON values and envelope-shaped business objects without changing their data."""
+    metadata = {CITATION_SOURCE_HINT_KEY: result.source_hint} if isinstance(result, CitationSourceResult) else {}
     if isinstance(result, dict):
         if set(result) == {"result", "type"} and result.get("type") in ("string", "other"):
-            return {"tool_result_encoding": "object"}
+            metadata["tool_result_encoding"] = "object"
     elif result is not None and not isinstance(result, str):
-        return {"tool_result_encoding": "json"}
-    return {}
+        metadata["tool_result_encoding"] = "json"
+    return metadata
 
 
 def tool_result_from_storage(output_data: Any, *, metadata: dict[str, Any] | None = None) -> Any:
@@ -166,15 +171,25 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
     the same bytes. Callers pass only successful results: a failed call's error
     payload reaches the model as the error it is.
     """
-    if tool_name != KB_SEARCH_TOOL_NAME:
+    if tool_name not in (KB_SEARCH_TOOL_NAME, "search_web"):
         return result
     # The JSON form is what persists and replays; rendering from it keeps the
     # live message and the rebuilt one on the same path.
     jsonable = tool_result_to_jsonable(result)
+    if tool_name == "search_web":
+        if not (
+            isinstance(jsonable, dict)
+            and jsonable.get("type") == "search_web_result"
+            and isinstance(jsonable.get("sources"), list)
+        ):
+            return jsonable
+        return build_web_search_model_view(jsonable)
     if not is_kb_search_result(jsonable):
         return jsonable
     try:
         return build_kb_search_model_view(jsonable)
+    except CitationHandleContractError:
+        raise
     except Exception as exc:  # noqa: BLE001 - the raw result is always a valid rendering
         logger.warning(
             f"KB search model view failed; rendering the raw result: {exc}",

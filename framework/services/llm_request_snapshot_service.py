@@ -330,6 +330,7 @@ async def record_llm_request_snapshot(
 
         payload: dict[str, Any] = {
             "usage_event_key": usage_event_key,
+            "conversation_id": conversation_id,
             "call_id": call_id,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "system_hash": _sha256(system_bytes).hex(),

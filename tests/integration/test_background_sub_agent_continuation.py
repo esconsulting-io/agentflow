@@ -12,6 +12,7 @@ import sqlalchemy as sa
 
 from framework.agents.sub_agent import SubAgent
 from framework.batch.job_store import (
+    ASYNC_JOB_TERMINAL_STATUSES,
     JobMetadata,
     create_job,
     delete_job,
@@ -23,6 +24,7 @@ from framework.batch.job_store import (
     sub_agent_async_job_id,
 )
 from framework.batch.processor import _approved_sub_agent_runner, _validate_sub_agent_approval_arguments
+from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context.tool_context import clear_context, set_tool_approval_policies
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import ConversationGrant
@@ -46,6 +48,15 @@ from framework.tools.runtime_context import (
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal.background_sub_agents import get_sub_agent_progress, message_sub_agent
+
+
+async def _delete_owned_job_after_drain(job_id: str) -> None:
+    job = await get_status(job_id)
+    if job is not None and job["status"] not in ASYNC_JOB_TERMINAL_STATUSES:
+        await cancel_call(job_id, tenant=get_current_tenant(), user_id=job["created_by_user_id"])
+        await mark_cancelled(job_id)
+        assert await wait_for_call_inactive(job_id, timeout=5, require_visibility=True)
+    await delete_job(job_id)
 
 
 class _Handoff(BaseModel):
@@ -240,10 +251,10 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
         assert "Reached 5 of 6" in second_history and "Earlier round: 4" in second_history
     finally:
         if second_successor_id:
-            await delete_job(second_successor_id)
+            await _delete_owned_job_after_drain(second_successor_id)
         if successor_id:
-            await delete_job(successor_id)
-        await delete_job(job_id)
+            await _delete_owned_job_after_drain(successor_id)
+        await _delete_owned_job_after_drain(job_id)
         await ConversationService.delete_conversation(conv.id)
         clear_context()
 
@@ -305,7 +316,7 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         assert await get_status(successor_id) is None
         assert await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id)) is None
     finally:
-        await delete_job(successor_id)
+        await _delete_owned_job_after_drain(successor_id)
         await ConversationService.delete_conversation(conv.id)
 
 

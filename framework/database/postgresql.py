@@ -1072,6 +1072,9 @@ class PostgreSQLDatabase(
         checkpoint_json = json.dumps(checkpoint)
         try:
             async with self.async_session_factory() as session:
+                from framework.services.response_write_fences import require_non_replay_writer
+
+                require_non_replay_writer()
                 await _fence_root_turn(session, conversation_id)
                 stmt = text(
                     """
@@ -1137,6 +1140,9 @@ class PostgreSQLDatabase(
         checkpoint_json = json.dumps(checkpoint)
         try:
             async with self.async_session_factory() as session:
+                from framework.services.response_write_fences import require_non_replay_writer
+
+                require_non_replay_writer()
                 await _fence_root_turn(session, conversation_id)
                 stmt = text(
                     """
@@ -1629,15 +1635,17 @@ class PostgreSQLDatabase(
 
         A caller-supplied session owns the commit, and with it the stream wake.
         """
+        from framework.services.response_write_fences import fence_run_admission_in_session
+
         if session is not None:
-            await _fence_root_turn(session, run.conversation_id)
+            await fence_run_admission_in_session(session, run.conversation_id)
             db_run = self._conversation_run_row(run)
             session.add(db_run)
             await session.flush()
             return self._conversation_run_to_data(db_run)
         try:
             async with self.async_session_factory() as session:
-                await _fence_root_turn(session, run.conversation_id)
+                await fence_run_admission_in_session(session, run.conversation_id)
                 db_run = self._conversation_run_row(run)
                 session.add(db_run)
                 await session.commit()
@@ -1725,6 +1733,11 @@ class PostgreSQLDatabase(
         now = utc_now_naive()
         async with self.async_session_factory() as session:
             await _fence_root_run(session, run_id)
+            from framework.services.response_write_fences import seal_root_writer_in_session
+
+            status, error_info = await seal_root_writer_in_session(
+                session, run_id, outcome=status, error_info=error_info
+            )
             result = await session.execute(
                 text(
                     """
@@ -1750,7 +1763,9 @@ class PostgreSQLDatabase(
                 await session.rollback()
                 return None
             await consume_receipts_in_session(
-                session, conversation_id=str(row.conversation_id), seqs=consume_receipt_seqs
+                session,
+                conversation_id=str(row.conversation_id),
+                seqs=consume_receipt_seqs if status == "completed" else frozenset(),
             )
             await session.commit()
             db_run = await session.get(ConversationRun, run_id)
@@ -3422,11 +3437,13 @@ class PostgreSQLDatabase(
         """Hold the writer's authority (bound root-turn lease or background job claim) for this transaction."""
         from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
         from framework.services.conversation_root_turn_service import fence_current_root_turn
+        from framework.services.response_write_fences import require_non_replay_writer
 
-        await fence_current_root_turn(session, conversation_id)
+        require_non_replay_writer()
         claim = current_job_claim()
         if claim is not None:
             await lock_processing_claim_in_session(session, claim)
+        await fence_current_root_turn(session, conversation_id)
 
     async def create_artifact_with_system_events(
         self,
@@ -4105,6 +4122,21 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to update artifact content and system events {artifact_id}: {e}")
             raise
 
+    @staticmethod
+    def _verify_selected_artifact_draft(current: ArtifactData | None, selected: ArtifactData) -> None:
+        """Publication uses exactly the private draft selected before acquiring database locks."""
+        if (
+            current is None
+            or selected.draft is None
+            or current.id != selected.id
+            or current.artifact_type != selected.artifact_type
+            or current.conversation_id != selected.conversation_id
+            or current.draft != selected.draft
+            or not json_values_equal(current.content, selected.content)
+            or not json_values_equal(current.state, selected.state)
+        ):
+            raise ArtifactContentConflict("The selected draft changed before it could be presented")
+
     async def update_artifact_content_state_with_system_events(
         self,
         artifact_id: str,
@@ -4124,27 +4156,55 @@ class PostgreSQLDatabase(
         review_marker_projection: ArtifactReviewMarkerProjection,
         supersedes_artifact_id: str | None = None,
         published_draft_revision_id: str | None = None,
+        selected_draft: ArtifactData | None = None,
     ) -> ArtifactData | None:
         """Update artifact content/state and upsert deterministic system-event parts atomically.
 
         ``published_draft_revision_id`` names the child draft revision whose content this update publishes; the
         draft is rebased onto the result in the same transaction, guarded by ``expected_content_hash``.
         """
+        if (published_draft_revision_id is None) != (selected_draft is None):
+            raise ValueError("Draft publication requires exactly its selected draft snapshot")
+        if selected_draft is not None and (
+            selected_draft.id != published_draft_revision_id
+            or selected_draft.draft is None
+            or selected_draft.draft.of_artifact_id != artifact_id
+            or selected_draft.draft.base_content_hash != expected_content_hash
+            or not json_values_equal(content, selected_draft.content)
+            or not json_values_equal(state, selected_draft.state)
+        ):
+            raise ValueError("Draft publication does not match its selected draft snapshot")
         if published_draft_revision_id is not None and expected_content_hash is None:
             raise ValueError("Publishing a draft revision requires the hash it was based on")
         try:
             async with self.async_session_factory() as session:
+                if selected_draft is not None:
+                    await self._fence_artifact_draft_writer(session, selected_draft.conversation_id)
                 db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
                     session,
                     artifact_id,
                     review_marker_projection,
                 )
                 if not db_artifact:
+                    if selected_draft is not None:
+                        raise ArtifactContentConflict("The published artifact no longer exists")
                     return None
-                if published_draft_revision_id is not None:
+                if selected_draft is not None:
                     if db_artifact.draft_owner_call_id is not None:
                         raise ValueError(f"Artifact {artifact_id!r} is a draft, not a published artifact")
-                    await self._fence_artifact_draft_writer(session, typing_cast(str, db_artifact.conversation_id))
+                    revision = await session.scalar(
+                        select(ArtifactInstance)
+                        .where(ArtifactInstance.id == published_draft_revision_id)
+                        .with_for_update()
+                    )
+                    self._verify_selected_artifact_draft(
+                        self._artifact_to_data(revision) if revision is not None else None, selected_draft
+                    )
+                    if (
+                        db_artifact.conversation_id != selected_draft.conversation_id
+                        or db_artifact.artifact_type != selected_draft.artifact_type
+                    ):
+                        raise ArtifactContentConflict("The published artifact no longer matches the selected draft")
 
                 self._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
 
@@ -4156,7 +4216,7 @@ class PostgreSQLDatabase(
                     content = content_transformer(self._artifact_to_data(db_artifact))
                 next_state = self._merge_artifact_state(db_artifact.artifact_type, previous_state, state)
                 content_changed = not json_values_equal(content, current_content)
-                state_changed = next_state != previous_state
+                state_changed = not json_values_equal(next_state, previous_state)
                 if content_changed:
                     db_artifact.content = content
                     db_artifact.updated_by_part_id = updated_by_part_id
@@ -4232,11 +4292,13 @@ class PostgreSQLDatabase(
         artifact_id: str,
         *,
         draft_id: str,
+        conversation_id: str,
         owner_call_id: str,
         publisher_call_id: str | None,
     ) -> ArtifactData:
         """Return the execution's draft revision of a published artifact, copying it on first write."""
         async with self.async_session_factory() as session, session.begin():
+            await self._fence_artifact_draft_writer(session, conversation_id)
             published = await session.scalar(
                 select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
             )
@@ -4244,8 +4306,8 @@ class PostgreSQLDatabase(
                 raise ValueError(f"Artifact {artifact_id!r} does not exist")
             if published.draft_owner_call_id is not None:
                 raise ValueError(f"Artifact {artifact_id!r} is a draft, not a published artifact")
-            conversation_id = typing_cast(str, published.conversation_id)
-            await self._fence_artifact_draft_writer(session, conversation_id)
+            if published.conversation_id != conversation_id:
+                raise ArtifactContentConflict("Artifact moved out of the authoring conversation")
             await session.execute(
                 pg_insert(ArtifactInstance)
                 .values(
@@ -4279,16 +4341,21 @@ class PostgreSQLDatabase(
         artifact_id: str,
         *,
         owner_call_id: str,
+        selected_draft: ArtifactData,
         system_event_builder: Callable[[ArtifactData], Awaitable[Sequence[dict[str, Any]]]],
         review_marker_projection: ArtifactPersistenceProjection,
     ) -> ArtifactData:
         """Make a root-presentable new-artifact draft visible, writing the replay context it withheld."""
         async with self.async_session_factory() as session:
+            if selected_draft.id != artifact_id:
+                raise ValueError("Selected draft id does not match the publication target")
+            await self._fence_artifact_draft_writer(session, selected_draft.conversation_id)
             db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
                 session, artifact_id, review_marker_projection
             )
             if db_artifact is None:
-                raise ValueError(f"Artifact {artifact_id!r} does not exist")
+                raise ArtifactContentConflict(f"Selected draft {artifact_id!r} no longer exists")
+            self._verify_selected_artifact_draft(self._artifact_to_data(db_artifact), selected_draft)
             draft = self._artifact_to_data(db_artifact).draft
             if (
                 draft is None
@@ -4298,7 +4365,6 @@ class PostgreSQLDatabase(
             ):
                 raise ArtifactContentConflict(f"Draft {artifact_id!r} changed hands before it could be published")
             conversation_id = typing_cast(str, db_artifact.conversation_id)
-            await self._fence_artifact_draft_writer(session, conversation_id)
             db_artifact.draft_owner_call_id = None
             db_artifact.draft_publisher_call_id = None
             published = self._artifact_to_data(db_artifact)
@@ -4317,14 +4383,21 @@ class PostgreSQLDatabase(
         artifact_id: str,
         *,
         owner_call_id: str,
+        selected_draft: ArtifactData,
         presenter_call_id: str,
         publisher_call_id: str | None,
     ) -> ArtifactData:
         """Hand a child's draft to the nested manager that presented it; that manager's parent publishes next."""
         try:
             async with self.async_session_factory() as session, session.begin():
+                if selected_draft.id != artifact_id:
+                    raise ValueError("Selected draft id does not match the publication target")
+                await self._fence_artifact_draft_writer(session, selected_draft.conversation_id)
                 db_artifact = await session.scalar(
                     select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                self._verify_selected_artifact_draft(
+                    self._artifact_to_data(db_artifact) if db_artifact is not None else None, selected_draft
                 )
                 if (
                     db_artifact is None
@@ -4333,7 +4406,6 @@ class PostgreSQLDatabase(
                     or draft.publisher_call_id != presenter_call_id
                 ):
                     raise ArtifactContentConflict(f"Draft {artifact_id!r} changed hands before it could be presented")
-                await self._fence_artifact_draft_writer(session, typing_cast(str, db_artifact.conversation_id))
                 db_artifact.draft_owner_call_id = presenter_call_id
                 db_artifact.draft_publisher_call_id = publisher_call_id
                 await session.flush()

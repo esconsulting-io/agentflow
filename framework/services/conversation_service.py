@@ -7,8 +7,11 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
+
+if TYPE_CHECKING:
+    from framework.services.response_write_fences import SelectedResponseWriter
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -1049,6 +1052,11 @@ class ConversationService:
         owns the commit and the stream wake that follows it.
         """
         ConversationService._validate_run_status(status)
+        from framework.services.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
+
+        metadata_value = json_object_arg(metadata, "metadata")
+        if PRIVATE_WRITER_METADATA_KEYS.intersection(metadata_value):
+            raise ValueError("Writer authority metadata is server-owned")
         now = utc_now_naive()
         db = await get_database()
         return await db.create_conversation_run(
@@ -1061,7 +1069,7 @@ class ConversationService:
                 status=status,
                 started_at=now,
                 updated_at=now,
-                metadata=json_object_arg(metadata, "metadata"),
+                metadata=metadata_value,
             ),
             session=session,
         )
@@ -2197,6 +2205,23 @@ class ConversationService:
     async def mark_conversation_part_replaced(conversation_id: str, part_id: str) -> bool:
         db = await get_database()
         return await db.mark_conversation_part_replaced(conversation_id, part_id)
+
+    @staticmethod
+    async def select_compare_variant(
+        conversation_id: str, kept_root_call_id: str, *, selector_user_id: str
+    ) -> tuple[list[str], int, "SelectedResponseWriter | None"]:
+        """Commit exact scope revocation and replacement before delivering cancellation."""
+        db = await get_database()
+        roots, replaced_parts, writer = await db.select_conversation_compare_variant(
+            conversation_id, kept_root_call_id, selector_user_id=selector_user_id
+        )
+        if replaced_parts:
+            await ConversationService._supersede_replaced_part_artifacts(
+                conversation_id,
+                {part_id for part_id, _call_id in replaced_parts},
+                {call_id for _part_id, call_id in replaced_parts if call_id},
+            )
+        return roots, len(replaced_parts), writer
 
     @staticmethod
     async def list_compare_variant_root_call_ids(

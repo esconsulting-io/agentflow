@@ -40,11 +40,20 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.artifacts.json_contract import json_values_equal
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram
+from framework.services.conversation_root_turn_service import (
+    RootTurnAuthorityLost,
+    WriterIssuer,
+    capture_current_writer_in_session,
+    guard_saved_writer_in_session,
+    register_writer_intent_in_session,
+    release_writer_intent_in_session,
+)
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -125,6 +134,55 @@ async def _invoke_handler(
     if _handler_accepts_session(handler):
         return await handler(payload, session=session)
     return await handler(payload)
+
+
+def _protected_target(handler_name: str, payload: dict[str, Any]):
+    # Handler registration imports this service, so defer the reverse import.
+    from framework.services.outbox_handlers import protected_outbox_target
+
+    return protected_outbox_target(handler_name, payload)
+
+
+def _decode_writer_intent(handler_name: str, payload: dict[str, Any]):
+    if not ({"version", "writer", "intent"} & payload.keys()):
+        try:
+            target = _protected_target(handler_name, payload)
+        except (TypeError, ValueError) as exc:
+            raise TerminalOutboxError("Protected outbox target is malformed or missing") from exc
+        if target is None:
+            return payload, None, None
+        raise TerminalOutboxError("Legacy protected outbox intent has no persisted writer issuer")
+    # Only the owning four handlers use an envelope. Other handlers keep their
+    # established payloads, including unrelated fields named version/intent.
+    from framework.services.outbox_handlers import (
+        HANDLER_COMPLETE_EXECUTION_PART,
+        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+        HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    )
+
+    if handler_name not in {
+        HANDLER_COMPLETE_EXECUTION_PART,
+        HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    }:
+        return payload, None, None
+    if (
+        set(payload) != {"version", "writer", "intent"}
+        or type(payload["version"]) is not int
+        or payload["version"] != 1
+        or not isinstance(payload["intent"], dict)
+    ):
+        raise TerminalOutboxError("Protected outbox envelope is malformed or unsupported")
+    try:
+        issuer = WriterIssuer.from_payload(payload["writer"])
+        target = _protected_target(handler_name, payload["intent"])
+        if target is None:
+            raise ValueError("An independent intent cannot claim a conversation writer")
+    except (TypeError, ValueError) as exc:
+        raise TerminalOutboxError("Protected outbox issuer or target is malformed") from exc
+    return payload["intent"], issuer, target
 
 
 async def _apply_llm_usage_with_lease(
@@ -291,6 +349,9 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
     if handler_name not in _handlers:
         raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
 
+    target = _protected_target(handler_name, payload)
+    issuer = await capture_current_writer_in_session(session, target) if target is not None else None
+
     usage_columns = ""
     usage_values = ""
     usage_params: dict[str, Any] = {}
@@ -319,6 +380,8 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
     payload, nul_count = replace_nul_characters(payload)
     if nul_count:
         log_nul_characters_replaced(table="persistence_outbox", identity=f"handler={handler_name}", count=nul_count)
+    if issuer is not None:
+        payload = {"version": 1, "writer": issuer.to_payload(), "intent": payload}
     payload_json = json.dumps(payload)
     row = await session.execute(
         sa.text(
@@ -329,7 +392,10 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
         {"handler": handler_name, "payload": payload_json, **usage_params},
     )
     if handler_name != _LLM_USAGE_HANDLER:
-        return str(row.scalar_one())
+        inserted_id = str(row.scalar_one())
+        if issuer is not None:
+            await register_writer_intent_in_session(session, issuer, inserted_id)
+        return inserted_id
     inserted_id = row.scalar_one_or_none()
     if inserted_id is not None:
         return str(inserted_id)
@@ -415,253 +481,160 @@ async def enqueue_outbox_and_apply(handler_name: str, payload: dict[str, Any]) -
     return outbox_id
 
 
-async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
-    """Claim an outbox row, run its handler, delete on success.
+async def _claim_matching_hint(session: Any, hint: Any) -> Any:
+    """Claim only the exact durable row whose authority was just validated."""
+    result = await session.execute(
+        sa.text(
+            "SELECT id, handler, payload, attempts FROM persistence_outbox "
+            "WHERE id = CAST(:id AS uuid) AND next_retry_at <= NOW() FOR UPDATE SKIP LOCKED"
+        ),
+        {"id": hint["id"]},
+    )
+    row = result.mappings().first()
+    if (
+        row is None
+        or row["handler"] != hint["handler"]
+        or row["attempts"] != hint["attempts"]
+        or not json_values_equal(row["payload"], hint["payload"])
+    ):
+        return None
+    return row
 
-    Uses ``FOR UPDATE SKIP LOCKED`` to coordinate with the background
-    worker — whoever locks the row first wins; the other side sees no
-    row and skips. On handler failure, the row is parked with the same
-    exponential-backoff schedule the worker uses, so a transient error
-    doesn't permanently lose the write.
 
-    Exceptions here are swallowed: this runs inside ``fire_and_forget``
-    and raising would surface in the task-done logger without adding
-    information. The row is already durable; the worker will retry.
-    """
+async def _park_hint(session: Any, hint: Any, error: str, *, terminal: bool = False, exponential: bool = True) -> None:
+    # Authority failures deliberately acquire no replacement writer permission.
+    # After the handler savepoint rolls back, only this unchanged row is parked.
+    row = await _claim_matching_hint(session, hint)
+    if row is None:
+        return
+    if terminal:
+        await _park_terminal_and_commit(session, row_id=row["id"], prev_attempts=int(row["attempts"]), error=error)
+    else:
+        await _park_and_commit(
+            session, row_id=row["id"], prev_attempts=int(row["attempts"]), error=error, exponential=exponential
+        )
+
+
+async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
+    """Both replay paths use owner/claim → scope → outbox → target lock order."""
+    handler_name = hint["handler"]
+    handler = _handlers.get(handler_name)
+    if handler is None:
+        await _park_hint(session, hint, f"unknown handler {handler_name!r}")
+        return False
+    try:
+        payload = _coerce_payload(hint["payload"])
+        intent, issuer, target = _decode_writer_intent(handler_name, payload)
+    except TerminalOutboxError as exc:
+        await _park_hint(session, hint, str(exc), terminal=True)
+        return False
+    except (TypeError, ValueError) as exc:
+        await _park_hint(session, hint, f"payload decode failed: {exc}", exponential=False)
+        return False
+
+    if handler_name == _LLM_USAGE_HANDLER:
+        # Numeric/provider accounting has its own lease and does remote work
+        # outside the outbox lock; it never receives a conversation writer grant.
+        row = await _claim_matching_hint(session, hint)
+        if row is None:
+            return False
+        return await _apply_llm_usage_with_lease(
+            session,
+            row_id=row["id"],
+            prev_attempts=int(row["attempts"]),
+            handler=handler,
+            payload=intent,
+            source=source,
+        )
+
+    try:
+        async with _handler_transaction_scope(session):
+            guard = (
+                guard_saved_writer_in_session(session, issuer, target, outbox_id=str(hint["id"]))
+                if issuer is not None
+                else contextlib.nullcontext()
+            )
+            async with guard:
+                row = await _claim_matching_hint(session, hint)
+                if row is None:
+                    return False
+                if issuer is not None and not _handler_accepts_session(handler):
+                    raise TerminalOutboxError("Protected outbox handlers require the guarded persistence session")
+                post_commit = await _invoke_handler(handler, intent, session=session)
+                await session.execute(sa.text("DELETE FROM persistence_outbox WHERE id = :id"), {"id": row["id"]})
+                if issuer is not None:
+                    await release_writer_intent_in_session(session, issuer, str(row["id"]))
+    except (TerminalOutboxError, RootTurnAuthorityLost) as exc:
+        await _park_hint(session, hint, str(exc), terminal=True)
+        logger.error(
+            "Outbox intent reached a terminal failure; row parked for operator action",
+            event=f"outbox.{'inline_apply' if source == 'inline' else source}.terminal_failure",
+            data={"handler_name": handler_name, "row_id": str(hint["id"]), "error_type": type(exc).__name__},
+        )
+    except Exception as exc:  # noqa: BLE001 — durable row remains available for retry
+        await _park_hint(session, hint, str(exc))
+        logger.warning(
+            "Outbox handler failed; row retained for retry",
+            event=f"outbox.{'inline_apply' if source == 'inline' else source}.handler_failed",
+            data={"handler_name": handler_name, "row_id": str(hint["id"]), "error_type": type(exc).__name__},
+        )
+    else:
+        try:
+            await session.commit()
+        except Exception as exc:  # noqa: BLE001 — commit acknowledgement may be indeterminate
+            logger.warning(
+                "Outbox handler succeeded but commit acknowledgement failed; worker will retry",
+                event=f"outbox.{'inline_apply' if source == 'inline' else source}.release_failed",
+                data={"handler_name": handler_name, "row_id": str(hint["id"]), "error_type": type(exc).__name__},
+            )
+            return False
+        _schedule_post_commit(post_commit)
+        return True
+    return False
+
+
+async def _apply_with_claim(outbox_id: str, handler_name: str, _payload: dict[str, Any]) -> None:
+    """Scheduling arguments identify work, never its authority or durable contents."""
     try:
         db = await get_database()
         async with db.async_session_factory() as session:
-            claim = await session.execute(
-                sa.text(
-                    "SELECT id, attempts FROM persistence_outbox WHERE id = CAST(:id AS uuid) FOR UPDATE SKIP LOCKED"
-                ),
+            result = await session.execute(
+                sa.text("SELECT id, handler, payload, attempts FROM persistence_outbox WHERE id = CAST(:id AS uuid)"),
                 {"id": outbox_id},
             )
-            row = claim.mappings().first()
-            if row is None:
-                # Worker beat us to it or the row was already deleted.
-                return
-
-            handler = _handlers.get(handler_name)
-            if handler is None:
-                # Unknown handler — rolling-deploy window where an older
-                # replica sees rows enqueued by a newer replica. Exponential
-                # backoff tracks the deploy wall-clock instead of parking
-                # every row for the full hour cap; persistent unknowns
-                # (name rolled back) still hit the cap after ~11 retries.
-                await _park_and_commit(
-                    session,
-                    row_id=row["id"],
-                    prev_attempts=int(row["attempts"]),
-                    error=f"unknown handler {handler_name!r}",
-                )
-                return
-
-            row_id = row["id"]
-            prev_attempts = int(row["attempts"])
-
-            if handler_name == _LLM_USAGE_HANDLER:
-                await _apply_llm_usage_with_lease(
-                    session,
-                    row_id=row_id,
-                    prev_attempts=prev_attempts,
-                    handler=handler,
-                    payload=payload,
-                    source="inline",
-                )
-                return
-
-            try:
-                async with _handler_transaction_scope(session):
-                    post_commit = await _invoke_handler(handler, payload, session=session)
-            except TerminalOutboxError as exc:
-                attempts = await _park_terminal_and_commit(
-                    session,
-                    row_id=row_id,
-                    prev_attempts=prev_attempts,
-                    error=str(exc),
-                )
-                logger.error(
-                    "Outbox inline-apply reached a terminal failure; row parked for operator action",
-                    event="outbox.inline_apply.terminal_failure",
-                    data={
-                        "handler_name": handler_name,
-                        "row_id": row_id,
-                        "attempts": attempts,
-                        "error": str(exc),
-                    },
-                )
-                return
-            except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
-                attempts = await _park_and_commit(
-                    session,
-                    row_id=row_id,
-                    prev_attempts=prev_attempts,
-                    error=str(exc),
-                )
-                logger.warning(
-                    "Outbox inline-apply handler failed; worker will retry",
-                    event="outbox.inline_apply.handler_failed",
-                    data={
-                        "handler_name": handler_name,
-                        "row_id": row_id,
-                        "attempts": attempts,
-                        "error": str(exc),
-                    },
-                )
-                return
-
-            try:
-                await session.execute(
-                    sa.text("DELETE FROM persistence_outbox WHERE id = :id"),
-                    {"id": row_id},
-                )
-                await session.commit()
-                _schedule_post_commit(post_commit)
-            except Exception as exc:  # noqa: BLE001 — row remains durable when delete/commit fails
-                logger.warning(
-                    "Outbox inline-apply handler succeeded but row release failed; worker will retry",
-                    event="outbox.inline_apply.release_failed",
-                    data={
-                        "handler_name": handler_name,
-                        "row_id": row_id,
-                        "error": str(exc),
-                    },
-                )
-    except Exception as exc:  # noqa: BLE001
-        logger.error(
-            f"Outbox inline-apply for {handler_name!r} errored out of band: {exc}",
-            exc_info=True,
+            hint = result.mappings().first()
+            if hint is not None:
+                await _apply_row_hint(session, hint, source="inline")
+    except Exception as exc:  # noqa: BLE001 — discovery failure cannot discard the durable row
+        logger.warning(
+            "Outbox inline discovery failed; worker will retry",
+            event="outbox.inline_apply.discovery_failed",
+            data={"handler_name": handler_name, "row_id": outbox_id, "error_type": type(exc).__name__},
         )
 
 
 async def drain_outbox(limit: int = 50) -> int:
-    """Apply a batch of pending outbox rows in the current tenant context.
-
-    Returns the number of rows successfully applied. Rows whose handlers
-    raise stay in the table with ``attempts`` incremented and
-    ``next_retry_at`` pushed out via exponential backoff, so a transient
-    DB hiccup doesn't permanently lose the write.
-
-    Each row is claimed, applied, and deleted/parked in its own transaction so
-    a failure on row N can't roll back the DELETEs for rows 1..N-1. Session-
-    aware handlers run their side effects inside the row transaction, except
-    LLM usage reconciliation: it commits a bounded claim lease, performs
-    provider I/O without an outbox transaction, and conditionally releases the
-    claimed row. Legacy handlers still run without a session argument.
-
-    ``FOR UPDATE SKIP LOCKED`` lets multiple workers drain concurrently
-    without double-processing; rows in flight on one worker are invisible
-    to the others for the transaction lifetime.
-    """
+    """Apply at most limit discovered rows, retaining each row's commit/parking boundary."""
     db = await get_database()
     processed = 0
-    # Iterate up to ``limit`` rows total, not just successes. Unknown-handler,
-    # malformed-payload, and handler-failure rows all park + commit here and
-    # would otherwise let a queue full of failing rows churn thousands of
-    # DB round-trips in a single call (one per row) — defeating ``limit``'s
-    # purpose as a back-pressure knob. ``processed`` still reflects
-    # successful applies so callers can tell if any forward progress
-    # happened this tick.
-    iterations = 0
-    while iterations < limit:
-        iterations += 1
+    discovered_ids: list[str] = []
+    for _ in range(limit):
         async with db.async_session_factory() as session:
-            claim_result = await session.execute(
+            result = await session.execute(
                 sa.text(
-                    """
-                    SELECT id, handler, payload, attempts
-                    FROM persistence_outbox
-                    WHERE next_retry_at <= NOW()
-                    ORDER BY next_retry_at ASC
-                    LIMIT 1
-                    FOR UPDATE SKIP LOCKED
-                    """
+                    "SELECT id, handler, payload, attempts FROM persistence_outbox "
+                    "WHERE next_retry_at <= NOW() AND id != ALL(CAST(:discovered_ids AS uuid[])) "
+                    "ORDER BY next_retry_at ASC LIMIT 1"
                 ),
+                {"discovered_ids": discovered_ids},
             )
-            row = claim_result.mappings().first()
-            if row is None:
+            hint = result.mappings().first()
+            if hint is None:
                 break
-
-            handler_name = row["handler"]
-            handler = _handlers.get(handler_name)
-            if handler is None:
-                # Rolling-deploy case: older replica sees a newer handler's
-                # rows. Exponential schedule covers normal deploys in a
-                # few cycles while still capping at 1h for persistent
-                # rename/rollback (operator sees via ``ORDER BY attempts``).
-                await _park_and_commit(
-                    session,
-                    row_id=row["id"],
-                    prev_attempts=int(row["attempts"]),
-                    error=f"unknown handler {handler_name!r}",
-                )
-                continue
-
-            try:
-                payload = _coerce_payload(row["payload"])
-            except Exception as exc:  # noqa: BLE001 — bad payload shape is a poison pill
-                # No retry will help a malformed payload — park at cap so it
-                # doesn't block every poll cycle. ``exponential=False`` keeps
-                # the backoff at the ceiling regardless of attempts.
-                await _park_and_commit(
-                    session,
-                    row_id=row["id"],
-                    prev_attempts=int(row["attempts"]),
-                    error=f"payload decode failed: {exc}",
-                    exponential=False,
-                )
-                logger.warning(f"Outbox payload for {handler_name!r} row {row['id']} is malformed; parked: {exc}")
-                continue
-
-            if handler_name == _LLM_USAGE_HANDLER:
-                if await _apply_llm_usage_with_lease(
-                    session,
-                    row_id=row["id"],
-                    prev_attempts=int(row["attempts"]),
-                    handler=handler,
-                    payload=payload,
-                    source="worker",
-                ):
-                    processed += 1
-                continue
-
-            try:
-                async with session.begin_nested():
-                    post_commit = await _invoke_handler(handler, payload, session=session)
-            except TerminalOutboxError as exc:
-                attempts = await _park_terminal_and_commit(
-                    session,
-                    row_id=row["id"],
-                    prev_attempts=int(row["attempts"]),
-                    error=str(exc),
-                )
-                logger.error(
-                    f"Outbox handler {handler_name!r} reached terminal failure on attempt {attempts}; "
-                    f"parked for operator action: {exc}"
-                )
-                continue
-            except Exception as exc:  # noqa: BLE001 — handler failures MUST NOT raise to the worker loop
-                attempts = await _park_and_commit(
-                    session,
-                    row_id=row["id"],
-                    prev_attempts=int(row["attempts"]),
-                    error=str(exc),
-                )
-                logger.warning(f"Outbox handler {handler_name!r} failed on attempt {attempts}; will retry: {exc}")
-                continue
-
-            # Success — delete the row so the table stays bounded.
-            # Commit per-row so a batch-level commit failure can't roll
-            # back DELETEs for rows whose handlers already persisted.
-            await session.execute(
-                sa.text("DELETE FROM persistence_outbox WHERE id = :id"),
-                {"id": row["id"]},
-            )
-            await session.commit()
-            _schedule_post_commit(post_commit)
-            processed += 1
-
+            # A concurrently claimed row must not monopolize this bounded tick.
+            discovered_ids.append(str(hint["id"]))
+            if await _apply_row_hint(session, hint, source="worker"):
+                processed += 1
     return processed
 
 
@@ -697,13 +670,11 @@ async def get_outbox_queue_depth() -> dict[str, Any]:
 
 
 def _coerce_payload(raw: Any) -> dict[str, Any]:
-    """SQLAlchemy returns JSONB as a dict already in most configs, but some
-    drivers/paths surface it as a string. Accept both."""
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str):
-        return json.loads(raw)
-    raise ValueError(f"Unexpected outbox payload type: {type(raw).__name__}")
+    """Accept the two actual JSONB driver representations, requiring an object."""
+    value = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(value, dict):
+        raise ValueError(f"Unexpected outbox payload type: {type(value).__name__}")
+    return value
 
 
 async def _park_and_commit(

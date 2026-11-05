@@ -22,7 +22,7 @@ from framework.tools.catalog import (
 from framework.utils.db_session import session_scope
 
 SUB_AGENT_CONTROL_TOOL_NAMES = ("message_sub_agent", "get_sub_agent_progress", "stop_sub_agent")
-PARENT_AGENT_TOOL_NAME = "message_parent"
+PARENT_AGENT_TOOL_NAMES = ("message_parent", "wait_for_event")
 
 REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"
@@ -196,7 +196,8 @@ async def get_agent_tool_requirements(
                 WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents child ON child.id = r.child_id
                               WHERE r.parent_id = a.id AND r.is_active = true AND child.is_active = true)
                 UNION ALL
-                SELECT a.id, :parent_tool, 'Parent agents' FROM targets a
+                SELECT a.id, name, 'Parent agents' FROM targets a
+                CROSS JOIN unnest(CAST(:parent_tools AS text[])) required(name)
                 WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents parent ON parent.id = r.parent_id
                               WHERE r.child_id = a.id AND r.is_active = true AND parent.is_active = true)
             ), roots AS (
@@ -245,7 +246,7 @@ async def get_agent_tool_requirements(
             "mcp_readers": list(MCP_RESOURCE_TOOL_NAMES),
             "kb_tools": list(KB_CAPABILITY_TOOL_NAMES),
             "sub_agent_tools": list(SUB_AGENT_CONTROL_TOOL_NAMES),
-            "parent_tool": PARENT_AGENT_TOOL_NAME,
+            "parent_tools": list(PARENT_AGENT_TOOL_NAMES),
         },
     )
     result: dict[str, dict[str, ToolRequirement]] = (

@@ -22,6 +22,7 @@ from config.settings import (
 )
 from framework import ToolRuntimeContext
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
+from framework.citations.egress import expand_owned_citation_messages
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
@@ -189,7 +190,9 @@ async def reflection(
 
     # Prepare conversation context. ``format_conversation_history`` applies the
     # single recency bound, so this is the only place the window is capped.
-    conversation_history = [dict(item) for item in runtime.conversation.history]
+    conversation_history = await expand_owned_citation_messages(
+        [dict(item) for item in runtime.conversation.history], surface="reflection_history"
+    )
     conversation_text = format_conversation_history(conversation_history) if conversation_history else ""
 
     llm_config["response_format"] = strict_json_schema(

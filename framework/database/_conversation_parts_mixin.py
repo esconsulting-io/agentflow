@@ -22,6 +22,7 @@ from framework.database.base import (
     TRACE_PHASE_PART_TYPES,
     AttachmentLinkingError,
     ConversationPartData,
+    compare_variant_group,
     is_user_visible_part,
 )
 from framework.database.migration_models import (
@@ -53,7 +54,11 @@ from framework.services.trace_phase_payloads import (
 )
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.db_session import session_scope
 from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
+
+if TYPE_CHECKING:
+    from framework.services.response_write_fences import SelectedResponseWriter
 
 logger = get_logger()
 
@@ -573,7 +578,9 @@ class _ConversationPartsMixin:
         *,
         commit: bool,
     ) -> ConversationPartData:
-        await _fence_root_turn(session, part.conversation_id)
+        from framework.services.response_write_fences import fence_part_writer_in_session
+
+        await fence_part_writer_in_session(session, part)
         db_part = self._conversation_part_model_from_data(part)
         session.add(db_part)
         await self._bump_conversation_activity_for_part(session, part)
@@ -712,7 +719,9 @@ class _ConversationPartsMixin:
             if not db_part:
                 logger.debug(f"Conversation part {part_id} not found")
                 return None
-            await _fence_root_turn(active_session, db_part.conversation_id)
+            from framework.services.response_write_fences import fence_part_writer_in_session
+
+            await fence_part_writer_in_session(active_session, db_part)
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": db_part.conversation_id},
@@ -831,12 +840,15 @@ class _ConversationPartsMixin:
 
         async def _complete(active_session: AsyncSession, *, commit: bool) -> ConversationPartData | None:
             conversation_id_result = await active_session.execute(
-                select(ConversationPart.conversation_id).where(ConversationPart.id == request_part_id)
+                select(ConversationPart).where(ConversationPart.id == request_part_id)
             )
-            request_conversation_id = conversation_id_result.scalar_one_or_none()
-            if request_conversation_id is None:
+            request_hint = conversation_id_result.scalar_one_or_none()
+            if request_hint is None:
                 return None
-            await _fence_root_turn(active_session, request_conversation_id)
+            request_conversation_id = request_hint.conversation_id
+            from framework.services.response_write_fences import fence_part_writer_in_session
+
+            await fence_part_writer_in_session(active_session, request_hint)
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": request_conversation_id},
@@ -1939,8 +1951,51 @@ class _ConversationPartsMixin:
         try:
             replaced_parts: list[tuple[str, str | None]] = []
             async with self.async_session_factory() as session, session.begin():
-                await _fence_root_turn(session, conversation_id)
-                # Lock the conversations row first so concurrent regenerates
+                from framework.services.response_write_fences import revoke_response_writers_in_session
+
+                roots = list(
+                    (
+                        await session.execute(
+                            select(ConversationPart.root_call_id)
+                            .where(
+                                ConversationPart.conversation_id == conversation_id,
+                                ConversationPart.seq >= from_seq,
+                                ConversationPart.root_call_id.is_not(None),
+                                ConversationPart.replaced_at.is_(None),
+                            )
+                            .distinct()
+                        )
+                    ).scalars()
+                )
+                from framework.services.conversation_root_turn_service import current_root_turn
+
+                lease = current_root_turn()
+                run_ids = list(
+                    (
+                        await session.execute(
+                            text("""
+                    SELECT r.id FROM conversation_runs r
+                    JOIN conversation_parts u ON u.id=r.message_id AND u.conversation_id=r.conversation_id
+                    WHERE r.conversation_id=:conversation_id AND u.part_type='user'
+                      AND (u.seq>=:from_seq OR u.id=:preserve_part_id)
+                      AND (:current_run_id IS NULL OR r.id<>:current_run_id)
+                """),
+                            {
+                                "conversation_id": conversation_id,
+                                "from_seq": from_seq,
+                                "preserve_part_id": preserve_part_id,
+                                "current_run_id": lease.run_id if lease is not None else None,
+                            },
+                        )
+                    ).scalars()
+                )
+                await revoke_response_writers_in_session(
+                    session,
+                    conversation_id,
+                    root_call_ids=roots,
+                    run_ids=run_ids,
+                )
+                # Lock the conversations row after the exact retiring scopes.
                 # AND in-flight part inserts on this conversation serialize
                 # against the cascade.
                 await session.execute(
@@ -2056,6 +2111,7 @@ class _ConversationPartsMixin:
         conversation_id: str,
         base_root_call_id: str,
         variant_separator: str,
+        session: AsyncSession | None = None,
     ) -> list[str]:
         """List active root executions that are the base handle or its variants.
 
@@ -2069,7 +2125,7 @@ class _ConversationPartsMixin:
         returned ids into a soft delete, so the literal part of the pattern is
         escaped and matched under an explicit ``ESCAPE`` clause.
         """
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as session:
             rows = await session.execute(
                 text(
                     """
@@ -2115,49 +2171,17 @@ class _ConversationPartsMixin:
         """
         if not root_call_ids:
             return []
-        now = utc_now_naive()
         try:
             replaced_parts: list[tuple[str, str | None]] = []
             async with self.async_session_factory() as session, session.begin():
+                from framework.services.response_write_fences import revoke_response_writers_in_session
+
+                await revoke_response_writers_in_session(session, conversation_id, root_call_ids=list(root_call_ids))
                 await session.execute(
                     text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                     {"conversation_id": conversation_id},
                 )
-                result = await session.execute(
-                    text(
-                        """
-                        UPDATE conversation_parts
-                           SET replaced_at = :now
-                         WHERE conversation_id = :conversation_id
-                           AND root_call_id = ANY(:root_call_ids)
-                           AND part_type <> 'user'
-                           AND replaced_at IS NULL
-                        RETURNING id, call_id
-                        """
-                    ),
-                    {
-                        "now": now,
-                        "conversation_id": conversation_id,
-                        "root_call_ids": list(root_call_ids),
-                    },
-                )
-                replaced_parts = [
-                    (str(row.id), str(row.call_id) if row.call_id is not None else None) for row in result
-                ]
-                if replaced_parts:
-                    await session.execute(
-                        text(
-                            """
-                            UPDATE conversations
-                               SET replay_version = replay_version + 1,
-                                   append_seq = append_seq + 1,
-                                   structural_version = structural_version + 1,
-                                   updated_at = :now
-                             WHERE id = :conversation_id
-                            """
-                        ),
-                        {"now": now, "conversation_id": conversation_id},
-                    )
+                replaced_parts = await self._replace_response_roots_in_session(session, conversation_id, root_call_ids)
             if replaced_parts:
                 await notify_conversation_stream_changed(conversation_id)
             return replaced_parts
@@ -2167,6 +2191,103 @@ class _ConversationPartsMixin:
                 f"conversation_id={conversation_id} root_call_ids={list(root_call_ids)}: {e}"
             )
             raise
+
+    async def _replace_response_roots_in_session(
+        self, session: AsyncSession, conversation_id: str, root_call_ids: Sequence[str]
+    ) -> list[tuple[str, str | None]]:
+        now = utc_now_naive()
+        result = await session.execute(
+            text(
+                """
+                UPDATE conversation_parts
+                   SET replaced_at = :now
+                 WHERE conversation_id = :conversation_id
+                   AND root_call_id = ANY(:root_call_ids)
+                   AND part_type <> 'user'
+                   AND replaced_at IS NULL
+                RETURNING id, call_id
+                """
+            ),
+            {
+                "now": now,
+                "conversation_id": conversation_id,
+                "root_call_ids": list(root_call_ids),
+            },
+        )
+        replaced_parts = [(str(row.id), str(row.call_id) if row.call_id is not None else None) for row in result]
+        if replaced_parts:
+            await session.execute(
+                text(
+                    """
+                    UPDATE conversations
+                       SET replay_version = replay_version + 1,
+                           append_seq = append_seq + 1,
+                           structural_version = structural_version + 1,
+                           updated_at = :now
+                     WHERE id = :conversation_id
+                    """
+                ),
+                {"now": now, "conversation_id": conversation_id},
+            )
+        return replaced_parts
+
+    async def select_conversation_compare_variant(
+        self, conversation_id: str, kept_root_call_id: str, *, selector_user_id: str
+    ) -> tuple[list[str], list[tuple[str, str | None]], SelectedResponseWriter | None]:
+        from framework.batch.subtree_cancellation import (
+            enqueue_response_stops_in_session,
+            schedule_subtree_cancellation,
+        )
+        from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
+        from framework.database.connection import resolved_tenant_name
+        from framework.execution.runtime_partition import current_runtime_scope_partition
+        from framework.services.access_control_service import require_conversation_access
+        from framework.services.response_write_fences import select_response_writer_in_session
+
+        tenant_id = resolved_tenant_name()
+        pending_stops: list[tuple[str, dict[str, Any]]] = []
+        async with self.async_session_factory() as session, session.begin():
+            writer = await select_response_writer_in_session(session, conversation_id, kept_root_call_id)
+            roots = (
+                list(writer.response_root_call_ids)
+                if writer is not None
+                else await self.list_conversation_root_call_ids_with_prefix(
+                    conversation_id=conversation_id,
+                    base_root_call_id=compare_variant_group(kept_root_call_id),
+                    variant_separator=COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
+                    session=session,
+                )
+            )
+            await session.execute(text("SELECT id FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id})
+            await require_conversation_access(
+                conversation_id, selector_user_id, required_access_level="editor", session=session
+            )
+            if kept_root_call_id not in roots:
+                raise ValueError("Selected compare response does not exist in this conversation")
+            if writer is not None and writer.cancellation_handles:
+                pending_stops = await enqueue_response_stops_in_session(
+                    session,
+                    selected=writer,
+                    conversation_id=conversation_id,
+                    selector_user_id=selector_user_id,
+                    tenant_id=tenant_id,
+                    scope_partition_key=current_runtime_scope_partition(),
+                )
+            discarded = [root for root in roots if root != kept_root_call_id]
+            replaced = await self._replace_response_roots_in_session(session, conversation_id, discarded)
+        for job_id, request_payload in pending_stops:
+            assert writer is not None
+            try:
+                schedule_subtree_cancellation(job_id, request_payload, tenant_id=tenant_id, user_id=writer.actor_id)
+            except Exception as exc:  # noqa: BLE001 — the committed queued job retains delivery ownership
+                logger.warning(
+                    "Response Stop wake was not confirmed; its durable job is retained",
+                    event="compare_selection.stop_wake_unavailable",
+                    data={"conversation_id": conversation_id, "job_id": job_id, "error_type": type(exc).__name__},
+                )
+        if replaced:
+            await notify_conversation_stream_changed(conversation_id)
+        return roots, replaced, writer
 
     def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
         return ConversationPartData(

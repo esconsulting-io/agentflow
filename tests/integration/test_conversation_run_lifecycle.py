@@ -10,9 +10,10 @@ import sqlalchemy as sa
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
-_TEST_USER_ID = RealTestDataFactory.create_unique_id("run-owner")
+_TEST_USER_ID = canonical_test_user_id(RealTestDataFactory.create_unique_id("run-owner"))
 
 pytestmark = [
     pytest.mark.integration,
@@ -161,3 +162,611 @@ async def test_late_marker_projection_cannot_resurrect_terminal_run(run_row) -> 
         )
     assert marker["state"] == "resolved"
     assert marker["resolved_at"] == resolved_at
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "normal",
+        "owner_lost",
+        "duplicate_accepted",
+        "durable",
+        "standalone",
+        "standalone_foreign_actor",
+        "standalone_unowned_nested",
+        "compare_selected",
+        "compare_stopped",
+    ],
+)
+async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funded_agent_runtime, monkeypatch, outcome):
+    """Invoke actual direct/standalone entrypoints; only the fixture's provider SDK is scripted."""
+    import json
+
+    from fastapi import HTTPException
+
+    from app.endpoints import direct_runs
+    from app.endpoints.shared import SubAgentCallRequest
+    from framework.agents import shared_registry
+    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.cancellation import wait_for_call_inactive
+    from framework.context.tool_context import get_auth_principal, set_auth_principal
+    from framework.execution.runtime_context import RuntimeContext
+    from framework.execution.runtime_partition import bound_scope_partition
+    from framework.services.client_request_cancellation import prepare_client_request_scope
+    from framework.services.conversation_root_turn_service import (
+        RootTurnAuthorityLost,
+        current_root_turn,
+        release_root_turn,
+    )
+    from framework.utils.async_tasks import drain_background_tasks
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    state = funded_agent_runtime
+    principal = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
+    # The same canonical registry application startup installs, backed by real PG agents/relationships.
+    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
+    if outcome.startswith("compare_"):
+        import asyncio
+        import contextlib
+
+        from fastapi import FastAPI
+        import httpx
+
+        from app.endpoints import conversations as conversations_endpoint, execution
+        from app.endpoints.shared import ChatResponseVariant
+        from framework.batch import job_store
+        from framework.batch.subtree_cancellation import (
+            process_subtree_cancellation_job,
+            read_subtree_cancellation_results,
+        )
+        from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
+        from framework.database.base import CONVERSATION_DIRECT_SHARE_GRANT_SOURCE
+        from framework.services.agent_chat_runtime import consume_agent_chat_stream
+        from framework.services.conversation_root_turn_service import bind_root_turn, detached_root_turn
+        from framework.services.execution_service import ExecutionService
+        from framework.services.response_write_fences import bind_response_root
+        from framework.services.retained_run_cancellation import stop_retained_run
+        from framework.utils.conversation_serializer import hold_root_turn
+
+        previous_principal = get_auth_principal()
+        selector = authenticated_principal_fixture(
+            user_id=canonical_test_user_id("compare-editor"), tenant_name=state.tenant
+        )
+        owned_conversation = None
+        turn_root = RealTestDataFactory.create_unique_id("compare-turn")
+        primary_entered = asyncio.Event()
+        published = []
+        children = {}
+        recorded_stop_jobs = []
+
+        async def finish_recorded_stop(job_id):
+            from datetime import datetime, timezone
+
+            from framework.utils.datetime_utils import as_utc_aware
+
+            # An early real dispatch may defer until its actual producer drains.
+            # Respect that recorded delay; never edit claim/status/run_after state.
+            for _ in range(3):
+                job = await job_store.get_job(job_id)
+                assert job is not None and job["created_by_user_id"] == state.owner
+                if job["status"] == "completed":
+                    break
+                assert job["status"] == "queued", job
+                async with (await get_database()).async_session_factory() as session:
+                    run_after = await session.scalar(
+                        sa.text("SELECT run_after FROM batch_jobs WHERE id=:id"), {"id": job_id}
+                    )
+                if run_after is not None:
+                    delay = (as_utc_aware(run_after) - datetime.now(timezone.utc)).total_seconds()
+                    assert delay <= 3, "Only actual producer-drain deferral is expected"
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                await process_subtree_cancellation_job(
+                    job_id=job_id,
+                    request_payload={"operation": "subtree_cancellation", **job["metadata"]["config"]},
+                    tenant_id=state.tenant,
+                    user_id=state.owner,
+                )
+            async with (await get_database()).async_session_factory() as session:
+                proof = (
+                    await read_subtree_cancellation_results(
+                        session,
+                        [job_id],
+                        tenant_id=state.tenant,
+                        user_id=state.owner,
+                    )
+                )[job_id]
+            assert (proof["status"], proof["item_count"], proof["completed_count"]) == ("completed", 1, 1)
+
+        class Sink:
+            async def publish(self, event):
+                published.append(event)
+
+            async def finish(self):
+                pass
+
+        try:
+            set_auth_principal(principal)
+            with bound_scope_partition(state.partition):
+                owned_conversation = await ConversationService.create_conversation(
+                    owner_user_id=state.owner, agent_id=state.agent_id, title="Compare ownership"
+                )
+                await ConversationService.upsert_grant(
+                    conversation_id=owned_conversation.id,
+                    grantee_type="user",
+                    grantee_id=selector.user_id,
+                    access_level="editor",
+                    grant_source=CONVERSATION_DIRECT_SHARE_GRANT_SOURCE,
+                    granted_by_user_id=state.owner,
+                )
+                run = await ConversationService.create_run(
+                    conversation_id=owned_conversation.id,
+                    root_call_id=turn_root,
+                    user_id=state.owner,
+                    metadata={"agent_id": state.agent_id},
+                )
+                agent = await shared_registry._agent_registry.get_agent_by_id(state.agent_id)
+                assert agent is not None
+                token = await register_call(turn_root, tenant=state.tenant, user_id=state.owner)
+                async with contextlib.AsyncExitStack() as resources:
+                    resources.push_async_callback(deregister_call, turn_root)
+                    lease = await resources.enter_async_context(
+                        hold_root_turn(
+                            tenant_id=state.tenant,
+                            conversation_id=owned_conversation.id,
+                            run_id=run.id,
+                        )
+                    )
+                    with bind_root_turn(lease):
+                        slots = await execution._allocate_compare_variant_slots(
+                            response_variants=[ChatResponseVariant(), ChatResponseVariant()],
+                            turn_root_call_id=turn_root,
+                            conversation_id=owned_conversation.id,
+                            base_initial_seq=await ConversationService.reserve_conversation_part_seq_block(
+                                owned_conversation.id
+                            ),
+                            base_request_context=RuntimeContext(budget_context=principal.runtime_budget_context),
+                            resources=resources,
+                        )
+
+                        for slot in slots:
+                            call_id = RealTestDataFactory.create_unique_id("compare-detached-child")
+                            job_id = job_store.sub_agent_async_job_id(owned_conversation.id, call_id)
+                            with bind_response_root(slot.root_call_id):
+                                seq = await ConversationService.reserve_conversation_part_seq_block(
+                                    owned_conversation.id, block_size=2
+                                )
+                                request_part = await ExecutionService.start_execution_part(
+                                    call_id,
+                                    owned_conversation.id,
+                                    state.child_name,
+                                    "sub_agent_request",
+                                    {"input": "Retained detached child fixture"},
+                                    parent_call_id=slot.root_call_id,
+                                    root_call_id=slot.root_call_id,
+                                    seq=seq,
+                                    status="queued",
+                                )
+                                await job_store.create_job(
+                                    job_id,
+                                    state.owner,
+                                    [],
+                                    job_store.JobMetadata(
+                                        operation="sub_agent_async",
+                                        tenant_id=state.tenant,
+                                        config={
+                                            "agent_id": state.agent_id,
+                                            "conversation_id": owned_conversation.id,
+                                            "tool_call_id": call_id,
+                                            "tool_name": state.child_name,
+                                            "parent_call_id": slot.root_call_id,
+                                            "root_call_id": slot.root_call_id,
+                                            "depth": 1,
+                                            "request_context": RuntimeContext(
+                                                background_task_id=job_id,
+                                                budget_context=principal.runtime_budget_context,
+                                            ).to_payload(),
+                                        },
+                                    ),
+                                )
+                            children[slot.root_call_id] = (job_id, request_part.id)
+
+                        async def primary_provider():
+                            primary_entered.set()
+                            # Actual registered producer cancellation releases the provider,
+                            # rather than inventing a terminal event or changing a run row.
+                            await asyncio.wait_for(slots[0].cancellation_token.wait(), timeout=15)
+
+                        async def other_provider():
+                            await asyncio.wait_for(primary_entered.wait(), timeout=5)
+                            assert await is_call_active(slots[0].cancellation_handle)
+                            assert not token.is_set()
+                            if outcome == "compare_stopped":
+                                assert await cancel_call(turn_root, tenant=state.tenant, user_id=state.owner)
+                                await asyncio.wait_for(slots[1].cancellation_token.wait(), timeout=5)
+                                return
+                            app = FastAPI()
+                            app.include_router(conversations_endpoint.router, prefix="/api/v1")
+                            app.dependency_overrides[conversations_endpoint.get_conversation_principal] = lambda: (
+                                selector
+                            )
+                            with detached_root_turn():
+                                set_auth_principal(selector)
+                                try:
+                                    async with httpx.AsyncClient(
+                                        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+                                    ) as client:
+                                        selected = await client.post(
+                                            f"/api/v1/conversations/{owned_conversation.id}/compare/select",
+                                            json={"root_call_id": slots[1].root_call_id},
+                                        )
+                                finally:
+                                    set_auth_principal(principal)
+                            assert current_root_turn() is lease and get_auth_principal() is principal
+                            assert selected.status_code == 200, selected.text
+                            selected_run = await ConversationService.get_run(run.id)
+                            assert selected_run is not None
+                            stop = selected_run.metadata["_writer_fence"]["response_stops"][slots[0].root_call_id]
+                            assert stop["requested_by"] == selector.user_id
+                            recorded_stop_jobs.append(stop["job_id"])
+                            stop_job = await job_store.get_job(stop["job_id"])
+                            assert stop_job is not None and stop_job["created_by_user_id"] == state.owner
+                            assert stop_job["metadata"]["config"]["scope_source"] == {
+                                "kind": "response",
+                                "run_id": run.id,
+                                "response_root_call_id": slots[0].root_call_id,
+                            }
+                            assert not token.is_set() and not slots[1].cancellation_token.is_set()
+                            assert slots[0].cancellation_token.is_set()
+                            with bind_response_root(turn_root), pytest.raises(RootTurnAuthorityLost):
+                                await ExecutionService.record_agent_text_segment(
+                                    conversation_id=owned_conversation.id,
+                                    call_id=turn_root,
+                                    root_call_id=turn_root,
+                                    parent_call_id=None,
+                                    part_id=RealTestDataFactory.create_unique_id("discarded-late"),
+                                    seq=1001,
+                                    content="A revoked primary cannot append behind selection.",
+                                )
+
+                        state.on_call.update({1: primary_provider, 2: other_provider})
+                        state.replies[:] = ["Selected response persists.", "Selected response persists."]
+
+                        async def build_run(**variant):
+                            # Gate only scheduling: both producers still execute
+                            # actual Agent.run and the actual SDK fixture.
+                            if variant["variant_root_call_id"] != turn_root:
+                                await asyncio.wait_for(primary_entered.wait(), timeout=5)
+                            async for event in agent.run(
+                                input="Return the scripted fixture response.",
+                                stream=True,
+                                # Compare producers share the already prepared history;
+                                # retained queued children are not fresh initial input.
+                                conversation_history=[],
+                                history_preloaded=True,
+                                conversation_id=owned_conversation.id,
+                                user_id=state.owner,
+                                call_id=variant["variant_root_call_id"],
+                                cancellation_token=variant["variant_cancellation_token"],
+                                initial_seq=variant["variant_initial_seq"],
+                                request_context=variant["variant_request_context"],
+                                **variant["variant_kwargs"],
+                            ):
+                                yield event
+
+                        result = await asyncio.wait_for(
+                            consume_agent_chat_stream(
+                                event_generator=execution._compare_variant_fan_out(
+                                    slots=slots,
+                                    turn_root_call_id=turn_root,
+                                    base_kwargs={},
+                                    agent_default_model="openai/gpt-5.4",
+                                    build_run=build_run,
+                                    turn_cancellation_token=token,
+                                ),
+                                sink=Sink(),
+                                conversation_id=owned_conversation.id,
+                                user_id=state.owner,
+                                tenant_name=state.tenant,
+                                agent_id=state.agent_id,
+                                root_call_id=turn_root,
+                                lock_lease=None,
+                                conversation_run_id=run.id,
+                                schedule_memory=False,
+                            ),
+                            timeout=30,
+                        )
+                        settled = await ConversationService.get_run(run.id)
+                        expected = "completed" if outcome == "compare_selected" else "cancelled"
+                        assert settled is not None and settled.status == result.status == expected
+                        parts = await ConversationService.get_conversation_parts(owned_conversation.id)
+                        if outcome == "compare_selected":
+                            assert any(
+                                p.root_call_id == slots[1].root_call_id
+                                and "Selected response persists." in (p.content or "")
+                                for p in parts
+                            )
+                            assert not any(p.root_call_id == turn_root and p.replaced_at is None for p in parts)
+                        else:
+                            assert all(slot.cancellation_token.is_set() for slot in slots)
+                        assert len(state.provider_calls) == 2
+                # Actual producers/registry handles are closed before retained
+                # Stop is driven. No fake cancellation/claim outcome is supplied.
+                assert current_root_turn() is None
+                await drain_background_tasks(timeout=30)
+                with detached_root_turn():
+                    if outcome == "compare_stopped":
+                        stopped = await stop_retained_run(settled, principal, authority="owner")
+                        assert stopped.receipt.stop_job_id is not None
+                        recorded_stop_jobs.append(stopped.receipt.stop_job_id)
+                    for stop_job_id in recorded_stop_jobs:
+                        await finish_recorded_stop(stop_job_id)
+                actual_children = {root: await job_store.get_status(job_id) for root, (job_id, _) in children.items()}
+                assert actual_children[slots[0].root_call_id]["status"] == "cancelled"
+                assert actual_children[slots[1].root_call_id]["status"] == (
+                    "queued" if outcome == "compare_selected" else "cancelled"
+                )
+                assert all(child["created_by_user_id"] == state.owner for child in actual_children.values())
+                persisted = {
+                    part.id: part
+                    for part in await ConversationService.get_conversation_parts(
+                        owned_conversation.id,
+                        include_replaced=True,
+                    )
+                }
+                assert persisted[children[slots[0].root_call_id][1]].status == "cancelled"
+                assert persisted[children[slots[1].root_call_id][1]].status == (
+                    "queued" if outcome == "compare_selected" else "cancelled"
+                )
+                actual_run = await ConversationService.get_run(run.id)
+                assert actual_run is not None and actual_run.status == expected
+                assert actual_run.metadata["_writer_fence"]["revoked_response_root_call_ids"] == (
+                    [slots[0].root_call_id] if outcome == "compare_selected" else list(lease.response_root_call_ids)
+                )
+        finally:
+            await drain_background_tasks(timeout=30)
+            # These exact IDs were created by this flow. Cleanup occurs only
+            # after the real outcome assertions, without manufacturing proof.
+            for job_id in {*recorded_stop_jobs, *(job_id for job_id, _ in children.values())}:
+                await job_store.mark_cancelled(job_id, reason="Compare fixture cleanup")
+                await job_store.delete_job(job_id)
+            if owned_conversation is not None:
+                await (await get_database()).delete_conversation(owned_conversation.id)
+            set_auth_principal(previous_principal)
+        return
+    if outcome.startswith("standalone"):
+        previous_principal = get_auth_principal()
+        call_id = RealTestDataFactory.create_unique_id("standalone-agent")
+        owned_conversation = None
+        observed_run = []
+
+        async def observe_standalone_provider():
+            lease = current_root_turn()
+            assert lease is not None and lease.run_id is not None
+            run = await ConversationService.get_run(lease.run_id)
+            assert run is not None and run.status == "running" and run.message_id is None
+            assert (run.conversation_id, run.root_call_id, run.user_id) == (
+                owned_conversation.id,
+                call_id,
+                state.owner,
+            )
+            observed_run.append((run, lease))
+
+        try:
+            set_auth_principal(principal)
+            with bound_scope_partition(state.partition):
+                owned_conversation = await ConversationService.create_conversation(
+                    owner_user_id=state.owner, agent_id=state.agent_id, title="Standalone ownership"
+                )
+                agent = await shared_registry._agent_registry.get_agent_by_id(state.agent_id)
+                assert agent is not None
+                state.on_call[1] = observe_standalone_provider
+                state.replies[:] = ["Actual standalone fixture result."]
+                execution = agent.run(
+                    input="Return the scripted fixture result.",
+                    stream=False,
+                    conversation_id=owned_conversation.id,
+                    call_id=call_id,
+                    user_id=(
+                        canonical_test_user_id("unrelated-standalone-actor")
+                        if outcome == "standalone_foreign_actor"
+                        else state.owner
+                    ),
+                    parent_call_id="unowned-parent" if outcome == "standalone_unowned_nested" else None,
+                    request_context=RuntimeContext(budget_context=principal.runtime_budget_context),
+                )
+                if outcome != "standalone":
+                    with pytest.raises(RootTurnAuthorityLost):
+                        async for _event in execution:
+                            pass
+                    assert state.provider_calls == [] and observed_run == []
+                else:
+                    async for _event in execution:
+                        pass
+                    await drain_background_tasks(timeout=30)
+                    assert len(observed_run) == 1
+                    run, lease = observed_run[0]
+                    settled = await ConversationService.get_run(run.id)
+                    assert settled is not None and settled.status == "completed" and settled.message_id is None
+                    assert lease.released
+                    parts = await ConversationService.get_conversation_parts(owned_conversation.id)
+                    assert any(
+                        part.part_type == "agent_text" and "Actual standalone fixture result." in (part.content or "")
+                        for part in parts
+                    )
+                    assert all(part.part_type != "user" for part in parts)
+                async with (await get_database()).async_session_factory() as session:
+                    assert await session.scalar(
+                        sa.text("SELECT COUNT(*) FROM conversation_runs WHERE conversation_id=:id"),
+                        {"id": owned_conversation.id},
+                    ) == (1 if outcome == "standalone" else 0)
+                    assert (
+                        await session.scalar(
+                            sa.text("SELECT owner_id FROM conversation_root_turn_leases WHERE conversation_id=:id"),
+                            {"id": owned_conversation.id},
+                        )
+                        is None
+                    )
+        finally:
+            await drain_background_tasks(timeout=30)
+            if owned_conversation is not None:
+                await (await get_database()).delete_conversation(owned_conversation.id)
+            set_auth_principal(previous_principal)
+        return
+    actual_prepare = direct_runs._prepare_agent_chat_run
+    observed = []
+
+    async def observe_actual_preparation(**kwargs):
+        lease = current_root_turn()
+        assert lease is not None and lease.run_id is not None
+        run = await ConversationService.get_run(lease.run_id)
+        assert run is not None and run.status == "running"
+        assert (run.conversation_id, run.root_call_id, run.user_id, run.message_id) == (
+            kwargs["conversation_id"],
+            kwargs["root_call_id"],
+            state.owner,
+            kwargs["message_id"],
+        )
+        observed.append((run, lease))
+        if outcome == "owner_lost":
+            await release_root_turn(lease.authority)  # real owner loss before actual preparation effects
+        return await actual_prepare(**kwargs)
+
+    monkeypatch.setattr(direct_runs, "_prepare_agent_chat_run", observe_actual_preparation)
+
+    async def observe_actual_provider():
+        lease = current_root_turn()
+        assert len(observed) == 1 and lease is observed[0][1]
+        assert lease.run_id == observed[0][0].id
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    sa.text("SELECT owner_id FROM conversation_root_turn_leases WHERE conversation_id=:id"),
+                    {"id": observed[0][0].conversation_id},
+                )
+                == lease.authority.owner_id
+            )
+            if outcome == "durable":
+                admission = (
+                    await session.execute(
+                        sa.text(
+                            "SELECT execution_started_at, drained_at FROM client_request_execution_admissions "
+                            "WHERE conversation_id=:id AND root_call_id=:root"
+                        ),
+                        {"id": observed[0][0].conversation_id, "root": observed[0][0].root_call_id},
+                    )
+                ).one()
+                assert admission.execution_started_at is not None and admission.drained_at is None
+
+    state.on_call[1] = observe_actual_provider
+    state.replies[:] = ["Actual direct fixture result."]
+    request = SubAgentCallRequest(
+        message="Return the scripted fixture result.",
+        message_id=RealTestDataFactory.create_unique_id("direct-request"),
+        stream=False,
+        retrieval_mode="tool_calls",
+        memory_policy={
+            "archival_auto_recall": False,
+            "conversation_auto_recall": False,
+            "include_user_core": False,
+            "include_agent_core": False,
+        },
+    )
+    response = None
+    try:
+        with bound_scope_partition(state.partition):
+            if outcome == "durable":
+                client_call_id = RealTestDataFactory.create_unique_id("native-direct-client")
+                prepared_scope = await prepare_client_request_scope(client_call_id)
+                request = SubAgentCallRequest.model_validate(
+                    {
+                        **request.model_dump(),
+                        "call_id": client_call_id,
+                        "durable_cancellation": True,
+                        "durable_cancellation_scope_id": prepared_scope.scope_id,
+                    }
+                )
+            try:
+                response = await direct_runs.run_sub_agent_directly(
+                    request,
+                    id=state.agent_id,
+                    subagent_id=state.child_name,
+                    current_user=principal,
+                    credentials=None,
+                )
+            except HTTPException as exc:
+                assert outcome == "owner_lost" and exc.status_code == 500
+            assert len(observed) == 1, "Preparation must run only under the actual adopted owner"
+            run, _lease = observed[0]
+            await drain_background_tasks(timeout=30)
+            settled = await ConversationService.get_run(run.id)
+            assert settled is not None and settled.status == ("failed" if outcome == "owner_lost" else "completed")
+            parts = await ConversationService.get_conversation_parts(run.conversation_id, root_call_id=run.root_call_id)
+            generated = [
+                part for part in parts if part.part_type in {"agent_text", "agent_reasoning", "sub_agent_response"}
+            ]
+            if outcome == "owner_lost":
+                assert state.provider_calls == []
+                assert generated == []
+                assert "RootTurnAuthorityLost" in json.dumps(settled.error_info)
+            else:
+                assert response is not None and state.provider_calls
+                assert any(
+                    part.part_type == "agent_text" and "Actual direct fixture result." in (part.content or "")
+                    for part in generated
+                )
+            db = await get_database()
+            if outcome == "duplicate_accepted":
+                calls_before = len(state.provider_calls)
+                replay = await direct_runs.run_sub_agent_directly(
+                    request.model_copy(update={"conversation_id": run.conversation_id}),
+                    id=state.agent_id,
+                    subagent_id=state.child_name,
+                    current_user=principal,
+                    credentials=None,
+                )
+                assert replay["already_processed"] is True
+                assert len(state.provider_calls) == calls_before and len(observed) == 1
+            async with db.async_session_factory() as session:
+                assert (
+                    await session.scalar(
+                        sa.text("SELECT COUNT(*) FROM conversation_runs WHERE conversation_id=:id"),
+                        {"id": run.conversation_id},
+                    )
+                    == 1
+                )
+                assert (
+                    await session.scalar(
+                        sa.text(
+                            "SELECT COUNT(*) FROM conversation_parts WHERE conversation_id=:id AND part_type='user'"
+                        ),
+                        {"id": run.conversation_id},
+                    )
+                    == 1
+                )
+                assert (
+                    await session.scalar(
+                        sa.text("SELECT owner_id FROM conversation_root_turn_leases WHERE conversation_id=:id"),
+                        {"id": run.conversation_id},
+                    )
+                    is None
+                )
+                if outcome == "durable":
+                    admission = (
+                        await session.execute(
+                            sa.text(
+                                "SELECT execution_started_at, drained_at FROM client_request_execution_admissions "
+                                "WHERE conversation_id=:id AND root_call_id=:root"
+                            ),
+                            {"id": run.conversation_id, "root": run.root_call_id},
+                        )
+                    ).one()
+                    assert admission.execution_started_at is not None and admission.drained_at is not None
+            if outcome == "durable":
+                assert await wait_for_call_inactive(run.root_call_id, timeout=0, require_visibility=True)
+    finally:
+        await drain_background_tasks(timeout=30)
+        if observed:
+            await (await get_database()).delete_conversation(observed[0][0].conversation_id)

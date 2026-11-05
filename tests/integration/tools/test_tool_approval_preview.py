@@ -10,6 +10,8 @@ through the real ``Tool.run`` approval path against a migrated tenant database.
 
 from __future__ import annotations
 
+import copy
+from dataclasses import replace
 import json
 from typing import Any
 import uuid
@@ -17,10 +19,13 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context
+from framework.database.connection import get_async_session
+from framework.database.migration_models import ArtifactInstance
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
+from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval, ToolApprovalEvidence
 from framework.models.executable import EventType
 from framework.services.approval_manager import get_approval_manager
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -67,13 +72,21 @@ def _reply_tool(preview: Any, executed: list[dict[str, Any]]) -> Tool:
 
 async def _run(tool: Tool, decision: ApprovalStatus, **run_kwargs: Any) -> list[Any]:
     request_context = run_kwargs.pop("request_context", None)
+    modified_arguments = run_kwargs.pop("modified_arguments", None)
+    after_decision = run_kwargs.pop("after_decision", None)
+    inherited_evidence = run_kwargs.pop("inherited_evidence", None)
     conversation = await ConversationService.create_conversation(owner_user_id=_TEST_USER_ID, title="preview")
     call_id = f"call_{uuid.uuid4().hex[:12]}"
+    runtime = build_tool_runtime_context(
+        call_id=call_id, conversation_id=conversation.id, request_context=request_context
+    )
+    if inherited_evidence is not None:
+        runtime = replace(
+            runtime, execution=replace(runtime.execution, approved_evidence=inherited_evidence, user_approved=True)
+        )
     events: list[Any] = []
     async for event in tool.run(
-        runtime=build_tool_runtime_context(
-            call_id=call_id, conversation_id=conversation.id, request_context=request_context
-        ),
+        runtime=runtime,
         input=json.dumps({"body": "Confirming Thursday."}),
         stream=True,
         verbose=False,
@@ -82,8 +95,14 @@ async def _run(tool: Tool, decision: ApprovalStatus, **run_kwargs: Any) -> list[
         events.append(event)
         if event.type == EventType.APPROVAL_REQUIRED:
             await get_approval_manager().respond_to_approval(
-                event.content["id"], status=decision, approver_id=_TEST_USER_ID, reason="approval preview test"
+                event.content["id"],
+                status=decision,
+                approver_id=_TEST_USER_ID,
+                reason="approval preview test",
+                modified_arguments=modified_arguments,
             )
+            if after_decision is not None:
+                await after_decision(event.content["id"])
     return events
 
 
@@ -131,17 +150,28 @@ async def test_a_non_object_preview_fails_before_any_approval_is_requested() -> 
     assert executed == []
 
 
-def _external_send_tool(external: bool, executed: list[bool]) -> Tool:
+def _external_send_tool(
+    external: bool,
+    executed: list[bool],
+    *,
+    server_evidence: dict[str, Any] | None = None,
+    evidence_seen: list[Any] | None = None,
+) -> Tool:
     """No approval of its own: only a call its check finds risky asks the user."""
 
     async def external_send_probe(body: str, *, runtime: ToolRuntimeContext) -> dict[str, Any]:
         executed.append(runtime.execution.user_approved)
+        if evidence_seen is not None:
+            evidence_seen.append(runtime.execution.approved_evidence)
         return {"sent": True}
 
     async def _classify(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> RequiredApproval | None:
         if not external:
             return None
-        return RequiredApproval(preview={"destination": "DM: Priya Shah", "external_teams": ["Acme Corp"]})
+        return RequiredApproval(
+            preview={"destination": "DM: Priya Shah", "external_teams": ["Acme Corp"]},
+            server_evidence=server_evidence,
+        )
 
     tool = Tool(
         name="external_send_probe",
@@ -156,7 +186,9 @@ def _external_send_tool(external: bool, executed: list[bool]) -> Tool:
 @pytest.mark.asyncio
 async def test_a_required_approval_asks_the_user_even_when_policy_and_override_waive_approval() -> None:
     executed: list[bool] = []
-    tool = _external_send_tool(True, executed)
+    snapshot = {"records": [{"id": "record-1", "revision": "9007199254740993"}]}
+    evidence_seen: list[Any] = []
+    tool = _external_send_tool(True, executed, server_evidence=snapshot, evidence_seen=evidence_seen)
 
     events = await _run(
         tool,
@@ -172,6 +204,18 @@ async def test_a_required_approval_asks_the_user_even_when_policy_and_override_w
         "external_teams": ["Acme Corp"],
     }
     assert executed == [True]
+    [evidence] = evidence_seen
+    persisted = await ArtifactService.get_approval_request(required[0].content["id"])
+    assert persisted is not None
+    assert persisted.status == ApprovalStatus.APPROVED
+    assert persisted.server_evidence == evidence
+    assert evidence.value == snapshot
+    assert evidence.actor_id == _TEST_USER_ID
+    assert evidence.call_id == required[0].call_id
+    assert evidence.tool_name == tool.name
+    assert evidence.arguments == {"body": "Confirming Thursday."}
+    assert "server_evidence" not in persisted.model_dump()
+    assert all("server_evidence" not in event.content for event in events if isinstance(event.content, dict))
 
     denied: list[bool] = []
     await _run(_external_send_tool(True, denied), ApprovalStatus.DENIED)
@@ -179,10 +223,69 @@ async def test_a_required_approval_asks_the_user_even_when_policy_and_override_w
 
 
 @pytest.mark.asyncio
-async def test_a_call_the_check_finds_safe_runs_without_approval_and_is_not_marked_approved() -> None:
+async def test_edited_arguments_require_new_evidence_and_approval_before_execution() -> None:
     executed: list[bool] = []
+    events = await _run(
+        _external_send_tool(True, executed, server_evidence={"revision": "7"}),
+        ApprovalStatus.APPROVED,
+        modified_arguments={"body": "A different commitment."},
+    )
+    [error] = [event for event in events if event.type == EventType.ERROR]
+    assert error.content["error_type"] == "APPROVAL_ARGUMENTS_CHANGED"
+    assert executed == []
 
-    events = await _run(_external_send_tool(False, executed), ApprovalStatus.APPROVED)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["missing", "nested_actor", "outer_actor", "outer_call", "outer_arguments"])
+async def test_missing_or_mismatched_persisted_evidence_never_executes(fault: str) -> None:
+    async def corrupt_persisted_approval(request_id: str) -> None:
+        async with get_async_session() as session:
+            record = await session.get(ArtifactInstance, request_id)
+            assert record is not None
+            content = copy.deepcopy(record.content)
+            if fault == "missing":
+                del content["server_evidence"]
+            elif fault == "nested_actor":
+                content["server_evidence"]["actor_id"] = canonical_test_user_id("another-approver")
+            elif fault == "outer_actor":
+                content["user_id"] = canonical_test_user_id("another-approver")
+            elif fault == "outer_call":
+                content["call_id"] = "a-different-call"
+            else:
+                content["arguments"] = {"body": "A different commitment."}
+            record.content = content
+            await session.commit()
+
+    executed: list[bool] = []
+    events = await _run(
+        _external_send_tool(True, executed, server_evidence={"revision": "7"}),
+        ApprovalStatus.APPROVED,
+        after_decision=corrupt_persisted_approval,
+    )
+    [error] = [event for event in events if event.type == EventType.ERROR]
+    assert error.content["error_type"] == "APPROVAL_EVIDENCE_INVALID"
+    assert executed == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_check_finds_safe_does_not_inherit_an_earlier_calls_approval(processing_tenant: str) -> None:
+    executed: list[bool] = []
+    evidence_seen: list[Any] = []
+    earlier_evidence = ToolApprovalEvidence(
+        tenant=processing_tenant,
+        actor_id=_TEST_USER_ID,
+        conversation_id=str(uuid.uuid4()),
+        call_id="a-different-call",
+        tool_name="external_send_probe",
+        arguments={"body": "An earlier commitment."},
+        value={"revision": "7"},
+    )
+    events = await _run(
+        _external_send_tool(False, executed, evidence_seen=evidence_seen),
+        ApprovalStatus.APPROVED,
+        inherited_evidence=earlier_evidence,
+    )
 
     assert EventType.APPROVAL_REQUIRED not in [event.type for event in events]
     assert executed == [False]
+    assert evidence_seen == [None]

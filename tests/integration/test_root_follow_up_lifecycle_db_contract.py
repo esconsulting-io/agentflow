@@ -49,7 +49,23 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
     release = asyncio.Event()
     entered = asyncio.Event()
 
+    actual_runs = []
+
     async def hold_generation() -> None:
+        from framework.batch.job_store import current_job_claim
+        from framework.services.conversation_root_turn_service import current_root_turn
+
+        lease = current_root_turn()
+        claim = current_job_claim()
+        assert lease is not None and lease.run_id is not None and claim is not None
+        run = await ConversationService.get_run(lease.run_id)
+        assert run is not None and run.status == "running"
+        assert (run.conversation_id, run.user_id, run.root_call_id) == (
+            state.cid,
+            state.owner,
+            background_follow_up.background_follow_up_call_id(state.source_id),
+        )
+        actual_runs.append(run.id)
         entered.set()
         await release.wait()
 
@@ -65,6 +81,17 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
     change_active, snapshot_active, snapshot = await stream_state(state)
     assert (change_active, snapshot_active) == (False, False)
     assert snapshot["cursor"]["pending_collaboration"] is False
+    assert len(actual_runs) == 1
+    run = await ConversationService.get_run(actual_runs[0])
+    assert run is not None and run.status == "completed"
+    async with get_async_session() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT owner_id FROM conversation_root_turn_leases WHERE conversation_id=:id"),
+                {"id": state.cid},
+            )
+            is None
+        )
     with bound_scope_partition(state.partition):
         parts = await ConversationService.get_conversation_parts(
             state.cid, root_call_id=background_follow_up.background_follow_up_call_id(state.source_id)

@@ -5,8 +5,8 @@ through the outbox. These tests pin what makes them durable and independent: a
 failed wake is requeued as a wake job and its retry delivers it, one chat's queued
 wakes hold one interim permit, a completion follow-up is not throttled by the
 interim-wake cap, a follow-up that cannot be enqueued leaves the job unfinished
-rather than finished with no follow-up, and a stray ``terminal_outcome`` in a
-result body does not strand finalization.
+rather than finished with no follow-up. Non-contract terminal payload finalization
+is covered with actual claimed producer settlement in test_outbox_service.py.
 """
 
 from __future__ import annotations
@@ -18,18 +18,12 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-import sqlalchemy as sa
 
 from framework.batch import wake_throttle
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
-from framework.batch.job_store import _claim_job_in_session
-from framework.batch.processor import _finalize_background_job
 from framework.cancellation import wait_for_call_inactive
-from framework.database.connection import get_database
-from framework.models.executable import reserve_owned_seq_block
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
 from framework.services.execution_contract import build_execution_part_id
-from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
@@ -300,63 +294,4 @@ async def test_a_follow_up_that_cannot_be_enqueued_leaves_the_job_unfinished(chi
     assert background_follow_up_seed_part_id(task_id) not in {part.id for part in parts}
     assert await _outbox_rows(harness, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP) == []
     assert not any(_COMPLETION in call.last_user_text() for call in harness.provider.calls)
-    harness.assert_clean()
-
-
-async def test_a_stray_terminal_outcome_in_a_result_body_does_not_strand_finalization(children) -> None:
-    """Fails when a result body carrying a non-contract ``terminal_outcome`` stops the job, its transcript row or
-    its completion follow-up from finishing, or when the stray value reaches the row's metadata."""
-
-    def script(call: ProviderCall) -> list[Any]:
-        return ["noted"]
-
-    harness: BackgroundChildren = await children(script)
-    task_id = await harness.queue_deferred_child()
-    call_id = await harness.call_id_of(task_id)
-    seq, _ = await reserve_owned_seq_block(harness.conversation_id)
-    await ExecutionService.start_execution_part(
-        call_id,
-        harness.conversation_id,
-        "ResearchAgent",
-        "sub_agent_request",
-        {"message": "deferred"},
-        parent_call_id="orch_test_root",
-        root_call_id="orch_test_root",
-        seq=seq,
-        status="queued",
-    )
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(sa.text("UPDATE batch_jobs SET run_after = NULL WHERE id = :id"), {"id": task_id})
-        ownership = await _claim_job_in_session(session, task_id)
-        await session.commit()
-    assert ownership is not None
-    result = {"ok": True, "terminal_outcome": "not_a_contract_value"}
-
-    await _finalize_background_job(
-        ownership=ownership,
-        tool_call_id=call_id,
-        tool_name="ResearchAgent",
-        conversation_id=harness.conversation_id,
-        role="sub-agent",
-        success=True,
-        background_result=result,
-    )
-
-    assert (await harness.job(task_id))["status"] == "completed"
-    parts = await harness.parts()
-    (request,) = [part for part in parts if part.id == build_execution_part_id(harness.conversation_id, call_id)]
-    assert request.status == "completed"
-    (response,) = [part for part in parts if part.call_id == call_id and part.part_type == "sub_agent_response"]
-    assert response.status == "completed"
-    assert response.output_data == result
-    assert "terminal_outcome" not in response.extra_metadata
-    await _until(
-        lambda: any(
-            _COMPLETION in call.last_user_text() and f"task_id: {task_id}" in call.last_user_text()
-            for call in harness.provider.calls
-        ),
-        "the completion follow-up",
-        harness,
-    )
     harness.assert_clean()

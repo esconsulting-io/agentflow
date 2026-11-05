@@ -27,6 +27,7 @@ from framework.artifacts.progress import (
 )
 
 _ARTIFACT_LIVE_CONTENT_TYPES = frozenset({ARTIFACT_PROGRESS_CONTENT_TYPE, ARTIFACT_RESULT_DELTA_CONTENT_TYPE})
+ARTIFACT_PRIVATE_RESULT_METADATA_KEY = "artifact_private_result"
 _ARTIFACT_ID_IN_TEXT = re.compile(r"(?<![A-Za-z0-9_-])art_[A-Za-z0-9_-]{1,128}")
 _ARTIFACT_REF_TAG = re.compile(r'<artifact ref="(?P<artifact_id>art_[A-Za-z0-9_-]{1,128})" />')
 
@@ -102,9 +103,7 @@ def _draft_reference_type(value: Mapping[str, Any], draft_ids: frozenset[str]) -
     return False, None
 
 
-def _withhold_text(text: str, draft_ids: frozenset[str]) -> str:
-    if not any(draft_id in text for draft_id in draft_ids):
-        return text
+def _withhold_text(text: str, draft_ids: frozenset[str], *, historical_snapshots: bool) -> str:
     stripped = text.lstrip()
     if stripped.startswith(("{", "[")):
         try:
@@ -112,7 +111,10 @@ def _withhold_text(text: str, draft_ids: frozenset[str]) -> str:
         except json.JSONDecodeError:
             pass
         else:
-            return json.dumps(withhold_artifact_drafts(structured, draft_ids), ensure_ascii=False)
+            projected = withhold_artifact_drafts(structured, draft_ids, historical_snapshots=historical_snapshots)
+            return text if projected == structured else json.dumps(projected, ensure_ascii=False)
+    if not any(draft_id in text for draft_id in draft_ids):
+        return text
     parts: list[str] = []
     cursor = 0
     for marker in iter_artifact_markers(text):
@@ -146,30 +148,46 @@ def drafted_artifact_type(value: Any) -> Any:
     return NOT_DRAFTED
 
 
-def withhold_artifact_drafts(value: Any, draft_ids: frozenset[str]) -> Any:
+def withhold_artifact_drafts(value: Any, draft_ids: frozenset[str], *, historical_snapshots: bool = False) -> Any:
     """Project a user-visible value so no draft content, presentation, or id survives.
 
     Any object that describes a draft (a snapshot, live frame, or tool result naming it) becomes the draft
     placeholder; presentation markers and refs naming a draft are removed from text.
+
+    Published refs do not publish historical child snapshots. Readers of those snapshots set
+    ``historical_snapshots``; the stored values and the parent's internal tool results remain unchanged.
     """
-    if not draft_ids:
+    if not draft_ids and not historical_snapshots:
         return value
     if isinstance(value, str):
-        return _withhold_text(value, draft_ids)
+        return _withhold_text(value, draft_ids, historical_snapshots=historical_snapshots)
     if isinstance(value, Mapping):
+        if historical_snapshots and (
+            value.get("type") in _ARTIFACT_LIVE_CONTENT_TYPES
+            or ("artifact_type" in value and ("id" in value or "content" in value))
+            or "artifact_id" in value
+            or "artifact_ids" in value
+        ):
+            return artifact_draft_placeholder(value.get("artifact_type"))
         is_draft_reference, artifact_type = _draft_reference_type(value, draft_ids)
         if is_draft_reference:
             return artifact_draft_placeholder(artifact_type)
-        return {key: withhold_artifact_drafts(item, draft_ids) for key, item in value.items()}
+        return {
+            key: withhold_artifact_drafts(item, draft_ids, historical_snapshots=historical_snapshots)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
-        return [withhold_artifact_drafts(item, draft_ids) for item in value]
+        return [withhold_artifact_drafts(item, draft_ids, historical_snapshots=historical_snapshots) for item in value]
     if isinstance(value, tuple):
-        return tuple(withhold_artifact_drafts(item, draft_ids) for item in value)
+        return tuple(
+            withhold_artifact_drafts(item, draft_ids, historical_snapshots=historical_snapshots) for item in value
+        )
     return value
 
 
 __all__ = [
     "ARTIFACT_DRAFT_CONTENT_TYPE",
+    "ARTIFACT_PRIVATE_RESULT_METADATA_KEY",
     "NOT_DRAFTED",
     "ArtifactAuthoringScope",
     "artifact_authoring_scope",

@@ -91,6 +91,7 @@ RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     "get_sub_agent_progress": ("Sub-agents",),
     "stop_sub_agent": ("Sub-agents",),
     "message_parent": ("Parent agents",),
+    "wait_for_event": ("Parent agents",),
     **dict.fromkeys(KB_CAPABILITY_TOOL_NAMES, ("Knowledge bases",)),
     SKILL_LOADER_TOOL_NAME: ("Skills",),
     ARTIFACT_LOADER_TOOL_NAME: ("Artifacts",),

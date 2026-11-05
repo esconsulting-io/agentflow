@@ -36,7 +36,7 @@ from framework.artifacts.defaults import (
     is_llm_authored_artifact_type,
 )
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
-from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
+from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -588,6 +588,7 @@ async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | Non
     return await db.fork_artifact_draft_revision(
         artifact_id,
         draft_id=_new_artifact_id(),
+        conversation_id=scope.conversation_id,
         owner_call_id=scope.agent_call_id,
         publisher_call_id=await _delegated_publisher_call_id(scope),
     )
@@ -805,7 +806,7 @@ class ArtifactService:
     async def present_artifact(artifact_id: str, *, presenter: ArtifactAuthoringScope) -> str:
         """Publish what an agent's reply presents and return the id its presentation renders.
 
-        Presenting a direct child's draft publishes its current revision: the root makes it visible to the user
+        Presenting a direct child's draft publishes its selected revision: the root makes it visible to the user
         (a draft revision updates its published artifact in place, guarded by the content hash it was based on),
         while a nested manager takes it over so its own parent can present it next. Any other id is returned as is.
         """
@@ -813,6 +814,7 @@ class ArtifactService:
         artifact = await db.get_artifact(artifact_id)
         if artifact is None or artifact.draft is None or artifact.conversation_id != presenter.conversation_id:
             return artifact_id
+        artifact = artifact.model_copy(deep=True)
         draft = artifact.draft
         if draft.owner_call_id == presenter.agent_call_id:
             return artifact_id
@@ -827,6 +829,7 @@ class ArtifactService:
                 await db.promote_artifact_draft(
                     artifact_id,
                     owner_call_id=draft.owner_call_id,
+                    selected_draft=artifact,
                     presenter_call_id=presenter.agent_call_id,
                     publisher_call_id=await _delegated_publisher_call_id(presenter),
                 )
@@ -842,27 +845,28 @@ class ArtifactService:
                 await db.publish_artifact_draft(
                     artifact_id,
                     owner_call_id=draft.owner_call_id,
+                    selected_draft=artifact,
                     system_event_builder=_summary_events,
                     review_marker_projection=await ArtifactService._build_review_marker_projection(
                         db, artifact.artifact_type
                     ),
                 )
                 return artifact_id
-            if canonical_json_hash(artifact.content) != draft.base_content_hash:
-                await ArtifactService.update_artifact_content_state_with_context(
-                    draft.of_artifact_id,
-                    artifact.content,
-                    artifact.state,
-                    artifact.updated_by_part_id or artifact.created_by_part_id or draft.owner_call_id,
-                    validate_content=False,
-                    expected_content_hash=draft.base_content_hash,
-                    published_draft_revision_id=artifact_id,
-                )
+            await ArtifactService.update_artifact_content_state_with_context(
+                draft.of_artifact_id,
+                artifact.content,
+                artifact.state,
+                artifact.updated_by_part_id or artifact.created_by_part_id or draft.owner_call_id,
+                validate_content=False,
+                expected_content_hash=draft.base_content_hash,
+                published_draft_revision_id=artifact_id,
+                selected_draft=artifact,
+            )
             return draft.of_artifact_id
         except ArtifactContentConflict as exc:
             raise ArtifactDraftConflictError(
-                f"Cannot present artifact {artifact_id!r}: {exc} The published version changed since the "
-                "sub-agent drafted this revision (for example, the user edited it), so it was not overwritten. "
+                f"Cannot present artifact {artifact_id!r}: {exc} The selected draft or its published base changed, "
+                "so it was not overwritten. "
                 "Tell the user and offer to redo the change on the current version."
             ) from exc
 
@@ -1300,11 +1304,20 @@ class ArtifactService:
         supersedes_artifact_id: str | None = None,
         expected_content_hash: str | None = None,
         published_draft_revision_id: str | None = None,
+        selected_draft: ArtifactData | None = None,
     ) -> ArtifactData | None:
-        """Replace content, merge state, and persist summary context atomically."""
+        """Replace content, merge state, and persist summary context atomically.
+
+        A publication verifies the private selection before applying the existing server-managed content
+        protection and state merge to the locked published row; selection never bypasses those policies.
+        """
+        if (published_draft_revision_id is None) != (selected_draft is None):
+            raise ValueError("Draft publication requires exactly its selected draft snapshot")
         db = await get_database()
         current = await _content_write_target(db, artifact_id)
         if current is None:
+            if selected_draft is not None:
+                raise ArtifactContentConflict("The published artifact no longer exists")
             return None
         artifact_id = current.id
 
@@ -1344,12 +1357,13 @@ class ArtifactService:
 
         artifact = await db.update_artifact_content_state_with_system_events(
             artifact_id,
-            normalized_content,
+            selected_draft.content if selected_draft is not None else normalized_content,
             state,
             updated_by_part_id,
             supersedes_artifact_id=supersedes_artifact_id,
             expected_content_hash=expected_content_hash,
             published_draft_revision_id=published_draft_revision_id,
+            selected_draft=selected_draft,
             content_transformer=_protect_locked_content if protect_action_content else None,
             system_event_builder=_build_locked_summary_events if write_context else None,
             review_marker_projection=await ArtifactService._build_review_marker_projection(
@@ -1380,6 +1394,11 @@ class ArtifactService:
                 "timestamp": request.timestamp.isoformat(),
                 "timeout_seconds": request.timeout_seconds,
                 "expires_at": request.expires_at.isoformat() if request.expires_at is not None else None,
+                **(
+                    {"server_evidence": request.server_evidence.model_dump(mode="json")}
+                    if request.server_evidence is not None
+                    else {}
+                ),
             },
             state={
                 "status": request.status.value,
@@ -1397,7 +1416,10 @@ class ArtifactService:
         state = artifact.state
         if type(content) is not dict:
             raise TypeError(f"Approval artifact {artifact.id} content must be a JSON object")
-        if frozenset(content) != _APPROVAL_REQUEST_CONTENT_FIELDS:
+        if frozenset(content) not in (
+            _APPROVAL_REQUEST_CONTENT_FIELDS,
+            _APPROVAL_REQUEST_CONTENT_FIELDS | {"server_evidence"},
+        ):
             raise ValueError(
                 f"Approval artifact {artifact.id} content fields must be {sorted(_APPROVAL_REQUEST_CONTENT_FIELDS)}"
             )
@@ -1440,6 +1462,7 @@ class ArtifactService:
             tool_id=tool_id,
             tool_name=tool_name,
             arguments=arguments,
+            server_evidence=content.get("server_evidence"),
             description=description,
             status=status,
             conversation_id=artifact.conversation_id,

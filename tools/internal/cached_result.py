@@ -19,6 +19,11 @@ import sqlalchemy as sa
 
 from framework import ToolRuntimeContext
 from framework.agents.hydration_retention import is_active_eviction_stub
+from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
+from framework.citations.authority import CitationSourceResult, search_source_hint
+from framework.citations.handles import citation_handle_ordinal
+from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -40,6 +45,7 @@ from framework.tools.result_serialization import (
     sub_agent_result_for_parent,
     tool_result_from_storage,
 )
+from framework.tools.tool import get_full_tool_result, is_private_artifact_read_result, private_artifact_read_result
 from framework.utils.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
@@ -247,6 +253,67 @@ async def _require_execution_result_access(part: Any, runtime: ToolRuntimeContex
         raise _execution_result_not_found(part.call_id)
 
 
+def _owned_search_result(
+    value: Any,
+    *,
+    natural: Any,
+    tool_name: str,
+    runtime: ToolRuntimeContext,
+    slot_layout: Literal["natural", "model"] = "model",
+) -> Any:
+    if not isinstance(value, dict) or runtime.conversation.conversation_id is None:
+        return value
+    hint = search_source_hint(
+        natural,
+        tool_name=tool_name,
+        conversation_id=runtime.conversation.conversation_id,
+        source_call_id=runtime.execution.call_id,
+        slot_layout=slot_layout,
+    )
+    return CitationSourceResult(value, hint) if hint is not None else value
+
+
+def _owned_response_output(part: Any, *, view: str, runtime: ToolRuntimeContext) -> Any:
+    value = _model_visible_output(part, view=view)
+    if part.status != "completed":
+        return value
+    if part.tool_name == "get_cached_result" and isinstance(value, dict):
+        hint = part.extra_metadata.get(CITATION_SOURCE_HINT_KEY)
+        if hint is not None:
+            if (
+                hint["conversation_id"] != runtime.conversation.conversation_id
+                or hint["source_call_id"] != part.call_id
+            ):
+                raise ValueError("Stored cached citation evidence belongs to another source")
+            return CitationSourceResult(value, {**hint, "source_call_id": runtime.execution.call_id})
+    return _owned_search_result(
+        value,
+        natural=tool_result_from_storage(part.output_data, metadata=part.extra_metadata),
+        tool_name=part.tool_name,
+        runtime=runtime,
+    )
+
+
+def _historical_artifact_read(value: Any, part: Any) -> Any:
+    """Carry the authorized source's privacy through paging without changing the model's value."""
+    metadata = part.extra_metadata
+    if ARTIFACT_PRIVATE_RESULT_METADATA_KEY in metadata:
+        if type(metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY]) is not bool:
+            raise ValueError("Stored artifact-result privacy provenance must be a boolean")
+        if metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY] is True:
+            return private_artifact_read_result(value)
+    if part.part_type == "sub_agent_response":
+        if withhold_artifact_drafts(value, frozenset(), historical_snapshots=True) != value:
+            return private_artifact_read_result(value)
+    elif (
+        part.part_type == "sub_agent_request"
+        and withhold_artifact_drafts(value, frozenset(), historical_snapshots=True) != value
+    ):
+        # The cache can precede its response outbox row. A request cannot establish output provenance.
+        raise _tool_result_not_ready_error(tool_call_id=part.call_id, retrieval_source="sub_agent_response")
+    return value
+
+
 async def _resolve_cached_result(
     cache_id: CacheLookupId,
     *,
@@ -322,7 +389,12 @@ async def _resolve_cached_result(
         if part is None or part.tool_name != source.tool_name:
             raise _execution_result_not_found(source.tool_call_id)
         await _require_execution_result_access(part, runtime)
-        return source.data
+        return _historical_artifact_read(
+            _owned_search_result(
+                source.data, natural=source.data, tool_name=source.tool_name, runtime=runtime, slot_layout="natural"
+            ),
+            part,
+        )
 
     # Intentionally use the bounded execution-response lookup here: it is the
     # previous tool_response path plus sub_agent_response, which lets live
@@ -333,7 +405,7 @@ async def _resolve_cached_result(
         await _require_execution_result_access(part, runtime)
         retrieval_source = _response_source(part, tool_call_id=tool_call_id)
         if part.output_data is not None:
-            return _model_visible_output(part, view=view)
+            return _historical_artifact_read(_owned_response_output(part, view=view, runtime=runtime), part)
         # Response exists with null output — not an outbox race.
         raise _tool_result_not_ready_error(
             tool_call_id=tool_call_id,
@@ -365,7 +437,7 @@ async def _resolve_cached_result(
         waited = await _wait_for_execution_response(conversation_id, tool_call_id)
         if waited is not None:
             await _require_execution_result_access(waited, runtime)
-            return _model_visible_output(waited, view=view)
+            return _historical_artifact_read(_owned_response_output(waited, view=view, runtime=runtime), waited)
 
     raise _tool_result_not_ready_error(
         tool_call_id=tool_call_id,
@@ -464,7 +536,9 @@ async def get_cached_result(
                 is_retryable=False,
                 error_type="CachedResultPathInvalid",
             )
-        stored = await _resolve_cached_result(cache_id, runtime=runtime, view=view)
+        resolved = await _resolve_cached_result(cache_id, runtime=runtime, view=view)
+        private_artifact_read = is_private_artifact_read_result(resolved)
+        stored = get_full_tool_result(resolved)
 
         def fit_page() -> Any:
             def count_tokens(content: str) -> int:
@@ -526,4 +600,24 @@ async def get_cached_result(
     else:
         if active_refetch:
             _emit_refetch_outcome("success")
+        if private_artifact_read:
+            return private_artifact_read_result(result)
+        if isinstance(stored, CitationSourceResult) and isinstance(result, dict):
+            if result is stored:
+                return result
+            slots = cached_page_citation_slots(stored, stored.source_hint, result)
+            if slots:
+                hint = {**stored.source_hint, "slots": slots}
+                hint["ordinals"] = sorted(
+                    {
+                        citation_handle_ordinal(handle)
+                        for _path, handle in citation_source_slots(
+                            result,
+                            source_kind=hint["source_kind"],
+                            slot_layout=hint["slot_layout"],
+                            expected_slots=slots,
+                        )
+                    }
+                )
+                return CitationSourceResult(result, hint)
         return result

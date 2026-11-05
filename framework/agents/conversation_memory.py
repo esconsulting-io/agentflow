@@ -30,6 +30,7 @@ from config.settings import (
 )
 from framework.agents.message_seq import message_seq
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
 from framework.llm.model_registry import ReasoningConfig, get_model_context_window
 from framework.llm.utils import extract_provider
@@ -1986,6 +1987,7 @@ class ConversationMemoryManager:
         usage_context: LLMUsageContext | None = None,
     ) -> str:
         model = DEFAULT_AGENT_LLM_MODEL
+        messages = await expand_owned_citation_messages(messages, surface="history_compaction")
         turns = self._complete_turns(messages)
         prompts: list[tuple[str, int]] = []
         start = 0
@@ -2267,4 +2269,4 @@ Summary:"""
         message = getattr(response.choices[0], "message", None)
         content = getattr(message, "content", "")
         text = content.strip() if isinstance(content, str) else str(content).strip()
-        return sanitize_assistant_artifacts(text)
+        return expand_citation_arguments(sanitize_assistant_artifacts(text), None)

@@ -7,6 +7,7 @@ trace-phase rows. It deliberately does not introduce another persistence layer.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
@@ -15,6 +16,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
+from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -22,6 +24,11 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
+from framework.services.artifact_draft_projection import (
+    load_artifact_privacy_context,
+    public_request_snapshot_payload,
+    withhold_drafts_from_parts,
+)
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import (
     get_request_snapshots,
@@ -258,9 +265,14 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
     usage_events = await _load_usage_events(conversation_id)
     # Summarized tool outputs (up to every row of a dataset) stay out of the trace; their cached summary
     # remains in extra_metadata and the rows are served by the conversation dataset endpoint.
-    parts = await ConversationService.get_conversation_parts(
-        conversation_id, part_types=_TRACE_VIEW_PART_TYPES, omit_summarized_tool_output=True
+    parts, artifact_privacy = await asyncio.gather(
+        ConversationService.get_conversation_parts(
+            conversation_id, part_types=_TRACE_VIEW_PART_TYPES, omit_summarized_tool_output=True
+        ),
+        load_artifact_privacy_context(conversation_id),
     )
+    parts = withhold_drafts_from_parts(parts, artifact_privacy)
+    parts = await expand_visible_citation_parts(parts, surface="conversation_trace")
     call_ids = {event["call_id"] for event in usage_events if isinstance(event.get("call_id"), str)}
 
     phases_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
@@ -303,7 +315,7 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
             snapshot = snapshots_by_legacy_call_id.get(call_id) if isinstance(call_id, str) else None
         snapshot_payload = None
         if snapshot is not None and snapshot.conversation_id == conversation_id:
-            snapshot_payload = _json_value(asdict(snapshot))
+            snapshot_payload = public_request_snapshot_payload(_json_value(asdict(snapshot)), artifact_privacy)
         include_execution_parts = not isinstance(call_id, str) or call_id not in seen_call_ids
         if isinstance(call_id, str):
             seen_call_ids.add(call_id)

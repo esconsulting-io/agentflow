@@ -52,6 +52,7 @@ from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEX
 from framework.artifacts.markers import artifact_marker_ids
 from framework.artifacts.summarizers import artifact_title
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
+from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -1172,6 +1173,10 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     conversation_id: str | None = None
     message_id: str
     call_id: str | None = None
+    # Explicit protocol opt-in. Ordinary informational call_id traffic does
+    # not consult the durable cancellation ledger.
+    durable_cancellation: StrictBool = False
+    durable_cancellation_scope_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     # Conversation origin columns. These are promoted out of metadata JSON so
     # the UI/API can filter, share, and back-link chats without custom DB logic.
@@ -1324,6 +1329,19 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     @classmethod
     def validate_optional_call_id(cls, v: str | None):
         return _validate_optional_call_id(v)
+
+    @model_validator(mode="after")
+    def validate_durable_cancellation(self) -> "BaseAgentRequest":
+        if self.durable_cancellation:
+            if self.call_id is None:
+                raise ValueError("durable_cancellation requires an exact call_id")
+            if self.durable_cancellation_scope_id is None:
+                raise ValueError("durable_cancellation requires its prepared server scope_id")
+            if self.response_variants is not None:
+                raise ValueError("durable_cancellation requires one root execution; response_variants is unsupported")
+        elif self.durable_cancellation_scope_id is not None:
+            raise ValueError("durable_cancellation_scope_id requires durable_cancellation=true")
+        return self
 
     @field_validator("regenerate_after_user_part_id")
     @classmethod
@@ -2388,12 +2406,6 @@ async def invalidate_runtime_caches_after_commit(
     """Best-effort cache invalidation after an irreversible database commit."""
     unique_agent_ids = list(dict.fromkeys(agent_ids))
 
-    tenant_id = get_current_tenant()
-    # Resource selections also change the catalogs shown to the model. Rebuilding
-    # agent instances alone leaves these independently cached prompt blocks stale.
-    if tenant_id is not None:
-        invalidate_tenant_prompt_block_cache(tenant_id)
-
     def warn(action: str, cache: str, exc: Exception, agent_id: str | None = None) -> None:
         data = {"operation": operation, "agent_ids": unique_agent_ids, "cache": cache}
         if agent_id is not None:
@@ -2403,6 +2415,17 @@ async def invalidate_runtime_caches_after_commit(
             event="agent.cache_invalidation_failed",
             data=data,
         )
+
+    tenant_id = get_current_tenant()
+    if tenant_id is not None:
+        try:
+            # Complete the existing broadcast before the next worker reads the
+            # independently cached resource disclosures.
+            invalidation = invalidate_tenant_prompt_block_cache(tenant_id)
+            if invalidation is not None:
+                await invalidation
+        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+            warn("invalidate prompt blocks", "prompt_blocks", exc)
 
     if tools:
         try:
@@ -2680,6 +2703,7 @@ async def _agent_text_response_payload(conversation_id: str, root_call_id: str |
         for part in sorted(parts, key=lambda p: p.seq)
         if part.part_type == AGENT_TEXT_PART_TYPE and part.call_id == root_call_id
     ]
+    assistant_parts = await expand_visible_citation_parts(assistant_parts, surface="agent_response")
     assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
     if not assistant_message:
         return {}

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from framework.batch.job_store import is_terminal_async_job_status, public_async_job_status
+from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
@@ -159,6 +160,7 @@ async def build_progress_snapshot(
         ConversationService.count_scope_execution_requests_by_status(conversation_id, scope_call_id),
     )
 
+    parts_newest_first = await expand_visible_citation_parts(parts_newest_first, surface="sub_agent_progress")
     activity_instants = [instant for part in parts_newest_first if (instant := _last_activity_at(part)) is not None]
     started_at = _required_job_datetime(job, "started_at")
     last_activity = max(activity_instants) if activity_instants else _utc(started_at)

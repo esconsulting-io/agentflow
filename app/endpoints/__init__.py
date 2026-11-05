@@ -26,6 +26,7 @@ from app.endpoints.conversations import (
     agent_conversations_router,
     router as conversations_router,
 )
+from app.endpoints.delegation_events import router as delegation_events_router
 from app.endpoints.document_viewer import router as document_viewer_router
 from app.endpoints.evals import router as evals_router
 from app.endpoints.evaluation_configurations import router as evaluation_configurations_router
@@ -80,6 +81,7 @@ __all__ = [
     "knowledge_bases_catalog_router",
     "kb_creation_operations_router",
     "cancellation_router",
+    "delegation_events_router",
     "attachments_router",
     "universal_attachments_router",
     "agent_conversations_router",

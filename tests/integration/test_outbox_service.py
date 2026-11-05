@@ -17,8 +17,10 @@ tenant Postgres can't exercise the claim-based path realistically.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -26,7 +28,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
@@ -51,8 +53,8 @@ pytestmark = [
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(os.getenv("TENANT", "syncly"))
+def _tenant_context(owned_tenant):
+    set_current_tenant(owned_tenant)
     try:
         yield
     finally:
@@ -60,7 +62,7 @@ def _tenant_context():
 
 
 @pytest.fixture(autouse=True)
-async def _cleanup_table():
+async def _cleanup_table(_tenant_context):
     """Truncate the outbox before and after each test for isolation."""
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -132,6 +134,25 @@ class TestEnqueue:
                 break
         assert await _count_outbox_rows() == 0, "Inline apply should delete the row"
         assert calls == [{"value": 42}], "Handler should have been called exactly once"
+
+    @pytest.mark.asyncio
+    async def test_inline_apply_uses_stored_handler_and_payload(self):
+        from framework.services.outbox_service import _apply_with_claim
+
+        applied = []
+
+        async def stored_handler(payload: dict) -> None:
+            applied.append(payload)
+
+        async def caller_handler(_payload: dict) -> None:
+            raise AssertionError("Scheduling arguments cannot change durable dispatch")
+
+        register_outbox_handler("test_stored_dispatch", stored_handler)
+        register_outbox_handler("test_callback_dispatch", caller_handler)
+        row_id = await enqueue_outbox("test_stored_dispatch", {"value": 42}, apply_inline=False)
+        await _apply_with_claim(row_id, "test_callback_dispatch", {"value": 999})
+        assert applied == [{"value": 42}]
+        assert await _get_row(row_id) is None
 
     @pytest.mark.asyncio
     async def test_apply_inline_false_leaves_row_for_worker(self):
@@ -457,3 +478,492 @@ class TestHandlerRegistry:
         # handler module twice without the registry fighting them.
         register_outbox_handler("test_reregister", _same)
         assert _handlers["test_reregister"] is _same
+
+
+@pytest.fixture
+def protected_writer():
+    """The actual nullable-message execution run; never seed private authority JSON."""
+    from framework.services.conversation_root_turn_service import bind_root_turn
+    from framework.services.conversation_service import ConversationService
+    from framework.utils.conversation_serializer import hold_root_turn
+
+    @asynccontextmanager
+    async def opened():
+        user_id = canonical_test_user_id("auth0|protected-outbox")
+        conversation = await ConversationService.create_conversation(owner_user_id=user_id, title="Protected outbox")
+        call_id = f"root_outbox_{uuid4().hex}"
+        run = await ConversationService.create_run(
+            conversation_id=conversation.id,
+            root_call_id=call_id,
+            message_id=None,
+            user_id=user_id,
+        )
+        async with hold_root_turn(
+            tenant_id=get_current_tenant(), conversation_id=conversation.id, run_id=run.id
+        ) as lease:
+            with bind_root_turn(lease):
+                yield SimpleNamespace(
+                    conversation_id=conversation.id,
+                    call_id=call_id,
+                    root_call_id=call_id,
+                    run_id=run.id,
+                    user_id=user_id,
+                )
+
+    return opened
+
+
+async def _queue_protected_intent(writer, kind, monkeypatch):
+    from framework.services import llm_request_snapshot_service, outbox_service
+    from framework.services.execution_service import ExecutionService
+    from framework.services.outbox_handlers import (
+        HANDLER_COMPLETE_EXECUTION_PART,
+        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+        HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    )
+
+    def retain_durable_row(coro, **_kwargs):
+        coro.close()
+
+    monkeypatch.setattr(outbox_service, "fire_and_forget", retain_durable_row)
+    if kind == "snapshot":
+        monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
+        key = f"snapshot_outbox_{uuid4().hex}"
+        captured = await llm_request_snapshot_service.record_llm_request_snapshot(
+            tenant_id=get_current_tenant(),
+            context=writer,
+            usage_event_key=key,
+            messages=[{"role": "system", "content": "Actual protected context"}],
+            tools=None,
+            params={"model": "openai/gpt-5.4", "uses_previous_response_id": True},
+        )
+        assert captured is True
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            row_id = await session.scalar(
+                sa.text("SELECT id FROM persistence_outbox WHERE handler=:handler"),
+                {"handler": HANDLER_RECORD_LLM_REQUEST_SNAPSHOT},
+            )
+        assert row_id is not None
+        return str(row_id), key
+    part_id = f"part_outbox_{uuid4().hex}"
+    if kind == "execution_part":
+        call_id = f"child_outbox_{uuid4().hex}"
+        request = await ExecutionService.start_execution_part(
+            call_id=call_id,
+            conversation_id=writer.conversation_id,
+            tool_name="DefaultSubAgent",
+            part_type="sub_agent_request",
+            input_data={"task": "Owned child work"},
+            parent_call_id=writer.call_id,
+            root_call_id=writer.call_id,
+            seq=0,
+        )
+        payload = {
+            "part_id": request.id,
+            "output_data": {"partial": "Completed evidence"},
+            "status": "failed",
+            "error_info": {"type": "fixture_failure", "message": "Child failed"},
+            "descendant_cancellation": {
+                "conversation_id": writer.conversation_id,
+                "parent_call_id": call_id,
+                "user_id": writer.user_id,
+            },
+        }
+        return await enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, payload, apply_inline=False), request.id
+    handler = HANDLER_RECORD_AGENT_TEXT_SEGMENT if kind == "text" else HANDLER_RECORD_AGENT_REASONING_SEGMENT
+    payload = {
+        "conversation_id": writer.conversation_id,
+        "call_id": writer.call_id,
+        "root_call_id": writer.root_call_id,
+        "part_id": part_id,
+        "content": "Owned delayed output",
+        "seq": 1,
+    }
+    return await enqueue_outbox(handler, payload, apply_inline=False), part_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("producer", "kind"),
+    [("root", "text"), ("root", "reasoning"), ("root", "execution_part"), ("root", "snapshot"), ("claimed", "text")],
+)
+@pytest.mark.parametrize("outcome", ["completed", "failed"])
+async def test_protected_intent_survives_its_real_normal_settlement(
+    protected_writer, monkeypatch, producer, kind, outcome
+):
+    from framework.services.conversation_service import ConversationService
+    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+
+    if producer == "root":
+        async with protected_writer() as writer:
+            row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
+            await ConversationService.finalize_run(writer.run_id, status=outcome)
+    else:
+        from framework.batch.job_store import (
+            BatchJobDeletionConflict,
+            JobMetadata,
+            create_job,
+            delete_job,
+            get_job,
+            sub_agent_async_job_id,
+        )
+        from framework.batch.processor import _execute_background_job
+        from framework.cancellation import register_call, wait_for_call_inactive
+        from framework.models.executable import Event, EventType
+        from framework.services.execution_service import ExecutionService
+
+        async with protected_writer() as root:
+            call_id = f"claimed_outbox_{uuid4().hex}"
+            writer = SimpleNamespace(
+                conversation_id=root.conversation_id,
+                call_id=call_id,
+                root_call_id=root.call_id,
+                run_id=root.run_id,
+                user_id=root.user_id,
+            )
+            await ExecutionService.start_execution_part(
+                call_id=call_id,
+                conversation_id=root.conversation_id,
+                tool_name="DefaultSubAgent",
+                part_type="sub_agent_request",
+                input_data={"task": "Owned deferred output"},
+                parent_call_id=root.call_id,
+                root_call_id=root.call_id,
+                seq=0,
+                status="queued",
+            )
+            job_id = sub_agent_async_job_id(root.conversation_id, call_id)
+            assert (
+                await create_job(
+                    job_id,
+                    root.user_id,
+                    [{"input": "Owned deferred output"}],
+                    JobMetadata(
+                        operation="sub_agent_async",
+                        tenant_id=get_current_tenant(),
+                        config={
+                            "conversation_id": root.conversation_id,
+                            "tool_call_id": call_id,
+                            "root_call_id": root.call_id,
+                            "parent_call_id": root.call_id,
+                        },
+                    ),
+                )
+                is None
+            )
+            await ConversationService.finalize_run(root.run_id, status="completed")
+        emitted = []
+        producer_closed = asyncio.Event()
+
+        async def runner():
+            try:
+                emitted.append(await _queue_protected_intent(writer, "text", monkeypatch))
+                yield Event(
+                    type=EventType.END if outcome == "completed" else EventType.ERROR,
+                    call_id=call_id,
+                    content={"result": {"ok": True, "terminal_outcome": "not_a_contract_value"}}
+                    if outcome == "completed"
+                    else {"error_type": "OwnedProducerFailure", "error_message": "Ordinary child failure"},
+                )
+            finally:
+                producer_closed.set()
+
+        token = await register_call(job_id, tenant=get_current_tenant(), user_id=writer.user_id)
+        await _execute_background_job(
+            job_id=job_id,
+            runner=runner(),
+            role="sub-agent",
+            tool_call_id=call_id,
+            tool_name="DefaultSubAgent",
+            conversation_id=writer.conversation_id,
+            root_call_id=writer.root_call_id,
+            cancellation_token=token,
+            timeout_seconds=10,
+        )
+        assert producer_closed.is_set()
+        assert await wait_for_call_inactive(job_id, timeout=0)
+        row_id, target = emitted[0]
+        settled = await get_job(job_id)
+        assert settled["status"] == outcome and settled["lease_expires_at"] is None
+        (phase,) = settled["metadata"]["_writer_intents"].values()
+        assert phase["sealed"] is True and phase["outcome"] == outcome
+        assert phase["outbox_ids"] == [row_id]
+        with pytest.raises(BatchJobDeletionConflict):
+            await delete_job(job_id)
+        assert (await get_job(job_id))["metadata"]["_writer_intents"] == settled["metadata"]["_writer_intents"]
+        response = await (await get_database()).get_conversation_part(
+            build_execution_response_part_id(build_execution_part_id(writer.conversation_id, call_id))
+        )
+        assert response is not None and response.status == outcome
+        assert "terminal_outcome" not in response.extra_metadata
+        if outcome == "completed":
+            assert response.output_data == {"ok": True, "terminal_outcome": "not_a_contract_value"}
+        else:
+            from framework.batch.job_store import reset_failed_job_to_queued
+
+            assert await reset_failed_job_to_queued(
+                job_id=job_id,
+                user_id=writer.user_id,
+                items=[{"input": "Retried owned work"}],
+                metadata=JobMetadata(
+                    operation="sub_agent_async",
+                    tenant_id=get_current_tenant(),
+                    config={
+                        "conversation_id": writer.conversation_id,
+                        "tool_call_id": call_id,
+                        "root_call_id": writer.root_call_id,
+                        "parent_call_id": writer.root_call_id,
+                    },
+                ),
+            )
+            assert (await get_job(job_id))["metadata"]["_writer_intents"] == settled["metadata"]["_writer_intents"]
+        from app.endpoints.batches import _public_metadata
+
+        assert "_writer_intents" not in _public_metadata((await get_job(job_id))["metadata"])
+    assert await drain_outbox(limit=1) == 1
+    if producer == "claimed":
+        assert "_writer_intents" not in (await get_job(job_id))["metadata"]
+        if outcome == "completed":
+            assert await delete_job(job_id)
+            assert await get_job(job_id) is None
+        else:
+            with pytest.raises(BatchJobDeletionConflict):
+                await delete_job(job_id)  # Actual retry requeued this row before the retained intent drained.
+            assert (await get_job(job_id))["status"] == "queued"
+    assert await _get_row(row_id) is None
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT COUNT(*) FROM conversation_parts WHERE conversation_id=:id AND part_type='user'"),
+                {"id": writer.conversation_id},
+            )
+            == 0
+        )
+        if kind == "snapshot":
+            assert (
+                await session.scalar(
+                    sa.text("SELECT COUNT(*) FROM llm_request_snapshots WHERE usage_event_key=:key"), {"key": target}
+                )
+                == 1
+            )
+        elif kind == "execution_part":
+            response = await db.get_conversation_part(build_execution_response_part_id(target), session=session)
+            assert response is not None and response.status == "failed"
+            assert response.output_data == {"partial": "Completed evidence"}
+            assert response.error_info["message"] == "Child failed"
+            assert (
+                await session.scalar(
+                    sa.text(
+                        "SELECT COUNT(*) FROM batch_jobs WHERE metadata->>'operation'='subtree_cancellation' "
+                        "AND metadata->'config'->>'conversation_id'=:id"
+                    ),
+                    {"id": writer.conversation_id},
+                )
+                == 1
+            )
+        else:
+            part = await db.get_conversation_part(target, session=session)
+            assert part is not None and part.content == "Owned delayed output"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["text", "reasoning", "execution_part", "snapshot"])
+async def test_sealed_intent_cannot_restore_a_discarded_response(protected_writer, monkeypatch, kind):
+    from framework.services.conversation_service import ConversationService
+    from framework.services.execution_contract import build_execution_response_part_id
+
+    async with protected_writer() as writer:
+        row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
+        await ConversationService.finalize_run(writer.run_id, status="completed")
+    await ConversationService.mark_parts_replaced_by_root_call_ids(writer.conversation_id, [writer.call_id])
+    assert await drain_outbox(limit=1) == 0
+    row = await _get_row(row_id)
+    assert row is not None and row["last_error"]
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text(
+                    "SELECT next_retry_at='infinity'::timestamptz FROM persistence_outbox WHERE id=CAST(:id AS uuid)"
+                ),
+                {"id": row_id},
+            )
+            is True
+        )
+        if kind == "snapshot":
+            assert (
+                await session.scalar(
+                    sa.text("SELECT COUNT(*) FROM llm_request_snapshots WHERE usage_event_key=:key"), {"key": target}
+                )
+                == 0
+            )
+        else:
+            saved_id = build_execution_response_part_id(target) if kind == "execution_part" else target
+            assert await db.get_conversation_part(saved_id, session=session) is None
+        assert (
+            await session.scalar(
+                sa.text(
+                    "SELECT COUNT(*) FROM batch_jobs WHERE metadata->>'operation'='subtree_cancellation' "
+                    "AND metadata->'config'->>'conversation_id'=:id"
+                ),
+                {"id": writer.conversation_id},
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_successor(protected_writer, monkeypatch):
+    from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
+
+    async with protected_writer() as writer:
+        row_id, target = await _queue_protected_intent(writer, "text", monkeypatch)
+    payload = {
+        "conversation_id": writer.conversation_id,
+        "call_id": writer.call_id,
+        "root_call_id": writer.call_id,
+        "part_id": f"late_{uuid4().hex}",
+        "content": "Late",
+        "seq": 2,
+    }
+    with pytest.raises(RootTurnAuthorityLost):
+        await enqueue_outbox("record_text_segment", payload, apply_inline=False)
+    # A new run on that same conversation cannot make the old envelope valid.
+    from framework.services.conversation_root_turn_service import bind_root_turn
+    from framework.services.conversation_service import ConversationService
+    from framework.utils.conversation_serializer import hold_root_turn
+
+    successor = await ConversationService.create_run(
+        conversation_id=writer.conversation_id,
+        root_call_id=f"successor_{uuid4().hex}",
+        user_id=writer.user_id,
+        message_id=None,
+    )
+    async with hold_root_turn(
+        tenant_id=get_current_tenant(), conversation_id=writer.conversation_id, run_id=successor.id
+    ) as lease:
+        with bind_root_turn(lease):
+            assert await drain_outbox(limit=1) == 0
+    assert (await _get_row(row_id))["last_error"]
+    assert await (await get_database()).get_conversation_part(target) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler",
+    [
+        "complete_execution_part",
+        "record_text_segment",
+        "record_reasoning_segment",
+        "record_llm_request_snapshot",
+    ],
+)
+@pytest.mark.parametrize("envelope", [False, True], ids=["legacy", "invalid-version"])
+async def test_unproven_protected_rows_park_without_invoking_their_writer(handler, envelope):
+    intent = {"conversation_id": f"legacy_{uuid4().hex}", "call_id": "legacy_call", "part_id": "legacy_part"}
+    payload = {"version": True, "writer": {}, "intent": intent} if envelope else intent
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row_id = await session.scalar(
+            sa.text(
+                "INSERT INTO persistence_outbox (handler,payload) "
+                "VALUES (:handler,CAST(:payload AS jsonb)) RETURNING id"
+            ),
+            {"handler": handler, "payload": json.dumps(payload)},
+        )
+        await session.commit()
+    assert await drain_outbox(limit=1) == 0
+    async with db.async_session_factory() as session:
+        row = (
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT last_error,next_retry_at='infinity'::timestamptz AS parked "
+                        "FROM persistence_outbox WHERE id=:id"
+                    ),
+                    {"id": row_id},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert row["parked"] is True and row["last_error"]
+        assert (
+            await session.scalar(
+                sa.text("SELECT COUNT(*) FROM conversation_parts WHERE conversation_id=:id"),
+                {"id": intent["conversation_id"]},
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_path(monkeypatch):
+    from framework.services import llm_request_snapshot_service, outbox_service
+
+    monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
+
+    def defer(coro, **_kwargs):
+        coro.close()
+
+    monkeypatch.setattr(outbox_service, "fire_and_forget", defer)
+    key = f"standalone_{uuid4().hex}"
+    assert await llm_request_snapshot_service.record_llm_request_snapshot(
+        tenant_id=get_current_tenant(),
+        context=None,
+        usage_event_key=key,
+        messages=[{"role": "system", "content": "Standalone provider input"}],
+        tools=None,
+        params={"model": "openai/gpt-5.4"},
+    )
+    assert await drain_outbox(limit=1) == 1
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT COUNT(*) FROM llm_request_snapshots WHERE usage_event_key=:key"), {"key": key}
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_unsealed_replay_hint_can_observe_actual_normal_seal_and_release(protected_writer, monkeypatch):
+    """The unlocked hint cannot turn genuine normal completion into lost authority."""
+    from framework.services import response_write_fences
+    from framework.services.conversation_service import ConversationService
+
+    hint_read = asyncio.Event()
+    continue_replay = asyncio.Event()
+    original_live_root = response_write_fences._live_root
+    replay_task = None
+
+    async def pause_after_unsealed_hint(session, issuer):
+        # guard_saved calls this only after reading its actual sealed=False hint.
+        # The producer's real finalization remains free to validate its own lease.
+        if asyncio.current_task() is replay_task:
+            hint_read.set()
+            await continue_replay.wait()
+        await original_live_root(session, issuer)
+
+    try:
+        async with protected_writer() as writer:
+            row_id, target = await _queue_protected_intent(writer, "text", monkeypatch)
+            monkeypatch.setattr(response_write_fences, "_live_root", pause_after_unsealed_hint)
+            replay_task = asyncio.create_task(drain_outbox(limit=1))
+            await asyncio.wait_for(hint_read.wait(), timeout=10)
+            await ConversationService.finalize_run(writer.run_id, status="completed")
+        # The actual lease owner has now released, after its real finalization TX.
+        continue_replay.set()
+        assert await asyncio.wait_for(replay_task, timeout=10) == 1
+        assert await _get_row(row_id) is None
+        part = await (await get_database()).get_conversation_part(target)
+        assert part is not None and part.content == "Owned delayed output"
+    finally:
+        continue_replay.set()
+        if replay_task is not None and not replay_task.done():
+            replay_task.cancel()
+            await asyncio.gather(replay_task, return_exceptions=True)

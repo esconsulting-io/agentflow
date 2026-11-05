@@ -25,6 +25,7 @@ from config import settings
 from framework.context.tool_context import get_auth_principal
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.plugins.contracts import ScopeRef
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
 PERSONAL_SCOPE_TYPES = frozenset({"account", "hq"})
@@ -92,6 +93,23 @@ def _verified_selection(principal: AuthenticatedPrincipal) -> tuple[dict[str, An
     if selected is not None and selected.principal_key == _principal_key(principal):
         return selected.scope_path
     return ()
+
+
+def verified_scope_path(principal: AuthenticatedPrincipal) -> tuple[ScopeRef, ...]:
+    """The authenticated path ceiling, independent of physical partition activation."""
+    raw = (
+        principal.runtime_scope_path
+        if principal.token_use == RUNTIME_SESSION_TOKEN_USE
+        else _verified_selection(principal)
+    )
+    path = tuple(
+        ScopeRef(provider=ref["provider"], scope_type=ref["scopeType"], scope_id=ref["scopeId"]) for ref in raw
+    )
+    if len(path) > 32 or any(
+        not value or value != value.strip() for ref in path for value in (ref.provider, ref.scope_type, ref.scope_id)
+    ):
+        raise ValueError("Verified scope path requires exact bounded references")
+    return path
 
 
 @contextmanager

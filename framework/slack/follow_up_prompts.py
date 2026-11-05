@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any, Literal, TypedDict
 
+from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import background_reasoning_for_model
@@ -235,6 +236,7 @@ async def _load_recent_conversation_messages(conversation_id: str) -> list[LLMCo
         )
         return []
 
+    parts = await expand_visible_citation_parts(parts, surface="slack_follow_up")
     messages: list[LLMConversationMessage] = []
     for part in parts:
         content = (part.content or "").strip()

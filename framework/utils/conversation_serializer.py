@@ -218,6 +218,8 @@ async def hold_root_turn(
         grant.authority,
         started + ROOT_TURN_LEASE_SECONDS,
         unconsumed_receipt_seqs=set(grant.unconsumed_receipt_seqs),
+        run_id=grant.run_id,
+        root_call_id=grant.root_call_id,
     )
     heartbeat = asyncio.create_task(_renew_lease(lease, legacy_key), name=f"root_turn_renew_{conversation_id}")
     try:

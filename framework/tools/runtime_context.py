@@ -28,6 +28,7 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.outbound_actions import GoalAutonomy
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.models.approval_models import ToolApprovalEvidence
 from framework.models.memory_policy import MemoryPolicy
 
 
@@ -46,6 +47,10 @@ class ToolExecutionContext:
     background_task_id: str | None = None
     # Set by ``Tool.run`` only after the user approved this call on its approval card.
     user_approved: bool = False
+    # Executor-owned consumed/current round and bounded policy counters. This
+    # is not request input and contains no transcript or provider history.
+    turn_budget_checkpoint: Mapping[str, int | bool] | None = None
+    approved_evidence: ToolApprovalEvidence | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,6 +333,7 @@ def build_tool_runtime_context(
     result_model: str | None = None,
     result_budget_tokens: int | None = None,
     consumed_seqs: list[int] | None = None,
+    turn_budget_checkpoint: Mapping[str, int | bool] | None = None,
 ) -> ToolRuntimeContext:
     """Project agent/request state into the strict tool-facing contract."""
 
@@ -352,6 +358,13 @@ def build_tool_runtime_context(
         request_context.background_task_id if request_context is not None else None,
         "background_task_id",
     )
+    if turn_budget_checkpoint is not None and (
+        not isinstance(turn_budget_checkpoint, Mapping)
+        or any(
+            not isinstance(key, str) or type(value) not in {int, bool} for key, value in turn_budget_checkpoint.items()
+        )
+    ):
+        raise ValueError("turn_budget_checkpoint must contain exact scalar counters")
     return ToolRuntimeContext(
         execution=ToolExecutionContext(
             call_id=call_id,
@@ -360,6 +373,9 @@ def build_tool_runtime_context(
             result_model=result_model,
             result_budget_tokens=result_budget_tokens,
             background_task_id=background_task_id,
+            turn_budget_checkpoint=(
+                MappingProxyType(dict(turn_budget_checkpoint)) if turn_budget_checkpoint is not None else None
+            ),
         ),
         conversation=ToolConversationContext(
             conversation_id=conversation_id,

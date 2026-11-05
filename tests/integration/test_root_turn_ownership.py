@@ -246,30 +246,55 @@ async def test_replaced_owner_is_revoked_on_first_renewal(conversation, processi
     assert isinstance(lease.lost, RootTurnAuthorityLost)
 
 
-async def test_work_spawned_in_a_turn_writes_after_clean_release_and_fails_after_loss(conversation, processing_tenant):
+async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conversation, processing_tenant):
+    from framework.services.execution_service import ExecutionService
+
     go = asyncio.Event()
 
-    async def late_title(title: str) -> None:
-        await go.wait()
-        await ConversationService.update_conversation(conversation.id, title=title)
+    async def late_text(call_id: str, part_id: str) -> None:
+        await asyncio.wait_for(go.wait(), timeout=5)
+        await ExecutionService.record_agent_text_segment(
+            conversation_id=conversation.id,
+            call_id=call_id,
+            root_call_id=call_id,
+            content="This producer no longer owns the response",
+            seq=100,
+            part_id=part_id,
+            parent_call_id=None,
+        )
 
-    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+    first = await ConversationService.create_run(
+        conversation_id=conversation.id,
+        root_call_id="late_clean_root",
+        user_id=OWNER,
+    )
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=first.id) as lease:
         with bind_root_turn(lease):
-            released_write = asyncio.create_task(late_title("written after release"))
+            released_write = asyncio.create_task(late_text("late_clean_root", "late_after_release"))
+            await ConversationService.finalize_run(first.id, status="completed")
     go.set()
-    await released_write
-    assert (await ConversationService.get_conversation(conversation.id)).title == "written after release"
+    with pytest.raises(RootTurnAuthorityLost):
+        await asyncio.wait_for(released_write, timeout=5)
 
     go.clear()
+    second = await ConversationService.create_run(
+        conversation_id=conversation.id,
+        root_call_id="late_lost_root",
+        user_id=OWNER,
+    )
     with pytest.raises(RootTurnAuthorityLost):
-        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+        async with hold_root_turn(
+            tenant_id=processing_tenant, conversation_id=conversation.id, run_id=second.id
+        ) as lease:
             with bind_root_turn(lease):
-                lost_write = asyncio.create_task(late_title("written after loss"))
+                lost_write = asyncio.create_task(late_text("late_lost_root", "late_after_loss"))
                 lease.revoke(RootTurnAuthorityLost("Root-turn lease was expired or replaced"))
     go.set()
     with pytest.raises(RootTurnAuthorityLost):
-        await lost_write
-    assert (await ConversationService.get_conversation(conversation.id)).title == "written after release"
+        await asyncio.wait_for(lost_write, timeout=5)
+    db = await get_database()
+    assert await db.get_conversation_part("late_after_release") is None
+    assert await db.get_conversation_part("late_after_loss") is None
 
 
 @pytest.mark.parametrize("turn_end", ["clean_release", "release_in_flight", "authority_lost"])
@@ -355,6 +380,8 @@ async def _follow_up(conversation, run_id: str, turn) -> AgentFollowUpResult:
     async def fake_turn(**_kwargs) -> AgentFollowUpResult:
         return await turn(seed)
 
+    accepted = await ConversationService.get_run(run_id)
+    assert accepted is not None and accepted.root_call_id is not None
     original = root_agent_follow_up_service._run_follow_up_turn
     root_agent_follow_up_service._run_follow_up_turn = fake_turn
     try:
@@ -366,6 +393,7 @@ async def _follow_up(conversation, run_id: str, turn) -> AgentFollowUpResult:
             trigger_display="Goal started",
             call_id_prefix="goal_start",
             conversation_run_id=run_id,
+            root_call_id=accepted.root_call_id,
             run_user_id=OWNER,
         )
     finally:
@@ -397,11 +425,26 @@ async def test_follow_up_settles_its_run_before_releasing_the_turn(conversation,
     observed = status_at_release(run_id)
 
     async def turn(seed: str) -> AgentFollowUpResult:
+        from framework.services.conversation_root_turn_service import current_root_turn
+        from framework.services.execution_service import ExecutionService
+
         assert await _run_status(run_id) == "running"
+        lease = current_root_turn()
+        assert lease is not None and lease.run_id == run_id
+        if outcome != "skipped":
+            await ExecutionService.record_agent_text_segment(
+                conversation_id=conversation.id,
+                call_id=lease.root_call_id,
+                parent_call_id=None,
+                root_call_id=lease.root_call_id,
+                content="Owned follow-up effect",
+                seq=1,
+                part_id=f"followup_{seed}",
+            )
         if outcome == "skipped":
             return AgentFollowUpResult(seed_part_id=seed, skipped=True)
         error = {"error_type": "ProviderError", "error_message": "failed"} if outcome == "reported_error" else None
-        return AgentFollowUpResult(seed_part_id=seed, skipped=False, error=error, root_call_id="root")
+        return AgentFollowUpResult(seed_part_id=seed, skipped=False, error=error, root_call_id=lease.root_call_id)
 
     await _follow_up(conversation, run_id, turn)
     assert observed == [expected]
@@ -629,3 +672,60 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
     encoded = json.dumps(saved.error_info)
     for private in ("secret-diagnostic-value", "unreviewed provider output", "private reasoning", "private metadata"):
         assert private not in encoded
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner(conversation, monkeypatch, background):
+    from framework.database.migration_models import EXECUTION_KIND_KEY
+    from framework.services.conversation_root_turn_service import current_root_turn
+    from framework.services.execution_service import ExecutionService
+
+    observed = []
+
+    async def scripted_turn(**kwargs):
+        lease = current_root_turn()
+        assert lease is not None and lease.run_id is not None
+        run = await ConversationService.get_run(lease.run_id)
+        assert run is not None and run.message_id is None
+        assert (run.user_id, run.conversation_id, run.root_call_id) == (OWNER, conversation.id, kwargs["run_call_id"])
+        assert run.metadata[EXECUTION_KIND_KEY] == ("background" if background else "foreground")
+        await ExecutionService.record_agent_text_segment(
+            conversation_id=conversation.id,
+            call_id=run.root_call_id,
+            parent_call_id=None,
+            root_call_id=run.root_call_id,
+            content="Nullable-run effect",
+            seq=1,
+            part_id=RealTestDataFactory.create_unique_id("nullable-effect"),
+        )
+        observed.append(run.id)
+        return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False, root_call_id=run.root_call_id)
+
+    monkeypatch.setattr(root_agent_follow_up_service, "_run_follow_up_turn", scripted_turn)
+    await trigger_agent_follow_up(
+        conversation_id=conversation.id,
+        prompt="Continue the explicit fixture request.",
+        seed_part_id=RealTestDataFactory.create_unique_id("nullable-seed"),
+        trigger_type="goal_started",
+        trigger_display="Goal started",
+        call_id_prefix="nullable-followup",
+        run_user_id=OWNER,
+        background=background,
+    )
+    assert len(observed) == 1
+    assert await _run_status(observed[0]) == "completed"
+    async with get_async_session() as session:
+        assert (
+            await session.scalar(
+                sa.text("SELECT owner_id FROM conversation_root_turn_leases WHERE conversation_id=:id"),
+                {"id": conversation.id},
+            )
+            is None
+        )
+        assert (
+            await session.scalar(
+                sa.text("SELECT COUNT(*) FROM conversation_parts WHERE conversation_id=:id AND part_type='user'"),
+                {"id": conversation.id},
+            )
+            == 0
+        )

@@ -23,6 +23,7 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
+from framework.citations.egress import expand_visible_citation_parts
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -184,6 +185,7 @@ async def read_conversation(
         )
         if part_offset and (not parts or parts[0].seq != from_seq):
             raise _invalid_part_offset("no record has the given from_seq")
+        parts = await expand_visible_citation_parts(parts, surface="read_conversation")
         return _render_page(parts, limit=limit, part_offset=part_offset)
     except SQLAlchemyError as error:
         log_recall_failure(

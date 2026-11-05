@@ -32,6 +32,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.budget.context import BudgetContext
+from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -1381,6 +1382,11 @@ async def _build_agent_lab_recommendation_evidence(
     source_parts_by_id = {part.id: part for part in source_parts}
     source_parts_by_id[source_user_part.id] = source_user_part
     source_parts_by_id[source_assistant_part.id] = source_assistant_part
+    canonical_source_parts = await expand_visible_citation_parts(
+        list(source_parts_by_id.values()), surface="agent_lab_evidence"
+    )
+    source_parts_by_id = {part.id: part for part in canonical_source_parts}
+    source_assistant_part = source_parts_by_id[source_assistant_part.id]
     evidence_messages: list[dict[str, Any]] = []
     for part in sorted(source_parts_by_id.values(), key=lambda item: item.seq):
         if part.part_type not in {"user", AGENT_TEXT_PART_TYPE, "tool_response"}:

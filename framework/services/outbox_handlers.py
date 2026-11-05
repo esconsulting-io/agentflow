@@ -50,7 +50,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -85,6 +85,42 @@ from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
+
+
+if TYPE_CHECKING:
+    from framework.services.conversation_root_turn_service import WriterIntentTarget
+
+
+def protected_outbox_target(handler_name: str, payload: dict[str, Any]) -> WriterIntentTarget | None:
+    """Select only the four original conversation-writer intents from actual producer facts."""
+    from framework.services.conversation_root_turn_service import WriterIntentTarget
+
+    kinds: dict[str, Literal["execution_part", "text", "reasoning", "snapshot"]] = {
+        HANDLER_COMPLETE_EXECUTION_PART: "execution_part",
+        HANDLER_RECORD_AGENT_TEXT_SEGMENT: "text",
+        HANDLER_RECORD_AGENT_REASONING_SEGMENT: "reasoning",
+        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT: "snapshot",
+    }
+    kind = kinds.get(handler_name)
+    if kind is None:
+        return None
+    if kind == "snapshot":
+        if "conversation_id" not in payload:
+            raise ValueError("A request snapshot requires its explicit server conversation identity")
+        if payload["conversation_id"] is None:
+            return None
+    part_id = payload.get("part_id")
+    if kind in {"execution_part", "text", "reasoning"} and (
+        not isinstance(part_id, str) or not part_id or part_id != part_id.strip()
+    ):
+        raise ValueError("Protected transcript intents require their exact stable part_id")
+    return WriterIntentTarget(
+        kind=kind,
+        conversation_id=payload.get("conversation_id"),
+        call_id=payload.get("call_id"),
+        root_call_id=payload.get("root_call_id"),
+        part_id=part_id,
+    )
 
 
 async def _conversation_exists(conversation_id: Any) -> bool:

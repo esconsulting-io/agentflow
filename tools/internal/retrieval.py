@@ -25,7 +25,8 @@ from litellm.exceptions import (
 )
 from pydantic import Field
 
-from framework import tool
+from framework import ToolRuntimeContext, tool
+from framework.citations.assignment import assign_kb_search_citations
 from framework.context.tool_context import (
     get_agent_id,
     get_auth_principal,
@@ -293,7 +294,7 @@ def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> Retriev
         "matching metadata without widening the selected source. Hybrid/keyword lexical search "
         "ANDs terms; use short queries, quoted phrases or OR alternatives. In each passage, "
         "matched=true marks the chunks that matched, the others are neighbouring context. Each chunk has "
-        "content, citation_id (cite claims with it), chunk_index and section; each passage has a source "
+        'content, cite (reference claims with <cite ref="cN"/>), chunk_index and section; each passage has a source '
         "'kb://<kb_id>/<document_id>', and documents describes each source once (kb_name, file_name, document_title, "
         "modified_date, outline). To read a whole document, pass a passage's source unchanged to read_kb_document. "
         "limit caps matching chunks; if truncated=true and the omitted tail could change the answer, search again "
@@ -314,6 +315,8 @@ async def retrieval(
         Field(max_length=4096, description="Exact kb:// source to search; copy from the catalog or retrieval."),
     ] = None,
     metadata_filters: dict[str, Any] | None = None,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for passages that answer a question.
@@ -337,6 +340,14 @@ async def retrieval(
             RETRIEVAL_TIMEOUT when the search exceeds its budget, and RETRIEVAL_EXECUTION_ERROR when the
             search or loading of every KB fails.
     """
+    conversation_id = runtime.conversation.conversation_id
+    if conversation_id is None:
+        raise ToolError(
+            "Knowledge-base citation handles require a conversation.",
+            tool_name="retrieval",
+            error_type="MISSING_CONTEXT",
+            is_retryable=False,
+        )
     query = _require_query(query)
     try:
         if metadata_filters is not None:
@@ -483,8 +494,11 @@ async def retrieval(
                 "kb_count": len(available_kbs),
             },
         )
+        nested = nest_context_chunks(result, window=_NEIGHBORING_CHUNKS_PER_SIDE)
+        async with asyncio.timeout_at(budget_start + budget_seconds):
+            await assign_kb_search_citations(nested, conversation_id=conversation_id)
         yield _fit_to_tool_event_cap(
-            nest_context_chunks(result, window=_NEIGHBORING_CHUNKS_PER_SIDE),
+            nested,
             max_chars=MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS,
         )
 

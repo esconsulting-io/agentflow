@@ -17,6 +17,7 @@ from config.settings import (
     GOAL_JUDGE_MODE,
     GOAL_JUDGE_SAMPLE_RATE,
 )
+from framework.citations.egress import expand_visible_citation_parts
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -257,6 +258,7 @@ async def review_goal_turn(
         ):
             return
 
+    parts = await expand_visible_citation_parts(parts, surface="goal_turn_review")
     visible_turn = _visible_turn_messages(parts)
     if not visible_turn or not any(message.role == "assistant" for message in visible_turn):
         return

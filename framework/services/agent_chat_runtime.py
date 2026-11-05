@@ -38,7 +38,7 @@ from framework.services.child_notice_receipts import (
     note_turn_receipts_consumed,
     turn_input_receipts,
 )
-from framework.services.conversation_root_turn_service import detached_root_turn
+from framework.services.conversation_root_turn_service import current_root_turn, detached_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
@@ -482,6 +482,7 @@ async def start_conversation_run(
     accepted_request: dict[str, Any] | None = None,
     retry_of_run_id: str | None = None,
     session: AsyncSession | None = None,
+    run_id: str | None = None,
 ) -> str:
     """Persist the root conversation run and fail if lifecycle tracking cannot start.
 
@@ -496,6 +497,7 @@ async def start_conversation_run(
     if retry_of_run_id is not None and accepted_request is None:
         raise ValueError("A failed-turn retry run requires the accepted request it repeats")
     run = await ConversationService.create_run(
+        run_id=run_id,
         conversation_id=conversation_id,
         message_id=message_id,
         root_call_id=root_call_id,
@@ -573,7 +575,7 @@ async def settle_conversation_run(
         settled = await ConversationService.finalize_run(
             run_id, status=status, error_info=error_info, consume_receipt_seqs=receipts
         )
-        if settled is not None:
+        if settled is not None and settled.status == "completed":
             note_turn_receipts_consumed(receipts)
         return None
     except Exception as exc:  # noqa: BLE001 - a run must not stay open because its requested outcome failed to land
@@ -847,6 +849,8 @@ async def consume_agent_chat_stream(
     """
     final_status = "completed"
     error_info: dict[str, Any] | None = None
+    lease = current_root_turn()
+    compare_roots = lease.response_root_call_ids if lease is not None else ()
     sink_failed = False
     root_error_published = False
     finish_run = finish_run_func or settle_conversation_run
@@ -897,80 +901,94 @@ async def consume_agent_chat_stream(
         # consumption is entered. The caller registers the watchdog before
         # invoking this consumer and relies on that guarantee to bare-``raise``
         # without running its own preflight cleanup.
-        async for event in event_generator:
-            if progress_heartbeat is not None:
-                progress_heartbeat.observe(event)
-            await record_markers(
-                event=event,
-                conversation_id=conversation_id,
-                user_id=user_id,
-                run_id=conversation_run_id,
-            )
-            if is_root_error_event(event, root_call_id):
-                error_info = error_info_from_event(event)
-                if error_info.get("error_type") == "OperationCancelled":
-                    error_info = None
-                    final_status = "cancelled"
-                else:
+        async with contextlib.aclosing(event_generator) as guarded:
+            async for event in guarded:
+                if progress_heartbeat is not None:
+                    progress_heartbeat.observe(event)
+                await record_markers(
+                    event=event,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    run_id=conversation_run_id,
+                )
+                metadata = event_metadata(event)
+                variant_index = metadata.get("variant_index")
+                variant_event = (
+                    type(variant_index) is int
+                    and 0 <= variant_index < len(compare_roots)
+                    and event_call_ids(event)[2] == compare_roots[variant_index]
+                )
+                outcome_root = None if variant_event else root_call_id
+                if not variant_event and is_root_error_event(event, outcome_root):
+                    error_info = error_info_from_event(event)
+                    if error_info.get("error_type") == "OperationCancelled":
+                        error_info = None
+                        final_status = "cancelled"
+                    else:
+                        final_status = "failed"
+                elif not variant_event and (terminal_status := root_end_terminal_status(event, outcome_root)):
+                    final_status, error_info = terminal_status
+                elif not variant_event and (end_error_info := root_end_error_info(event, outcome_root)):
+                    error_info = end_error_info
                     final_status = "failed"
-            elif terminal_status := root_end_terminal_status(event, root_call_id):
-                final_status, error_info = terminal_status
-            elif end_error_info := root_end_error_info(event, root_call_id):
-                error_info = end_error_info
-                final_status = "failed"
-            elif truncation_info := root_max_turns_truncation_info(event, root_call_id):
-                error_info = truncation_info
-                final_status = "failed"
-            if (
-                final_status == "completed"
-                and is_root_end_event(event, root_call_id)
-                and budget_warning_func is not None
-                and not budget_warning_attached
-            ):
-                try:
-                    budget_warning = await budget_warning_func()
-                    if budget_warning is not None:
-                        event = _attach_budget_warning(event, budget_warning)
-                        budget_warning_attached = True
-                except Exception as warning_exc:  # noqa: BLE001 - warnings never fail a completed turn
-                    logger.warning(
-                        f"Failed to project budget warning for conversation_id={conversation_id}: {warning_exc}",
-                        event="budget_warning.stream_projection_failed",
-                    )
-            if not sink_failed:
-                try:
-                    # Typed SDKs interpret a plain root END as a successful
-                    # FinalResponse. Send the existing cancellation lifecycle
-                    # discriminator first; keep END for raw-stream consumers.
-                    if final_status == "cancelled" and (
-                        is_root_error_event(event, root_call_id)
-                        or root_end_cancelled_info(event, root_call_id) is not None
-                    ):
-                        await sink.publish(
-                            {
-                                "type": "run_cancelled",
-                                "call_id": root_call_id,
-                                "root_call_id": root_call_id,
-                                "parent_call_id": None,
-                                "content": {
-                                    "conversation_id": conversation_id,
-                                    "run_id": conversation_run_id,
-                                    "status": "cancelled",
-                                    "terminal": True,
-                                    "terminal_reason": "cancelled",
-                                },
-                            }
+                elif not variant_event and (truncation_info := root_max_turns_truncation_info(event, outcome_root)):
+                    error_info = truncation_info
+                    final_status = "failed"
+                if (
+                    not variant_event
+                    and final_status == "completed"
+                    and is_root_end_event(event, root_call_id)
+                    and budget_warning_func is not None
+                    and not budget_warning_attached
+                ):
+                    try:
+                        budget_warning = await budget_warning_func()
+                        if budget_warning is not None:
+                            event = _attach_budget_warning(event, budget_warning)
+                            budget_warning_attached = True
+                    except Exception as warning_exc:  # noqa: BLE001 - warnings never fail a completed turn
+                        logger.warning(
+                            f"Failed to project budget warning for conversation_id={conversation_id}: {warning_exc}",
+                            event="budget_warning.stream_projection_failed",
                         )
-                    await sink.publish(event)
-                    if is_root_error_event(event, root_call_id):
-                        root_error_published = True
-                except Exception as sink_exc:  # noqa: BLE001
-                    sink_failed = True
-                    logger.warning(
-                        f"Agent chat event sink failed for conversation_id={conversation_id} "
-                        f"root_call_id={root_call_id}: {sink_exc}",
-                        exc_info=True,
-                    )
+                if not sink_failed:
+                    try:
+                        # Typed SDKs interpret a plain root END as a successful
+                        # FinalResponse. Send the existing cancellation lifecycle
+                        # discriminator first; keep END for raw-stream consumers.
+                        if (
+                            not variant_event
+                            and final_status == "cancelled"
+                            and (
+                                is_root_error_event(event, root_call_id)
+                                or root_end_cancelled_info(event, root_call_id) is not None
+                            )
+                        ):
+                            await sink.publish(
+                                {
+                                    "type": "run_cancelled",
+                                    "call_id": root_call_id,
+                                    "root_call_id": root_call_id,
+                                    "parent_call_id": None,
+                                    "content": {
+                                        "conversation_id": conversation_id,
+                                        "run_id": conversation_run_id,
+                                        "status": "cancelled",
+                                        "terminal": True,
+                                        "terminal_reason": "cancelled",
+                                    },
+                                }
+                            )
+                        await sink.publish(event)
+                        if not variant_event and is_root_error_event(event, root_call_id):
+                            root_error_published = True
+                    except Exception as sink_exc:  # noqa: BLE001
+                        sink_failed = True
+                        logger.warning(
+                            f"Agent chat event sink failed for conversation_id={conversation_id} "
+                            f"root_call_id={root_call_id}: {sink_exc}",
+                            exc_info=True,
+                        )
     except asyncio.CancelledError:
         final_status = "cancelled"
         error_info = None
@@ -1029,6 +1047,43 @@ async def consume_agent_chat_stream(
                                 f"for conversation_id={conversation_id} root_call_id={root_call_id}: {sink_exc}",
                                 exc_info=True,
                             )
+                if compare_roots and conversation_run_id is not None and settlement_failure is None:
+                    settled_run = await ConversationService.get_run(conversation_run_id)
+                    if settled_run is None or settled_run.status not in {"completed", "failed", "cancelled"}:
+                        raise RuntimeError("Compare run did not record its actual terminal outcome")
+                    final_status, error_info = settled_run.status, settled_run.error_info
+                    try:
+                        if not sink_failed and final_status == "cancelled":
+                            await sink.publish(
+                                {
+                                    "type": "run_cancelled",
+                                    "call_id": root_call_id,
+                                    "root_call_id": root_call_id,
+                                    "parent_call_id": None,
+                                    "content": {
+                                        "conversation_id": conversation_id,
+                                        "run_id": conversation_run_id,
+                                        "status": "cancelled",
+                                        "terminal": True,
+                                        "terminal_reason": "cancelled",
+                                    },
+                                }
+                            )
+                        elif (
+                            not sink_failed
+                            and final_status == "failed"
+                            and error_info is not None
+                            and error_event_factory is not None
+                            and not root_error_published
+                        ):
+                            await sink.publish(error_event_factory(root_call_id, error_info))
+                            root_error_published = True
+                    except Exception as sink_exc:  # noqa: BLE001 - final delivery cannot undo a durable outcome
+                        sink_failed = True
+                        logger.warning(
+                            f"Compare terminal event sink failed for conversation_id={conversation_id}: {sink_exc}",
+                            exc_info=True,
+                        )
                 review_goal_id = (
                     getattr(active_goal_target, "goal_id", None) if active_goal_target is not None else active_goal_id
                 )

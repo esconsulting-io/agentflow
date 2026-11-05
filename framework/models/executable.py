@@ -26,6 +26,7 @@ from framework.cancellation import OperationCancelled, deregister_call, register
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
+from framework.execution.delegation_events import DelegationParked
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
@@ -48,6 +49,7 @@ from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
 
 if TYPE_CHECKING:
+    from framework.citations.egress import CitationInvocation
     from framework.observability.llmobs import LLMObsSpanHandle
 
 logger = get_logger()
@@ -243,6 +245,7 @@ class ExecutionContext:
     conversation_id: str | None = None
     message_id: str | None = None
     conversation_history: list[dict[str, Any]] = field(default_factory=list)
+    citation_invocation: "CitationInvocation | None" = field(default=None, repr=False)
     cancellation_token: asyncio.Event | None = None
     bearer_token: str | None = None
     tenant_id: str | None = None
@@ -473,6 +476,13 @@ class ExecutionMetrics:
         }
 
 
+def _delegated_artifact_scope() -> bool:
+    from framework.artifacts.child_drafts import current_artifact_authoring_scope
+
+    scope = current_artifact_authoring_scope()
+    return scope is not None and scope.delegated
+
+
 @dataclass
 class Event:
     """Universal event object for streaming execution results."""
@@ -485,6 +495,10 @@ class Event:
     metadata: EventMetadata | None = None
     timestamp: datetime | None = None
     seq: int | None = None  # Sequence number for deterministic ordering
+    # Captured when produced, rather than when a queued event is later serialized under its parent's scope.
+    _withhold_artifact_snapshots: bool = field(
+        default_factory=_delegated_artifact_scope, repr=False, compare=False, kw_only=True
+    )
 
     def __post_init__(self):
         if not isinstance(self.type, EventType):
@@ -1266,6 +1280,13 @@ class Executable(ABC):
             )
             return
 
+        except DelegationParked:
+            success = False
+            execution_status = "waiting"
+            # Usage is already recorded per actual provider call. This attempt
+            # has no terminal execution metric or END event until it resumes.
+            raise
+
         except asyncio.CancelledError:
             # Preserve cooperative cancellation semantics end-to-end.
             success = False
@@ -1447,7 +1468,15 @@ class Executable(ABC):
             self.total_duration += duration
 
             if llmobs_handle is not None:
-                llmobs_status = "success" if success else ("cancelled" if execution_status == "cancelled" else "error")
+                llmobs_status = (
+                    "waiting"
+                    if execution_status == "waiting"
+                    else "success"
+                    if success
+                    else "cancelled"
+                    if execution_status == "cancelled"
+                    else "error"
+                )
                 safe_terminal_error_type = (
                     redact_text(terminal_error_type, max_chars=256)
                     if execution_status == "failed" and terminal_error_type
@@ -1556,7 +1585,7 @@ class Executable(ABC):
             finalize_metrics = context.finalize_execution_metrics
             if finalize_metrics is not None:
                 context.finalize_execution_metrics = None
-                if self.enable_metrics:
+                if self.enable_metrics and execution_status != "waiting":
                     fire_and_forget(
                         finalize_metrics(
                             success=success,

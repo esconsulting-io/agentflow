@@ -480,17 +480,33 @@ async def test_list_batches_advances_cursor_by_actual_page_size():
 
 
 @pytest.mark.asyncio
-async def test_delete_batch_deletes_terminal_owner_job():
-    delete_job = AsyncMock(return_value=True)
+@pytest.mark.parametrize("result", ["deleted", "missing", "pending_writes", "requeued"])
+async def test_delete_batch_maps_current_locked_deletion_result(result):
+    conflict = (
+        batches.BatchJobDeletionConflict(
+            "Job has pending or invalid protected writes; deletion is blocked"
+            if result == "pending_writes"
+            else "Cancel the batch before deleting it"
+        )
+        if result in {"pending_writes", "requeued"}
+        else None
+    )
+    delete_job = AsyncMock(return_value=result != "missing", side_effect=conflict)
 
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
         patch.object(batches, "delete_job", new=delete_job),
     ):
-        response = await batches.delete_batch("batch-1", current_user=_user())
+        if result == "deleted":
+            response = await batches.delete_batch("batch-1", current_user=_user())
+            assert response.status_code == 204
+        else:
+            with pytest.raises(HTTPException) as exc_info:
+                await batches.delete_batch("batch-1", current_user=_user())
+            assert exc_info.value.status_code == (404 if result == "missing" else 409)
+            assert exc_info.value.detail == ("Job not found" if result == "missing" else str(conflict))
 
     delete_job.assert_awaited_once_with("batch-1")
-    assert response.status_code == 204
 
 
 @pytest.mark.asyncio

@@ -332,9 +332,10 @@ async def test_fetch_openrouter_provider_model_ids_uses_only_canonical_extra_hea
 
 
 @pytest.mark.asyncio
-async def test_fetch_provider_model_ids_rejects_non_authoritative_success_payload() -> None:
+@pytest.mark.parametrize("response_status", [200, 401, 403, 404, 429, 503])
+async def test_provider_inventory_distinguishes_rejected_credentials_from_unknown_access(response_status: int) -> None:
     class FakeResponse:
-        status_code = 200
+        status_code = response_status
 
         def json(self) -> dict[str, str]:
             return {"status": "ok"}
@@ -346,7 +347,8 @@ async def test_fetch_provider_model_ids_rejects_non_authoritative_success_payloa
         async def __aexit__(self, *_args):
             return None
 
-        async def get(self, _url: str, *, headers: dict[str, str], timeout: float):
+        async def get(self, url: str, *, headers: dict[str, str], timeout: float):
+            assert url == "https://api.openai.com/v1/models"
             assert headers["Authorization"] == "Bearer test-provider-key"
             return FakeResponse()
 
@@ -360,7 +362,7 @@ async def test_fetch_provider_model_ids_rejects_non_authoritative_success_payloa
             credentials=_credentials("credential-malformed"),
         )
 
-    assert result is None
+    assert result == (set() if response_status in {401, 403} else None)
 
 
 @pytest.mark.asyncio

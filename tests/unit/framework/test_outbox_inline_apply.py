@@ -37,8 +37,8 @@ class _FakeSession:
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _FakeMappingResult:
         sql = str(stmt)
         self.statements.append(sql)
-        if "SELECT id, attempts FROM persistence_outbox" in sql:
-            return _FakeMappingResult({"id": "row_1", "attempts": 0})
+        if "SELECT id, handler, payload, attempts FROM persistence_outbox" in sql:
+            return _FakeMappingResult({"id": "row_1", "handler": "lease_test", "payload": {"ok": True}, "attempts": 0})
         return _FakeMappingResult(None)
 
     async def commit(self) -> None:
@@ -135,17 +135,9 @@ async def test_inline_outbox_logs_release_failure_after_handler_success(
     await outbox_service._apply_with_claim("row_1", "lease_test", {"ok": True})
 
     assert handler_calls == 1
-    assert warnings == [
-        {
-            "message": "Outbox inline-apply handler succeeded but row release failed; worker will retry",
-            "event": "outbox.inline_apply.release_failed",
-            "data": {
-                "handler_name": "lease_test",
-                "row_id": "row_1",
-                "error": "release failed",
-            },
-        }
-    ]
+    assert len(warnings) == 1
+    assert warnings[0]["event"] == "outbox.inline_apply.release_failed"
+    assert warnings[0]["data"] == {"handler_name": "lease_test", "row_id": "row_1", "error_type": "RuntimeError"}
 
 
 @pytest.mark.asyncio
@@ -157,7 +149,7 @@ async def test_inline_outbox_logs_handler_failure_with_row_context(monkeypatch: 
         return db
 
     async def _handler(_payload: dict[str, Any]) -> None:
-        raise RuntimeError("handler boom")
+        raise RuntimeError("handler boom: synthetic-secret-marker-outbox")
 
     def _warning(message: str, **kwargs: Any) -> None:
         warnings.append({"message": message, **kwargs})
@@ -168,18 +160,10 @@ async def test_inline_outbox_logs_handler_failure_with_row_context(monkeypatch: 
 
     await outbox_service._apply_with_claim("row_1", "lease_test", {"ok": True})
 
-    assert warnings == [
-        {
-            "message": "Outbox inline-apply handler failed; worker will retry",
-            "event": "outbox.inline_apply.handler_failed",
-            "data": {
-                "handler_name": "lease_test",
-                "row_id": "row_1",
-                "attempts": 1,
-                "error": "handler boom",
-            },
-        }
-    ]
+    assert len(warnings) == 1
+    assert warnings[0]["event"] == "outbox.inline_apply.handler_failed"
+    assert "synthetic-secret-marker-outbox" not in str(warnings)
+    assert warnings[0]["data"] == {"handler_name": "lease_test", "row_id": "row_1", "error_type": "RuntimeError"}
 
 
 @pytest.mark.asyncio

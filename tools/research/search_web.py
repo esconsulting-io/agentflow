@@ -8,7 +8,8 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import Field
 
-from framework import tool
+from framework import ToolRuntimeContext, tool
+from framework.citations.assignment import assign_web_search_citations
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
@@ -55,7 +56,7 @@ SEARCH_RESPONSE_CACHE_MAX_ENTRIES = 256
 SEARCH_WEB_DESCRIPTION = (
     "Search the public web via Perplexity (paid; typically 2-8 s) for current facts, news, or anything not in your "
     "knowledge bases. Returns `synthesis` (an AI answer whose [n] markers match each source's `index`) and "
-    "`sources`, each with a `citation` object {url, title, description} to copy into <cite> and an optional "
+    '`sources`, each with a `cite` handle to reference as <cite ref="cN"/> and an optional '
     "`date`. `total_sources` counts every source Perplexity found; `no_results_reason` is set when nothing matched. "
     "Start broad enough to see the landscape, then narrow using the names, identifiers, and dates that results "
     "surface; prefer several targeted searches to one over-constrained query, and stop once the evidence answers "
@@ -251,12 +252,22 @@ def _raise_perplexity_status_error(status: int, raw: str) -> NoReturn:
 async def search_web(
     query: SearchWebQuery,
     limit: SearchWebLimit = 3,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[dict[str, Any] | ToolProgress, None]:
     """Search the public web via Perplexity; yield progress, then the final ``search_web_result``.
 
     ``SEARCH_WEB_DESCRIPTION`` and the ``SearchWebQuery`` / ``SearchWebLimit`` field descriptions are the
     model-facing contract.
     """
+    conversation_id = runtime.conversation.conversation_id
+    if conversation_id is None:
+        raise ToolError(
+            "Web citation handles require a conversation.",
+            tool_name=TOOL_NAME,
+            error_type="MISSING_CONTEXT",
+            is_retryable=False,
+        )
     yield ToolProgress(
         phase="requesting",
         query=query,
@@ -265,6 +276,7 @@ async def search_web(
     )
     response = await _search_perplexity(query, requested_count=limit)
     result = _build_search_web_result(query, response, limit=limit)
+    await assign_web_search_citations(result, conversation_id=conversation_id)
     yield ToolProgress(
         phase="received_results",
         query=query,

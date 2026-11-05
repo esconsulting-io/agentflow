@@ -26,6 +26,7 @@ import re
 from typing import Any
 
 from framework.agents.message_seq import message_seq
+from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
@@ -425,12 +426,22 @@ async def render_conversation_recall(
     # rebuilder pulls in the full Agent class.
     from framework.agents.agent import Agent
 
-    async def rebuild_history(match: ConversationRecallMatch) -> list[dict[str, Any]] | None:
+    async def rebuild_history(
+        match: ConversationRecallMatch,
+    ) -> tuple[list[dict[str, Any]], ConversationRecallMatch] | None:
         try:
-            return await Agent._rebuild_llm_history_from_parts(
+            history = await Agent._rebuild_llm_history_from_parts(
                 conversation_id=match.conversation.id,
                 parent_call_id=None,
             )
+            anchor_index = _anchor_index_for_seq(history, match.anchor_seq)
+            if not history:
+                return history, match
+            snippet_message = {**history[anchor_index], "content": match.snippet}
+            expanded = await expand_owned_citation_messages(
+                [*history, snippet_message], surface="past_conversation_recall"
+            )
+            return expanded[:-1], match.model_copy(update={"snippet": expanded[-1]["content"]})
         except Exception as e:  # noqa: BLE001 — best-effort per match; the tool fails loudly when nothing renders
             log_recall_failure(
                 "conversation_recall.rebuild_failed",
@@ -451,7 +462,10 @@ async def render_conversation_recall(
         batch = matches[cursor : cursor + max_matches - len(sections)]
         cursor += len(batch)
         histories = await asyncio.gather(*(rebuild_history(match) for match in batch))
-        for match, history in zip(batch, histories, strict=True):
+        for recalled in histories:
+            if recalled is None:
+                continue
+            history, match = recalled
             if not history:
                 continue
             separator_size = len(SECTION_SEPARATOR) if sections else 0
@@ -613,10 +627,14 @@ async def render_current_conversation_recall(
         radius=CURRENT_PART_RADIUS + CURRENT_PAIR_MARGIN,
         parent_call_id=parent_call_id,
     )
+    snippets = {match.anchor_seq: match.snippet for match in matches}
+    snippet_parts = [part.model_copy(update={"content": snippets[part.seq]}) for part in parts if part.seq in snippets]
+    expanded = await expand_visible_citation_parts([*parts, *snippet_parts], surface="current_conversation_recall")
+    snippets = {part.seq: part.content for part in expanded[len(parts) :]}
+    parts = expanded[: len(parts)]
     groups = _current_window_groups(parts, matches)
     if not groups:
         return ""
-    snippets = {match.anchor_seq: match.snippet for match in matches}
 
     def omitted_marker(count: int, seq: int, *, partial: bool = False) -> str:
         noun = "group" if count == 1 else "groups"

@@ -8,15 +8,15 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
-from framework.artifacts.child_drafts import referenced_artifact_ids
+from framework.citations.egress import expand_visible_citation_parts
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_async_session
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
-from framework.services.artifact_draft_projection import withhold_drafts_from_parts
+from framework.services.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.validation import require_non_empty_str
@@ -228,15 +228,11 @@ async def closed_task_evidence(
     async with get_async_session() as session:
         public_parts = (await session.execute(activity_stmt)).mappings().all()
         parts = [ConversationPartData.model_validate(part) for part in reversed(public_parts)]
-    db = await get_database()
-    referenced = set().union(
-        *(
-            referenced_artifact_ids({"input": p.input_data, "output": p.output_data, "content": p.content})
-            for p in parts
-        )
+    privacy = await load_artifact_privacy_context(
+        conversation_id, call_ids=sorted({part.call_id for part in parts if part.call_id is not None})
     )
-    states = await db.get_artifact_draft_states(sorted(referenced)) if referenced else {}
-    parts = withhold_drafts_from_parts(parts, frozenset(key for key, drafted in states.items() if drafted))
+    parts = withhold_drafts_from_parts(parts, privacy)
+    parts = await expand_visible_citation_parts(parts, surface="closed_task_evidence")
     return {
         "summary_mode": "recorded_partial",
         "summary": (

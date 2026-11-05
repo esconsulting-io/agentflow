@@ -18,6 +18,8 @@ from typing import Any
 from config.settings import settings
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.message_seq import SEQ_KEY
+from framework.citations.authority import authority_from_metadata, response_source_hint, search_source_hint
+from framework.citations.keys import CITATION_CONTENT_FORMAT_KEY, CITATION_SOURCE_HINT_KEY
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -54,6 +56,34 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
+
+
+def _citation_response_hint(part: Any) -> dict[str, Any] | None:
+    authority = authority_from_metadata(
+        getattr(part, "extra_metadata", None),
+        conversation_id=part.conversation_id,
+        call_id=part.call_id,
+    )
+    if authority is None:
+        return None
+    metadata = part.extra_metadata
+    content_format = metadata.get(CITATION_CONTENT_FORMAT_KEY, "text")
+    return response_source_hint(authority, content_format=content_format)
+
+
+def _citation_tool_hint(part: Any) -> dict[str, Any] | None:
+    if part.status != "completed":
+        return None
+    metadata = getattr(part, "extra_metadata", None)
+    if part.tool_name == "get_cached_result" and isinstance(metadata, dict):
+        return metadata.get(CITATION_SOURCE_HINT_KEY)
+    return search_source_hint(
+        tool_result_from_storage(part.output_data, metadata=metadata),
+        tool_name=part.tool_name,
+        conversation_id=part.conversation_id,
+        source_call_id=part.call_id,
+    )
+
 
 REASONING_PROVENANCE_KEY = "reasoning_provenance"
 # Persisted signed blocks written before provenance was introduced cannot be
@@ -965,6 +995,7 @@ class _TextSegment:
     # tool-LESS turn (``_complete_or_record_turn_text``). ``None`` when the row
     # carried none, mirroring how a tool turn reads it off its tool_request row.
     reasoning_items: dict[str, Any] | None = None
+    citation_source: dict[str, Any] | None = None
 
 
 class _HistoryRebuilder:
@@ -1161,6 +1192,7 @@ class _HistoryRebuilder:
                             reasoning_provenance=_reasoning_provenance_from_part(cur),
                             reasoning="\n\n".join(pending_reasoning) if pending_reasoning else None,
                             reasoning_items=_reasoning_items_from_part(cur),
+                            citation_source=_citation_response_hint(cur),
                         )
                     )
                     pending_reasoning = []
@@ -1220,6 +1252,7 @@ class _HistoryRebuilder:
                 reasoning_content=reasoning_content,
                 thinking_blocks=last.thinking_blocks if last is not None else None,
                 reasoning_provenance=last.reasoning_provenance if last is not None else None,
+                citation_source=last.citation_source if last is not None else None,
             )
             return
 
@@ -1232,6 +1265,7 @@ class _HistoryRebuilder:
                     reasoning_provenance=last.reasoning_provenance,
                     reasoning=reasoning_content,
                     reasoning_items=last.reasoning_items,
+                    citation_source=last.citation_source,
                 )
             )
         elif reasoning_content:
@@ -1266,6 +1300,8 @@ class _HistoryRebuilder:
             reasoning_provenance=seg.reasoning_provenance,
             reasoning_items=seg.reasoning_items,
         )
+        if seg.citation_source is not None:
+            msg[CITATION_SOURCE_HINT_KEY] = seg.citation_source
         self._append(msg, seg.seq)
 
     # -- Stage 4: validate integrity -------------------------------------------
@@ -1575,6 +1611,9 @@ class _HistoryRebuilder:
             }
             if cached is not None:
                 message[CACHED_TOOL_RESULT_KEY] = cached
+            citation_source = _citation_tool_hint(source)
+            if citation_source is not None:
+                message[CITATION_SOURCE_HINT_KEY] = citation_source
             self._append(message, seq_cache.get(tc_id))
 
     def _append_assistant_tool_turn(
@@ -1586,6 +1625,7 @@ class _HistoryRebuilder:
         reasoning_content: str | None = None,
         thinking_blocks: list[dict[str, Any]] | None = None,
         reasoning_provenance: dict[str, Any] | None = None,
+        citation_source: dict[str, Any] | None = None,
     ) -> None:
         tool_parts = _dedupe_tool_request_parts(tool_parts)
         if thinking_blocks is None:
@@ -1603,6 +1643,8 @@ class _HistoryRebuilder:
                     reasoning_provenance=reasoning_provenance,
                     reasoning_items=None,
                 )
+                if citation_source is not None:
+                    msg[CITATION_SOURCE_HINT_KEY] = citation_source
                 self._append(msg, seq_hint)
             return
         msg = {
@@ -1618,6 +1660,8 @@ class _HistoryRebuilder:
             reasoning_provenance=reasoning_provenance,
             reasoning_items=_reasoning_items_from_tool_parts(tool_parts),
         )
+        if citation_source is not None:
+            msg[CITATION_SOURCE_HINT_KEY] = citation_source
         self._append(msg, seq_hint)
         self._append_tool_results(tool_parts)
 
@@ -2021,6 +2065,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                 cached = _cached_tool_result_summary(response)
                 if cached is not None:
                     tool_message[CACHED_TOOL_RESULT_KEY] = cached
+                citation_source = _citation_tool_hint(response)
+                if citation_source is not None:
+                    tool_message[CITATION_SOURCE_HINT_KEY] = citation_source
                 history.append(_stamp(tool_message, response_seq if isinstance(response_seq, int) else None))
                 continue
             request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
@@ -2060,6 +2107,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             # assistant + tool messages.
             _flush_assistant()
             pending_assistant = {"role": "assistant"}
+            citation_source = _citation_response_hint(part)
+            if citation_source is not None:
+                pending_assistant[CITATION_SOURCE_HINT_KEY] = citation_source
             if part.content and part.content.strip():
                 pending_assistant["content"] = part.content
             part_seq = getattr(part, "seq", None)

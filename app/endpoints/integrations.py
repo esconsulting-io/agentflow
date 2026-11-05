@@ -621,6 +621,14 @@ async def _test_managed_oauth_integration(
     spec: IntegrationManifest,
     tenant_id: str,
 ) -> IntegrationTestResponse:
+    if spec.probe is not None:
+        # Managed connections own their credentials; the registered read-only
+        # probe uses this authenticated request, never a fabricated key or bot.
+        result = await run_integration_probe(spec.provider_id, {})
+        return IntegrationTestResponse(
+            ok=result.ok,
+            error=redact_text(result.error, max_chars=500) if result.error is not None else None,
+        )
     if spec.provider_id != "slack_agent":
         raise HTTPException(
             status_code=400,

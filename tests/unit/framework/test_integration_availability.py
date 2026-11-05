@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context.tool_context import ensure_request_cache
+from framework.context.tool_context import ensure_request_cache, get_auth_principal, set_auth_principal
 from framework.evals.context import eval_environment_tool_catalog_scope
 from framework.exceptions import ToolError
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.integrations import availability
 from framework.integrations.availability import (
     IntegrationAvailability,
@@ -738,3 +739,91 @@ async def test_custom_api_tool_catalog_uses_tenant_availability(monkeypatch, con
     snapshot = await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")
     assert not snapshot.errors_by_tool_name
     assert not snapshot.errors_by_dependency
+
+
+@pytest.mark.parametrize("required", [True, False])
+async def test_requester_dependency_owner_is_authoritative_over_an_installed_bot(monkeypatch, required):
+    """A native bot connection must never grant a user-owned tool's declared capability."""
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    service, native_grants = _install_shared_slack_availability(monkeypatch, available_capabilities=set())
+    service.get_app_settings.return_value = SimpleNamespace(
+        client_id_configured=True,
+        client_secret_configured=True,
+        signing_secret_configured=True,
+    )
+    service.list_installations.return_value = [SimpleNamespace()]
+    principal = AuthenticatedPrincipal(
+        identity=PrincipalRef(provider="oidc", issuer="https://auth.example/a", subject="same-human", kind="human"),
+        tenant_name="tenant-a",
+    )
+    old_principal = get_auth_principal()
+    set_auth_principal(principal)
+    seen = []
+
+    async def integration_owner(tenant):
+        assert tenant == "tenant-a"
+        return IntegrationAvailability("slack_agent", True, "shared", "configured")
+
+    async def dependency_owner(tenant, dependency, actor):
+        assert tenant == "tenant-a"
+        assert actor is principal
+        seen.append(dependency)
+        return ToolIntegrationDependencyAvailability(
+            provider_id=dependency.provider_id,
+            required=dependency.required,
+            capability=dependency.capability,
+            visibility=dependency.visibility,
+            configured=False,
+            available=not dependency.required,
+            source="shared",
+            fields=(),
+            missing_fields=(),
+            missing_capabilities=(dependency.capability,) if dependency.required else (),
+            reason_code="reconnect_required",
+        )
+
+    dependency = ToolIntegrationDependency(provider_id="slack_agent", capability="message_search", required=required)
+    tool = SimpleNamespace(name="search_slack_messages", integration_dependencies=(dependency,))
+    try:
+        register_integration_availability_resolver(
+            "slack_agent", integration_owner, dependency_resolver=dependency_owner
+        )
+        result = await get_tool_integration_availability(tool, tenant_id="tenant-a")
+        assert result.dependencies[0].configured is False
+        assert result.dependencies[0].available is (not required)
+        assert result.dependencies[0].reason_code == "reconnect_required"
+        assert await filter_required_integration_tools([tool], tenant_id="tenant-a") == ([] if required else [tool])
+        assert seen == [dependency, dependency]
+        service.get_app_settings.assert_not_awaited()
+        service.list_installations.assert_not_awaited()
+        assert native_grants == []
+    finally:
+        set_auth_principal(old_principal)
+
+
+async def test_integration_request_cache_distinguishes_canonical_requester_namespaces():
+    """The same human subject from another trusted issuer cannot inherit the previous connection grant."""
+    old_principal = get_auth_principal()
+    calls = []
+
+    async def integration_owner(tenant):
+        actor = get_auth_principal()
+        calls.append((tenant, actor.user_id))
+        return IntegrationAvailability("slack_agent", actor.identity.issuer.endswith("/a"), "shared", "configured")
+
+    register_integration_availability_resolver("slack_agent", integration_owner)
+    try:
+        for issuer, configured in [("https://auth.example/a", True), ("https://auth.example/b", False)]:
+            principal = AuthenticatedPrincipal(
+                identity=PrincipalRef(provider="oidc", issuer=issuer, subject="same-human", kind="human"),
+                tenant_name="tenant-a",
+            )
+            set_auth_principal(principal)
+            first = await get_integration_availability("slack_agent", tenant_id="tenant-a")
+            assert first.configured is configured
+            assert await get_integration_availability("slack_agent", tenant_id="tenant-a") is first
+        assert len(calls) == 2
+        assert calls[0][0] == calls[1][0] == "tenant-a"
+        assert calls[0][1] != calls[1][1]
+    finally:
+        set_auth_principal(old_principal)

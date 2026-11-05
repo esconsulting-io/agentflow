@@ -1,10 +1,11 @@
 """Shared data models for the agent module."""
 
 import asyncio
+from collections.abc import Mapping
 import dataclasses
 from datetime import datetime
 import enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import ReasoningConfig
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
     from framework.agents.trace_phases import TracePhase
+    from framework.citations.egress import CitationInvocation
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import Event
     from framework.observability.llmobs import LLMObsSpanHandle
@@ -39,6 +41,9 @@ class ChatTurnResult:
     reasoning_started_at: datetime | None = None
     reasoning_completed_at: datetime | None = None
     durable_text_part_id: str | None = None
+    citation_invocation: "CitationInvocation | None" = dataclasses.field(default=None, repr=False, compare=False)
+    # Public JSON projection, populated only by the existing final schema gate.
+    canonical_structured_response: str | None = None
     # Provider-native reasoning blocks (Anthropic extended thinking). Each
     # block carries a signature required for round-trip on continuation
     # turns with tool_use; passing the plain ``reasoning`` text alone loses
@@ -209,6 +214,7 @@ class TurnState:
     # still delivers the agent's last substantive answer instead of a bare
     # ``MaxTurnsExhaustedError``.
     last_assistant_content: str = ""
+    last_assistant_citations: "CitationInvocation | None" = dataclasses.field(default=None, repr=False, compare=False)
     # Durable ``conversation_parts`` part id that ``last_assistant_content``
     # was already persisted under (the streaming row id for a root agent).
     # The forced-final fallback reuses it as the persistence idempotency
@@ -220,6 +226,10 @@ class TurnState:
     # client stream. The forced-final fallback must emit it before persisting.
     last_assistant_content_streamed: bool = True
     turn_budget_warning_injected: bool = False
+    forced_final_attempts: int = 0
+    forced_final_attempt_limit: int = 0
+    forced_final_empty_retries: int = 0
+    forced_final_guardrail_retries: int = 0
 
     def refund_unproductive_turn(self) -> None:
         self.turn = max(self.turn - 1, 0)
@@ -376,6 +386,24 @@ class _PlanStalenessTracker:
             self.iterations_since_plan_tool += 1
 
 
+_TURN_CHECKPOINT_STATE_FIELDS = {
+    "turn": int,
+    "reflection_attempts": int,
+    "response_guardrail_attempts": int,
+    "generation_repair_attempts": int,
+    "empty_response_retries": int,
+    "turn_stream_retries": int,
+    "total_turn_stream_retries": int,
+    "artifact_contract_repaired": bool,
+    "continue_after_parent_message_reply": bool,
+    "turn_budget_warning_injected": bool,
+    "forced_final_attempts": int,
+    "forced_final_attempt_limit": int,
+    "forced_final_empty_retries": int,
+    "forced_final_guardrail_retries": int,
+}
+
+
 @dataclasses.dataclass
 class _RunState:
     """Aggregate state assembled by ``Agent._prepare_run`` and consumed by
@@ -445,3 +473,58 @@ class _RunState:
             reflection_extension_limit=self.max_reflection_attempts,
             response_guardrail_extension_limit=self.max_response_guardrail_retries,
         )
+
+    def capture_turn_budget_checkpoint(self) -> dict[str, int | bool]:
+        """Actual consumed/current rounds and bounded policy counters, never transcript-derived."""
+        return {
+            "version": 1,
+            "effective_reflection": self.effective_reflection,
+            **self.turn_budget.to_audit_dict(turn=self.turn_state.turn),
+            **{name: getattr(self.turn_state, name) for name in _TURN_CHECKPOINT_STATE_FIELDS},
+        }
+
+    @staticmethod
+    def parse_turn_budget_checkpoint(checkpoint: Mapping[str, int | bool]) -> tuple[TurnBudget, dict[str, int | bool]]:
+        budget_fields = {item.name for item in dataclasses.fields(TurnBudget)}
+        audit_fields = budget_fields | {"effective_max_turns", "remaining_turns", "parent_reply_extension_limit"}
+        state_fields = _TURN_CHECKPOINT_STATE_FIELDS
+        if not isinstance(checkpoint, Mapping) or set(checkpoint) != (
+            audit_fields | set(state_fields) | {"version", "effective_reflection"}
+        ):
+            raise ValueError("Invalid native turn-budget checkpoint fields")
+        if type(checkpoint["effective_reflection"]) is not bool:
+            raise ValueError("Invalid admitted native reflection mode")
+        for name in audit_fields | {"version"}:
+            if type(checkpoint[name]) is not int or checkpoint[name] < 0:
+                raise ValueError("Native turn-budget counters must be non-negative integers")
+        for name, expected_type in state_fields.items():
+            value = checkpoint[name]
+            if type(value) is not expected_type or (expected_type is int and value < 0):
+                raise ValueError("Invalid native turn-state counter")
+        if checkpoint["version"] != 1 or checkpoint["turn"] < 1:
+            raise ValueError("Invalid native turn-budget checkpoint version or model round")
+        budget = TurnBudget(**{name: checkpoint[name] for name in budget_fields})
+        if (
+            not budget.enabled
+            or checkpoint["turn"] > budget.effective_max_turns
+            or budget.reflection_extensions_granted > budget.reflection_extension_limit
+            or budget.response_guardrail_extensions_granted > budget.response_guardrail_extension_limit
+            or budget.completion_continuation_rechecks > budget.completion_continuation_recheck_limit
+            or budget.completion_continuation_extensions_granted > budget.completion_continuation_rechecks
+            or budget.parent_reply_extensions_granted > budget.parent_reply_extension_limit
+            or checkpoint["forced_final_attempts"] > checkpoint["forced_final_attempt_limit"]
+            or checkpoint["forced_final_empty_retries"] > checkpoint["forced_final_attempts"]
+            or checkpoint["forced_final_guardrail_retries"] > budget.response_guardrail_extension_limit
+            or budget.to_audit_dict(turn=checkpoint["turn"]) != {name: checkpoint[name] for name in audit_fields}
+        ):
+            raise ValueError("Native turn-budget checkpoint exceeds its admitted policy")
+        return budget, {name: checkpoint[name] for name in state_fields}
+
+    def restore_turn_budget_checkpoint(self, checkpoint: Mapping[str, int | bool]) -> None:
+        budget, state = self.parse_turn_budget_checkpoint(checkpoint)
+        self.turn_budget = budget
+        self.max_reflection_attempts = budget.reflection_extension_limit
+        self.max_response_guardrail_retries = budget.response_guardrail_extension_limit
+        self.effective_reflection = cast(bool, checkpoint["effective_reflection"])
+        for name, value in state.items():
+            setattr(self.turn_state, name, value)

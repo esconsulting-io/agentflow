@@ -3,8 +3,8 @@
 A knowledge-base search returns one dict (``RetrievalResult``) that serves two
 readers. The SPA's retrieval cards, citation previews, score badges and document
 viewer read the full dict from the streamed and persisted tool output. The model
-reads only what it needs to answer and cite: each chunk's text, its exact
-``citation_id``, its ``kb://`` source and where it sits in its document, plus one
+reads only what it needs to answer and cite: each chunk's text, its allocated
+``cite`` handle (or legacy ``citation_id``), its ``kb://`` source and where it sits in its document, plus one
 description per document. Everything else in the full dict -- scores, internal
 identifiers, storage paths, fingerprints, sizes, timings -- costs tokens on
 every later request of the conversation and never informs an answer.
@@ -22,6 +22,7 @@ from datetime import datetime
 import re
 from typing import Any
 
+from framework.citations.handles import CitationHandleContractError, citation_handle_ordinal
 from framework.knowledge.document_source import WEB_SOURCE_TYPES
 
 KB_SEARCH_TOOL_NAME = "retrieval"
@@ -39,10 +40,13 @@ class KbChunkModelView:
     citation_id: str | None
     source: str | None
     section: str | None
+    cite: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"content": self.content, "chunk_index": self.chunk_index}
-        if self.citation_id is not None:
+        if self.cite is not None:
+            payload["cite"] = self.cite
+        elif self.citation_id is not None:
             payload["citation_id"] = self.citation_id
         if self.source is not None:
             payload["source"] = self.source
@@ -135,6 +139,17 @@ def chunk_section(metadata: Mapping[str, Any]) -> str | None:
     return " > ".join(value for _level, value in sorted(levels))
 
 
+def _citation_handle(chunk: Mapping[str, Any]) -> str | None:
+    if "cite" not in chunk:
+        return None
+    handle = chunk["cite"]
+    try:
+        citation_handle_ordinal(handle)
+    except ValueError as exc:
+        raise CitationHandleContractError("KB source has an invalid allocated citation handle") from exc
+    return handle
+
+
 def _source_file_name(chunk: Mapping[str, Any]) -> str | None:
     """The document's name from ``chunk.source_file``, for sources that record no ``file_name``.
 
@@ -175,6 +190,7 @@ def build_kb_chunk_model_view(result: Mapping[str, Any]) -> tuple[KbChunkModelVi
         citation_id=_optional_text(chunk, "citation_id"),
         source=_optional_text(chunk, "source"),
         section=chunk_section(metadata),
+        cite=_citation_handle(chunk),
     )
     document_view = KbDocumentModelView(
         kb_name=_scalar_text(kb_name) or "Unknown",
@@ -231,6 +247,7 @@ def _context_chunk_views(result: Mapping[str, Any]) -> list[KbChunkModelView]:
                 citation_id=_optional_text(record, "citation_id"),
                 source=_optional_text(record, "source"),
                 section=_optional_text(record, "section"),
+                cite=_citation_handle(record),
             )
         )
     return views
@@ -275,7 +292,7 @@ def build_kb_search_model_view(search_result: Mapping[str, Any]) -> dict[str, An
     (``chunk.context_chunks``). Hits and neighbours from the same document are
     merged into passages: runs of consecutive chunks in document order, each
     chunk shown once even when windows of several hits overlap or touch.
-    Every chunk in a passage keeps its own ``citation_id`` and ``chunk_index``
+    Every chunk in a passage keeps its own ``cite`` (legacy ``citation_id``) and ``chunk_index``
     so a claim drawn from a neighbour cites the chunk that states it, and
     ``matched`` marks the chunks the search itself returned. Passages are
     ordered by the rank of their best hit. Each document is described once
@@ -310,6 +327,8 @@ def build_kb_search_model_view(search_result: Mapping[str, Any]) -> dict[str, An
             continue
         try:
             chunk_view, document_view = build_kb_chunk_model_view(result)
+        except CitationHandleContractError:
+            raise
         except ValueError:
             # A hit with no readable text has nothing for the model to cite.
             continue

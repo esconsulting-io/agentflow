@@ -60,6 +60,8 @@ from framework.artifacts.progress import (
 )
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.cancellation import OperationCancelled
+from framework.citations.egress import CitationInvocation, expand_citation_arguments
+from framework.citations.handles import CitationHandleContractError
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
@@ -411,6 +413,7 @@ class ArtifactMiddleware:
         allowed_artifact_types: set[str] | frozenset[str],
         force_streaming_artifact_types: set[str] | frozenset[str] | None = None,
         authoring_scope: ArtifactAuthoringScope | None = None,
+        citation_invocation: CitationInvocation | None = None,
     ):
         """Initialize the middleware.
 
@@ -434,6 +437,7 @@ class ArtifactMiddleware:
                 publish the drafts of the sub-agents it called.
         """
         self.conversation_id = conversation_id
+        self._citation_invocation = citation_invocation
         self.authoring_scope = authoring_scope
         self._authored_content = AuthoredArtifactContent(conversation_id)
         self.generation_feedback: str | None = None
@@ -2047,7 +2051,7 @@ class ArtifactMiddleware:
         shape is identical mid-stream and at final render — the same extraction
         rules run, made tolerant of truncated input.
         """
-        return parse_artifact_xml(artifact_type, artifact_xml, partial=True)
+        return self._citation_content(parse_artifact_xml(artifact_type, artifact_xml, partial=True), partial=True)
 
     def _build_artifact_marker(
         self,
@@ -2797,6 +2801,12 @@ class ArtifactMiddleware:
             has_renderable_payload=has_renderable_payload,
         )
 
+    def _citation_content(self, content: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
+        try:
+            return expand_citation_arguments(content, self._citation_invocation, partial=partial)
+        except CitationHandleContractError as exc:
+            raise AuthoredArtifactValidationError(str(exc)) from exc
+
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
         await self._await_partial_artifact_write()
         artifact_type = self.tag_type
@@ -2805,6 +2815,7 @@ class ArtifactMiddleware:
 
         content = parse_artifact_xml(artifact_type, artifact_xml)
         self._raise_if_parse_error(artifact_type, content)
+        content = self._citation_content(content)
         content = await self._authored_content.prepare(artifact_type, content)
 
         cache_id = content.pop("_cache_id", None)
@@ -2888,6 +2899,7 @@ class ArtifactMiddleware:
         # Parse the artifact content
         content = parse_artifact_xml(self.tag_type, artifact_xml)
         self._raise_if_parse_error(self.tag_type, content)
+        content = self._citation_content(content)
         content = await self._authored_content.prepare(self.tag_type, content)
 
         cache_id = content.pop("_cache_id", None)

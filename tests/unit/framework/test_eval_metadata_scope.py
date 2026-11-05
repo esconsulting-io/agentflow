@@ -63,11 +63,17 @@ async def test_inherited_request_cache_does_not_reuse_prior_generation(binding, 
     monkeypatch.setattr(availability, "ensure_request_cache", lambda: cache)
     resolver = AsyncMock(side_effect=[True, False])
     with eval_attempt_binding_scope(attempt):
-        assert await availability._resolve_request_cached(("integration", "tenant", "provider"), resolver)
-        assert await availability._resolve_request_cached(("integration", "tenant", "provider"), resolver)
+        assert await availability.resolve_request_cached_integration_availability(
+            ("integration", "tenant", "provider"), resolver
+        )
+        assert await availability.resolve_request_cached_integration_availability(
+            ("integration", "tenant", "provider"), resolver
+        )
     next_attempt = replace(attempt, resources=replace(attempt.resources, generation=2))
     with eval_attempt_binding_scope(next_attempt):
-        assert not await availability._resolve_request_cached(("integration", "tenant", "provider"), resolver)
+        assert not await availability.resolve_request_cached_integration_availability(
+            ("integration", "tenant", "provider"), resolver
+        )
     assert resolver.await_count == 2
 
 

@@ -589,6 +589,7 @@ async def _reserve_seq_and_persist_user_message(
     attachment_ids: list[str] | None = None,
     reserved_seq_task: asyncio.Task[int] | None = None,
     eval_environment: str | None = None,
+    accepted_started_at: datetime | None = None,
 ) -> tuple[int, datetime | None]:
     """Reserve sequence range and persist the user message + link attachments.
 
@@ -604,7 +605,9 @@ async def _reserve_seq_and_persist_user_message(
     rebuilt turn the stored wall clock, which is a guaranteed prefix break on
     the very next request.
     """
-    started_at = as_utc_naive(eval_environment_now(eval_environment))
+    started_at = (
+        accepted_started_at if accepted_started_at is not None else as_utc_naive(eval_environment_now(eval_environment))
+    )
     if reserved_seq_task is not None:
         initial_seq = await reserved_seq_task
     else:
@@ -1165,16 +1168,22 @@ async def admit_agent_chat_input(
     message_id: str,
     root_call_id: str,
     eval_environment: str | None = None,
+    accepted_started_at: datetime | None = None,
+    authorized_file_contents: list[dict[str, Any]] | None = None,
 ) -> AdmittedChatInput:
     """Commit human input before its response can wait or be interrupted.
 
     Preparation later enriches the same row under root-turn ownership.
     """
     retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
-    file_contents = await gather_authorized_attachment_contents(
-        request.attachment_ids,
-        current_user,
-        include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
+    file_contents = (
+        authorized_file_contents
+        if authorized_file_contents is not None
+        else await gather_authorized_attachment_contents(
+            request.attachment_ids,
+            current_user,
+            include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
+        )
     )
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -1205,6 +1214,7 @@ async def admit_agent_chat_input(
         ),
         attachment_ids=request.attachment_ids,
         eval_environment=eval_environment,
+        accepted_started_at=accepted_started_at,
     )
     return AdmittedChatInput(
         conversation_id=conversation_id,
@@ -1230,6 +1240,8 @@ async def admit_failed_chat_turn_retry(
     root_call_id: str,
     origin_type: str,
     accepted_request: dict[str, Any],
+    run_id: str,
+    on_accepted: Callable[[str], Awaitable[None]],
 ) -> tuple[AdmittedChatInput, str]:
     """Admit a retry of the caller's latest failed turn: its persisted message, a new run.
 
@@ -1237,14 +1249,6 @@ async def admit_failed_chat_turn_retry(
     after everything the failed attempt wrote) and the new run id. Attachments
     are re-authorized for the retrying caller.
     """
-    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
-    file_contents = await gather_authorized_attachment_contents(
-        request.attachment_ids,
-        current_user,
-        include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
-    )
-    if request.attachment_ids and not file_contents:
-        raise HTTPException(status_code=400, detail="No valid attachments found")
     admission = await admit_failed_turn_retry(
         conversation_id=conversation_id,
         message_id=message_id,
@@ -1255,19 +1259,45 @@ async def admit_failed_chat_turn_retry(
         origin_type=origin_type,
         client_call_id=request.call_id,
         accepted_request=accepted_request,
+        run_id=run_id,
     )
-    admitted = AdmittedChatInput(
-        conversation_id=conversation_id,
-        message_id=message_id,
-        root_call_id=root_call_id,
-        content=request.message,
-        initial_seq=admission.initial_seq,
-        user_seq=admission.user_seq,
-        started_at=admission.user_started_at,
-        file_contents=file_contents,
-        retrieval_mode=retrieval_mode,
-    )
-    return admitted, admission.run_id
+    await on_accepted(admission.run_id)
+    from framework.services.agent_chat_runtime import conversation_run_freshness
+
+    async with conversation_run_freshness(admission.run_id):
+        retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
+        file_contents = await gather_authorized_attachment_contents(
+            request.attachment_ids,
+            current_user,
+            include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
+        )
+        if request.attachment_ids and not file_contents:
+            raise HTTPException(status_code=400, detail="No valid attachments found")
+        if admission.user_seq is None:
+            admitted = await admit_agent_chat_input(
+                request=request,
+                current_user=current_user,
+                agent=agent,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=root_call_id,
+                accepted_started_at=admission.user_started_at,
+                authorized_file_contents=file_contents,
+            )
+            return admitted, admission.run_id
+        assert admission.initial_seq is not None  # Existing input owns the retry's newly reserved response range.
+        admitted = AdmittedChatInput(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=root_call_id,
+            content=request.message,
+            initial_seq=admission.initial_seq,
+            user_seq=admission.user_seq,
+            started_at=admission.user_started_at,
+            file_contents=file_contents,
+            retrieval_mode=retrieval_mode,
+        )
+        return admitted, admission.run_id
 
 
 async def validate_regenerate_target(

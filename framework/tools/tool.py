@@ -24,8 +24,9 @@ import uuid
 
 from pydantic import BaseModel
 
-from framework.artifacts.child_drafts import child_scope_live_payload
+from framework.artifacts.child_drafts import child_scope_live_payload, current_artifact_authoring_scope
 from framework.artifacts.defaults import normalize_progress_phrases
+from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -45,7 +46,7 @@ from framework.exceptions import (
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig, RequiredApproval
+from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -58,6 +59,7 @@ from framework.models.executable import (
     progress_delta_event,
 )
 from framework.security.redaction import redact_text, redact_value
+from framework.services.artifact_service import ArtifactService
 from framework.services.executable_approval import (
     approval_terminal_payload_from_event,
     handle_executable_approval_workflow,
@@ -201,9 +203,24 @@ class _ClientBoundedToolResult(dict):
     a plain dict copy would discard the complete value.
     """
 
-    def __init__(self, preview_payload: dict[str, Any], unbounded_result: Any) -> None:
+    def __init__(
+        self, preview_payload: dict[str, Any], unbounded_result: Any, *, artifact_private_result: bool = False
+    ) -> None:
         super().__init__(preview_payload)
         self._unbounded_tool_result = unbounded_result
+        self._artifact_private_result = artifact_private_result
+
+
+def private_artifact_read_result(result: Any) -> _ClientBoundedToolResult:
+    """Keep an authorized historical read exact internally while withholding its public page."""
+    from framework.artifacts.child_drafts import artifact_draft_placeholder
+
+    return _ClientBoundedToolResult(artifact_draft_placeholder(None), result, artifact_private_result=True)
+
+
+def is_private_artifact_read_result(result: Any) -> bool:
+    """Only the server-created preview carrier can mark a read private; JSON fields cannot."""
+    return isinstance(result, _ClientBoundedToolResult) and result._artifact_private_result is True
 
 
 def get_full_tool_result(result: Any) -> Any:
@@ -246,6 +263,8 @@ def _definitely_within_cap(value: Any) -> bool:
 
 
 def _bounded_tool_result_to_jsonable(value: Any) -> Any:
+    if isinstance(value, _ClientBoundedToolResult):
+        return value
     if _definitely_within_cap(value):
         return tool_result_to_jsonable(value)
     jsonable = tool_result_to_jsonable(value)
@@ -1107,6 +1126,8 @@ class Tool(Executable):
         # "Token was created in a different Context" on cleanup.
         override = kwargs.get("approval_config_override", _UNSET)
         with tool_runtime_scope(runtime):
+            artifact_scope = current_artifact_authoring_scope()
+            private_artifact_output = artifact_scope is not None and artifact_scope.delegated
             effective_config = self._effective_approval_config(override)
             needs_approval = bool(effective_config and effective_config.enabled)
             blocks_noninteractive_prompt = (
@@ -1150,6 +1171,8 @@ class Tool(Executable):
             runtime=runtime,
             **kwargs,
         ):
+            if event.call_id == call_id or event.call_id.startswith(f"{call_id}:phase:"):
+                event = replace(event, _withhold_artifact_snapshots=private_artifact_output)
             yield event
 
     def register_with_agents(self, agents: list[Any]) -> None:
@@ -1851,6 +1874,7 @@ class Tool(Executable):
         on_approved: "Callable[[], Awaitable[None]] | None" = None,
         approval_preview: dict[str, Any] | None = None,
         approval_required: bool = False,
+        approval_server_evidence: dict[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
         """Handle approval request/response cycle if configured.
 
@@ -1895,6 +1919,10 @@ class Tool(Executable):
             return
 
         def _validate_modified_arguments(modified_arguments: dict[str, Any]) -> dict[str, Any]:
+            from framework.citations.egress import expand_citation_arguments
+
+            # Approver edits are user-authored, not model-admitted evidence.
+            expand_citation_arguments(modified_arguments, None)
             return self._parse_and_validate_input(modified_arguments)
 
         async for event in handle_executable_approval_workflow(
@@ -1910,6 +1938,7 @@ class Tool(Executable):
             validate_modified_arguments=_validate_modified_arguments,
             on_approved=on_approved,
             approval_preview=approval_preview,
+            approval_server_evidence=approval_server_evidence,
             unattended=runtime.client.automated,
         ):
             yield event
@@ -2179,6 +2208,9 @@ class Tool(Executable):
         runtime = kwargs.pop("runtime", None)
         if not isinstance(runtime, ToolRuntimeContext):
             raise ValueError("Tool.run requires a ToolRuntimeContext")
+        # A reused runtime cannot carry an earlier invocation's approval grant.
+        # Only this call's verified persisted approval may populate this field.
+        runtime = replace(runtime, execution=replace(runtime.execution, approved_evidence=None, user_approved=False))
         if runtime.cancellation_token is None:
             runtime = replace(runtime, cancellation_token=context.cancellation_token)
         elif runtime.cancellation_token is not context.cancellation_token:
@@ -2245,6 +2277,7 @@ class Tool(Executable):
             # short runtime bind, then exits before any approval wait.
             approval_preview = None
             approval_required = False
+            approval_server_evidence = None
             pre_approval_check = self.pre_approval_check
             if callable(pre_approval_check) and not is_eval_environment_mock:
                 with tool_runtime_scope(runtime):
@@ -2257,6 +2290,7 @@ class Tool(Executable):
                         check_result = await pre_approval_check(self._declared_call_arguments(validated_args), runtime)
                 if isinstance(check_result, RequiredApproval):
                     approval_preview, approval_required = check_result.preview, True
+                    approval_server_evidence = check_result.server_evidence
                 else:
                     approval_preview = check_result
 
@@ -2264,6 +2298,7 @@ class Tool(Executable):
             approval_terminal_payload = None
             approval_terminal_metadata = None
             approval_requested = False
+            approval_request_id = None
             if not is_eval_environment_mock:
                 async for event in self._handle_approval_workflow(
                     validated_args,
@@ -2273,16 +2308,53 @@ class Tool(Executable):
                     on_approved=on_approved,
                     approval_preview=approval_preview,
                     approval_required=approval_required,
+                    approval_server_evidence=approval_server_evidence,
                 ):
                     yield event
                     if event.type == EventType.APPROVAL_REQUIRED:
                         approval_requested = True
+                    if event.type == EventType.APPROVAL_APPROVED:
+                        approval_request_id = event.content["id"]
                     approval_terminal_payload = approval_terminal_payload_from_event(event)
                     if approval_terminal_payload is not None:
                         approval_terminal_metadata = event.metadata
                         break
                 if approval_requested and approval_terminal_payload is None:
                     runtime = replace(runtime, execution=replace(runtime.execution, user_approved=True))
+                    if approval_server_evidence is not None:
+                        approved_request = (
+                            await ArtifactService.get_approval_request(approval_request_id)
+                            if isinstance(approval_request_id, str)
+                            else None
+                        )
+                        evidence = approved_request.server_evidence if approved_request else None
+                        if (
+                            approved_request is None
+                            or approved_request.status != ApprovalStatus.APPROVED
+                            or approved_request.tool_id != self.id
+                            or approved_request.tool_name != self.name
+                            or approved_request.user_id != runtime.identity.user_id
+                            or approved_request.conversation_id != runtime.conversation.conversation_id
+                            or approved_request.call_id != context.call_id
+                            or not json_values_equal(approved_request.arguments, validated_args)
+                            or evidence is None
+                            or evidence.tenant != get_current_tenant()
+                            or evidence.actor_id != runtime.identity.user_id
+                            or evidence.conversation_id != runtime.conversation.conversation_id
+                            or evidence.call_id != context.call_id
+                            or evidence.tool_name != self.name
+                            or not json_values_equal(evidence.arguments, validated_args)
+                        ):
+                            raise ToolExecutionError(
+                                message="Approved evidence is missing or belongs to a different invocation. "
+                                "Request a new preview and approval before retrying.",
+                                tool_name=self.name,
+                                inputs=redact_value(validated_args),
+                                execution_id=context.call_id,
+                                is_retryable=False,
+                                error_type="APPROVAL_EVIDENCE_INVALID",
+                            )
+                        runtime = replace(runtime, execution=replace(runtime.execution, approved_evidence=evidence))
         except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             prepare_end = close_phase(prepare_phase, success=False, exc=exc)
             if prepare_end is not None and not isinstance(exc, GeneratorExit):

@@ -915,6 +915,19 @@ operations; otherwise the runtime raises the corresponding explicit
 provider-unavailable error. Syncly installations satisfy this requirement through
 `syncly-agentflow` version 0.2.0 or later.
 
+An extension whose tools use a different connection from a core transport must register its availability owner
+through `framework.integrations.availability.register_integration_availability_resolver`. Its optional
+`dependency_resolver(tenant_id, dependency, authenticated_principal)` returns the existing exact
+`ToolIntegrationDependencyAvailability` contract and takes precedence over native availability, including when it
+reports unavailable. An installed bot, for example, cannot satisfy a requester-owned connection. Preserve the
+requested provider, capability, required flag, and visibility; return no credential material.
+
+Integration-level and capability-level callbacks can share their bounded lookup with
+`resolve_request_cached_integration_availability`. Use an owner-namespaced cache key including the tenant and
+canonical requester ID. Core preserves the request/evaluation lifetime and cancellation of shared in-flight work;
+do not use a process-wide grant cache or key user grants by tenant alone. Existing integrations without a registered
+dependency owner retain their declared availability behavior.
+
 A managed key-pair integration can also own its provisioning behavior. Register
 its `IntegrationManifest` first, then register exactly one
 `NativeIntegrationProvisioner` under the same exact integration id. The

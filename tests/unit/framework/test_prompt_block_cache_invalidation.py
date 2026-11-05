@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -25,7 +27,6 @@ from framework.prompts.block_registry import (
     PromptBlockRegistration,
     PromptBlockRegistry,
     SkipPromptBlockCache,
-    invalidate_tenant_prompt_block_cache,
     invalidate_user_prompt_block_cache,
     prompt_block_registry,
 )
@@ -161,17 +162,54 @@ def test_invalidate_user_cache_prefix_is_exact():
     assert _cache_key("tenant-a:user-extra:MainAgent:user_memory") in reg._cache
 
 
-def test_module_level_wrapper_threads_tenant_id_through():
-    """The public wrapper must forward its argument; a bug here would
-    reintroduce the no-op path."""
-    # Seed through the module-level singleton the wrapper writes to.
-    key = _cache_key("probe-tenant:probe-user:Agent:block")
-    prompt_block_registry._cache[key] = ("x", 0.0, 0.0)
+@pytest.mark.asyncio
+async def test_committed_resource_edit_waits_for_cross_worker_prompt_invalidation(monkeypatch: pytest.MonkeyPatch):
+    from app.endpoints.shared import invalidate_runtime_caches_after_commit
+    from framework.database.connection import tenant_context
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    broadcast_task: asyncio.Task[None] | None = None
+    bumped: list[str] = []
+
+    class RedisBoundary:
+        async def incr(self, key: str) -> int:
+            nonlocal broadcast_task
+            broadcast_task = asyncio.current_task()
+            started.set()
+            await release.wait()
+            bumped.append(key)
+            return 2
+
+    async def get_redis():
+        return RedisBoundary()
+
+    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", get_redis)
+    key = _cache_key("probe-tenant:probe-user:Agent:available_skills")
+    prompt_block_registry._cache[key] = ("old disclosure", 0.0, 0.0)
+    registry = SimpleNamespace(invalidate_cache=AsyncMock())
+    async with tenant_context("probe-tenant"):
+        operation = asyncio.create_task(
+            invalidate_runtime_caches_after_commit(
+                "agent-id",
+                tools=False,
+                operation="resource edit",
+                tool_state=SimpleNamespace(),
+                registry_factory=lambda: registry,
+            )
+        )
     try:
-        invalidate_tenant_prompt_block_cache("probe-tenant")
+        await asyncio.wait_for(started.wait(), timeout=1.0)
         assert key not in prompt_block_registry._cache
+        assert not operation.done(), "Save must not return before the other workers can observe invalidation"
     finally:
+        release.set()
+        await operation
+        if broadcast_task is not None:
+            await broadcast_task
         prompt_block_registry._cache.pop(key, None)
+    assert bumped == ["agentflow:prompt_block_cache:tenant:probe-tenant"]
+    registry.invalidate_cache.assert_awaited_once_with("agent-id")
 
 
 def test_module_level_user_wrapper_threads_explicit_ids_through():

@@ -7,6 +7,8 @@ and strip the seq without importing the heavyweight rebuilder.
 
 from typing import Any
 
+from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+
 # Reserved key carrying a message's source conversation-part seq on the
 # message dict itself. ``None``/absent means "no DB part seq" (a freshly
 # appended user turn, an injected summary, a synthesized placeholder). It is
@@ -22,10 +24,16 @@ def message_seq(message: dict[str, Any]) -> int | None:
 
 
 def strip_seq_keys(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return a copy of ``messages`` with the reserved ``_seq`` key removed.
+    """Return a copy of ``messages`` with reserved seq and citation provenance removed.
 
     Called at every LLM boundary so the internal seq bookkeeping never reaches
     a provider request. Messages without the key are passed through by identity
     (no copy) so the common no-seq path stays allocation-free.
     """
-    return [{k: v for k, v in m.items() if k != SEQ_KEY} if SEQ_KEY in m else m for m in messages]
+    private = {SEQ_KEY, CITATION_SOURCE_HINT_KEY}
+    return [
+        {key: value for key, value in message.items() if key not in private}
+        if private.intersection(message)
+        else message
+        for message in messages
+    ]

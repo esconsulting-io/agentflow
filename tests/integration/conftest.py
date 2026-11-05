@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 import os
 from types import SimpleNamespace
 import uuid
@@ -302,7 +303,7 @@ async def bootstrapped_tenant(
 
 @dataclass
 class CompletionIntent:
-    """A finished background sub-agent whose completion has not yet reached its root agent."""
+    """Shared funded runtime state; the legacy-reader wrapper optionally adds completion business rows."""
 
     tenant: str
     owner: str
@@ -330,60 +331,94 @@ async def create_completed_sub_agent_source(
     parent_call_id: str = "original_root",
     agent_id: str | None = None,
 ) -> dict:
-    """Persist a background child dispatched by the explicit calling agent/scope."""
+    """Seed LEGACY reader business rows, not a current claimed producer or writer proof.
+
+    Compatibility scenarios deliberately predate persisted writer issuers. Modern
+    producer/claim/terminal-seal behavior belongs to the actual outbox lifecycle flow.
+    """
     from framework.batch import background_follow_up, job_store
+    from framework.database.migration_models import BatchJob, Conversation, ConversationPart
     from framework.execution.runtime_context import RuntimeContext
-    from framework.execution.runtime_partition import bound_scope_partition
-    from framework.services.conversation_service import ConversationService
-    from framework.services.execution_contract import build_execution_part_id
-    from framework.services.execution_service import ExecutionService
+    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from framework.utils.datetime_utils import as_utc_naive
 
     call_id = f"completion_child_{uuid.uuid4().hex}"
     source_id = job_store.sub_agent_async_job_id(state.cid, call_id)
-    await job_store.create_job(
-        source_id,
-        state.owner,
-        [],
-        job_store.JobMetadata(
-            operation="sub_agent_async",
-            tenant_id=state.tenant,
-            config={
-                "agent_id": state.agent_id if agent_id is None else agent_id,
-                "conversation_id": state.cid,
-                "tool_call_id": call_id,
-                "tool_name": state.child_name,
-                "parent_call_id": parent_call_id,
-                "root_call_id": "original_root",
-                "depth": 1,
-                "request_context": RuntimeContext(background_task_id=source_id).to_payload(),
-            },
-        ),
+    request_id = build_execution_part_id(state.cid, call_id)
+    metadata = job_store.JobMetadata(
+        operation="sub_agent_async",
+        tenant_id=state.tenant,
+        config={
+            "agent_id": state.agent_id if agent_id is None else agent_id,
+            "conversation_id": state.cid,
+            "tool_call_id": call_id,
+            "tool_name": state.child_name,
+            "parent_call_id": parent_call_id,
+            "root_call_id": "original_root",
+            "depth": 1,
+            "request_context": RuntimeContext(background_task_id=source_id).to_payload(),
+        },
     )
-    with bound_scope_partition(state.partition):
-        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
-        await ExecutionService.start_execution_part(
-            call_id,
-            state.cid,
-            state.child_name,
-            "sub_agent_request",
-            {"input": "Return the supported finding"},
-            parent_call_id=parent_call_id,
-            root_call_id="original_root",
-            seq=seq,
-        )
-        if status == "completed":
-            await ExecutionService.complete_execution_part(
-                build_execution_part_id(state.cid, call_id), output_data={"finding": finding}, seq=seq + 1
-            )
+    now = datetime.now(timezone.utc)
+    part_time = as_utc_naive(now)
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(
-            sa.text(
-                "UPDATE batch_jobs SET status=CAST(:status AS text), "
-                "completed_at=CASE WHEN CAST(:status AS text)='completed' THEN NOW() END WHERE id=:id"
-            ),
-            {"id": source_id, "status": status},
+        conversation = await session.get(Conversation, state.cid, with_for_update=True)
+        assert conversation is not None
+        latest_seq = await session.scalar(
+            sa.select(sa.func.max(ConversationPart.seq)).where(ConversationPart.conversation_id == state.cid)
         )
+        seq = max(conversation.next_conversation_part_seq, 0 if latest_seq is None else latest_seq + 1)
+        conversation.next_conversation_part_seq = seq + 2
+        row_count = 2 if status == "completed" else 1
+        conversation.append_seq += row_count
+        conversation.structural_version += row_count
+        conversation.updated_at = part_time
+        session.add(
+            BatchJob(
+                id=source_id,
+                created_by_user_id=state.owner,
+                status=status,
+                total_items=0,
+                processed_items=0,
+                job_metadata=json.loads(metadata.to_json()),
+                completed_at=now if status == "completed" else None,
+            )
+        )
+        session.add(
+            ConversationPart(
+                id=request_id,
+                conversation_id=state.cid,
+                part_type="sub_agent_request",
+                seq=seq,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id="original_root",
+                tool_name=state.child_name,
+                input_data={"input": "Return the supported finding"},
+                status="completed" if status == "completed" else "running",
+                started_at=part_time,
+                completed_at=part_time if status == "completed" else None,
+            )
+        )
+        if status == "completed":
+            session.add(
+                ConversationPart(
+                    id=build_execution_response_part_id(request_id),
+                    conversation_id=state.cid,
+                    part_type="sub_agent_response",
+                    seq=seq + 1,
+                    call_id=call_id,
+                    parent_call_id=parent_call_id,
+                    root_call_id="original_root",
+                    tool_name=state.child_name,
+                    output_data={"finding": finding},
+                    status="completed",
+                    started_at=part_time,
+                    completed_at=part_time,
+                    duration_ms=0,
+                )
+            )
         await session.commit()
     return background_follow_up.build_background_completion_follow_up_payload(
         job_id=source_id,
@@ -397,10 +432,10 @@ async def create_completed_sub_agent_source(
 
 
 @pytest_asyncio.fixture
-async def completion_intent(
+async def funded_agent_runtime(
     processing_tenant, funded_processing_tenant, monkeypatch
 ) -> AsyncIterator[CompletionIntent]:
-    """A root conversation with one finished background child; only the provider SDK is substituted."""
+    """Real funded tenant/agents/Redis and scripted provider SDK, with no generated source seed."""
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
     from framework.context.tool_context import clear_context
@@ -456,9 +491,6 @@ async def completion_intent(
             owner_user_id=owner, agent_id=agent_id, title="Background completion"
         )
     state = CompletionIntent(processing_tenant, owner, agent_id, child_name, conversation.id, partition, "", "", {})
-    state.payload = await create_completed_sub_agent_source(state)
-    state.call_id = state.payload["tool_call_id"]
-    state.source_id = state.payload["job_id"]
 
     async def provider_stream(**kwargs):
         state.provider_calls.append(kwargs)
@@ -505,7 +537,11 @@ async def completion_intent(
         set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=owner, agent_id=agent_id)
         async with db.async_session_factory() as session:
             await session.execute(
-                sa.text("DELETE FROM persistence_outbox WHERE payload->>'conversation_id'=:cid"), {"cid": state.cid}
+                sa.text(
+                    "DELETE FROM persistence_outbox WHERE payload->>'conversation_id'=:cid "
+                    "OR payload->'writer'->>'conversation_id'=:cid"
+                ),
+                {"cid": state.cid},
             )
             await session.execute(
                 sa.text("DELETE FROM batch_jobs WHERE metadata->'config'->>'conversation_id'=:cid"),
@@ -520,6 +556,20 @@ async def completion_intent(
         await litellm_service.close_litellm_request_cache()
         await close_funder_runtime()
         await redis_pool.close_shared_redis()
+
+
+@pytest_asyncio.fixture
+async def completion_intent(funded_agent_runtime) -> CompletionIntent:
+    """Funded runtime plus explicit LEGACY completion rows for reader compatibility.
+
+    These business rows contain no current writer issuer, claim or seal. They
+    do not demonstrate contemporary producer admission or protected writes.
+    """
+    state = funded_agent_runtime
+    state.payload = await create_completed_sub_agent_source(state)
+    state.call_id = state.payload["tool_call_id"]
+    state.source_id = state.payload["job_id"]
+    return state
 
 
 async def assign_calculator(agent_id: str) -> None:

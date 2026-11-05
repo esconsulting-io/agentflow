@@ -7,6 +7,7 @@ Includes better validation, cleaner logic, and enhanced error handling.
 
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+import json
 from typing import Annotated, Any
 import uuid
 
@@ -14,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     TypeAdapter,
     ValidationError,
     ValidationInfo,
@@ -21,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from framework.artifacts.json_contract import canonical_json_bytes
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -62,6 +65,40 @@ class ApprovalDecisionOutcome(str, Enum):
     REJECTED = "rejected"
 
 
+_APPROVAL_EVIDENCE_JSON = TypeAdapter(dict[str, JsonValue])
+
+
+class ToolApprovalEvidence(BaseModel):
+    """Server-owned pre-approval evidence bound to one exact invocation.
+
+    Stored only in the internal approval artifact, never in approval events or
+    editable call arguments. A tool may consume it only after approval.
+    """
+
+    tenant: str
+    actor_id: str
+    conversation_id: str
+    call_id: str
+    tool_name: str
+    arguments: dict[str, Any]
+    value: dict[str, Any]
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    @field_validator("arguments", "value", mode="before")
+    @classmethod
+    def snapshot_json(cls, value: Any) -> dict[str, Any]:
+        validated = _APPROVAL_EVIDENCE_JSON.validate_python(value, strict=True)
+        return json.loads(canonical_json_bytes(validated))
+
+    @field_validator("tenant", "actor_id", "conversation_id", "call_id", "tool_name")
+    @classmethod
+    def exact_identity(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("Approval evidence identities must be exact nonempty strings")
+        return value
+
+
 class RequiredApproval(BaseModel):
     """A tool's ``pre_approval_check`` verdict: this one call needs the user's approval, with the card's preview.
 
@@ -71,6 +108,7 @@ class RequiredApproval(BaseModel):
     """
 
     preview: dict[str, Any]
+    server_evidence: dict[str, Any] | None = Field(default=None, exclude=True, repr=False)
 
     model_config = ConfigDict(frozen=True)
 
@@ -111,6 +149,7 @@ class ApprovalRequest(BaseModel):
 
     # Request details
     arguments: dict[str, Any]
+    server_evidence: ToolApprovalEvidence | None = Field(default=None, exclude=True, repr=False)
     description: str | None = None
     status: ApprovalStatus = ApprovalStatus.PENDING
 

@@ -1592,7 +1592,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         )
         monkeypatch.setattr(
             exec_mod.agent_chat_runtime,
-            "start_conversation_run_best_effort",
+            "start_conversation_run",
             AsyncMock(return_value="run-subagent-test"),
         )
         monkeypatch.setattr(direct_run_mod, "prepare_prompt_guardrails", AsyncMock(return_value=object()))
@@ -1602,6 +1602,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             "settle_conversation_run",
             AsyncMock(return_value=None),
         )
+        patch_root_turn_ownership(monkeypatch, exec_mod, direct_mod=direct_run_mod)
 
         response = await direct_run_mod.run_sub_agent_directly(
             direct_run_mod.SubAgentCallRequest(
@@ -5673,6 +5674,20 @@ def _patch_direct_subagent_execution_deps(
             active_goal_version=active_goal_version,
         )
 
+    async def _fake_admit(**kwargs):
+        request = kwargs["request"]
+        return prep_mod.AdmittedChatInput(
+            conversation_id=kwargs["conversation_id"],
+            message_id=kwargs["message_id"],
+            root_call_id=kwargs["root_call_id"],
+            content=request.message,
+            initial_seq=0,
+            user_seq=-1,
+            started_at=None,
+            file_contents=[],
+            retrieval_mode=request.retrieval_mode or "both",
+        )
+
     release_lock_mock = AsyncMock(return_value=None)
     finish_run_mock = AsyncMock(return_value=None)
     guardrail_execution_plan = object()
@@ -5688,14 +5703,14 @@ def _patch_direct_subagent_execution_deps(
     monkeypatch.setattr(direct_run_mod, "resolve_requested_agent_knowledge_base_scope", _fake_resolve_kb_scope)
     monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_mod, "_prepare_agent_chat_run", _fake_prepare)
+    monkeypatch.setattr(direct_run_mod, "admit_agent_chat_input", _fake_admit)
     monkeypatch.setattr(direct_run_mod, "prepare_prompt_guardrails", prepare_prompt_guardrails)
     monkeypatch.setattr(direct_run_mod, "_build_runtime_kwargs", lambda request, **kwargs: {})  # noqa: ARG005
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
-    monkeypatch.setattr(
-        exec_mod.agent_chat_runtime, "start_conversation_run_best_effort", AsyncMock(return_value="run-subagent")
-    )
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-subagent"))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", finish_run_mock)
+    patch_root_turn_ownership(monkeypatch, exec_mod, direct_mod=direct_run_mod)
     _patch_direct_subagent_execution_deps.last_prepare_kwargs = {}
     _patch_direct_subagent_execution_deps.last_execute_kwargs = {}
     _patch_direct_subagent_execution_deps.guardrail_execution_plan = guardrail_execution_plan
@@ -5734,7 +5749,7 @@ async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeyp
     assert response == {"ok": True}
     execute_prepared_run.assert_awaited_once()
     prepared_root_call_id = _patch_direct_subagent_execution_deps.last_prepare_kwargs["root_call_id"]
-    start_run_call = exec_mod.agent_chat_runtime.start_conversation_run_best_effort.await_args
+    start_run_call = exec_mod.agent_chat_runtime.start_conversation_run.await_args
     assert prepared_root_call_id == start_run_call.kwargs["root_call_id"]
     assert prepared_root_call_id.startswith("subagent_")
     assert execute_prepared_run.await_args.kwargs["active_goal_id"] == "goal_1"
@@ -5763,7 +5778,11 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
         error_code=exec_mod.ERROR_CODE_ALREADY_PROCESSED,
         message="Message has already been processed. Reconnect to the conversation stream.",
     )
-    release_lock_mock, _ = _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, prepare_error=duplicate_error)
+    release_lock_mock, finish_run_mock = _patch_direct_subagent_execution_deps(monkeypatch, exec_mod)
+    admission = AsyncMock(side_effect=duplicate_error)
+    adoption = AsyncMock(side_effect=AssertionError("Accepted duplicate cannot acquire a new run/lease"))
+    monkeypatch.setattr(direct_run_mod, "admit_agent_chat_input", admission)
+    monkeypatch.setattr(direct_run_mod, "_adopt_direct_root", adoption)
     replay_payload = {
         "success": True,
         "events": [],
@@ -5775,7 +5794,9 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
         "assistant_message": "already answered",
         "assistant_part_id": "part-1",
     }
-    monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=replay_payload))
+    monkeypatch.setattr(
+        direct_run_mod, "_existing_chat_response_payload", AsyncMock(side_effect=[None, replay_payload])
+    )
 
     response = await direct_run_mod.run_sub_agent_directly(
         direct_run_mod.SubAgentCallRequest(
@@ -5788,6 +5809,9 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
     )
 
     assert response == replay_payload
+    admission.assert_awaited_once()
+    adoption.assert_not_awaited()
+    finish_run_mock.assert_not_awaited()
     # Existing conversation → the turn-serialization guard also releases its
     # conversation-scoped lease, so the per-turn request lock release is one of two.
     release_lock_mock.assert_any_await("syncly", "conv-subagent", "msg-dup", owner_token=None)
