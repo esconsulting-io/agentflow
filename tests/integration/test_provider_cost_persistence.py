@@ -11,11 +11,14 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
+from litellm.exceptions import MidStreamFallbackError
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+from openai import AsyncOpenAI
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
@@ -204,6 +207,7 @@ async def _prepare_real_runtime_governance(
     tenant_id: str,
     updated_by: str,
     monkeypatch: pytest.MonkeyPatch,
+    model: str = OPENROUTER_MODEL,
 ) -> None:
     """Configure the disposable tenant exactly as the real platform request path expects."""
     from framework.billing import budget_reservation_release
@@ -211,7 +215,7 @@ async def _prepare_real_runtime_governance(
     await get_tenant_llm_service().set_model_availability(
         tenant_id,
         disabled_providers=[],
-        enabled_models=[OPENROUTER_MODEL],
+        enabled_models=[model],
         updated_by=canonical_test_user_id(updated_by),
     )
     await litellm_service_module.close_llm_counter_redis()
@@ -911,7 +915,11 @@ def _recorded_terminal_usage(body: str) -> tuple[str, dict]:
 
 
 async def _replay_provider_http(
-    monkeypatch: pytest.MonkeyPatch, body: str | AsyncIterator[bytes], *, stream: bool
+    monkeypatch: pytest.MonkeyPatch,
+    body: str | AsyncIterator[bytes],
+    *,
+    stream: bool,
+    provider: Literal["openai", "openrouter"] = "openrouter",
 ) -> list[dict]:
     """Serve one recorded provider body at the HTTP boundary; LiteLLM parses it for real."""
     sent: list[dict] = []
@@ -925,8 +933,11 @@ async def _replay_provider_http(
     handler = AsyncHTTPHandler()
     await handler.close()
     handler.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    monkeypatch.setattr(litellm_service_module, "_install_shared_http_client_for_request", lambda **_: handler)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    # The actual LiteLLM adapters have distinct client protocols. Keep both
+    # provider SDKs real and replace only their HTTP transport.
+    client = AsyncOpenAI(api_key="test-openai-key", http_client=handler.client) if provider == "openai" else handler
+    monkeypatch.setattr(litellm_service_module, "_install_shared_http_client_for_request", lambda **_: client)
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", f"test-{provider}-key")
     return sent
 
 
@@ -1042,6 +1053,145 @@ async def test_recorded_openrouter_tool_call_settles_its_exact_receipt(
         expected_receipt_source=receipt_source,
         funded_processing_tenant=funded_processing_tenant,
     )
+
+
+@pytest.mark.asyncio
+async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and_exact_hold(
+    processing_tenant: str,
+    funded_processing_tenant,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interrupted priced stream never turns its estimate into measured spend.
+
+    Real provider parsing, admission, writer and persistence must retain the
+    admitted hold. The durable reason distinguishes this writer branch from
+    streams that never produced enough evidence to construct an estimate.
+    """
+    from config import settings as config
+    from framework.budget.funder_delivery import deliver_funder_events
+    from framework.budget.policy import exact_usd
+    from framework.context.tool_context import current_auth_principal
+
+    model = "openai/gpt-5.4-mini"
+    suffix = uuid4().hex
+    conversation_id = f"conv_partial_estimate_{suffix}"
+    usage_event_key = f"usage_partial_estimate_{suffix}"
+    user_id = "auth0|partial-estimate-test"
+    _, fence, authority = funded_processing_tenant
+    await _create_conversation(
+        conversation_id=conversation_id,
+        owner_user_id=canonical_test_user_id(user_id),
+        title="Interrupted direct-provider accounting",
+    )
+    await _install_usage_outbox_delete_audit()
+    await _prepare_real_runtime_governance(
+        tenant_id=processing_tenant,
+        updated_by=user_id,
+        monkeypatch=monkeypatch,
+        model=model,
+    )
+    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    admitted = []
+
+    async def interrupted_stream() -> AsyncIterator[bytes]:
+        admitted.append(await authority.read(fence))
+        chunk = {
+            "id": "chatcmpl-partial-estimate",
+            "object": "chat.completion.chunk",
+            "created": 1770000000,
+            "model": "gpt-5.4-mini",
+            "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": "Partial answer"}, "finish_reason": None}
+            ],
+        }
+        yield f"data: {json.dumps(chunk)}\n\n".encode()
+        raise httpx.ReadError("controlled partial provider disconnect")
+
+    sent = await _replay_provider_http(monkeypatch, interrupted_stream(), stream=True, provider="openai")
+    context = SimpleNamespace(
+        conversation_id=conversation_id,
+        call_id=f"call_partial_estimate_{suffix}",
+        agent_id="agent_partial_estimate_test",
+        agent_name="MainAgent",
+    )
+    principal_token = current_auth_principal.set(
+        authenticated_principal_fixture(
+            user_id=user_id,
+            tenant_name=processing_tenant,
+            runtime_budget_context=funded_processing_tenant[0],
+        )
+    )
+    try:
+        with pytest.raises(MidStreamFallbackError, match="controlled partial provider disconnect"):
+            stream = await LiteLLMService(default_model=model, enable_overhead_monitoring=False).create_chat_completion(
+                messages=[{"role": "user", "content": "Explain the accounting invariant."}],
+                model=model,
+                temperature=0.0,
+                stream=True,
+                max_tokens=300,
+                tenant_id=processing_tenant,
+                context=context,
+                usage_event_key=usage_event_key,
+            )
+            _ = [chunk async for chunk in stream]
+    finally:
+        current_auth_principal.reset(principal_token)
+    await drain_background_tasks(timeout=5.0)
+    database = await get_database()
+    await deliver_funder_events(database.async_session_factory, authority, tenant_id=processing_tenant)
+    async with database.async_session_factory() as session:
+        attempt = (
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT attempt_id, phase, reserved_ceiling_usd FROM provider_attempt_evidence "
+                        "WHERE usage_event_key = :key"
+                    ),
+                    {"key": usage_event_key},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        transitions = (
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT phase, payload FROM provider_attempt_transitions "
+                        "WHERE attempt_id = :id ORDER BY created_at"
+                    ),
+                    {"id": attempt["attempt_id"]},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        usage_payloads = await session.scalar(
+            sa.text(
+                "SELECT (SELECT count(*) FROM persistence_outbox WHERE usage_event_key = :key)"
+                " + (SELECT count(*) FROM llm_usage_events WHERE usage_event_key = :key)"
+                " + (SELECT count(*) FROM test_llm_usage_outbox_delete_audit "
+                "WHERE payload ->> 'usage_event_key' = :key)"
+            ),
+            {"key": usage_event_key},
+        )
+        conversation_total = await session.scalar(
+            sa.text("SELECT total_cost_usd FROM conversations WHERE id = :id"), {"id": conversation_id}
+        )
+    state = await authority.read(fence)
+    assert len(sent) == len(admitted) == 1
+    assert attempt["phase"] == "unknown"
+    assert [(row["phase"], row["payload"].get("reason")) for row in transitions] == [
+        ("dispatchable", None),
+        ("unknown", "estimated_charge_not_measured"),
+    ]
+    ceiling = exact_usd(attempt["reserved_ceiling_usd"])
+    assert ceiling > 0
+    for observed in (admitted[0], state):
+        assert (observed.settled_usd, observed.reserved_usd, observed.active_attempts) == (0, ceiling, 1)
+    assert usage_payloads == 0
+    assert conversation_total == 0
 
 
 @pytest.mark.asyncio

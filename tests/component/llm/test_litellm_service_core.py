@@ -715,51 +715,6 @@ async def test_streaming_unknown_served_model_records_a_ceiling_and_returns(serv
 
 
 @pytest.mark.asyncio
-async def test_partial_stream_records_a_flagged_ceiling_for_the_tokens_produced(service):
-    """A stream that dies mid-flight still owes the tokens the provider produced."""
-
-    async def _fake_stream():
-        yield SimpleNamespace(
-            model="gpt-5.4-2026-03-05",
-            id="chatcmpl-partial-evidence",
-            usage=SimpleNamespace(prompt_tokens=40, completion_tokens=12),
-            choices=[SimpleNamespace(delta=SimpleNamespace(content="par"))],
-        )
-        raise RuntimeError("provider connection dropped")
-
-    wrapped = service._wrap_stream_with_metrics(
-        stream_generator=_fake_stream(),
-        messages=[],
-        model="openai/gpt-5.4",
-        context=None,
-        stream=True,
-        tenant_id="tenant-123",
-        charge_plan=_local_charge_plan("openai/gpt-5.4"),
-    )
-
-    with (
-        patch(
-            "framework.llm.litellm_service._record_llm_usage_event",
-            new_callable=AsyncMock,
-        ) as usage_event,
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
-        pytest.raises(RuntimeError, match="provider connection dropped"),
-    ):
-        _ = [chunk async for chunk in wrapped]
-
-    usage_event.assert_awaited_once()
-    recorded = usage_event.await_args.kwargs
-    assert recorded["success"] is False
-    charge = recorded["execution_charge"]
-    assert charge is not None
-    assert charge.source == "estimated_ceiling"
-    assert charge.total > 0
-    assert recorded["total_cost_usd"] == charge.total
-    assert recorded["metadata"]["provider_response_model"] == "gpt-5.4-2026-03-05"
-    assert recorded["metadata"]["provider_response_id"] == "chatcmpl-partial-evidence"
-
-
-@pytest.mark.asyncio
 async def test_streaming_usage_event_persists_provider_reported_total(service):
     """The durable usage payload must use the provider total from terminal usage."""
 
