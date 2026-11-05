@@ -1026,11 +1026,16 @@ class ConversationService:
         return statuses.get(conversation_id)
 
     @staticmethod
-    async def reserve_conversation_part_seq_block(conversation_id: str, block_size: int | None = None) -> int:
-        """Atomically reserve a contiguous seq block and return its starting seq."""
+    async def reserve_conversation_part_seq_block(
+        conversation_id: str,
+        block_size: int | None = None,
+        *,
+        session: AsyncSession | None = None,
+    ) -> int:
+        """Reserve a contiguous seq block; a supplied transaction remains caller-owned."""
         db = await get_database()
         size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE if block_size is None else block_size
-        return await db.reserve_conversation_part_seq_block(conversation_id, size)
+        return await db.reserve_conversation_part_seq_block(conversation_id, size, session=session)
 
     # ── conversation_runs lifecycle methods ──
 

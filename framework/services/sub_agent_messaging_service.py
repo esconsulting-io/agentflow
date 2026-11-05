@@ -732,7 +732,9 @@ async def deliver_to_parent(
             await session.rollback()
             return {"sent": False, "task_id": job_id, "mode": mode, "note": rejection}
         try:
-            message_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+            message_seq = await ConversationService.reserve_conversation_part_seq_block(
+                conversation_id, block_size=1, session=session
+            )
             persisted = await _persist_child_message_in_scope(
                 conversation_id=conversation_id,
                 child_call_id=child_call_id,
