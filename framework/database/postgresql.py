@@ -43,6 +43,7 @@ from framework.database._postgresql_helpers import (
 )
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
+from framework.database.asyncpg_dialect import pooled_asyncpg_url
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -189,7 +190,9 @@ class PostgreSQLDatabase(
         engine: AsyncEngine | None = None
         try:
             engine = create_async_engine(
-                with_pgbouncer_dialect_args(self.config.connection_string, self.config.pgbouncer_mode),
+                pooled_asyncpg_url(
+                    with_pgbouncer_dialect_args(self.config.connection_string, self.config.pgbouncer_mode)
+                ),
                 pool_size=self.config.pool_size,
                 max_overflow=self.config.max_overflow,
                 pool_timeout=self.config.pool_timeout,
