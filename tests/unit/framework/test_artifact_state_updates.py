@@ -23,7 +23,7 @@ from framework.database.base import (
     DatabaseConfig,
     InternalArtifactPersistenceProjection,
 )
-from framework.database.migration_models import Artifact as ArtifactRow
+from framework.database.migration_models import ArtifactInstance as ArtifactRow
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
