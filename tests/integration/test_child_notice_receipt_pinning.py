@@ -380,7 +380,11 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
             from dataclasses import replace
 
             grandchild = await create_completed_sub_agent_source(
-                state, finding="AUTHORIZED-DIRECT-CHILD-RESULT", parent_call_id=sibling_call, agent_id=child_agent.id
+                state,
+                finding="AUTHORIZED-DIRECT-CHILD-RESULT",
+                parent_call_id=sibling_call,
+                root_call_id=sibling_root,
+                agent_id=child_agent.id,
             )
             direct_runtime = replace(
                 sibling_runtime, execution=replace(sibling_runtime.execution, call_id=f"hydrate_direct_{uuid4().hex}")

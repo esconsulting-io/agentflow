@@ -181,15 +181,16 @@ async def _wake_source_in_session(
 async def _load_wake_source(
     ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> tuple[Any, Any]:
-    """Revalidate under root authority: lease fence, job claim, then current source."""
+    """Match Stop's source-run then delivery-claim order before fencing the new root."""
     from framework.batch.job_store import lock_processing_claim_in_session
     from framework.database.connection import get_async_session
     from framework.services.conversation_root_turn_service import fence_current_root_turn
 
     async with get_async_session() as session, session.begin():
-        await fence_current_root_turn(session, request["conversation_id"])
+        source = await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
         await lock_processing_claim_in_session(session, ownership)
-        return await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
+        await fence_current_root_turn(session, request["conversation_id"])
+        return source
 
 
 async def _persist_child_message_receipt(
@@ -205,11 +206,11 @@ async def _persist_child_message_receipt(
 
     conversation_id = request["conversation_id"]
     async with get_async_session() as session, session.begin():
-        await fence_current_root_turn(session, conversation_id)
         source, part = await _wake_source_in_session(session, request, tenant_id=tenant_id, user_id=user_id)
         if part.replaced_at is not None:
             return False
         await lock_processing_claim_in_session(session, ownership)
+        await fence_current_root_turn(session, conversation_id)
         await persist_child_notice_in_session(
             session,
             conversation_id=conversation_id,

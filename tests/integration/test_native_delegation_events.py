@@ -159,16 +159,20 @@ class Directory:
         # The external identity provider is controlled; issuance, snapshots and signed verification are Core-owned.
         return self.auth_principal if token == self.assertion else None
 
-    async def resolve_scope_path(self, *, principal: AuthPrincipal, scope: ScopeRef) -> ScopePath:
-        return await self.resolve_validated_scope_path(
-            principal=principal, path=() if scope == self.tenant_ref else (scope,)
-        )
+    async def resolve_scope_path(self, *, principal: AuthPrincipal, scope: ScopeRef) -> ScopePath | None:
+        if scope == self.tenant_ref:
+            if principal.user_id != self.owner or principal.tenant_name != self.tenant:
+                raise PermissionError("Tenant scope access was denied")
+            # The issuer represents a verified tenant-level human session with
+            # no selected path as None, never as an invalid empty ScopePath.
+            return None
+        return await self.resolve_validated_scope_path(principal=principal, path=(scope,))
 
     async def resolve_validated_scope_path(self, *, principal: AuthPrincipal, path: tuple[ScopeRef, ...]) -> ScopePath:
         if (
             principal.user_id != self.owner
             or principal.tenant_name != self.tenant
-            or path not in {(), (self.ref,), (self.other_ref,)}
+            or path not in {(self.ref,), (self.other_ref,)}
         ):
             raise PermissionError("Directory owner/path access was denied")
         if self.allow_before_failure is not None:
@@ -331,6 +335,14 @@ async def native_scenario(
                             exchanged = await client.post("/api/v1/auth/runtime/exchange", json=payload)
                             assert exchanged.status_code == 200, exchanged.text
                             directory.sessions[label] = exchanged.json()
+                            if session_mode == "tenant_partition":
+                                scoped_context = directory.sessions[label]["scopedContext"]
+                                assert scoped_context["scopePath"] == []
+                                assert scoped_context["scopePartitionEnforced"] is True
+                                assert scoped_context["fallback"] == {
+                                    "tenantLevel": True,
+                                    "reason": "scope_resolution_unavailable",
+                                }
                         client.headers["Authorization"] = f"Bearer {directory.sessions['A']['accessToken']}"
                         shell = await client.post(
                             "/api/v1/conversations",

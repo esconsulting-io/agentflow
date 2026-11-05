@@ -20,9 +20,11 @@ from framework.database.migration_models import BatchJob, Conversation, Conversa
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
 from framework.services.child_notice_receipts import attach_child_notice_result, pending_root_child_notices
 from framework.services.conversation_root_turn_service import bind_root_turn
+from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -145,7 +147,13 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
         assert errors and f"Artifact '{draft.id}' not found" in str(errors)
         assert secret not in str([event.content for event in artifact_events])
 
-        async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid) as lease:
+        run = await ConversationService.create_run(
+            conversation_id=state.cid,
+            root_call_id="current_root",
+            user_id=state.owner,
+            metadata={"agent_id": state.agent_id},
+        )
+        async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid, run_id=run.id) as lease:
             with bind_root_turn(lease):
                 with statements_for(db) as one_reads:
                     assert await read_and_fit() == expected
@@ -154,9 +162,9 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
                     await persist(payload)
                 with statements_for(db) as many_reads:
                     assert await read_and_fit() == expected
-                # Complete intake/projection/model-fit: one authority fence plus two selective reads,
-                # independent of peer count; fitting adds no database/cache I/O.
-                assert len(one_reads) == len(many_reads) == 3
+                # Two real issuer checks plus two selective reads, independent
+                # of peer count; fitting adds no database/cache I/O.
+                assert len(one_reads) == len(many_reads) == 4
                 assert await read(agent=f"foreign-agent-{uuid4().hex}") == []
                 foreign_user = canonical_test_user_id(uuid4().hex)
                 assert await read(user=foreign_user) == []
@@ -248,5 +256,6 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
                 await update(BatchJob, source_id, job_metadata=metadata)
                 await update(ConversationPart, response_id, root_call_id=metadata["config"]["root_call_id"])
                 assert [part.id for part in await read()] == expected
+                assert await settle_conversation_run(run_id=run.id, status="completed", error_info=None) is None
 
     assert await read() == []  # An unfenced caller cannot intake a running root's receipts.

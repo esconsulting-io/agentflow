@@ -32,6 +32,7 @@ from framework.services.conversation_root_turn_service import (
     check_current_root_turn,
 )
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
+from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.kwargs_utils import build_call_id
@@ -203,7 +204,7 @@ async def trigger_agent_follow_up(
                     run_id=conversation_run_id,
                     **({"acquisition_timeout_seconds": 0} if background else {}),
                 ) as turn_lease:
-                    with bind_root_turn(turn_lease):
+                    with bind_root_turn(turn_lease), bind_response_root(run_call_id):
                         try:
                             async with _admitted_capacity(capacity):
                                 with (

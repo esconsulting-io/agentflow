@@ -170,6 +170,7 @@ async def test_late_marker_projection_cannot_resurrect_terminal_run(run_row) -> 
     [
         "normal",
         "owner_lost",
+        "preparation_failure",
         "duplicate_accepted",
         "durable",
         "standalone",
@@ -622,6 +623,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         return
     actual_prepare = direct_runs._prepare_agent_chat_run
     observed = []
+    error_rows_before_finalization = []
 
     async def observe_actual_preparation(**kwargs):
         lease = current_root_turn()
@@ -637,9 +639,31 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         observed.append((run, lease))
         if outcome == "owner_lost":
             await release_root_turn(lease.authority)  # real owner loss before actual preparation effects
+        if outcome == "preparation_failure":
+            raise RuntimeError("required preparation failed before model dispatch")
         return await actual_prepare(**kwargs)
 
     monkeypatch.setattr(direct_runs, "_prepare_agent_chat_run", observe_actual_preparation)
+
+    if outcome == "preparation_failure":
+        actual_finalize = ConversationService.finalize_run
+
+        async def observe_actual_finalization(run_id, **kwargs):
+            run, lease = observed[0]
+            assert run_id == run.id and kwargs["status"] == "failed"
+            assert current_root_turn() is lease
+            current = await ConversationService.get_run(run_id)
+            assert current is not None and current.status == "running"
+            parts = await ConversationService.get_conversation_parts(run.conversation_id, root_call_id=run.root_call_id)
+            errors = [part for part in parts if part.part_type == "agent_text" and part.extra_metadata.get("is_error")]
+            assert len(errors) == 1
+            error = errors[0]
+            assert error.call_id == run.root_call_id and error.parent_call_id is None
+            assert error.extra_metadata["error_type"] == "RuntimeError"
+            error_rows_before_finalization.append(error.id)
+            return await actual_finalize(run_id, **kwargs)
+
+        monkeypatch.setattr(ConversationService, "finalize_run", observe_actual_finalization)
 
     async def observe_actual_provider():
         lease = current_root_turn()
@@ -705,12 +729,14 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     credentials=None,
                 )
             except HTTPException as exc:
-                assert outcome == "owner_lost" and exc.status_code == 500
+                assert outcome in {"owner_lost", "preparation_failure"} and exc.status_code == 500
             assert len(observed) == 1, "Preparation must run only under the actual adopted owner"
             run, _lease = observed[0]
             await drain_background_tasks(timeout=30)
             settled = await ConversationService.get_run(run.id)
-            assert settled is not None and settled.status == ("failed" if outcome == "owner_lost" else "completed")
+            assert settled is not None and settled.status == (
+                "failed" if outcome in {"owner_lost", "preparation_failure"} else "completed"
+            )
             parts = await ConversationService.get_conversation_parts(run.conversation_id, root_call_id=run.root_call_id)
             generated = [
                 part for part in parts if part.part_type in {"agent_text", "agent_reasoning", "sub_agent_response"}
@@ -719,6 +745,11 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 assert state.provider_calls == []
                 assert generated == []
                 assert "RootTurnAuthorityLost" in json.dumps(settled.error_info)
+            elif outcome == "preparation_failure":
+                assert response is None and state.provider_calls == []
+                assert len(error_rows_before_finalization) == 1
+                assert [part.id for part in generated] == error_rows_before_finalization
+                assert settled.error_info is not None and settled.error_info["error_type"] == "RuntimeError"
             else:
                 assert response is not None and state.provider_calls
                 assert any(

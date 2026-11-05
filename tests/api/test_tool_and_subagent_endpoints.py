@@ -549,6 +549,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     async def capture_admitted_enrichment(**kwargs):
         assert len(user_parts) == 1
         user_parts[0]["enrichment_data"] = kwargs["enrichment_data"]
+        user_parts[0]["turn_input"] = kwargs["turn_input"]
 
     monkeypatch.setattr(
         execution_endpoints.ConversationService, "complete_admitted_user_message", capture_admitted_enrichment
@@ -725,6 +726,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
     async def capture_admitted_enrichment(**kwargs):
         assert len(user_parts) == 1
         user_parts[0]["enrichment_data"] = kwargs["enrichment_data"]
+        user_parts[0]["turn_input"] = kwargs["turn_input"]
 
     monkeypatch.setattr(
         execution_endpoints.ConversationService, "complete_admitted_user_message", capture_admitted_enrichment
@@ -1415,7 +1417,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
-    monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
         execution_endpoints,
         "collect_events_to_json",
@@ -1483,7 +1485,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
-    monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
         chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
     )
@@ -1519,20 +1521,9 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
         },
     )
     assert resp.json()["detail"] == "Internal error"
-    persist_error.assert_awaited_once_with(
-        "c_sub_stream_fail",
-        error_type="RuntimeError",
-        error_message="sse construction failed",
-        error_info={
-            "error_type": "RuntimeError",
-            "error_message": "We couldn't complete your request. Please try again.",
-            "error_source": "agentflow",
-            "error_category": "internal_error",
-            "retryable": True,
-            "request_id": ANY,
-        },
-        root_call_id=ANY,
-    )
+    # This storage-mocked profile never binds a real writer; it must not issue generated text.
+    # Owned error persistence is protected by the real pre-handoff integration flow.
+    persist_error.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1565,7 +1556,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints, "_start_detached_sse_response", start_detached)
-    monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
         chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
     )

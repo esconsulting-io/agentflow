@@ -16,6 +16,7 @@ from framework.batch.job_store import (
     BatchJobOwnership,
     RetryProcessingOutcome,
     defer_processing_job,
+    job_claim_scope,
     mark_cancelled,
     mark_completed,
     mark_failed,
@@ -27,6 +28,7 @@ from framework.batch.job_store import (
 from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call, register_call
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.logging.enhanced_logger import get_logger
+from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
 
 logger = get_logger()
@@ -79,11 +81,14 @@ async def run_internal_wake_job(
 
             # Bound the turn so a stuck root agent cannot renew the claim indefinitely.
             async with asyncio.timeout(BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS):
-                status = await run_with_processing_lease(
-                    await_with_cancellation(work(ownership), cancellation_token=cancellation_token, call_id=call_id),
-                    ownership,
-                    interval_seconds=ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
-                )
+                with detached_root_turn(), job_claim_scope(ownership):
+                    status = await run_with_processing_lease(
+                        await_with_cancellation(
+                            work(ownership), cancellation_token=cancellation_token, call_id=call_id
+                        ),
+                        ownership,
+                        interval_seconds=ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS,
+                    )
             await save_results(ownership, _result(True, {"status": status}))
             await mark_completed(ownership)
         except BackgroundTurnDeferred as exc:

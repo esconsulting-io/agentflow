@@ -21,6 +21,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.tools.tool_manager import ToolManager
+from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
@@ -765,7 +766,8 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
         message_id="msg-rollout",
         stream=False,
     )
-    response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
+    with nonpersistent_agent_admission():
+        response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
     _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-rollout")
     system_prompt = agent._build_system_messages(request_context=prompt_context)[0]["content"]
@@ -1004,7 +1006,10 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     # stream_run_started relays it once start_conversation_run returns.
     run_started_event = non_progress_chunks[1]
     assert run_started_event["type"] == "stream_run_started"
-    assert run_started_event["content"]["conversation_run_id"] == "run-stream-dedup"
+    assert (
+        run_started_event["content"]["conversation_run_id"]
+        == exec_mod.agent_chat_runtime.start_conversation_run.await_args.kwargs["run_id"]
+    )
     assert non_progress_chunks[2:] == [
         {"type": "delta", "content": "chunk-1"},
         {"type": "delta", "content": "chunk-2"},

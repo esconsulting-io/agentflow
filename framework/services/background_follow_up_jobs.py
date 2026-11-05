@@ -179,11 +179,11 @@ async def _completion_source_in_session(session: AsyncSession, request: Backgrou
 
 
 async def _validate_completion_source(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
-    """Revalidate under root authority: lease fence first, then job claim and source."""
+    """Match Stop's source-run then delivery-claim order before fencing the new root."""
     async with get_async_session() as session, session.begin():
-        await fence_current_root_turn(session, request.conversation_id)
-        await lock_processing_claim_in_session(session, ownership)
         await _completion_source_in_session(session, request)
+        await lock_processing_claim_in_session(session, ownership)
+        await fence_current_root_turn(session, request.conversation_id)
 
 
 async def _persist_completion_receipt(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
@@ -198,11 +198,11 @@ async def _persist_completion_receipt(ownership: BatchJobOwnership, request: Bac
     db = await get_database()
     completion = request.completion
     async with get_async_session() as session, session.begin():
-        await fence_current_root_turn(session, request.conversation_id)
         # Stop locks its source run before cancelling delivery jobs. Independent
         # receipt writers take that same order, then retain their claim through insert.
         source = await _completion_source_in_session(session, request)
         await lock_processing_claim_in_session(session, ownership)
+        await fence_current_root_turn(session, request.conversation_id)
         prompt = background_completion_prompt(
             role=completion.role,
             tool_name=completion.tool_name,

@@ -581,7 +581,7 @@ class SubAgent(Agent):
                     await output_queue.put(event)
             except asyncio.CancelledError as exc:
                 inner_error = exc
-            except Exception as exc:  # noqa: BLE001 - forward inner generator failures through the wrapper stream.
+            except BaseException as exc:  # noqa: BLE001 - transport control flow as well as failures across the task boundary.
                 inner_error = exc
             finally:
                 await output_queue.put(inner_done)

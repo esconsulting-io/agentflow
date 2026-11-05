@@ -83,6 +83,10 @@ _INTERNAL_WAKE_OPERATIONS = frozenset(
 )
 
 
+def is_internal_wake_operation(operation: object) -> bool:
+    return isinstance(operation, str) and operation in _INTERNAL_WAKE_OPERATIONS
+
+
 def _sql_string_set(values: Iterable[str]) -> str:
     return "(" + ", ".join(f"'{value}'" for value in sorted(values)) + ")"
 
@@ -3155,6 +3159,7 @@ __all__ = [
     "PendingJobItem",
     "is_running_async_job_status",
     "is_terminal_async_job_status",
+    "is_internal_wake_operation",
     "parse_job_metadata",
     "parse_metadata_dict",
     "public_async_job_status",

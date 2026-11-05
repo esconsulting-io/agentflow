@@ -28,9 +28,12 @@ from typing import Any
 import uuid
 
 from aiohttp import web
+import httpx
 import pytest
 import sqlalchemy as sa
 
+from framework.agents import shared_registry
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import JobMetadata, create_job, get_status, sub_agent_async_job_id
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
@@ -520,10 +523,11 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     # root conftest keeps ordinary tests off REDIS_URL, so bind the real admission
     # authority the way ``funded_processing_tenant`` does.
     admission_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-    async with FunderRedisAuthority.connect(admission_url) as admission_authority:
-        monkeypatch.setattr(funder_runtime, "_authority", admission_authority)
-        async with _background_children_tenant(monkeypatch, tenant, provisioner, runners, worker_tasks) as start:
-            yield start
+    with monkeypatch.context() as fixture_patch:
+        async with FunderRedisAuthority.connect(admission_url) as admission_authority:
+            fixture_patch.setattr(funder_runtime, "_authority", admission_authority)
+            async with _background_children_tenant(fixture_patch, tenant, provisioner, runners, worker_tasks) as start:
+                yield start
 
 
 @asynccontextmanager
@@ -544,6 +548,10 @@ async def _background_children_tenant(
             db = await get_database()
             bootstrap = await bootstrap_tenant(db)
             assert bootstrap.errors == []
+            registry = DatabaseBackedRegistry()
+            monkeypatch.setattr(shared_registry, "_agent_registry", registry)
+            # Complete the real first-request convergence before pinning the scripted provider's model.
+            await registry.ensure_tenant_ready()
             agents = {agent.name: agent for agent in await db.list_agents(limit=None)}
             for name in SCRIPTED_AGENTS:
                 await db.update_agent(agents[name].id, {"llm_config": {"model": MODEL, "temperature": 0.0}})
@@ -561,6 +569,17 @@ async def _background_children_tenant(
 
             async def start(script: Script) -> BackgroundChildren:
                 provider = ScriptedAnthropic(script)
+                send = httpx.AsyncHTTPTransport.handle_async_request
+
+                async def local_request(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+                    if request.url.host not in {"127.0.0.1", "localhost", "::1"}:
+                        authority = f"{request.url.scheme}://{request.url.host}:{request.url.port}"
+                        error = f"Scripted provider attempted external HTTP: {authority}"
+                        provider.script_errors.append(error)
+                        raise AssertionError(error)
+                    return await send(transport, request)
+
+                monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", local_request)
                 app = web.Application()
                 app.router.add_post("/v1/messages", provider.handle)
                 runner = web.AppRunner(app)

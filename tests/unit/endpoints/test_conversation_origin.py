@@ -241,7 +241,7 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
     get_agent_by_id = AsyncMock()
     get_or_create = AsyncMock(
         return_value=(
-            SimpleNamespace(
+            ConversationData(
                 id="conv_123",
                 title="New Conversation",
                 agent_id="main-agent-db-id",

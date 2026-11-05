@@ -12,11 +12,18 @@ import sqlalchemy as sa
 
 from framework.agents.manager_wait import _UNFINISHED_CHILDREN_SQL
 from framework.batch.background_follow_up import build_background_completion_follow_up_payload
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
+from framework.database.migration_models import ConversationPart
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
-from framework.services.execution_service import ExecutionService
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
+    build_execution_response_part_id,
+)
+from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent, provider_user_text
 from tests.integration.test_background_completion_coalescing import queue_follow_up
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
@@ -46,10 +53,35 @@ async def nested_completion(state: CompletionIntent, *, manager: str, child: str
     if child == "completed":
         with bound_scope_partition(state.partition):
             seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
-            await ExecutionService.complete_execution_part(
-                build_execution_part_id(state.cid, child_call),
-                output_data={"finding": "private descendant finding 23"},
-                seq=seq,
+            # The routing test starts from a completed pre-protocol business
+            # transcript; it does not claim to execute or seal this child producer.
+            request_id = build_execution_part_id(state.cid, child_call)
+            request = await ConversationService.get_conversation_part(request_id, conversation_id=state.cid)
+            assert request is not None and request.started_at is not None
+            completed_at = utc_now_naive()
+            duration_ms = int((completed_at - request.started_at).total_seconds() * 1000)
+            async with get_async_session() as session, session.begin():
+                await session.execute(
+                    sa.update(ConversationPart)
+                    .where(ConversationPart.id == request_id)
+                    .values(status="completed", completed_at=completed_at, duration_ms=duration_ms)
+                )
+            await insert_historical_conversation_parts(
+                ConversationPartData(
+                    id=build_execution_response_part_id(request_id),
+                    conversation_id=state.cid,
+                    part_type="sub_agent_response",
+                    call_id=request.call_id,
+                    parent_call_id=request.parent_call_id,
+                    root_call_id=request.root_call_id,
+                    tool_name=request.tool_name,
+                    seq=seq,
+                    status="completed",
+                    output_data={"finding": "private descendant finding 23"},
+                    started_at=completed_at,
+                    completed_at=completed_at,
+                    duration_ms=duration_ms,
+                )
             )
     cancelled = child == "cancelled"
     payload = build_background_completion_follow_up_payload(

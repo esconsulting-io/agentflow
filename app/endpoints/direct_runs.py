@@ -28,6 +28,7 @@ from app.endpoints.execution import (
     _execute_prepared_run,
     _ExecutionLifecycle,
     _existing_chat_turn_response,
+    _fail_unhanded_chat_turn,
     _guard_conversation_turn_serialization,
     _http_exception_message,
     _init_authenticated_request,
@@ -62,7 +63,6 @@ from app.endpoints.shared import (
     SubAgentCallRequest,
     ToolCallRequest,
     _existing_chat_response_payload,
-    _persist_error_assistant_message,
     _resolve_agent_db_id,
     conflict_error,
     get_agent_by_id,
@@ -1114,40 +1114,36 @@ async def run_sub_agent_directly(
             active_goal_version=prepared_run.active_goal_version,
         )
     except OperationCancelled as exc:
-        await lifecycle.fail(status="cancelled", error_info=None)
+        await _fail_unhanded_chat_turn(lifecycle, status="cancelled", error_info=None)
         raise HTTPException(status_code=409, detail="Execution was cancelled before dispatch.") from exc
     except asyncio.CancelledError:
-        await lifecycle.fail(status="cancelled", error_info=None)
+        await _fail_unhanded_chat_turn(lifecycle, status="cancelled", error_info=None)
         raise
-    except (PromptConfigReadTimeout, RequestLockUnavailable):
-        lifecycle.release_sse_lease()
+    except (PromptConfigReadTimeout, RequestLockUnavailable) as exc:
+        await _fail_unhanded_chat_turn(
+            lifecycle, status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id)
+        )
         raise
     except HTTPException as http_exc:
-        http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
-        await lifecycle.fail(status="failed", error_info=http_error_info)
-        # After hand-off the shielded run owns failure persistence; persisting
-        # here too would write a duplicate error assistant message.
-        if _persisted_conversation_id and lifecycle.runtime_call_id is not None and not lifecycle.handed_off:
-            await _persist_error_assistant_message(
-                _persisted_conversation_id,
-                error_type=type(http_exc).__name__,
-                error_message=_http_exception_message(http_exc),
-                error_info=http_error_info,
-                root_call_id=lifecycle.runtime_call_id,
-            )
+        await _fail_unhanded_chat_turn(
+            lifecycle,
+            status="failed",
+            error_info=_error_info(http_exc, lifecycle.runtime_call_id),
+            error_conversation_id=_persisted_conversation_id,
+            error_type=type(http_exc).__name__,
+            error_message=_http_exception_message(http_exc),
+        )
         raise
     except Exception as e:
-        internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         logger.exception("Error running sub-agent")
-        await lifecycle.fail(status="failed", error_info=internal_error_info)
-        if _persisted_conversation_id and lifecycle.runtime_call_id is not None and not lifecycle.handed_off:
-            await _persist_error_assistant_message(
-                _persisted_conversation_id,
-                error_type=type(e).__name__,
-                error_message=str(e),
-                error_info=internal_error_info,
-                root_call_id=lifecycle.runtime_call_id,
-            )
+        await _fail_unhanded_chat_turn(
+            lifecycle,
+            status="failed",
+            error_info=_error_info(e, lifecycle.runtime_call_id),
+            error_conversation_id=_persisted_conversation_id,
+            error_type=type(e).__name__,
+            error_message=str(e),
+        )
         raise HTTPException(status_code=500, detail="Internal error") from e
     finally:
         await lifecycle.release_lock_if_unhanded()

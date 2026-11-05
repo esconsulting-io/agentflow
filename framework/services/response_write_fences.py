@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,6 +20,9 @@ import sqlalchemy as sa
 
 from framework.artifacts.json_contract import canonical_json_bytes, json_values_equal
 from framework.database.connection import resolved_tenant_name
+
+if TYPE_CHECKING:
+    from framework.batch.job_store import BatchJobOwnership
 
 RUN_WRITER_KEY = "_writer_fence"
 JOB_INTENTS_KEY = "_writer_intents"
@@ -309,6 +312,26 @@ def _claim_matches(row: Any, issuer: WriterIssuer) -> bool:
     )
 
 
+def _require_scheduling_claim(row: Any, claim: BatchJobOwnership, conversation_id: str) -> None:
+    from framework.batch.job_store import is_internal_wake_operation
+
+    metadata = row["metadata"]
+    config = metadata.get("config") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(metadata, dict)
+        or not is_internal_wake_operation(metadata.get("operation"))
+        or metadata.get("tenant_id") != resolved_tenant_name()
+        or not isinstance(config, dict)
+        or config.get("conversation_id") != conversation_id
+        or row["status"] != "processing"
+        or row["claim_token"] != claim.token
+        or row["claim_generation"] != claim.generation
+        or row["claim_owner_id"] != claim.owner_id
+        or row["live"] is not True
+    ):
+        raise _lost("The scheduling job no longer owns this conversation operation")
+
+
 def _check_scope(row: Any, fence: dict[str, Any], issuer: WriterIssuer) -> None:
     if (
         row["status"] == "cancelled"
@@ -359,14 +382,7 @@ async def capture_current_writer_in_session(session: Any, target: WriterIntentTa
             raise _lost("Claimed conversation writer is unavailable")
         metadata = job["metadata"]
         if not isinstance(metadata, dict) or metadata.get("operation") not in {"tool_async", "sub_agent_async"}:
-            if (
-                job["status"] != "processing"
-                or job["claim_token"] != claim.token
-                or job["claim_generation"] != claim.generation
-                or job["claim_owner_id"] != claim.owner_id
-                or job["live"] is not True
-            ):
-                raise _lost("The scheduling job no longer owns this root producer")
+            _require_scheduling_claim(job, claim, lease.authority.conversation_id)
             claim = None
             job = None
     resolved = await _target_hint(session, target)
@@ -965,7 +981,19 @@ async def fence_generated_writer_in_session(
         ):
             raise _lost("A replay guard cannot authorize another target")
         return True
-    if current_root_turn() is None and current_job_claim() is None:
+    lease, claim = current_root_turn(), current_job_claim()
+    if lease is None and claim is not None:
+        from framework.batch.job_store import is_internal_wake_operation
+
+        job = await _job_row(session, claim.job_id)
+        metadata = job["metadata"]
+        if isinstance(metadata, dict) and is_internal_wake_operation(metadata.get("operation")):
+            _require_scheduling_claim(job, claim, conversation_id)
+            if required:
+                raise _lost("A scheduling claim cannot issue generated output without its actual root owner")
+            # The caller still owns authorization of independent input/system mutations.
+            return False
+    if lease is None and claim is None:
         if required:
             raise _lost("Generated conversation persistence has no actual writer")
         return False

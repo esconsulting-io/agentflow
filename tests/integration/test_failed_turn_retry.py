@@ -23,11 +23,11 @@ import sqlalchemy as sa
 from app.endpoints import chat_preparation, execution as execution_endpoint, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import PromptConfig
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
+from framework.services.prompt_config_service import PromptConfigService
 from framework.utils import conversation_serializer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.tools.background_children import (
@@ -522,6 +522,7 @@ async def test_retry_rejects_current_execution_configuration_drift(chat, monkeyp
     block = None
     previous_settings = await db.get_user_settings(OWNER)
     if changed_owner == "prompt":
+        agent = await shared_endpoint.get_agent_by_id(agent_id)
         block = await db.create_prompt_block(
             name=f"retry_policy_{uuid.uuid4().hex[:8]}",
             description="Retry accepted prompt",
@@ -538,18 +539,19 @@ async def test_retry_rejects_current_execution_configuration_drift(chat, monkeyp
             enabled=True,
             created_by_user_id=OWNER,
         )
-        async with get_async_session() as session, session.begin():
-            config = await session.scalar(
-                sa.select(PromptConfig).where(
-                    PromptConfig.agent_id == agent_id,
-                    PromptConfig.user_id.is_(None),
-                )
-            )
-            if config is None:
-                session.add(PromptConfig(agent_id=agent_id, user_id=None, block_ids=[block.name]))
-            else:
-                config.block_ids = [*config.block_ids, block.name]
-                config.revision += 1
+        prompt_configs = PromptConfigService()
+        config = await prompt_configs.get_tenant_prompt_config(agent_id=agent_id)
+        assert config is not None
+        await prompt_configs.publish_tenant_prompt_config(
+            agent_id=agent_id,
+            agent_name=agent.name,
+            role=agent.role,
+            block_ids=[*config.block_ids, block.name],
+            custom_instructions=None,
+            actor_user_id=OWNER,
+            expected_revision=config.revision,
+            block_mutations=[],
+        )
     try:
         message_id, failed = await _failed_turn(client, agent_id, conversation_id, monkeypatch)
         if changed_owner == "agent":
