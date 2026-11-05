@@ -57,6 +57,7 @@ class _FakeRedis:
         self.values: dict[str, str] = {}
         self.scan_returns_bytes = False
         self.raise_on_setex = False
+        self.mget_calls: list[list[str]] = []
 
     async def setex(self, key: str, _ttl: int, value: str) -> None:
         if self.raise_on_setex:
@@ -65,6 +66,10 @@ class _FakeRedis:
 
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
+
+    async def mget(self, keys: list[str]) -> list[str | None]:
+        self.mget_calls.append(keys)
+        return [self.values.get(key) for key in keys]
 
     async def delete(self, key: str) -> None:
         self.values.pop(key, None)
@@ -255,33 +260,50 @@ class TestCancellationCore:
         assert await get_active_calls(tenant="tenant-a", user_id="user-a") == ["remote-bytes"]
 
     @pytest.mark.asyncio
-    async def test_distributed_cancellation_poll_survives_transient_redis_error(self, monkeypatch):
-        attempts = 0
+    @pytest.mark.parametrize("call_count", [1, 10, 129])
+    async def test_worker_polls_remote_cancellations_in_bounded_batches_after_redis_error(
+        self, monkeypatch, call_count
+    ):
+        class RecoveringRedis(_FakeRedis):
+            async def mget(self, keys):
+                if not self.mget_calls:
+                    self.mget_calls.append(keys)
+                    raise RuntimeError("redis blip")
+                return await super().mget(keys)
 
-        async def _distributed_cancel_outcome(_call_id, _generation=None, **_owner):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise RuntimeError("redis blip")
-            return TERMINAL_OUTCOME_USER_STOPPED
+        redis = RecoveringRedis()
 
-        async def _fast_sleep(_seconds):
+        async def get_redis():
+            return redis
+
+        async def fast_sleep(_seconds):
             return None
 
-        monkeypatch.setattr(cancellation_module, "_distributed_cancel_outcome", _distributed_cancel_outcome)
-        monkeypatch.setattr(cancellation_module.asyncio, "sleep", _fast_sleep)
+        monkeypatch.setattr(cancellation_module, "_get_redis", get_redis)
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", fast_sleep)
+        tokens = []
+        for index in range(call_count):
+            call_id = f"remote-{index}"
+            token = await register_call(call_id, tenant="tenant-a", user_id="owner")
+            tokens.append(token)
+            generation = json.loads(redis.values[cancellation_module._active_key(call_id)])["generation"]
+            key = cancellation_module._cancel_key(call_id)
+            redis.values[key] = json.dumps(
+                {
+                    "tenant": "tenant-a",
+                    "user_id": "owner",
+                    "generation": generation,
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                }
+            )
 
-        token = asyncio.Event()
-        ACTIVE_CALLS["call-after-blip"] = cancellation_module._ActiveCall(
-            token=token,
-            registered_at=0,
-            tenant=None,
-            user_id=None,
-        )
-        await cancellation_module._poll_distributed_cancel("call-after-blip", token)
+        poll_task = cancellation_module._distributed_poll_task
+        assert poll_task is not None
+        await poll_task
 
-        assert token.is_set()
-        assert attempts == 2
+        assert all(token.is_set() for token in tokens)
+        batch_sizes = [min(call_count, 128)] + ([1] if call_count == 129 else [])
+        assert [len(keys) for keys in redis.mget_calls] == [batch_sizes[0], *batch_sizes]
 
     @pytest.mark.asyncio
     async def test_remote_blocked_cancel_preserves_terminal_outcome_on_receiving_worker(self, monkeypatch):
@@ -314,8 +336,14 @@ class TestCancellationCore:
             tenant="tenant-a",
             user_id="user-a",
             generation="gen-a",
+            poll_distributed=True,
         )
-        await cancellation_module._poll_distributed_cancel("remote-blocked", token, "gen-a")
+
+        async def fast_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", fast_sleep)
+        await cancellation_module._poll_distributed_cancellations()
 
         assert token.is_set()
         assert OperationCancelled("remote-blocked").terminal_outcome == TERMINAL_OUTCOME_BLOCKED
