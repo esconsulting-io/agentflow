@@ -4201,8 +4201,8 @@ class PostgreSQLDatabase(
                         self._artifact_to_data(revision) if revision is not None else None, selected_draft
                     )
                     if (
-                        db_artifact.conversation_id != selected_draft.conversation_id
-                        or db_artifact.artifact_type != selected_draft.artifact_type
+                        typing_cast(str, db_artifact.conversation_id) != selected_draft.conversation_id
+                        or typing_cast(str, db_artifact.artifact_type) != selected_draft.artifact_type
                     ):
                         raise ArtifactContentConflict("The published artifact no longer matches the selected draft")
 
@@ -4306,7 +4306,7 @@ class PostgreSQLDatabase(
                 raise ValueError(f"Artifact {artifact_id!r} does not exist")
             if published.draft_owner_call_id is not None:
                 raise ValueError(f"Artifact {artifact_id!r} is a draft, not a published artifact")
-            if published.conversation_id != conversation_id:
+            if typing_cast(str, published.conversation_id) != conversation_id:
                 raise ArtifactContentConflict("Artifact moved out of the authoring conversation")
             await session.execute(
                 pg_insert(ArtifactInstance)

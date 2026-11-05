@@ -2314,6 +2314,12 @@ class Tool(Executable):
                     if event.type == EventType.APPROVAL_REQUIRED:
                         approval_requested = True
                     if event.type == EventType.APPROVAL_APPROVED:
+                        if (
+                            not isinstance(event.content, dict)
+                            or not isinstance(event.content.get("id"), str)
+                            or not event.content["id"]
+                        ):
+                            raise ValueError("Approved tool event requires its persisted approval request ID")
                         approval_request_id = event.content["id"]
                     approval_terminal_payload = approval_terminal_payload_from_event(event)
                     if approval_terminal_payload is not None:

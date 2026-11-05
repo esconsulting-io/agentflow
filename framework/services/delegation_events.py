@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from types import MappingProxyType
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, cast
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -118,7 +118,7 @@ async def park_current_delegation_for_event(
         raise ValueError("timeout_seconds must be an integer from 1 to 86400")
     async with _locked_current_delegation(runtime) as (session, job, metadata, request):
         target = DelegatedExecutionTarget(type="delegated_execution", task_id=job.id, binding_id=binding_id)
-        if request.tool_name != "wait_for_event":
+        if cast(str, request.tool_name) != "wait_for_event":
             raise PermissionError("Event parking requires its persisted wait_for_event request")
         if not isinstance(request.input_data, dict) or request.input_data.get("binding_id") != target.binding_id:
             raise PermissionError("Event parking must match its persisted wait arguments")
@@ -167,7 +167,7 @@ async def queue_drained_delegation_wait(claim: BatchJobOwnership) -> None:
         )
         if job is None:
             return
-        slot = job.job_metadata["config"]["event_wait"]
+        slot = cast(dict[str, Any], job.job_metadata)["config"]["event_wait"]
         if not isinstance(slot, dict) or slot["state"] != "parked":
             raise ValueError("Only a persisted native event wait can be queued after drain")
         deadline = datetime.fromisoformat(slot["deadline"])
@@ -227,13 +227,15 @@ async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> Delegatio
                 ConversationPart.replaced_at.is_(None),
             )
         )
-        if request is None or request.id != build_execution_part_id(request.conversation_id, request.call_id):
+        if request is None or cast(str, request.id) != build_execution_part_id(
+            request.conversation_id, request.call_id
+        ):
             raise DelegationEventConflict("Native event recovery requires its exact persisted tool request")
         response_id = build_execution_response_part_id(request.id)
-        if request.tool_name != "wait_for_event":
+        if cast(str, request.tool_name) != "wait_for_event":
             raise DelegationEventConflict("Native event recovery requires its original wait_for_event call")
         if slot["state"] in {"delivered", "expired"}:
-            if request.status != "completed":
+            if cast(str, request.status) != "completed":
                 raise DelegationEventConflict("Native event result does not match its completed wait")
             response = await session.scalar(
                 sa.select(ConversationPart).where(
@@ -252,21 +254,21 @@ async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> Delegatio
                 response is None
                 or slot["response_part_id"] != response_id
                 or not isinstance(response.output_data, dict)
-                or response.output_data.get("status") != slot["state"]
+                or cast(dict[str, Any], response.output_data).get("status") != slot["state"]
             ):
                 raise DelegationEventConflict("Native event recovery has no canonical completed wait result")
             if slot["state"] == "delivered":
                 delivery = slot["delivery"]
                 if (
-                    response.output_data.get("delivery_id") != delivery["id"]
+                    cast(dict[str, Any], response.output_data).get("delivery_id") != delivery["id"]
                     or _event_digest(response.output_data["event"]) != delivery["digest"]
                 ):
                     raise DelegationEventConflict("Native event result does not match its admitted delivery")
-            elif response.output_data != {"status": "expired", "event": None}:
+            elif cast(dict[str, Any], response.output_data) != {"status": "expired", "event": None}:
                 raise DelegationEventConflict("Native event result does not match its expired wait")
             claim.native_wait_registered.set()
             return resume_state
-        if slot["state"] != "parked" or request.status != "running":
+        if slot["state"] != "parked" or cast(str, request.status) != "running":
             raise DelegationEventConflict("Native event wait cannot resume")
         deadline = datetime.fromisoformat(slot["deadline"])
         if deadline.tzinfo is None:
@@ -448,7 +450,7 @@ async def deliver_delegation_event(
                 raise DelegationEventConflict("This one-shot binding has expired")
         slot = {**slot, "delivery": {"id": delivery_id, "digest": digest, "event": event}}
         job.job_metadata = {**metadata, "config": {**metadata["config"], "event_wait": slot}}
-        if slot["state"] == "parked" and job.status == "queued":
+        if slot["state"] == "parked" and cast(str, job.status) == "queued":
             job.run_after = None
         await session.commit()
         return DelegationEventReceipt(

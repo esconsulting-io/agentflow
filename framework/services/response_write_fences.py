@@ -354,8 +354,10 @@ async def capture_current_writer_in_session(session: Any, target: WriterIntentTa
     claim = current_job_claim()
     job = await _job_row(session, claim.job_id) if claim is not None else None
     if claim is not None and lease is not None:
-        config = job["metadata"].get("config") if isinstance(job["metadata"], dict) else None
-        if not isinstance(config, dict) or config.get("operation") not in {"tool_async", "sub_agent_async"}:
+        if job is None:
+            raise _lost("Claimed conversation writer is unavailable")
+        metadata = job["metadata"]
+        if not isinstance(metadata, dict) or metadata.get("operation") not in {"tool_async", "sub_agent_async"}:
             if (
                 job["status"] != "processing"
                 or job["claim_token"] != claim.token
@@ -368,6 +370,8 @@ async def capture_current_writer_in_session(session: Any, target: WriterIntentTa
             job = None
     resolved = await _target_hint(session, target)
     if claim is not None:
+        if job is None:
+            raise _lost("Claimed conversation writer is unavailable")
         config = job["metadata"].get("config") if isinstance(job["metadata"], dict) else None
         if not isinstance(config, dict):
             raise _lost("Claimed writer lacks its admitted execution")

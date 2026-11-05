@@ -3,7 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 import json
-from typing import Literal
+from typing import Any, Literal, cast
 
 import sqlalchemy as sa
 
@@ -139,7 +139,7 @@ async def stop_retained_run(
         )
         if saved is None or conversation is None:
             raise PermissionError("Retained Stop no longer matches its owned terminal source")
-        metadata = saved.extra_metadata
+        metadata = cast(dict[str, Any], saved.extra_metadata)
         # Commit suppression with the actual Stop intent, before any producer
         # network drain. Worker census can then retain only a shared run lock.
         await session.execute(
@@ -184,7 +184,7 @@ async def stop_retained_run(
                 "authority": authority,
                 "scope_partition_key": scope.scope_partition_key,
             }
-        if previous is None or previous.status in {"failed", "cancelled"}:
+        if previous is None or cast(str, previous.status) in {"failed", "cancelled"}:
             stop_job_id, payload = await enqueue_subtree_cancellation_job_in_session(
                 session,
                 tenant_id=actor.tenant_name,
@@ -209,8 +209,8 @@ async def stop_retained_run(
                 },
             )
             dispatch = stop_job_id, payload
-        elif previous.status == "queued":
-            dispatch = previous.id, {"operation": SUBTREE_CANCELLATION_OPERATION, **expected_config}
+        elif cast(str, previous.status) == "queued":
+            dispatch = cast(str, previous.id), {"operation": SUBTREE_CANCELLATION_OPERATION, **expected_config}
         await session.commit()
     assert stop_job_id is not None
     attempt_failed = False

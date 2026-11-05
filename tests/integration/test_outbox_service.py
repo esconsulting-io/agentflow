@@ -612,9 +612,12 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import register_call, wait_for_call_inactive
         from framework.models.executable import Event, EventType
+        from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn
         from framework.services.execution_service import ExecutionService
 
         async with protected_writer() as root:
+            inherited_root_lease = current_root_turn()
+            assert inherited_root_lease is not None
             call_id = f"claimed_outbox_{uuid4().hex}"
             writer = SimpleNamespace(
                 conversation_id=root.conversation_id,
@@ -659,7 +662,10 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 
         async def runner():
             try:
-                emitted.append(await _queue_protected_intent(writer, "text", monkeypatch))
+                # A genuine inherited parent lease must not demote this actual
+                # async child claim to a root scheduler or lose its pending intent.
+                with bind_root_turn(inherited_root_lease):
+                    emitted.append(await _queue_protected_intent(writer, "text", monkeypatch))
                 yield Event(
                     type=EventType.END if outcome == "completed" else EventType.ERROR,
                     call_id=call_id,
@@ -687,6 +693,12 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         row_id, target = emitted[0]
         settled = await get_job(job_id)
         assert settled["status"] == outcome and settled["lease_expires_at"] is None
+        assert settled["metadata"]["operation"] == "sub_agent_async"
+        assert "operation" not in settled["metadata"]["config"]
+        intent_row = await _get_row(row_id)
+        assert intent_row is not None
+        assert intent_row["payload"]["writer"]["job_id"] == job_id
+        assert intent_row["payload"]["writer"]["job_request_call_id"] == call_id
         (phase,) = settled["metadata"]["_writer_intents"].values()
         assert phase["sealed"] is True and phase["outcome"] == outcome
         assert phase["outbox_ids"] == [row_id]
