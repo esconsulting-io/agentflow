@@ -1725,7 +1725,7 @@ class ConversationService:
     @staticmethod
     async def add_parent_agent_message(
         *,
-        runtime: ToolRuntimeContext,
+        runtime: "ToolRuntimeContext",
         task_id: str,
         conversation_id: str,
         content: str,
