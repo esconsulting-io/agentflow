@@ -45,11 +45,16 @@ import uuid
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.endpoints.budget import _reporting_entitlement, _resolve_scoped_budget_principal
+from app.endpoints.budget import (
+    BudgetSubjectResponse,
+    _enabled_guardrails,
+    _reporting_entitlement,
+    _resolve_scoped_budget_principal,
+)
 from app.endpoints.decimal_response import (
     DecimalCompatibilityResponse,
     ExactDecimal,
@@ -58,8 +63,12 @@ from app.endpoints.decimal_response import (
 )
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import LLM_BUDGET_PER_USER, USAGE_METRICS_DEADLINE_SECONDS, USAGE_METRICS_SHARED_GATE
-from framework.billing.monthly_spend import month_spend_by_principal
+from config import settings as config
+from config.settings import (
+    LLM_BUDGET_PER_USER,
+    USAGE_METRICS_DEADLINE_SECONDS,
+    USAGE_METRICS_SHARED_GATE,
+)
 from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.budget.providers import tenant_budget_context
@@ -67,7 +76,6 @@ from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
-from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
@@ -84,7 +92,6 @@ logger = get_logger()
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 
 RangeLiteral = Literal["7d", "30d", "90d", "all"]
-DiagnosticPrincipalKind = Literal["human", "service", "system", "mixed"]
 
 
 # Day-count lookup for the finite ranges. ``all`` is handled separately since
@@ -467,27 +474,62 @@ class UsageSummaryResponse(BaseModel):
     by_agent: list[UsageByAgent]
 
 
-class UsageEnforcementDiagnosticRow(DecimalCompatibilityResponse):
-    principal_id: str | None
-    principal_kind: DiagnosticPrincipalKind
-    recorded_spend_usd: LegacyDecimal = Decimal(0)
-    recorded_spend_usd_exact: ExactDecimal = Decimal(0)
-    pending_spend_usd: LegacyDecimal = Decimal(0)
-    pending_spend_usd_exact: ExactDecimal = Decimal(0)
-    reserved_spend_usd: LegacyDecimal = Decimal(0)
-    reserved_spend_usd_exact: ExactDecimal = Decimal(0)
-    enforcement_spend_usd: LegacyDecimal = Decimal(0)
-    enforcement_spend_usd_exact: ExactDecimal = Decimal(0)
-    cap_usd: LegacyDecimal | None = None
-    cap_usd_exact: ExactDecimal | None = None
+class UsageAdmissionBalance(DecimalCompatibilityResponse):
+    settled_usd: LegacyDecimal
+    settled_usd_exact: ExactDecimal
+    reserved_usd: LegacyDecimal
+    reserved_usd_exact: ExactDecimal
+    authorized_usd: LegacyDecimal
+    authorized_usd_exact: ExactDecimal
+    cap_usd: LegacyDecimal | None
+    cap_usd_exact: ExactDecimal | None
+    remaining_usd: LegacyDecimal | None
+    remaining_usd_exact: ExactDecimal | None
+
+
+class UsageFunderDiagnostic(UsageAdmissionBalance):
+    subject: BudgetSubjectResponse
+    generation: str
+    policy_digest: str
+    active_attempts: int
+
+
+class UsageHumanDiagnostic(UsageAdmissionBalance):
+    principal_id: str
+    principal_kind: Literal["human"] = "human"
+    limit_enabled: bool
     can_update: bool
 
 
 class UsageEnforcementDiagnosticsResponse(BaseModel):
+    scope_key: str
     tenant_name: str
     period_start: str
-    tenant: UsageEnforcementDiagnosticRow
-    principals: list[UsageEnforcementDiagnosticRow]
+    observed_at: str
+    chat_enforcement_enabled: bool
+    policy_id: str
+    policy_version: int
+    primary_budget: UsageFunderDiagnostic
+    user_scope: Literal["tenant_month"] = "tenant_month"
+    user_budget_enabled: bool
+    projection_revision: str
+    principals: list[UsageHumanDiagnostic]
+    next_cursor: str | None
+
+
+class UsageEnforcementQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_ids: list[str] = Field(max_length=500)
+
+    @field_validator("user_ids")
+    @classmethod
+    def exact_user_ids(cls, values: list[str]) -> list[str]:
+        from framework.budget.diagnostics import diagnostic_user_kind
+
+        if any(diagnostic_user_kind(value) != "human" for value in values):
+            raise ValueError("Human admission diagnostics require human identities")
+        return values
 
 
 class UsageUserBreakdownResponse(BaseModel):
@@ -970,38 +1012,6 @@ def _empty_metrics_by_day(range_: RangeLiteral, now: datetime) -> list[UsageMetr
     days = _RANGE_DAYS[range_]
     today = now.astimezone(timezone.utc).date()
     return [UsageMetricsByDay(date=(today - timedelta(days=offset)).isoformat()) for offset in range(days - 1, -1, -1)]
-
-
-def _diagnostic_row(
-    *,
-    principal_id: str | None,
-    principal_kind: DiagnosticPrincipalKind,
-    recorded: Decimal,
-    pending: Decimal,
-    reservation: Decimal,
-    cap: Decimal | None = None,
-    can_update: bool = False,
-) -> UsageEnforcementDiagnosticRow:
-    return UsageEnforcementDiagnosticRow(
-        principal_id=principal_id,
-        principal_kind=principal_kind,
-        recorded_spend_usd=recorded,
-        pending_spend_usd=pending,
-        reserved_spend_usd=reservation,
-        enforcement_spend_usd=recorded + pending + reservation,
-        cap_usd=cap,
-        can_update=can_update,
-    )
-
-
-def _diagnostic_principal_kind(value: str) -> DiagnosticPrincipalKind:
-    if value == "human":
-        return "human"
-    if value == "service":
-        return "service"
-    if value == "mixed":
-        return "mixed"
-    return "system"
 
 
 def _safe_percent(numerator: int | float, denominator: int | float) -> float | None:
@@ -1583,118 +1593,98 @@ async def export_usage_events_csv(
     )
 
 
+async def _admission_diagnostics_response(
+    current_user: AuthenticatedPrincipal,
+    *,
+    limit: int = 500,
+    cursor: str | None = None,
+    user_ids: list[str] | None = None,
+) -> UsageEnforcementDiagnosticsResponse:
+    from framework.budget.diagnostics import human_remaining, read_admission_diagnostics
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.funder_runtime import AuthorityNotEnrolled
+    from framework.budget.policy_store import BudgetPolicyNotProvisionedError
+
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for usage enforcement diagnostics."
+    )
+    context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+    try:
+        page = await read_admission_diagnostics(
+            (await get_database()).async_session_factory,
+            tenant=current_user.tenant_name,
+            context=context,
+            limit=limit,
+            cursor=cursor,
+            user_ids=user_ids,
+        )
+    except AuthorityNotEnrolled as exc:
+        raise HTTPException(
+            status_code=503, detail=str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
+        ) from exc
+    except (AuthorityUnavailable, BudgetPolicyNotProvisionedError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    state, fence = page.funder, page.funder.fence
+    can_update_user = "user" in _enabled_guardrails(current_user)
+    return UsageEnforcementDiagnosticsResponse(
+        scope_key=page.scope_key,
+        tenant_name=current_user.tenant_name,
+        period_start=fence.period_start.isoformat(),
+        observed_at=page.observed_at.isoformat(),
+        chat_enforcement_enabled=config.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
+        policy_id=page.policy_id,
+        policy_version=page.policy_version,
+        primary_budget=UsageFunderDiagnostic(
+            subject=context.funder_subject.model_dump(),
+            generation=str(fence.generation),
+            policy_digest=fence.policy_digest,
+            active_attempts=state.active_attempts,
+            settled_usd=state.settled_usd,
+            reserved_usd=state.reserved_usd,
+            authorized_usd=state.settled_usd + state.reserved_usd,
+            cap_usd=fence.cap_usd,
+            remaining_usd=state.available_usd,
+        ),
+        user_budget_enabled=page.user_budget_enabled,
+        projection_revision=page.projection_revision,
+        principals=[
+            UsageHumanDiagnostic(
+                principal_id=row.user_id,
+                limit_enabled=row.cap is not None,
+                can_update=can_update_user,
+                settled_usd=row.settled,
+                reserved_usd=row.reserved,
+                authorized_usd=row.settled + row.reserved,
+                cap_usd=row.cap,
+                remaining_usd=human_remaining(row),
+            )
+            for row in page.principals
+        ],
+        next_cursor=page.next_cursor,
+    )
+
+
 @router.get("/enforcement-reconciliation", response_model=UsageEnforcementDiagnosticsResponse)
 @_bounded_reporting_read
 async def get_usage_enforcement_reconciliation(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    limit: Annotated[int, Query(ge=1, le=500)] = 500,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
 ) -> UsageEnforcementDiagnosticsResponse:
-    """Explain the admin-only budget enforcement total for the current month.
+    """Sequential monthly admission observations, with an explicit tenant-wide human roster page."""
+    return await _admission_diagnostics_response(current_user, limit=limit, cursor=cursor)
 
-    Rows with malformed or blank recorded user IDs stay visible as ``user_id=None``.
-    Per-user reservation lookup is intentionally omitted for those rows because
-    runtime reservation keys are only queried for strict, unmodified user IDs.
 
-    Reservations are read after the Postgres recorded+pending snapshot, so a request
-    that settles between the two reads can be transiently double-counted or missed;
-    this is diagnostics-only and self-corrects on the next read. Reservation and cap
-    read failures are returned as request failures rather than as a partial snapshot.
-
-    The ``principals`` list is unbounded by design: this is an admin-only endpoint and
-    the SPA renders the full roster, so no pagination or row cap is applied.
-    """
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required for usage enforcement diagnostics.",
-    )
-    tenant = current_user.tenant_name
-    month_since = _month_start(datetime.now(timezone.utc))
-    db = await get_database()
-    with start_span("usage.reconciliation.recorded_pending"):
-        async with db.async_session_factory() as session:
-            rows = await month_spend_by_principal(session, tenant_name=tenant, month_start=month_since)
-
-    resolved_rows = [
-        (
-            _user_budget_lookup_id(_usage_user_id(row.user_id)),
-            row.principal_type,
-            row.recorded_cost_usd,
-            row.pending_cost_usd,
-        )
-        for row in rows
-    ]
-    user_ids = [user_id for user_id, _, _, _ in resolved_rows if user_id is not None]
-    with start_span("usage.reconciliation.reservations"):
-        tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
-    with start_span("usage.reconciliation.cap_settings"):
-        tenant_cap = _money(await get_tenant_monthly_cap())
-        user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
-    aggregated_rows: list[tuple[str | None, str, Decimal, Decimal]] = []
-    aggregated_by_user: dict[str, tuple[set[str], Decimal, Decimal]] = {}
-    for user_id, principal_type, recorded, pending in resolved_rows:
-        if user_id is None:
-            aggregated_rows.append((None, principal_type, recorded, pending))
-            continue
-        principal_types, recorded_total, pending_total = aggregated_by_user.get(
-            user_id,
-            (set(), Decimal(0), Decimal(0)),
-        )
-        principal_types.add(principal_type)
-        aggregated_by_user[user_id] = (
-            principal_types,
-            recorded_total + recorded,
-            pending_total + pending,
-        )
-    for user_id, (principal_types, recorded, pending) in aggregated_by_user.items():
-        principal_type = next(iter(principal_types)) if len(principal_types) == 1 else "mixed"
-        aggregated_rows.append((user_id, principal_type, recorded, pending))
-
-    resolved_by_user = set(aggregated_by_user)
-    for user_id, reservation in user_reservations.items():
-        if user_id not in resolved_by_user and reservation > 0:
-            aggregated_rows.append((user_id, "human", Decimal(0), Decimal(0)))
-    users = [
-        _diagnostic_row(
-            principal_id=user_id,
-            principal_kind=_diagnostic_principal_kind(principal_type),
-            recorded=recorded,
-            pending=pending,
-            reservation=user_reservations.get(user_id, Decimal(0)) if user_id is not None else Decimal(0),
-            cap=(
-                _money(
-                    user_budget_overrides[user_id]
-                    if user_budget_overrides.get(user_id) is not None
-                    else LLM_BUDGET_PER_USER
-                )
-                if user_id is not None and principal_type == "human"
-                else None
-            ),
-            can_update=principal_type == "human" and user_id is not None,
-        )
-        for user_id, principal_type, recorded, pending in aggregated_rows
-    ]
-    users.sort(
-        key=lambda row: (
-            -row.enforcement_spend_usd,
-            row.principal_id is None,
-            row.principal_id or "",
-        )
-    )
-    tenant_recorded = sum((row.recorded_spend_usd for row in users), Decimal(0))
-    tenant_pending = sum((row.pending_spend_usd for row in users), Decimal(0))
-    return UsageEnforcementDiagnosticsResponse(
-        tenant_name=tenant,
-        period_start=month_since.isoformat().replace("+00:00", "Z"),
-        tenant=_diagnostic_row(
-            principal_id=None,
-            principal_kind="system",
-            recorded=tenant_recorded,
-            pending=tenant_pending,
-            reservation=tenant_reservation,
-            cap=tenant_cap,
-            can_update=True,
-        ),
-        principals=users,
-    )
+@router.post("/enforcement-reconciliation/query", response_model=UsageEnforcementDiagnosticsResponse)
+@_bounded_reporting_read
+async def query_usage_enforcement_reconciliation(
+    request: UsageEnforcementQuery,
+    current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
+) -> UsageEnforcementDiagnosticsResponse:
+    """Read a bounded visible-user batch without putting hundreds of IDs in a URL."""
+    return await _admission_diagnostics_response(current_user, user_ids=request.user_ids)
 
 
 @router.get("/summary", response_model=UsageSummaryResponse)

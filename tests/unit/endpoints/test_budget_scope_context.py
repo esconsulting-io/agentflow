@@ -9,7 +9,7 @@ import httpx
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import admin_scopes, budget, scope_selection
+from app.endpoints import admin_scopes, budget, scope_selection, usage
 from framework.budget import BudgetContext, BudgetSubject
 from framework.database.connection import get_current_tenant
 from framework.execution.scoped_runtime import runtime_resource_decisions
@@ -497,7 +497,9 @@ async def test_nonadmin_cannot_resolve_selected_budget_scope(monkeypatch) -> Non
     assert exc.value.detail == "Tenant admin permission required for budget settings."
 
 
-@pytest.mark.parametrize("entry", ["budget", "execution", "mutation", "mutation_resolved"])
+@pytest.mark.parametrize(
+    "entry", ["budget", "execution", "mutation", "mutation_resolved", "diagnostics", "diagnostics_query"]
+)
 @pytest.mark.parametrize("mapped_tenant", ["tenant-a", "tenant-b", None])
 async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entry, mapped_tenant):
     from app.endpoints.principal_guards import settings
@@ -521,6 +523,34 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
     )
 
     async def invoke():
+        if entry in {"diagnostics", "diagnostics_query"}:
+            from fastapi.responses import JSONResponse
+
+            async def read_diagnostics(current_user, **_):
+                assert current_user.runtime_scope_path[-1]["scopeId"] == "account-a"
+                return JSONResponse({"authorized_scope": "account-a"})
+
+            monkeypatch.setattr(usage, "_admission_diagnostics_response", read_diagnostics)
+            app = FastAPI()
+            app.include_router(usage.router)
+            app.dependency_overrides[budget.get_current_user] = lambda: principal
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = (
+                    await client.post(
+                        "/admin/usage/enforcement-reconciliation/query",
+                        headers=dict(_request(scope_type="account", scope_id="account-a").headers),
+                        json={"user_ids": ["human"]},
+                    )
+                    if entry == "diagnostics_query"
+                    else await client.get(
+                        "/admin/usage/enforcement-reconciliation",
+                        headers=dict(_request(scope_type="account", scope_id="account-a").headers),
+                    )
+                )
+            if response.status_code != 200:
+                raise HTTPException(status_code=response.status_code, detail=response.json()["detail"])
+            assert response.json() == {"authorized_scope": "account-a"}
+            return
         if entry == "execution":
             from app.endpoints.execution_principal import get_execution_principal
 

@@ -58,8 +58,10 @@ for i=1,3 do
   end
 end
 local rev=redis.call('HGET',KEYS[1],'revision')
-if not rev then return {'unavailable','user_projection_corrupt'} end
-local raw=redis.call('HGET',KEYS[2],ARGV[2])
+if not rev or rev == '' or redis.call('HGET',KEYS[2],'_schema') ~= '1' or
+  redis.call('HGET',KEYS[3],'_schema') ~= '1' then return {'unavailable','user_projection_corrupt'} end
+local function balance(member)
+local raw=redis.call('HGET',KEYS[2],member)
 local settled,reserved=0,0
 if raw then
   local ok,u=pcall(cjson.decode,raw)
@@ -67,11 +69,26 @@ if raw then
   settled,reserved=number(u[1]),number(u[2])
   if not settled or not reserved or settled > MAX-reserved then return {'unavailable','user_balance_corrupt'} end
 end
+return {enc(settled),enc(reserved)}
+end
+if ARGV[1] == 'read_many' then
+  local result={'states',rev}
+  for i=2,#ARGV do
+    local b=balance(ARGV[i])
+    if b[1] == 'unavailable' then return b end
+    result[#result+1]=b[1]
+    result[#result+1]=b[2]
+  end
+  return result
+end
+local b=balance(ARGV[2])
+if b[1] == 'unavailable' then return b end
+local settled,reserved=tonumber(b[1]),tonumber(b[2])
 if ARGV[1] == 'read' then return {'state',rev,enc(settled),enc(reserved)} end
 local amount,cap,seq=number(ARGV[5]),number(ARGV[6]),number(ARGV[7])
 if not amount or not cap or not seq then return {'unavailable','user_operand_invalid'} end
 local a=nil
-raw=redis.call('HGET',KEYS[3],ARGV[3])
+local raw=redis.call('HGET',KEYS[3],ARGV[3])
 if raw then
   local ok,d=pcall(cjson.decode,raw)
   if not ok or type(d) ~= 'table' or #d ~= 5 then return {'unavailable','user_attempt_corrupt'} end
@@ -152,6 +169,33 @@ class MemberRedisCounter:
 
     def __init__(self, redis: Any):
         self.redis = redis
+
+    async def read_many(
+        self, counter: MemberCounter, member_keys: list[str]
+    ) -> tuple[str, list[tuple[Decimal, Decimal]]]:
+        """Read one bounded page under a single healthy baseline; never request recovery on GET."""
+        if len(member_keys) > 500:
+            raise ValueError("At most 500 members may be read together")
+        for key in member_keys:
+            require_sha256_digest(key, field_name="member key")
+        try:
+            result = await self.redis.eval(
+                _OPERATE,
+                3,
+                counter.prefix + ":state",
+                counter.prefix + ":users",
+                counter.prefix + ":attempts",
+                "read_many",
+                *member_keys,
+            )
+        except RedisError as exc:
+            raise AuthorityUnavailable(f"{self.label.capitalize()} Redis operation unavailable") from exc
+        if not isinstance(result, list) or len(result) != 2 + 2 * len(member_keys) or result[0] != "states":
+            raise AuthorityUnavailable(f"{self.label.capitalize()} projection is missing, corrupt or unavailable")
+        return result[1], [
+            (Decimal(result[index]) / 100000000, Decimal(result[index + 1]) / 100000000)
+            for index in range(2, len(result), 2)
+        ]
 
     async def _operate(self, counter: MemberCounter, action: str, *args: str) -> list[str]:
         try:

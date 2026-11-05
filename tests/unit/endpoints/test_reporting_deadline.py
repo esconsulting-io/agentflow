@@ -6,22 +6,30 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import usage
+from tests.fixtures.principals import authenticated_principal_fixture
 
 
 @pytest.mark.asyncio
-async def test_reporting_deadline_cancels_work_and_returns_retryable_failure(monkeypatch):
+@pytest.mark.parametrize("requested_users", [False, True], ids=["roster", "requested-users"])
+async def test_reporting_deadline_cancels_work_and_returns_retryable_failure(monkeypatch, requested_users):
     monkeypatch.setattr(usage, "_REPORTING_DEADLINE_SECONDS", 0.01)
     cancelled = asyncio.Event()
 
-    @usage._bounded_reporting_read
-    async def stalled_read():
+    async def stalled_read(*_args, **_kwargs):
         try:
             await asyncio.Event().wait()
         finally:
             cancelled.set()
 
+    monkeypatch.setattr(usage, "_admission_diagnostics_response", stalled_read)
+    principal = authenticated_principal_fixture(user_id="reporting-admin", tenant_name="tenant")
+    read = (
+        usage.query_usage_enforcement_reconciliation(usage.UsageEnforcementQuery(user_ids=[]), current_user=principal)
+        if requested_users
+        else usage.get_usage_enforcement_reconciliation(current_user=principal)
+    )
     with pytest.raises(HTTPException) as failure:
-        await stalled_read()
+        await asyncio.wait_for(read, timeout=1)
     assert failure.value.status_code == 504
     assert failure.value.headers == {"Retry-After": "30"}
     assert cancelled.is_set()

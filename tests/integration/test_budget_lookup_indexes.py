@@ -247,12 +247,10 @@ async def test_user_admission_scales_with_settled_history(monkeypatch):
             checked = []
 
             class CheckedSession:
-                async def scalar(self, statement, params):
-                    assert "llm_usage" not in str(statement)
-                    checked.append(True)
-                    return await session.scalar(statement, params)
-
                 async def execute(self, statement, params):
+                    assert "llm_usage" not in str(statement)
+                    if "user_budget_config" in str(statement):
+                        checked.append(True)
                     return await session.execute(statement, params)
 
             funding = AttemptFundingEvidence(
