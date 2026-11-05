@@ -1,7 +1,7 @@
 """Immutable creation scope for skills and artifact definitions.
 
 Availability bindings can narrow access; they never transfer ownership.
-Legacy definitions without an owner retain their tenant-wide read behavior.
+Tenant-wide definitions have no owner; private child-scope definitions do.
 """
 
 from typing import Any

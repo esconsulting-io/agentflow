@@ -29,7 +29,7 @@ async def scoped_draft(processing_tenant):
     async def create(scope_type="hq"):
         root = ScopeRef(provider="external", scope_type="product", scope_id=uuid4().hex)
         leaf = ScopeRef(provider="external", scope_type=scope_type, scope_id=uuid4().hex)
-        path = (root, leaf)
+        path = (root,) if scope_type == "product" else (root, leaf)
         conversation_id, draft_id = uuid4().hex, str(uuid4())
         label = f"Scoped brief {draft_id}"
         async with db.async_session_factory() as session:
@@ -144,9 +144,10 @@ async def test_failed_scope_binding_rolls_back_catalog_draft_and_parent_exclusio
 
 
 @pytest.mark.parametrize("wrong_scope", [False, True], ids=["missing-selection", "sibling-selection"])
-async def test_scoped_draft_cannot_be_saved_as_global_or_in_another_scope(scoped_draft, wrong_scope):
+@pytest.mark.parametrize("scope_type", ["product", "hq"])
+async def test_scoped_draft_cannot_be_saved_as_global_or_in_another_scope(scoped_draft, wrong_scope, scope_type):
     db, create = scoped_draft
-    draft_id, _conversation_id, label, path = await create()
+    draft_id, _conversation_id, label, path = await create(scope_type)
     selected = (path[0], ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex)) if wrong_scope else ()
     expected = (
         "Artifact draft must be saved in its authoring scope."

@@ -482,7 +482,8 @@ async def create_artifact_type(
             mdx_source=definition.mdx.source if definition is not None else None,
             example_data=dict(definition.example_data) if definition is not None else None,
             created_by_user_id=current_user.user_id,
-            owner_scope=selected_path[-1] if selected_path else None,
+            # The directory root uses the tenant-wide catalog; only children have private owners.
+            owner_scope=selected_path[-1] if len(selected_path) > 1 else None,
             available=True,
         )
     except IntegrityError as exc:

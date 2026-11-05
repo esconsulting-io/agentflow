@@ -123,7 +123,10 @@ async def finalize_custom_artifact_draft(
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
 
-        if creation_scope_path:
+        # Keep the full selection above for draft-partition verification. Only
+        # definitions below the tenant root need private catalog ownership.
+        catalog_scope_path = creation_scope_path if len(creation_scope_path) > 1 else ()
+        if catalog_scope_path:
             await require_catalog_owner_writes(session)
 
         catalog_id = uuid.uuid4()
@@ -158,14 +161,14 @@ async def finalize_custom_artifact_draft(
                 mdx_source=mdx_source,
                 example_data=example_data,
                 created_by_user_id=user_id,
-                owner_scope=creation_scope_path[-1].model_dump() if creation_scope_path else None,
+                owner_scope=catalog_scope_path[-1].model_dump() if catalog_scope_path else None,
                 available=True,
                 is_active=True,
             )
         )
 
-        if creation_scope_path:
-            root, leaf = creation_scope_path[0], creation_scope_path[-1]
+        if catalog_scope_path:
+            root, leaf = catalog_scope_path[0], catalog_scope_path[-1]
             creation = {
                 "scoped_creation": True,
                 "scoped_creation_scope_type": leaf.scope_type,

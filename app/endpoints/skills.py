@@ -460,7 +460,12 @@ async def create_skill(
     selection = cached_catalog_scope_selection(http_request, current_user)
     if selection is None and selected_scope_headers_present(http_request):
         selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Skill creation")
-    creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
+    # A directory root is the tenant catalog, not a private child-scope definition.
+    creation_scope_path = (
+        tuple(segment.ref for segment in selection[1].segments)
+        if selection is not None and len(selection[1].segments) > 1
+        else ()
+    )
     db = await get_database()
     if request.name in _MANAGED_SKILL_NAMES:
         # Block POST'ing a managed name even if the bootstrapped row was deleted
