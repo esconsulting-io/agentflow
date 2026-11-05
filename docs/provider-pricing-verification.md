@@ -1,36 +1,28 @@
 # Provider pricing verification
 
-## Cross-repository model contract
+## Published pricing and consumer contracts
 
-The scheduled `Provider Catalog Contract` workflow generates schema 3 of
-`model-availability-contract.json` only from a clean AgentFlow checkout. The
-artifact records both the producer commit and a SHA-256 identity of every
-tracked or non-ignored source file, in addition to the API manifest hashes.
+The scheduled `Provider Catalog Contract` workflow runs
+`scripts/verify_published_provider_pricing.py` against first-party pricing sources.
+A source-fetch error or a mismatch with reviewed code-catalog rates fails the job,
+retains its verifier output, and opens or updates the drift issue. Operators must
+review the source before submitting a code-catalog update; the workflow never
+changes runtime rates or provider availability.
 
-Before merging a corresponding SPA change, run its
-`test:merge-readiness:model-contract` script with the downloaded artifact and
-the producer identities shown in the AgentFlow workflow summary:
+The runtime reads the code-defined model registry. It does not refresh a shared
+control database, restore a catalog snapshot after restart, or poll vendor pricing
+pages on requests. Pricing eligibility and provider credential access remain
+separate checks. OpenRouter and xAI chat remain receipt-authoritative: their exact
+response charge is persisted instead of a calculated estimate.
 
-```bash
-AGENTFLOW_MODEL_AVAILABILITY_CONTRACT_PATH=/path/to/model-availability-contract.json \
-EXPECTED_AGENTFLOW_HEAD_SHA=<producer-commit> \
-EXPECTED_AGENTFLOW_SOURCE_SHA256=<producer-source-sha256> \
-npm run test:merge-readiness:model-contract
-```
-
-The SPA gate rejects a missing artifact, a different commit or source tree, a
-dirty producer, malformed exact decimal prices, or any model/provider partition
-that differs from the authenticated AgentFlow APIs. A locally generated dirty
-artifact may support debugging, but it is never merge-readiness evidence.
-
-Every catalog refresh also fetches the current first-party OpenAI model pages,
-Anthropic pricing table, Google pricing table, and AWS Bedrock offer data. The
-reviewed direct-provider rates must exactly match those sources. A mismatch
-retains the last committed catalog for diagnosis but immediately marks it
-stale, makes readiness fail, and blocks direct non-receipt dispatch until the
-reviewed rate card is updated. OpenRouter and xAI chat remain
-receipt-authoritative; their exact response charge is persisted instead of a
-calculated estimate.
+Cross-repository consumers belong to their integration owner's harness rather
+than a customer checkout in neutral core CI. A consumer contract should exercise
+the actual configured extension registry, tenant model policy persistence, pricing
+eligibility and public HTTP DTOs. Exported evidence must identify the exact clean
+core and harness sources and preserve backend availability verdicts. Deterministic
+provider-transport fixtures prove that contract; they do not prove live provider
+entitlement, inference or deployment. Release and deployment verification remain
+separate.
 
 ## Paid receipt canary
 

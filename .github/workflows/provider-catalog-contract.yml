@@ -64,35 +64,12 @@ jobs:
           --no-cov -vv --tb=short
 
   verify-public-catalogs:
-    name: Verify public provider catalogs
+    name: Verify published provider pricing
     if: >-
       github.repository == 'esconsulting-io/agentflow' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
-      MODEL_AVAILABILITY_CONTRACT_OUTPUT: test-reports/model-availability-contract.json
-      MODEL_AVAILABILITY_CONTRACT_REQUIRE_CLEAN: "true"
-      MODEL_CATALOG_REQUIRE_DIRECT_PROVIDER_KEYS: "true"
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -113,108 +90,36 @@ jobs:
       - name: Sync project environment
         run: uv sync --locked
 
-      - name: Capture the expected AgentFlow producer identity
+      - name: Verify reviewed rates against first-party pricing pages
         run: |
-          echo "EXPECTED_AGENTFLOW_HEAD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "EXPECTED_AGENTFLOW_SOURCE_SHA256=$(uv run python - <<'PY'
-          from pathlib import Path
-          from tests.system.test_live_model_catalog_sources import _producer_source_identity
-
-          print(_producer_source_identity(Path.cwd()).source_sha256)
-          PY
-          )" >> "$GITHUB_ENV"
-
-      - name: Verify reviewed provider rates against first-party pricing pages
-        run: uv run python scripts/verify_published_provider_pricing.py
-
-      - name: Verify provider-owned public catalog contracts
-        run: |
+          set -euo pipefail
           mkdir -p test-reports
-          uv run pytest tests/system/test_live_model_catalog_sources.py \
-            -o "addopts=--strict-markers" \
-            -m "system and real_api and llm_integration" \
-            --junitxml=test-reports/provider-catalog-contract.xml \
-            --timeout=90 \
-            --no-cov \
-            -vv \
-            --tb=short
+          uv run python scripts/verify_published_provider_pricing.py 2>&1 | tee test-reports/provider-pricing-verification.txt
 
-      - name: Check out the SPA contract consumer
-        uses: actions/checkout@v6
-        with:
-          repository: SynclyUS/snc-spa
-          token: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
-          path: spa
-          persist-credentials: false
-
-      - name: Set up Node.js for the SPA contract consumer
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: "spa/.nvmrc"
-          cache: npm
-          cache-dependency-path: "spa/package-lock.json"
-
-      - name: Install SPA dependencies
-        working-directory: spa
-        run: npm ci
-
-      - name: Verify the exact backend artifact through the SPA
-        working-directory: spa
-        env:
-          AGENTFLOW_MODEL_AVAILABILITY_CONTRACT_PATH: ../test-reports/model-availability-contract.json
-          REQUIRE_AGENTFLOW_MODEL_AVAILABILITY_CONTRACT: "true"
-        run: npm run test:merge-readiness:model-contract
-
-      - name: Report provider catalog drift
+      - name: Report published pricing drift
         if: failure()
         run: |
-          echo "::error title=Provider catalog contract failed::A public provider catalog was removed, became implausibly incomplete, or changed shape. Inspect the failed assertion before accepting new model or pricing data."
-          {
-            echo "## Provider catalog contract failed"
-            echo
-            echo "The no-secret live contract detected upstream catalog removal, implausible completeness, or response-shape drift."
-            echo "Review the pytest failure and provider source before changing the contract."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Provider pricing verification failed::Inspect the first-party source and failed rate comparison before submitting a reviewed code-catalog update."
+          echo "## Published provider pricing verification failed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Review the failed comparison or source-fetch error. Runtime catalog prices are not changed by this workflow." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Summarize verified catalog contract
+      - name: Summarize verified pricing
         if: success()
         run: |
-          python - <<'PY'
-          import json
-          import os
+          echo "## Published provider pricing verified" >> "$GITHUB_STEP_SUMMARY"
+          echo "Reviewed code-catalog rates match the first-party sources checked by the verifier. This is not provider entitlement, inference, or consumer deployment proof." >> "$GITHUB_STEP_SUMMARY"
 
-          with open(os.environ["MODEL_AVAILABILITY_CONTRACT_OUTPUT"], encoding="utf-8") as contract_file:
-              contract = json.load(contract_file)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("## Provider catalog contract passed\n\n")
-              summary.write(
-                  f"Verified {len(contract['models'])} selectable models through refresh, "
-                  "database restart, and both authenticated model APIs.\n"
-              )
-              summary.write(f"Contract source hash: `{contract['source_hash']}`\n")
-              summary.write(f"Producer commit: `{contract['producer_head_sha']}`\n")
-              summary.write(f"Producer source tree: `{contract['producer_source_sha256']}`\n")
-              openrouter_source = contract["openrouter_source"]
-              summary.write(
-                  f"Verified all {len(openrouter_source['model_ids'])} models from OpenRouter's public source "
-                  "through its exact downstream provider partitions.\n"
-              )
-              summary.write(f"OpenRouter public-source hash: `{openrouter_source['source_hash']}`\n")
-          PY
-
-      - name: Upload contract results
+      - name: Upload pricing verification results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: provider-catalog-contract-results
-          path: |
-            test-reports/provider-catalog-contract.xml
-            test-reports/model-availability-contract.json
+          name: provider-pricing-verification-results
+          path: test-reports/provider-pricing-verification.txt
           if-no-files-found: error
           retention-days: 14
 
   report-provider-catalog-failure:
-    name: Open or update the provider catalog drift issue
+    name: Open or update the pricing verification workflow issue
     needs: [verify-public-catalogs]
     if: >-
       always() &&
@@ -236,17 +141,17 @@ jobs:
           gh label create "$label" \
             --repo "$GITHUB_REPOSITORY" \
             --color B60205 \
-            --description "The nightly provider catalog contract is failing" \
+            --description "The nightly pricing verification workflow is failing" \
             2>/dev/null || true
           body=$(cat <<EOF
-          The nightly provider catalog contract failed.
+          The nightly provider pricing verification workflow failed.
 
           Run: ${RUN_URL}
 
-          A public provider catalog was removed, became implausibly incomplete, or changed
-          shape, or a first-party pricing page no longer matches the reviewed rate card.
-          Model and pricing data must not be accepted until the failed assertion is
-          understood. Re-review and re-import through \`scripts/import_provider_rate_card.py\`.
+          Inspect the linked run to distinguish setup or dependency failures, source-fetch
+          errors, actual price mismatches, and missing or failed artifact uploads. A workflow
+          failure alone does not establish price drift. Review the first-party source before
+          any code-catalog update; this workflow never changes runtime rates.
           EOF
           )
           existing=$(gh issue list \
@@ -260,7 +165,7 @@ jobs:
           else
             gh issue create \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Provider catalog contract failing" \
+              --title "Provider pricing verification workflow failing" \
               --label "$label" \
               --body "$body"
           fi
