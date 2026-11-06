@@ -21,6 +21,7 @@ from framework.artifacts.context_writer import (
     build_artifact_summary_event_payload,
 )
 from framework.artifacts.custom_renderer import (
+    is_generated_custom_artifact_type,
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.defaults import (
@@ -631,6 +632,7 @@ class ArtifactService:
             artifact.id: artifact for artifact in await db.get_artifacts_by_ids(conversation_id, artifact_ids)
         }
         descriptors: list[dict[str, Any]] = []
+        custom_labels: dict[str, str] = {}
         for artifact_id in artifact_ids:
             artifact = artifacts_by_id.get(artifact_id)
             if artifact is None:
@@ -646,6 +648,16 @@ class ArtifactService:
                 "artifact_type": artifact.artifact_type,
             }
             title = artifact_title(artifact.content)
+            if is_generated_custom_artifact_type(artifact.artifact_type):
+                title_value = artifact.content.get("title")
+                title = title_value if isinstance(title_value, str) and title_value.strip() else None
+                if title is None:
+                    if artifact.artifact_type not in custom_labels:
+                        spec = await get_artifact(
+                            db, artifact.artifact_type, include_unavailable=True, include_archived=True
+                        )
+                        custom_labels[artifact.artifact_type] = spec.label if spec is not None else "Custom Artifact"
+                    title = custom_labels[artifact.artifact_type]
             if title is not None:
                 descriptor["title"] = title
             descriptors.append(descriptor)

@@ -298,7 +298,7 @@ async def discard_reviewed_artifact(
         artifact_id=artifact_id,
         discarded=True,
         already_discarded=already_discarded,
-        artifact=artifact_to_response(completion.artifact),
+        artifact=await artifact_to_response(completion.artifact),
         resolved_review_marker_id=completion.resolved_review_marker_id,
     )
 

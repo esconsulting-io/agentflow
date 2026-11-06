@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -43,6 +44,28 @@ async def test_describes_exact_conversation_artifacts_in_marker_order():
         {"artifact_id": "art_first", "artifact_type": "draft_email", "title": "art_first"},
     ]
     db.get_artifacts_by_ids.assert_awaited_once_with("conv_1", ["art_second", "art_first"])
+
+
+async def test_custom_descriptors_use_instance_title_or_saved_label_not_member_name():
+    artifact_type = "custom_artifact_98705d6be83a40cb8ceafda448265210"
+    titled = _artifact("art_titled", artifact_type)
+    titled.content = {"name": "Alex Riviera", "title": "Alex Riviera Membership Freeze Form"}
+    untitled = _artifact("art_untitled", artifact_type)
+    untitled.content = {"name": "Alex Riviera"}
+    db = AsyncMock()
+    db.get_artifacts_by_ids.return_value = [titled, untitled]
+    with (
+        patch("framework.services.artifact_service.get_database", new=AsyncMock(return_value=db)),
+        patch(
+            "framework.services.artifact_service.get_artifact",
+            new=AsyncMock(return_value=SimpleNamespace(label="Membership Freeze Form")),
+        ),
+    ):
+        result = await ArtifactService.presented_artifact_descriptors("conv_1", [titled.id, untitled.id])
+    assert [descriptor["title"] for descriptor in result] == [
+        "Alex Riviera Membership Freeze Form",
+        "Membership Freeze Form",
+    ]
 
 
 async def test_omits_deleted_presented_artifact():

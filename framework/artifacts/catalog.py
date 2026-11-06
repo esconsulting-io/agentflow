@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, is_generated_custom_artifact_type
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_ownership import catalog_owners
@@ -73,13 +74,21 @@ class Artifact:
 
 def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
     values = row._mapping
+    body = values["body"]
+    if (
+        is_generated_custom_artifact_type(values["name"])
+        and body
+        and values.get("mdx_source") is not None
+        and CUSTOM_ARTIFACT_TITLE_GUIDANCE not in body
+    ):
+        body = f"{body}\n\n{CUSTOM_ARTIFACT_TITLE_GUIDANCE}"
     return Artifact(
         id=str(values["id"]),
         name=values["name"],
         description=values["description"],
         label=values["label"],
         icon=values["icon"],
-        body=values["body"],
+        body=body,
         default_status=values["default_status"],
         in_progress_status=values["in_progress_status"],
         actions=dict(values["actions"]),

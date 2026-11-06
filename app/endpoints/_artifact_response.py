@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from framework.artifacts.catalog import get_artifact
+from framework.artifacts.custom_renderer import is_generated_custom_artifact_type
 from framework.artifacts.preview import compute_artifact_preview
 from framework.database.base import ArtifactData
+from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -30,7 +34,9 @@ class ArtifactResponse(BaseModel):
     updated_at: str | None = None
 
 
-def artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
+async def artifact_to_response(
+    artifact: ArtifactData, *, catalog_labels: dict[str, str] | None = None
+) -> ArtifactResponse:
     """Project one persisted artifact into the canonical API shape."""
     try:
         preview = compute_artifact_preview(artifact.artifact_type, artifact.content)
@@ -43,6 +49,14 @@ def artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
             exc_info=True,
         )
         preview = None
+    if preview is None and is_generated_custom_artifact_type(artifact.artifact_type):
+        labels = catalog_labels if catalog_labels is not None else {}
+        if artifact.artifact_type not in labels:
+            spec = await get_artifact(
+                await get_database(), artifact.artifact_type, include_unavailable=True, include_archived=True
+            )
+            labels[artifact.artifact_type] = spec.label if spec is not None else "Custom Artifact"
+        preview = {"title": labels[artifact.artifact_type]}
     return ArtifactResponse(
         id=artifact.id,
         conversation_id=artifact.conversation_id,
@@ -57,4 +71,9 @@ def artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     )
 
 
-__all__ = ["ArtifactResponse", "artifact_to_response"]
+async def artifacts_to_responses(artifacts: Sequence[ArtifactData]) -> list[ArtifactResponse]:
+    labels: dict[str, str] = {}
+    return [await artifact_to_response(artifact, catalog_labels=labels) for artifact in artifacts]
+
+
+__all__ = ["ArtifactResponse", "artifact_to_response", "artifacts_to_responses"]

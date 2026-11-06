@@ -17,6 +17,18 @@ CUSTOM_ARTIFACT_DRAFT_TYPE = "draft_artifact_renderer"
 CUSTOM_ARTIFACT_DEFAULT_CATALOG = "basic"
 CUSTOM_ARTIFACT_MDX_MAX_BYTES = 65_536
 CUSTOM_ARTIFACT_DATA_MAX_BYTES = 65_536
+CUSTOM_ARTIFACT_TITLE_GUIDANCE = (
+    "Include a top-level `title` string naming this particular artifact instance, for example "
+    "`Alex Riviera Membership Freeze Form`. Use the person or subject and purpose supported by the conversation; "
+    "never invent a name. `title` is optional presentation metadata accepted in addition to the example's fields, "
+    "even when the example has no title. All other example keys and value types remain exact. "
+    "If the example already defines `title`, preserve that field's declared value type."
+)
+
+
+def is_generated_custom_artifact_type(artifact_type: str) -> bool:
+    return re.fullmatch(r"custom_artifact_[a-f0-9]{32}", artifact_type) is not None
+
 
 _SURFACE_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 _COMPONENT_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
@@ -264,6 +276,11 @@ def validate_custom_artifact_runtime_data(
     content: dict[str, JsonValue],
 ) -> None:
     """Validate runtime-only data against the catalog's representative shape."""
+    if "title" not in example_data and "title" in content:
+        title = content["title"]
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("artifact data.title must be a non-empty string")
+        content = {key: value for key, value in content.items() if key != "title"}
     _validate_runtime_value(example_data, content, path="data")
 
 
@@ -312,12 +329,14 @@ __all__ = [
     "CUSTOM_ARTIFACT_DEFAULT_CATALOG",
     "CUSTOM_ARTIFACT_DRAFT_TYPE",
     "CUSTOM_ARTIFACT_MDX_MAX_BYTES",
+    "CUSTOM_ARTIFACT_TITLE_GUIDANCE",
     "CustomArtifactAuthoringContext",
     "CustomArtifactDraftContent",
     "CustomArtifactDefinition",
     "CustomArtifactDraftState",
     "CustomArtifactMdxDocument",
     "extract_mdx_data_block",
+    "is_generated_custom_artifact_type",
     "validate_custom_artifact_mdx_definition",
     "validate_custom_artifact_runtime_data",
 ]

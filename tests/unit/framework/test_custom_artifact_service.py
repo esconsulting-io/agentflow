@@ -13,6 +13,20 @@ from framework.streaming.artifact_parsers import parse_artifact_xml
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def test_existing_form_schema_accepts_instance_title_but_rejects_other_extra_fields() -> None:
+    example = {"member_name": "Alex Riviera", "reason": "Vacation"}
+    content = {**example, "title": "Alex Riviera Membership Freeze Form"}
+    validate_custom_artifact_runtime_data(example, content)
+    with pytest.raises(ValueError, match="unknown: unexpected"):
+        validate_custom_artifact_runtime_data(example, {**content, "unexpected": "value"})
+    with pytest.raises(ValueError, match="title"):
+        validate_custom_artifact_runtime_data(example, {**example, "title": 42})
+    validate_custom_artifact_runtime_data(example, example)
+    validate_custom_artifact_runtime_data({"title": 42}, {"title": 43})
+    with pytest.raises(ValueError, match="finite number"):
+        validate_custom_artifact_runtime_data({"title": 42}, {"title": "A different type"})
+
+
 def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     name = "custom_artifact_831d888503f64b859eadf184b64a7e81"
     example = {"studio_name": "QA North & South", "member_count": 42, "notes": 'Growth < 5%; "up"\nNext line'}
@@ -22,7 +36,7 @@ def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
     start = prompt.index(f"<{name}>\n")
     end = prompt.index(f"</{name}>", start) + len(f"</{name}>")
     content = parse_artifact_xml(name, prompt[start:end])
-    assert content == example
+    assert content == {"title": "Studio summary", **example}
     validate_custom_artifact_runtime_data(example, content)
     assert "Do not emit nested XML field tags" in prompt
     assert "Do not wrap the tag or its JSON body in a Markdown fence" in prompt

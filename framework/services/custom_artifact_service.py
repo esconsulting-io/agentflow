@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
     CUSTOM_ARTIFACT_DRAFT_TYPE,
+    CUSTOM_ARTIFACT_TITLE_GUIDANCE,
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftState,
@@ -45,7 +46,7 @@ def build_custom_artifact_mdx_teaching_prompt(
     """Teach the LLM to emit runtime data while the catalog owns presentation."""
     import json
 
-    example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
+    example_json = json.dumps({"title": label, **example_data}, indent=2, ensure_ascii=False)
     return f"""# {label}
 
 {description}
@@ -64,9 +65,12 @@ A2MDX components, HTML, or Markdown in place of the JSON object. Use JSON escapi
 inside string values. On a new artifact, omit the id attribute so the server assigns it; when revising, use only
 the exact server-issued artifact id from the conversation. Always close the outer tag with `</{name}>`.
 
-Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys. Use
+Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Apart from the instance title described
+below, do not add, omit, or rename keys. Use
 only information supported by the conversation and available context. If a required value is unavailable, do not
 emit the artifact; explain what is missing instead of inventing a value.
+
+{CUSTOM_ARTIFACT_TITLE_GUIDANCE}
 """
 
 

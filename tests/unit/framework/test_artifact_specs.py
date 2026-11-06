@@ -205,6 +205,18 @@ def test_artifact_result_delta_payload_omits_empty_optional_fields():
     }
 
 
+def test_custom_instance_title_is_in_the_live_artifact_preview():
+    title = "Alex Riviera Membership Freeze Form"
+    payload = artifact_result_delta_payload(
+        artifact_id="art_freeze",
+        artifact_type="custom_artifact_98705d6be83a40cb8ceafda448265210",
+        conversation_id="conv_freeze",
+        content={"name": "Alex Riviera", "title": title},
+    )
+    assert payload["preview"] == {"title": title}
+    assert payload["content"] == {"name": "Alex Riviera", "title": title}
+
+
 def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatch):
     import framework.artifacts.preview as preview_module
     import framework.artifacts.progress as progress_module
