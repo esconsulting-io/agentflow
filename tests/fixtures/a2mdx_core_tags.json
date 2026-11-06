@@ -1,0 +1,151 @@
+{
+  "source": "@surface membership catalog=basic\n\n@data\n{\"choices\": [{\"label\": \"Vacation\", \"value\": \"vacation\"}, {\"label\": \"Medical\", \"value\": \"medical\"}], \"timings\": [{\"label\": \"Immediately\", \"value\": \"immediately\", \"description\": \"Access ends today\"}, {\"label\": \"End of cycle\", \"value\": \"end_of_cycle\"}], \"source_code\": \"<Button>{{ user }}</Button>\", \"columns\": [{\"key\": \"name\", \"label\": \"Name\"}], \"rows\": [{\"name\": \"Alex\"}], \"markers\": [], \"chart\": [{\"label\": \"Jan\", \"value\": 1}], \"icon_label\": \"Information\", \"member&name\": \"Alex Rivera\"}\n\n@root\n<Column id=\"root\">\n  <Row id=\"row\"><Text id=\"heading\" variant=\"h2\">Manage Membership</Text><Icon id=\"icon\" name=\"info\" label=\"{{&#47;icon_label}}\" /></Row>\n  <Card id=\"card\" title=\"{{/member&amp;name}}\"><Markdown id=\"markdown\">Premium **Monthly**</Markdown></Card>\n  <Divider id=\"divider\" />\n  <Field id=\"field\">\n    <TextInput id=\"name\" bind=\"/name\" label=\"Member name\" />\n    <TextArea id=\"notes\" bind=\"/notes\" label=\"Notes\" rows=\"3\" />\n    <Dropdown id=\"duration\" bind=\"/duration\" label=\"Select freeze duration\" options=\"{{/choices}}\" />\n    <RadioGroup id=\"timing\" bind=\"/timing\" label=\"Cancellation timing\" options=\"{{/timings}}\" />\n    <SegmentedControl id=\"mode\" bind=\"/mode\" label=\"Mode\" options=\"{{/choices}}\" />\n    <Checkbox id=\"confirmed\" bind=\"/confirmed\" label=\"I understand\" />\n    <Toggle id=\"notify\" bind=\"/notify\" label=\"Email notification\" />\n  </Field>\n  <InlineState id=\"state\" message=\"Choose your options\" />\n  <Empty id=\"empty\" title=\"No requests\" description=\"New requests will appear here.\" />\n  <Banner id=\"banner\" message=\"Cancellation is permanent.\" tone=\"warning\" />\n  <Tooltip id=\"tooltip\" content=\"Review first\"><Button id=\"help\" label=\"Help\" action=\"help\" /></Tooltip>\n  <CodeBlock id=\"code\" code=\"{{/source_code}}\" language=\"html\" />\n  <Button id=\"confirm\" label=\"Confirm Freeze\" action=\"confirm_freeze\" submit=\"true\" />\n  <Button id=\"profile\" label=\"View profile\" href=\"/members/alex\" />\n  <List id=\"list\" items='[\"Premium\"]' />\n  <BarChart id=\"chart\" rows=\"{{/chart}}\" />\n  <Ticket id=\"ticket\" artist=\"Member pass\" />\n  <Map id=\"map\" markers=\"{{/markers}}\" />\n  <MetricTile id=\"metric\" label=\"Months\" value=\"12\" />\n  <Badge id=\"badge\" label=\"Active\" />\n  <Pill id=\"pill\" label=\"Premium\" />\n  <Table id=\"table\" columns=\"{{/columns}}\" rows=\"{{/rows}}\" />\n  <Image id=\"image\" src=\"https://example.com/avatar.png\" alt=\"Member\" />\n  <Slot id=\"slot\" />\n</Column>",
+  "exampleData": {
+    "duration": "vacation",
+    "timing": "end_of_cycle",
+    "mode": "vacation",
+    "notes": "Away",
+    "name": "Alex",
+    "confirmed": false,
+    "notify": true
+  },
+  "invalidStructure": [
+    {
+      "name": "unknown input prop",
+      "root": "<TextInput id=\"x\" bind=\"/name\" label=\"Name\" style=\"red\" />",
+      "data": {
+        "name": "Alex"
+      },
+      "error": "attribute"
+    },
+    {
+      "name": "missing input label",
+      "root": "<TextInput id=\"x\" bind=\"/name\" />",
+      "data": {
+        "name": "Alex"
+      },
+      "error": "label"
+    },
+    {
+      "name": "nested binding",
+      "root": "<TextInput id=\"x\" bind=\"/person/name\" label=\"Name\" />",
+      "data": {},
+      "error": "bind"
+    },
+    {
+      "name": "duplicate binding",
+      "root": "<Column id=\"root\"><TextInput id=\"a\" bind=\"/name\" label=\"A\" /><TextInput id=\"b\" bind=\"/name\" label=\"B\" /></Column>",
+      "data": {
+        "name": "Alex"
+      },
+      "error": "binding"
+    },
+    {
+      "name": "leaf children",
+      "root": "<Icon id=\"x\" name=\"info\" decorative=\"true\"><Text id=\"t\">No</Text></Icon>",
+      "data": {},
+      "error": "children"
+    },
+    {
+      "name": "boolean literal",
+      "root": "<Checkbox id=\"x\" bind=\"/checked\" label=\"Agree\" disabled=\"yes\" />",
+      "data": {
+        "checked": false
+      },
+      "error": "boolean"
+    },
+    {
+      "name": "tooltip control collection",
+      "root": "<Tooltip id=\"x\" content=\"Hint\"><TextInput id=\"a\" bind=\"/name\" label=\"Name\" /></Tooltip>",
+      "data": {
+        "name": "Alex"
+      },
+      "error": "Tooltip"
+    },
+    {
+      "name": "link action conflict",
+      "root": "<Button id=\"x\" label=\"Open\" href=\"/member\" action=\"open\" />",
+      "data": {},
+      "error": "href"
+    },
+    {
+      "name": "unlabeled icon",
+      "root": "<Icon id=\"x\" name=\"info\" />",
+      "data": {},
+      "error": "label"
+    },
+    {
+      "name": "binding beneath a text leaf",
+      "root": "<Text id=\"parent\"><Checkbox id=\"hidden\" bind=\"/checked\" label=\"Agree\" /></Text>",
+      "data": {
+        "checked": false
+      },
+      "error": "binding.*render"
+    },
+    {
+      "name": "binding beneath a hidden ancestor",
+      "root": "<Slot id=\"parent\"><Column id=\"nested\"><TextInput id=\"hidden\" bind=\"/name\" label=\"Name\" /></Column></Slot>",
+      "data": {
+        "name": "Alex"
+      },
+      "error": "binding.*render"
+    }
+  ],
+  "invalidData": [
+    {
+      "name": "boolean seed string",
+      "root": "<Checkbox id=\"x\" bind=\"/checked\" label=\"Agree\" />",
+      "data": {
+        "checked": "false"
+      },
+      "error": "boolean"
+    },
+    {
+      "name": "duplicate option values",
+      "root": "<Dropdown id=\"x\" bind=\"/choice\" label=\"Pick\" options=\"{{/options}}\" />",
+      "data": {
+        "choice": "a",
+        "options": [
+          {
+            "label": "A",
+            "value": "a"
+          },
+          {
+            "label": "B",
+            "value": "a"
+          }
+        ]
+      },
+      "error": "option"
+    },
+    {
+      "name": "malformed option label",
+      "root": "<Dropdown id=\"x\" bind=\"/choice\" label=\"Pick\" options=\"{{/options}}\" />",
+      "data": {
+        "choice": "a",
+        "options": [
+          {
+            "label": 42,
+            "value": "a"
+          }
+        ]
+      },
+      "error": "option"
+    },
+    {
+      "name": "missing binding value",
+      "root": "<TextInput id=\"x\" bind=\"/missing\" label=\"Name\" />",
+      "data": {},
+      "error": "missing"
+    },
+    {
+      "name": "binding hidden by a loading container",
+      "root": "<Empty id=\"parent\" loading=\"{{/loading}}\"><Toggle id=\"hidden\" bind=\"/checked\" label=\"Notify\" /></Empty>",
+      "data": {
+        "loading": true,
+        "checked": false
+      },
+      "error": "binding.*render"
+    }
+  ]
+}

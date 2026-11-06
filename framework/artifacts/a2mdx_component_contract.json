@@ -1,0 +1,302 @@
+{
+  "Column": {
+    "legacy": true,
+    "children": "any"
+  },
+  "Row": {
+    "legacy": true,
+    "children": "any"
+  },
+  "Card": {
+    "legacy": true,
+    "children": "any"
+  },
+  "Text": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Markdown": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Divider": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Image": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Button": {
+    "legacy": true,
+    "attributes": {
+      "href": "string",
+      "submit": "boolean",
+      "disabled": "boolean"
+    },
+    "children": "none"
+  },
+  "List": {
+    "legacy": true,
+    "children": "none"
+  },
+  "BarChart": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Ticket": {
+    "legacy": true,
+    "children": "any"
+  },
+  "Map": {
+    "legacy": true,
+    "children": "none"
+  },
+  "MetricTile": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Badge": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Pill": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Table": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Slot": {
+    "legacy": true,
+    "children": "none"
+  },
+  "Field": {
+    "component": "AFField",
+    "attributes": {
+      "orientation": "enum:horizontal,vertical",
+      "disabled": "boolean",
+      "invalid": "boolean"
+    },
+    "required": [],
+    "children": "any",
+    "text": false
+  },
+  "TextInput": {
+    "component": "AFTextInput",
+    "attributes": {
+      "bind": "path",
+      "label": "string",
+      "description": "string",
+      "error": "string",
+      "disabled": "boolean",
+      "readOnly": "boolean",
+      "placeholder": "string",
+      "inputSize": "enum:sm,md",
+      "type": "enum:text,email,search,url,tel"
+    },
+    "required": [
+      "bind",
+      "label"
+    ],
+    "children": "none",
+    "text": false,
+    "binding": "string"
+  },
+  "TextArea": {
+    "component": "AFTextArea",
+    "attributes": {
+      "bind": "path",
+      "label": "string",
+      "description": "string",
+      "error": "string",
+      "disabled": "boolean",
+      "readOnly": "boolean",
+      "placeholder": "string",
+      "inputSize": "enum:sm,md",
+      "rows": "integer"
+    },
+    "required": [
+      "bind",
+      "label"
+    ],
+    "children": "none",
+    "text": false,
+    "binding": "string"
+  },
+  "Dropdown": {
+    "component": "AFDropdown",
+    "attributes": {
+      "bind": "path",
+      "label": "string",
+      "description": "string",
+      "disabled": "boolean",
+      "options": "options",
+      "placeholder": "string",
+      "size": "enum:default,sm"
+    },
+    "required": [
+      "bind",
+      "label",
+      "options"
+    ],
+    "children": "none",
+    "text": false,
+    "binding": "string"
+  },
+  "RadioGroup": {
+    "component": "AFRadio",
+    "attributes": {
+      "label": "string",
+      "description": "string",
+      "disabled": "boolean",
+      "size": "enum:sm,md,lg",
+      "bind": "path",
+      "options": "options",
+      "orientation": "enum:horizontal,vertical"
+    },
+    "required": [
+      "bind",
+      "label",
+      "options"
+    ],
+    "children": "none",
+    "text": false,
+    "binding": "string"
+  },
+  "SegmentedControl": {
+    "component": "AFSegmentedControl",
+    "attributes": {
+      "bind": "path",
+      "label": "string",
+      "disabled": "boolean",
+      "options": "options",
+      "size": "enum:sm,md,lg",
+      "appearance": "enum:radio,segmented"
+    },
+    "required": [
+      "bind",
+      "label",
+      "options"
+    ],
+    "children": "none",
+    "text": false,
+    "binding": "string"
+  },
+  "Checkbox": {
+    "component": "AFCheckbox",
+    "attributes": {
+      "label": "string",
+      "description": "string",
+      "disabled": "boolean",
+      "size": "enum:sm,md,lg",
+      "bind": "path"
+    },
+    "required": [
+      "bind",
+      "label"
+    ],
+    "children": "none",
+    "text": false,
+    "binding": "boolean"
+  },
+  "Toggle": {
+    "component": "AFToggle",
+    "attributes": {
+      "label": "string",
+      "description": "string",
+      "disabled": "boolean",
+      "size": "enum:sm,md,lg",
+      "bind": "path"
+    },
+    "required": [
+      "bind",
+      "label"
+    ],
+    "children": "none",
+    "text": false,
+    "binding": "boolean"
+  },
+  "InlineState": {
+    "component": "AFInlineState",
+    "attributes": {
+      "message": "string",
+      "title": "string",
+      "tone": "enum:neutral,success,warning,danger"
+    },
+    "required": [
+      "message"
+    ],
+    "children": "none",
+    "text": false
+  },
+  "Empty": {
+    "component": "AFEmpty",
+    "attributes": {
+      "title": "string",
+      "description": "string",
+      "loading": "boolean",
+      "variant": "enum:default,compact"
+    },
+    "required": [],
+    "children": "any",
+    "text": false
+  },
+  "Banner": {
+    "component": "AFBanner",
+    "attributes": {
+      "title": "string",
+      "message": "string",
+      "tone": "enum:critical,info,neutral,success,warning"
+    },
+    "required": [
+      "message"
+    ],
+    "children": "none",
+    "text": false
+  },
+  "Tooltip": {
+    "component": "AFTooltip",
+    "attributes": {
+      "content": "string",
+      "placement": "enum:top,right,bottom,left"
+    },
+    "required": [
+      "content"
+    ],
+    "children": "tooltip",
+    "text": true
+  },
+  "Icon": {
+    "component": "AFIcon",
+    "attributes": {
+      "name": "string",
+      "label": "string",
+      "decorative": "boolean",
+      "size": "enum:xs,sm,md,lg",
+      "tone": "enum:neutral,accent,success,warning,danger,info"
+    },
+    "required": [
+      "name"
+    ],
+    "children": "none",
+    "text": false
+  },
+  "CodeBlock": {
+    "component": "AFCodeBlock",
+    "attributes": {
+      "code": "string",
+      "language": "string",
+      "title": "string",
+      "wrap": "boolean",
+      "showCopy": "boolean",
+      "showLineNumbers": "boolean"
+    },
+    "required": [
+      "code"
+    ],
+    "children": "none",
+    "text": false
+  }
+}

@@ -236,3 +236,50 @@ def test_draft_summarizer_preserves_legacy_field_count() -> None:
     )
 
     assert summary["subtitle"] == "2 fields"
+
+
+def _core_tag_fixtures() -> dict:
+    import json
+    from pathlib import Path
+
+    return json.loads((Path(__file__).parents[2] / "fixtures" / "a2mdx_core_tags.json").read_text())
+
+
+def test_core_tags_accept_full_catalog_and_literal_template_code() -> None:
+    fixture = _core_tag_fixtures()
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": fixture["source"], "catalog_id": "basic"}, "example_data": fixture["exampleData"]}
+    )
+    assert definition.example_data == fixture["exampleData"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    _core_tag_fixtures()["invalidStructure"] + _core_tag_fixtures()["invalidData"],
+    ids=lambda case: case["name"],
+)
+def test_core_tags_reject_invalid_structure_and_values(case: dict) -> None:
+    import json
+
+    source = "@surface contract\n@data\n" + json.dumps(case["data"]) + "\n@root\n" + case["root"]
+    with pytest.raises(ValidationError, match="(?i)" + case["error"]):
+        CustomArtifactDefinition.model_validate({"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}})
+
+
+def test_core_tag_runtime_validation_checks_dynamic_choice_membership() -> None:
+    source = '@surface runtime\n@root\n<Dropdown id="pick" bind="/pick" label="Pick" options="{{/options}}" />'
+    example = {"pick": "a", "options": [{"label": "A", "value": "a"}]}
+    validate_custom_artifact_runtime_data(example, example, source=source)
+    with pytest.raises(ValueError, match="option"):
+        validate_custom_artifact_runtime_data(example, {**example, "pick": "missing"}, source=source)
+
+
+def test_core_tag_runtime_validation_rejects_a_loading_container_hiding_bound_controls() -> None:
+    source = (
+        '@surface runtime\n@root\n<Empty id="parent" loading="{{/loading}}">'
+        '<Toggle id="notify" bind="/notify" label="Notify" /></Empty>'
+    )
+    example = {"loading": False, "notify": False}
+    validate_custom_artifact_runtime_data(example, example, source=source)
+    with pytest.raises(ValueError, match="binding.*render"):
+        validate_custom_artifact_runtime_data(example, {**example, "loading": True}, source=source)

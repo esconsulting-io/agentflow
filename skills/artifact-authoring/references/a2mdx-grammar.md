@@ -81,7 +81,75 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
   to an array of `{lat,lng,label?}` objects (`lat` = latitude, `lng` = longitude, `label` = display text).
   Put that array in `@data` and mirror it in `example_data`. Do not nest `<Marker>` children or
   paste a full JSON array into the `markers` attribute.
+- `MetricTile` — label/value summary.
+- `Badge` — short status label with tone.
+- `Pill` — compact label with tone.
+- `Table` — columns and rows supplied through data references.
 - `Slot` — placeholder for ids referenced by parent but not yet emitted.
+
+### Core component adapters
+
+| Tag | Core component | Allowed attributes in addition to `id` |
+| --- | --- | --- |
+| `Field` | `AFField` | `orientation`, `disabled`, `invalid` |
+| `TextInput` | `AFTextInput` | `bind`, `label`, `description`, `error`, `disabled`, `readOnly`, `placeholder`, `inputSize`, `type` |
+| `TextArea` | `AFTextArea` | `bind`, `label`, `description`, `error`, `disabled`, `readOnly`, `placeholder`, `inputSize`, `rows` |
+| `Dropdown` | `AFDropdown` | `bind`, `label`, `description`, `disabled`, `options`, `placeholder`, `size` |
+| `RadioGroup` | `AFRadio` | `label`, `description`, `disabled`, `size`, `bind`, `options`, `orientation` |
+| `SegmentedControl` | `AFSegmentedControl` | `bind`, `label`, `disabled`, `options`, `size`, `appearance` |
+| `Checkbox` | `AFCheckbox` | `label`, `description`, `disabled`, `size`, `bind` |
+| `Toggle` | `AFToggle` | `label`, `description`, `disabled`, `size`, `bind` |
+| `InlineState` | `AFInlineState` | `message`, `title`, `tone` |
+| `Empty` | `AFEmpty` | `title`, `description`, `loading`, `variant` |
+| `Banner` | `AFBanner` | `title`, `message`, `tone` |
+| `Tooltip` | `AFTooltip` | `content`, `placement` |
+| `Icon` | `AFIcon` | `name`, `label`, `decorative`, `size`, `tone` |
+| `CodeBlock` | `AFCodeBlock` | `code`, `language`, `title`, `wrap`, `showCopy`, `showLineNumbers` |
+
+Editable inputs require `bind` and `label`; single-choice inputs also require `options`.
+`InlineState` and `Banner` require `message`; `Tooltip` requires `content`; `Icon` requires `name`;
+`CodeBlock` requires `code`. Quoted boolean attributes use exactly `"true"` or `"false"`.
+Interpolated booleans must resolve to actual JSON booleans. Rows is a positive integer.
+Only the declared attributes are supported; never pass event handlers, HTML, or styling.
+
+Bindings use `bind="/key"` for one flat top-level key. Each key belongs to one input in the surface.
+Nested bindings must stay inside branches that render children; display leaves such as Text and Slot cannot
+contain bound controls.
+An Empty with bound descendants cannot be loading, because that hides its children.
+Provide an initial string for TextInput/TextArea/Dropdown/RadioGroup/SegmentedControl, or a boolean for
+Checkbox/Toggle. Missing or incorrectly typed defaults are invalid. There is no automatic numeric conversion.
+Choice options resolve to arrays of `{label: string, value: string, disabled?: boolean}`. Radio options may
+include `description: string`. Values are unique nonempty strings. `""` represents no selection; other selected
+values must match an option. Empty option lists are valid and disable the choice control.
+
+Keep static option arrays in `@data`. Do not copy a complete static list into `example_data`, whose arrays contain
+one representative item. Dynamic lists can instead have one representative example option and a full runtime list.
+Required paths are collected from component attributes, text, and bind declarations, never from data string contents.
+
+```text
+@surface membership catalog=basic
+@data
+{"duration":"vacation","timing":"end_of_cycle","durations":[{"label":"Vacation","value":"vacation"},{"label":"Medical","value":"medical"}],"timings":[{"label":"Immediately","value":"immediately"},{"label":"End of billing cycle","value":"end_of_cycle"}]}
+@root
+<Column id="root">
+  <Dropdown id="duration" label="Freeze duration" bind="/duration" options="{{/durations}}" />
+  <RadioGroup id="timing" label="Cancellation timing" bind="/timing" options="{{/timings}}" />
+  <Button id="confirm" label="Confirm freeze" action="confirm_freeze" submit="true" />
+</Column>
+```
+
+Input edits stay local to the mounted surface. A submit button calls a host-supplied handler with the action name
+and a snapshot of all bound values; it does not create a server action or save values automatically. Without an
+explicit handler, submission is disabled. The host performs business validation and operations. Source changes and
+unmounting discard local edits. Document/presentation embeds are read-only. Existing buttons without `submit`
+retain their ordinary callback behavior. Button also supports a safe `href`, mutually exclusive with action/submit.
+
+Field composes supported child tags and propagates disabled/invalid state; controls keep their own labels.
+Empty composes an optional title/description and supported child tags. Other new display/input leaves reject
+children. Tooltip accepts content and either a text trigger or exactly one Button child. Icon requires a nonempty
+label unless decorative="true". Use component-supported tone/size enums, not invented aliases.
+CodeBlock displays code from a string attribute: put markup/template code in data and reference it through
+`code="{{/source_code}}"`. Resolved code is never re-interpolated or executed.
 
 Do not invent new component names. Do not embed HTML, CSS, JavaScript, imports, or styling.
 

@@ -34,6 +34,20 @@ A2MDX basics:
 </Column>
 ```
 
-The surface id is required and must be kebab-case; `@surface` without an id is invalid. Only the `basic` catalog is supported (Column, Row, Card, Text, Markdown, Divider, Image, Button, List, BarChart, Ticket, Map, Slot).
+The surface id is required and must be kebab-case; `@surface` without an id is invalid. Only the `basic` catalog is supported (Column, Row, Card, Text, Markdown, Divider, Image, Button, List, BarChart, Ticket, Map, MetricTile, Badge, Pill, Table, Slot, Field, TextInput, TextArea, Dropdown, RadioGroup, SegmentedControl, Checkbox, Toggle, InlineState, Empty, Banner, Tooltip, Icon, CodeBlock).
 Do not emit HTML, CSS, JavaScript, nested Marker tags, or any other component names.
 For maps, put pins in `@data` / `example_data` as an array of `{lat,lng,label?}` and reference them with `markers="{{/key}}"`.
+
+Core controls bind local input values with `bind="/key"`; each binding is unique and requires a `label`.
+Do not put bound controls inside display leaves such as Text or Slot, which do not render child controls.
+TextInput, TextArea, Dropdown, RadioGroup, and SegmentedControl bind strings. Checkbox and Toggle bind booleans.
+Provide each binding's initial scalar value in `@data` or `example_data`. Never use strings for boolean values.
+Choice controls require `options="{{/options_key}}"`, resolving to an array of `{label, value, disabled?}` objects.
+RadioGroup options may also have a string `description`. Values are nonempty unique strings; an empty selection is `""`.
+Put static full option lists in `@data`, without copying them into `example_data` (example arrays contain one item).
+A Button with `submit="true"` and `action` sends the current values to an explicit host handler, when supplied.
+It does not create a backend action or business integration. Without that handler it is disabled.
+Ordinary Buttons keep their existing action behavior; href links cannot combine with action or submit.
+Field groups supported child tags and propagates disabled/invalid state. Tooltip takes content and either plain text
+or one Button child. Icon needs a label or decorative="true". CodeBlock takes code="{{/source_code}}"; put source
+code in data so markup and template braces remain literal. Document/presentation embeds are read-only.

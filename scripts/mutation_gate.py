@@ -81,6 +81,17 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        "M59-a2mdx-runtime-selection",
+        "framework/artifacts/custom_renderer.py",
+        "validate_tree_data(root, {**inline_data, **content})",
+        "pass  # Mutant: omit source-aware runtime selection validation",
+        "Custom artifact content accepts selected values that are absent from the source's allowed options.",
+        (
+            "tests/unit/framework/test_custom_artifact_renderer.py::"
+            "test_core_tag_runtime_validation_checks_dynamic_choice_membership",
+        ),
+    ),
+    Mutation(
         "M55-kb-search-funding-context",
         "app/endpoints/knowledge_bases/search.py",
         "with budget_context_scope(current_user.runtime_budget_context):\n"
