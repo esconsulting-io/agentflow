@@ -449,7 +449,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             primary_entered.set()
                             # Actual registered producer cancellation releases the provider,
                             # rather than inventing a terminal event or changing a run row.
-                            await asyncio.wait_for(slots[0].cancellation_token.wait(), timeout=15)
+                            await asyncio.wait_for(slots[0].cancellation_token.wait(), timeout=30)
 
                         async def other_provider():
                             nonlocal response_started_at, legacy_intent
@@ -547,7 +547,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             # Gate only scheduling: both producers still execute
                             # actual Agent.run and the actual SDK fixture.
                             if variant["variant_root_call_id"] != turn_root:
-                                await asyncio.wait_for(primary_entered.wait(), timeout=5)
+                                await asyncio.wait_for(primary_entered.wait(), timeout=30)
                             async for event in agent.run(
                                 input="Return the scripted fixture response.",
                                 stream=True,

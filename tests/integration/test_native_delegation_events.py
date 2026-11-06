@@ -97,6 +97,7 @@ class NativeScenario:
 
     async def script(self, call: ProviderCall):
         last = call.last_tool_results()
+        requested_tools = call._tool_names_by_id().values()
         if "INDEPENDENT-B-ROOT" in call.last_user_text():
             self.independent_active.set()
             await asyncio.wait_for(self.independent_may_finish.wait(), timeout=60)
@@ -117,10 +118,10 @@ class NativeScenario:
             return ["Native work accepted."]
         if not call.tool_names or call.tool_choice == {"type": "none"}:
             return ["Native final budget reached."]
-        if self.registration_name not in call.all_text() and not last:
+        if self.registration_name not in requested_tools and not last:
             return [ToolUse(self.registration_name, {})]
         if self.mode == "stop":
-            if "DefaultSubAgent" not in last:
+            if "DefaultSubAgent" not in requested_tools:
                 return [ToolUse("DefaultSubAgent", {"message": "A-DESCENDANT", "blocking": False})]
             self.parent_active.set()
             await asyncio.wait_for(self.parent_may_finish.wait(), timeout=60)
@@ -847,11 +848,35 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 (await harness.job(job_id))["metadata"]["config"]["tool_call_id"]
                 for job_id in (target.task_id, before_children[0])
             }
+            completed_parts = await harness.parts()
             assert {
                 part.call_id: part.status
-                for part in await harness.parts()
+                for part in completed_parts
                 if part.part_type == "sub_agent_response" and part.call_id in completed_calls
             } == dict.fromkeys(completed_calls, "completed")
+            research_calls = [call for call in harness.provider.calls if call.agent == "ResearchAgent"]
+            assert len(research_calls) == 4
+            assert all(call.tool_names and call.tool_choice != {"type": "none"} for call in research_calls)
+            child_call = (await harness.job(target.task_id))["metadata"]["config"]["tool_call_id"]
+            assert [
+                (part.tool_name, part.status)
+                for part in completed_parts
+                if part.parent_call_id == child_call
+                and part.part_type == "tool_request"
+                and part.tool_name == scenario.registration_name
+            ] == [(scenario.registration_name, "completed")]
+            assert (
+                len(
+                    [
+                        part
+                        for part in completed_parts
+                        if part.parent_call_id == child_call
+                        and part.part_type == "sub_agent_request"
+                        and part.tool_name == "DefaultSubAgent"
+                    ]
+                )
+                == 1
+            )
             scenario.root_failed = False
             scenario.hold_retry_root = True
             retry_correlation = f"native-retry-{uuid4().hex}"
