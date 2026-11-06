@@ -3205,6 +3205,7 @@ async def test_mcp_auth_exception_preserves_only_safe_jit_connection_details():
             "server_id": "server-1",
             "server_name": "Linear",
             "provider_token": "must-not-leak",
+            "inputs": {"api_key": "nested-secret"},
         }
 
     class _McpAuthTool(_RaisingTool):
@@ -3218,8 +3219,7 @@ async def test_mcp_auth_exception_preserves_only_safe_jit_connection_details():
     )
     ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
 
-    async for _ in executor.execute(tool_calls=[_tool_call("mcp_linear")], context=ctx):
-        pass
+    events = [event async for event in executor.execute(tool_calls=[_tool_call("mcp_linear")], context=ctx)]
 
     tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
     decoded = json.loads(tool_message["content"])
@@ -3233,6 +3233,14 @@ async def test_mcp_auth_exception_preserves_only_safe_jit_connection_details():
         "server_name": "Linear",
     }
     assert "provider_token" not in decoded["details"]
+
+    from framework.utils.sse import event_to_public_dict
+
+    public_errors = [event_to_public_dict(event) for event in events if event.type == EventType.ERROR]
+    assert len(public_errors) == 1
+    assert public_errors[0]["content"]["details"] == decoded["details"]
+    assert "must-not-leak" not in json.dumps(public_errors)
+    assert "nested-secret" not in json.dumps(public_errors)
 
 
 @pytest.mark.asyncio

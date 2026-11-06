@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import json
 import re
 from unittest.mock import AsyncMock
 
@@ -103,6 +104,91 @@ def test_public_projection_preserves_classification_without_private_diagnostics(
     assert event.content["details"] == {"traceback": "private diagnostic"}
     assert event.content["inputs"] == {"query": "private tool input"}
     assert event.content["error_message"] == message
+
+
+@pytest.mark.parametrize(
+    ("error_type", "reason", "resume_safe"),
+    [
+        ("MCP_AUTH_REQUIRED", "missing_credential", True),
+        ("MCP_REAUTH_REQUIRED", "reauth_required", False),
+        ("MCP_REAUTH_REQUIRED", "reauth_required", True),
+    ],
+)
+def test_public_mcp_auth_error_exposes_only_validated_connection_details(error_type, reason, resume_safe):
+    details = {
+        "auth_type": "oauth",
+        "credential_scope": "user",
+        "reason": reason,
+        "resume_safe": resume_safe,
+        "server_id": "123e4567-e89b-12d3-a456-426614174000",
+        "server_name": "Linear api_key=server-secret",
+        "provider_token": "provider-secret",
+        "inputs": {"api_key": "input-secret"},
+        "internal_debug": "private diagnostic",
+    }
+    event = Event.error(
+        call_id="mcp-auth-call",
+        root_call_id="mcp-auth-root",
+        error_type=error_type,
+        error_message="Connect Linear to continue; token=message-secret",
+        details=details,
+    )
+
+    public = event_to_public_dict(event)
+    content = public["content"]
+
+    assert content["error_type"] == error_type
+    assert content["error_category"] == "internal_error"
+    assert content["request_id"] == "mcp-auth-root"
+    assert content["details"] == {
+        "auth_type": "oauth",
+        "credential_scope": "user",
+        "reason": reason,
+        "resume_safe": resume_safe,
+        "server_id": "123e4567-e89b-12d3-a456-426614174000",
+        "server_name": "Linear api_key=[REDACTED]",
+    }
+    serialized = json.dumps(public)
+    for private_value in (
+        "provider-secret",
+        "input-secret",
+        "private diagnostic",
+        "message-secret",
+        "server-secret",
+    ):
+        assert private_value not in serialized
+
+
+@pytest.mark.parametrize(
+    ("error_type", "overrides"),
+    [
+        ("RuntimeError", {}),
+        ("MCP_INTERACTIVE_AUTH_REQUIRED", {}),
+        ("MCP_AUTH_REQUIRED", {"credential_scope": "tenant"}),
+        ("MCP_AUTH_REQUIRED", {"reason": []}),
+        ("MCP_AUTH_REQUIRED", {"resume_safe": "true"}),
+        ("MCP_AUTH_REQUIRED", {"auth_type": "static_headers"}),
+        ("MCP_AUTH_REQUIRED", {"server_id": 123}),
+    ],
+)
+def test_public_projection_withholds_unrecognized_or_malformed_mcp_details(error_type, overrides):
+    details = {
+        "auth_type": "oauth",
+        "credential_scope": "user",
+        "reason": "missing_credential",
+        "resume_safe": True,
+        "server_id": "123e4567-e89b-12d3-a456-426614174000",
+        "server_name": "Linear",
+        **overrides,
+    }
+    event = Event.error(
+        call_id="mcp-auth-call",
+        error_type=error_type,
+        error_message="A credential is required",
+        details=details,
+    )
+
+    assert "details" not in event_to_public_dict(event)["content"]
 
 
 def test_event_rejects_non_event_type() -> None:
