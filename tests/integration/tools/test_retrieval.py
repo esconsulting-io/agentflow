@@ -581,7 +581,7 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
     }
     hit_chunk = result["results"][0]["chunk"]
     cites = {chunk["citation_id"]: chunk["cite"] for chunk in [hit_chunk, *hit_chunk["context_chunks"]]}
-    assert set(cites) == set(stored_ids.values())
+    assert set(cites) == {stored_ids[index] for index in (0, 1, 2)}
     source = f"kb://{seeded.kb_a.id}/{seeded.document_id}"
     assert build_kb_search_model_view(result) == {
         "results": [

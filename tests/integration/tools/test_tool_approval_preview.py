@@ -19,7 +19,7 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import ArtifactInstance
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval, ToolApprovalEvidence
@@ -44,10 +44,11 @@ _TEST_USER_ID = canonical_test_user_id("approval-preview-tester")
 async def _principal_context(processing_tenant: str):
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_TEST_USER_ID)
-    try:
-        yield
-    finally:
-        clear_context()
+    async with tenant_context(processing_tenant):
+        try:
+            yield
+        finally:
+            clear_context()
 
 
 def _reply_tool(preview: Any, executed: list[dict[str, Any]]) -> Tool:
@@ -238,7 +239,10 @@ async def test_edited_arguments_require_new_evidence_and_approval_before_executi
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["missing", "nested_actor", "outer_actor", "outer_call", "outer_arguments"])
 async def test_missing_or_mismatched_persisted_evidence_never_executes(fault: str) -> None:
+    corruption_applied = False
+
     async def corrupt_persisted_approval(request_id: str) -> None:
+        nonlocal corruption_applied
         async with get_async_session() as session:
             record = await session.get(ArtifactInstance, request_id)
             assert record is not None
@@ -255,6 +259,7 @@ async def test_missing_or_mismatched_persisted_evidence_never_executes(fault: st
                 content["arguments"] = {"body": "A different commitment."}
             record.content = content
             await session.commit()
+            corruption_applied = True
 
     executed: list[bool] = []
     events = await _run(
@@ -262,6 +267,8 @@ async def test_missing_or_mismatched_persisted_evidence_never_executes(fault: st
         ApprovalStatus.APPROVED,
         after_decision=corrupt_persisted_approval,
     )
+    assert len([event for event in events if event.type == EventType.APPROVAL_REQUIRED]) == 1
+    assert corruption_applied
     [error] = [event for event in events if event.type == EventType.ERROR]
     assert error.content["error_type"] == "APPROVAL_EVIDENCE_INVALID"
     assert executed == []

@@ -66,7 +66,7 @@ import sqlalchemy as sa
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database, set_current_tenant, tenant_context
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
@@ -162,14 +162,15 @@ def _stub_llm_service():
 
 async def _seed_conversation(tenant: str) -> str:
     """Create the actual canonical owner's conversation and durable owner grant."""
-    set_full_context_fixture(None, tenant, _OWNER)
-    try:
-        conversation = await ConversationService.create_conversation(
-            owner_user_id=_OWNER, title=f"streaming-failure-{tenant}"
-        )
-        return conversation.id
-    finally:
-        clear_context()
+    async with tenant_context(tenant):
+        set_full_context_fixture(None, tenant, _OWNER)
+        try:
+            conversation = await ConversationService.create_conversation(
+                owner_user_id=_OWNER, title=f"streaming-failure-{tenant}"
+            )
+            return conversation.id
+        finally:
+            clear_context()
 
 
 async def _fetch_agent_parts(tenant: str, conversation_id: str) -> list[dict[str, Any]]:
@@ -201,24 +202,25 @@ async def _drive_failing_chat(tenant: str, *, conversation_id: str) -> list[Even
     Drains background tasks before returning so any fire_and_forget work
     has settled by the time the caller reads ``conversation_parts``.
     """
-    set_full_context_fixture(None, tenant, _OWNER)
-    try:
-        agent = _FailingMidStreamAgent()
-        events: list[Event] = []
-        async for event in agent.run(
-            input="trigger a mid-stream failure",
-            stream=True,
-            verbose=True,
-            call_id=f"call_{uuid.uuid4().hex[:12]}",
-            conversation_id=conversation_id,
-            conversation_history=[],
-            user_id=_OWNER,
-        ):
-            events.append(event)
-        await drain_background_tasks(timeout=5.0)
-        return events
-    finally:
-        clear_context()
+    async with tenant_context(tenant):
+        set_full_context_fixture(None, tenant, _OWNER)
+        try:
+            agent = _FailingMidStreamAgent()
+            events: list[Event] = []
+            async for event in agent.run(
+                input="trigger a mid-stream failure",
+                stream=True,
+                verbose=True,
+                call_id=f"call_{uuid.uuid4().hex[:12]}",
+                conversation_id=conversation_id,
+                conversation_history=[],
+                user_id=_OWNER,
+            ):
+                events.append(event)
+            await drain_background_tasks(timeout=5.0)
+            return events
+        finally:
+            clear_context()
 
 
 # ---------------------------------------------------------------------------

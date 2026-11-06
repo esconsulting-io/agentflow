@@ -586,33 +586,40 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
                 assert [(part.id, part.seq, part.status) for part in await harness.parts()] == before_parts
                 assert len(harness.provider.calls) == before_calls
                 await create_independent_root(harness, principal)
-                independent = asyncio.create_task(
-                    start_root(
-                        harness,
-                        other,
-                        agent="IndependentRoot",
-                        message="INDEPENDENT-B-ROOT",
-                        correlation=body["call_id"],
+                stop_b = {
+                    "client_call_id": body["call_id"],
+                    "scope_id": b_receipt["scope_id"],
+                    "execution_principal_id": b_receipt["execution_actor"]["user_id"],
+                }
+                async with asyncio.TaskGroup() as tasks:
+                    independent = tasks.create_task(
+                        start_root(
+                            harness,
+                            other,
+                            agent="IndependentRoot",
+                            message="INDEPENDENT-B-ROOT",
+                            correlation=body["call_id"],
+                        )
                     )
-                )
-                try:
-                    await asyncio.wait_for(scenario.independent_active.wait(), timeout=30)
-                    stopped_b = await other.post(
-                        "/api/v1/cancel/client-request",
-                        json={
-                            "client_call_id": body["call_id"],
-                            "scope_id": b_receipt["scope_id"],
-                            "execution_principal_id": b_receipt["execution_actor"]["user_id"],
-                        },
-                    )
-                    assert stopped_b.status_code == 200, stopped_b.text
-                    assert stopped_b.json()["status"] == "STOPPED"
-                    assert (await harness.job(target.task_id))["status"] == "queued"
-                    assert (await harness.job(target.task_id))["metadata"]["config"]["event_wait"]["state"] == "parked"
-                finally:
-                    scenario.independent_may_finish.set()
-                (_b_prepared, _b_body, b_response) = await asyncio.wait_for(independent, timeout=30)
+                    try:
+                        await asyncio.wait_for(scenario.independent_active.wait(), timeout=30)
+                        stopped_b = await other.post("/api/v1/cancel/client-request", json=stop_b)
+                        assert stopped_b.status_code == 200, stopped_b.text
+                    finally:
+                        scenario.independent_may_finish.set()
+                    (_b_prepared, _b_body, b_response) = await asyncio.wait_for(independent, timeout=30)
                 assert b_response["run_status"] == "cancelled"
+                # Admission suppression can precede producer drain. Re-read the actual
+                # durable receipt only after the real B request has closed.
+                deadline = asyncio.get_running_loop().time() + 30
+                while stopped_b.json()["status"] == "STOPPING":
+                    assert asyncio.get_running_loop().time() < deadline, stopped_b.text
+                    await asyncio.sleep(0.05)
+                    stopped_b = await other.post("/api/v1/cancel/client-request", json=stop_b)
+                    assert stopped_b.status_code == 200, stopped_b.text
+                assert stopped_b.json()["status"] == "STOPPED" and stopped_b.json()["confirmed"] is True
+                assert (await harness.job(target.task_id))["status"] == "queued"
+                assert (await harness.job(target.task_id))["metadata"]["config"]["event_wait"]["state"] == "parked"
         delivered = await client.post(
             "/api/v1/delegation-events/deliver",
             json={

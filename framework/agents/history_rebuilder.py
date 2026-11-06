@@ -1941,7 +1941,9 @@ def format_tool_response_content(part: Any) -> str:
     return part.content or ""
 
 
-def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, Any]]:
+def build_sub_agent_scoped_history(
+    parts: list[Any] | None, *, turn_boundary_part_ids: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
     """Rebuild proper LLM chat-history shape from persisted sub-agent parts.
 
     Each iteration of a sub-agent's run loop writes:
@@ -1975,6 +1977,10 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
     Each returned message carries its source part seq under the reserved
     ``_seq`` key; strip it before sending to an LLM (see ``strip_seq_keys``).
     """
+    if turn_boundary_part_ids and not turn_boundary_part_ids.issubset(
+        {part.id for part in parts or [] if is_execution_request_part_type(part.part_type)}
+    ):
+        raise ValueError("Native replay requires its exact persisted wait request in scoped history")
     if not parts:
         return []
 
@@ -2130,6 +2136,10 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             pending_reasoning = None
             continue
         if is_execution_request_part_type(part.part_type):
+            # The claimed native wait follows its completed binding tool even
+            # when neither model round emitted a text row. Preserve that turn.
+            if turn_boundary_part_ids and part.id in turn_boundary_part_ids:
+                _flush_assistant()
             # An iteration with reasoning + tool calls but NO agent_text row:
             # the pre-tool reasoning belongs to THIS tool-calling turn, not the
             # next text row. Seed the iteration's assistant message now so the

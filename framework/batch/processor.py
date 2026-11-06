@@ -154,7 +154,7 @@ from framework.models.executable import (
 )
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.services.conversation_root_turn_service import detached_root_turn
@@ -3744,114 +3744,120 @@ async def _execute_background_job(
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
         heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)
+        result_records: list[dict[str, Any]] | None = None
         try:
-            async with (
-                asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
-            ):
-                resume_state = None
-                if ownership.has_native_event_wait:
-                    from framework.services.delegation_events import prepare_delegation_event_resume
+            try:
+                async with (
+                    asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
+                ):
+                    resume_state = None
+                    if ownership.has_native_event_wait:
+                        from framework.services.delegation_events import prepare_delegation_event_resume
 
-                    resume_state = await prepare_delegation_event_resume(ownership)
-                with delegation_resume_scope(resume_state):
-                    background_result, background_status = await _await_background_runner_result(
-                        runner=runner,
-                        conversation_id=conversation_id,
-                        root_call_id=root_call_id,
-                        job_id=job_id,
-                        role=role,
-                        tool_call_id=tool_call_id,
-                        cancellation_token=cancellation_token,
-                        timeout_seconds=timeout_seconds,
+                        resume_state = await prepare_delegation_event_resume(ownership)
+                    with delegation_resume_scope(resume_state):
+                        background_result, background_status = await _await_background_runner_result(
+                            runner=runner,
+                            conversation_id=conversation_id,
+                            root_call_id=root_call_id,
+                            job_id=job_id,
+                            role=role,
+                            tool_call_id=tool_call_id,
+                            cancellation_token=cancellation_token,
+                            timeout_seconds=timeout_seconds,
+                        )
+                normal_producer_phase = background_status != "cancelled" and not (
+                    isinstance(background_result, dict)
+                    and background_result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
+                )
+                if role == "sub-agent":
+                    background_result = sub_agent_result_for_parent(background_result)
+                tool_result_artifact_ids(background_result)
+                success = background_status == "completed"
+                background_terminal_status = background_status
+                result_status = "cancelled" if background_status == "cancelled" else None
+                if background_status == "failed":
+                    logger.error(
+                        f"Background {role} job failed via event stream",
+                        extra={
+                            "job_id": job_id,
+                            "tool_call_id": tool_call_id,
+                            "tool_name": tool_name,
+                            "error_message": background_result.get("error_message")
+                            if isinstance(background_result, dict)
+                            else str(background_result),
+                            "error_type": background_result.get("error_type")
+                            if isinstance(background_result, dict)
+                            else None,
+                        },
                     )
-            normal_producer_phase = background_status != "cancelled" and not (
-                isinstance(background_result, dict)
-                and background_result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE
-            )
-            if role == "sub-agent":
-                background_result = sub_agent_result_for_parent(background_result)
-            tool_result_artifact_ids(background_result)
-            success = background_status == "completed"
-            background_terminal_status = background_status
-            result_status = "cancelled" if background_status == "cancelled" else None
-            if background_status == "failed":
-                logger.error(
-                    f"Background {role} job failed via event stream",
-                    extra={
-                        "job_id": job_id,
-                        "tool_call_id": tool_call_id,
-                        "tool_name": tool_name,
-                        "error_message": background_result.get("error_message")
-                        if isinstance(background_result, dict)
-                        else str(background_result),
-                        "error_type": background_result.get("error_type")
-                        if isinstance(background_result, dict)
-                        else None,
-                    },
+                result_records = _single_result(success, background_result, status=result_status)
+            except DelegationParked as exc:
+                if exc.task_id != job_id:
+                    raise ValueError("Native delegation park does not match the processing job") from exc
+                scheduler_cancelled = True
+                delegation_parked = True
+            except DelegationResumeUnavailable as exc:
+                if exc.task_id != job_id or not ownership.has_native_event_wait:
+                    raise ValueError("Native authorization deferral does not match the processing job") from exc
+                scheduler_cancelled = True
+                delegation_resume_unavailable = True
+            except OperationCancelled as exc:
+                normal_producer_phase = False
+                background_terminal_status = execution_status_for_terminal_outcome(exc.terminal_outcome)
+                background_result = {
+                    "cancelled": background_terminal_status == "cancelled",
+                    "status": background_terminal_status,
+                    "terminal_outcome": exc.terminal_outcome,
+                }
+                try:
+                    await save_results(
+                        ownership,
+                        _single_result(
+                            False, background_result, status="cancelled" if background_result["cancelled"] else None
+                        ),
+                    )
+                except (ConnectionError, TimeoutError, ValueError) as e:
+                    logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
+            except asyncio.TimeoutError:
+                background_terminal_status = "failed"
+                background_result = {
+                    "error_message": f"Background {role} job timed out after {int(timeout_seconds)} seconds",
+                    "error_type": "TIMEOUT",
+                    "timeout_seconds": timeout_seconds,
+                    "terminal_outcome": TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+                }
+                try:
+                    await save_results(ownership, _single_result(False, background_result))
+                except (ValueError, TypeError, RuntimeError) as e:
+                    logger.warning(f"Failed to save timeout result for {role} job {job_id}: {e}")
+            except asyncio.CancelledError:
+                scheduler_cancelled = True
+                logger.warning(
+                    f"Background {role} job cancelled externally (CancelledError)",
+                    extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
                 )
-            await save_results(
-                ownership,
-                _single_result(success, background_result, status=result_status),
-            )
-        except DelegationParked as exc:
-            if exc.task_id != job_id:
-                raise ValueError("Native delegation park does not match the processing job") from exc
-            scheduler_cancelled = True
-            delegation_parked = True
-        except DelegationResumeUnavailable as exc:
-            if exc.task_id != job_id or not ownership.has_native_event_wait:
-                raise ValueError("Native authorization deferral does not match the processing job") from exc
-            scheduler_cancelled = True
-            delegation_resume_unavailable = True
-        except OperationCancelled as exc:
-            normal_producer_phase = False
-            background_terminal_status = execution_status_for_terminal_outcome(exc.terminal_outcome)
-            background_result = {
-                "cancelled": background_terminal_status == "cancelled",
-                "status": background_terminal_status,
-                "terminal_outcome": exc.terminal_outcome,
-            }
-            try:
-                await save_results(
-                    ownership,
-                    _single_result(
-                        False, background_result, status="cancelled" if background_result["cancelled"] else None
-                    ),
-                )
-            except (ConnectionError, TimeoutError, ValueError) as e:
-                logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
-        except asyncio.TimeoutError:
-            background_terminal_status = "failed"
-            background_result = {
-                "error_message": f"Background {role} job timed out after {int(timeout_seconds)} seconds",
-                "error_type": "TIMEOUT",
-                "timeout_seconds": timeout_seconds,
-                "terminal_outcome": TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
-            }
-            try:
-                await save_results(ownership, _single_result(False, background_result))
-            except (ValueError, TypeError, RuntimeError) as e:
-                logger.warning(f"Failed to save timeout result for {role} job {job_id}: {e}")
-        except asyncio.CancelledError:
-            scheduler_cancelled = True
-            logger.warning(
-                f"Background {role} job cancelled externally (CancelledError)",
-                extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
-            )
-            raise
+                raise
+            except BatchJobClaimLost:
+                scheduler_cancelled = True
+                return
+            except Exception as exc:  # noqa: BLE001 - actual producer/result-shaping boundary, not persistence
+                background_terminal_status = "failed"
+                background_result = error_payload_from_exception(exc)
+                if isinstance(exc, ToolExecutionError):
+                    background_result["error_type"] = redact_text(exc.error_type)
+                result_records = _single_result(False, background_result)
+                result_records[0]["error"] = background_result["error_message"]
+            if result_records is not None:
+                await save_results(ownership, result_records)
         except BatchJobClaimLost:
             scheduler_cancelled = True
             return
-        except (ToolExecutionError, ValueError, TypeError, RuntimeError) as exc:
-            background_terminal_status = "failed"
-            background_result = {
-                "error_message": str(exc),
-                "error_type": getattr(exc, "error_type", type(exc).__name__),
-            }
-            try:
-                await save_results(ownership, [{"index": 0, "success": False, "result": None, "error": str(exc)}])
-            except (ValueError, TypeError, RuntimeError) as e:
-                logger.warning(f"Failed to save error result for {role} job {job_id}: {e}")
+        except BaseException:
+            # A result-store failure must not finalize an unsaved in-memory
+            # result. The existing stale-claim owner retains recovery authority.
+            scheduler_cancelled = True
+            raise
         finally:
             try:
                 if hasattr(runner, "aclose"):

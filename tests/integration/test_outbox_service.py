@@ -587,16 +587,30 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("producer", "kind"),
-    [("root", "text"), ("root", "reasoning"), ("root", "execution_part"), ("root", "snapshot"), ("claimed", "text")],
+    ("producer", "kind", "outcome"),
+    [
+        pytest.param(producer, kind, outcome, id=f"{outcome}-{producer}-{kind}")
+        for outcome in ("completed", "failed")
+        for producer, kind in (
+            ("root", "text"),
+            ("root", "reasoning"),
+            ("root", "execution_part"),
+            ("root", "snapshot"),
+            ("claimed", "text"),
+        )
+    ]
+    + [
+        pytest.param("claimed", "text", outcome, id=f"{outcome}-claimed-text")
+        for outcome in ("unexpected", "save_failed")
+    ],
 )
-@pytest.mark.parametrize("outcome", ["completed", "failed"])
 async def test_protected_intent_survives_its_real_normal_settlement(
     protected_writer, monkeypatch, producer, kind, outcome
 ):
     from framework.services.conversation_service import ConversationService
     from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 
+    terminal_outcome = "failed" if outcome == "unexpected" else outcome
     if producer == "root":
         async with protected_writer() as writer:
             row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
@@ -694,11 +708,13 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                 claim_ready.set_result(ownership)
                 # The actual worker stays claim-bound and live until this inherited producer drains.
                 emitted.append(await producer_task)
+                if outcome == "unexpected":
+                    raise LookupError("Provider failed with api_key=sk-owned-secret")
                 yield Event(
-                    type=EventType.END if outcome == "completed" else EventType.ERROR,
+                    type=EventType.END if outcome in {"completed", "save_failed"} else EventType.ERROR,
                     call_id=call_id,
                     content={"result": {"ok": True, "terminal_outcome": "not_a_contract_value"}}
-                    if outcome == "completed"
+                    if outcome in {"completed", "save_failed"}
                     else {"error_type": "OwnedProducerFailure", "error_message": "Ordinary child failure"},
                 )
             finally:
@@ -719,8 +735,23 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                 timeout_seconds=10,
             )
 
+        if outcome == "save_failed":
+            from framework.batch import processor
+
+            save_results = processor.save_results
+
+            async def unavailable_result_store(ownership, results):
+                if ownership.job_id == job_id:
+                    raise TimeoutError("Result persistence is unavailable")
+                return await save_results(ownership, results)
+
+            monkeypatch.setattr(processor, "save_results", unavailable_result_store)
         try:
-            await asyncio.create_task(run_owned_child())
+            if outcome == "save_failed":
+                with pytest.raises(TimeoutError, match="Result persistence is unavailable"):
+                    await asyncio.create_task(run_owned_child())
+            else:
+                await asyncio.create_task(run_owned_child())
         finally:
             producer_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -729,7 +760,22 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         assert await wait_for_call_inactive(job_id, timeout=0)
         row_id, target = emitted[0]
         settled = await get_job(job_id)
-        assert settled["status"] == outcome and settled["lease_expires_at"] is None
+        if outcome == "save_failed":
+            from framework.batch.job_store import get_results
+
+            assert settled["status"] == "processing" and settled["lease_expires_at"] is not None
+            (phase,) = settled["metadata"]["_writer_intents"].values()
+            assert phase["sealed"] is False and phase["outbox_ids"] == [row_id]
+            (item,) = await get_results(job_id, offset=0, limit=1)
+            assert item["status"] == "pending" and item["result"] is None and item["error"] is None
+            assert (
+                await (await get_database()).get_conversation_part(
+                    build_execution_response_part_id(build_execution_part_id(writer.conversation_id, call_id))
+                )
+                is None
+            )
+            return  # The existing stale-claim owner, not terminal finalization, owns recovery.
+        assert settled["status"] == terminal_outcome and settled["lease_expires_at"] is None
         assert settled["metadata"]["operation"] == "sub_agent_async"
         assert "operation" not in settled["metadata"]["config"]
         intent_row = await _get_row(row_id)
@@ -737,7 +783,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         assert intent_row["payload"]["writer"]["job_id"] == job_id
         assert intent_row["payload"]["writer"]["job_request_call_id"] == call_id
         (phase,) = settled["metadata"]["_writer_intents"].values()
-        assert phase["sealed"] is True and phase["outcome"] == outcome
+        assert phase["sealed"] is True and phase["outcome"] == terminal_outcome
         assert phase["outbox_ids"] == [row_id]
         with pytest.raises(BatchJobDeletionConflict):
             await delete_job(job_id)
@@ -745,8 +791,16 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         response = await (await get_database()).get_conversation_part(
             build_execution_response_part_id(build_execution_part_id(writer.conversation_id, call_id))
         )
-        assert response is not None and response.status == outcome
+        assert response is not None and response.status == terminal_outcome
         assert "terminal_outcome" not in response.extra_metadata
+        if outcome == "unexpected":
+            from framework.batch.job_store import get_results
+
+            expected_error = {"error_type": "LookupError", "error_message": "Provider failed with api_key=[REDACTED]"}
+            assert response.output_data == expected_error
+            (item,) = await get_results(job_id, offset=0, limit=1)
+            assert item["status"] == "failed" and item["result"] == expected_error
+            assert settled["error"] == str(expected_error)
         if outcome == "completed":
             assert response.output_data == {"ok": True, "terminal_outcome": "not_a_contract_value"}
         else:

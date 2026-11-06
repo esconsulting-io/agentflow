@@ -1,6 +1,7 @@
 """Native delegation event state, owned by the existing fenced background job."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -234,6 +235,7 @@ async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> Delegatio
         response_id = build_execution_response_part_id(request.id)
         if cast(str, request.tool_name) != "wait_for_event":
             raise DelegationEventConflict("Native event recovery requires its original wait_for_event call")
+        resume_state = replace(resume_state, wait_request_part_id=cast(str, request.id))
         if slot["state"] in {"delivered", "expired"}:
             if cast(str, request.status) != "completed":
                 raise DelegationEventConflict("Native event result does not match its completed wait")

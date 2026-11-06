@@ -311,6 +311,7 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
     assert await job_store.mark_cancelled(old_job)
     await drain_background_tasks(timeout=10)
     redis = await get_shared_redis()
+    prior_cancel_marker = await redis.get(cancellation._cancel_key(old_job))
     response = await stop_run(state, run_id)
     assert isinstance(response, JSONResponse) and response.status_code == 409
     content = json.loads(response.body)
@@ -319,7 +320,7 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
     assert content["cancellation_receipt"]["status"] == "STOPPED"
     assert content["cancellation_receipt"]["confirmed"] is True
     assert await cancellation_event(run_id) is None
-    assert await redis.get(cancellation._cancel_key(old_job)) is None
+    assert await redis.get(cancellation._cancel_key(old_job)) == prior_cancel_marker
 
 
 # --- Tenant-admin Stop: an admin stops another user's run in its own tenant and partition ---

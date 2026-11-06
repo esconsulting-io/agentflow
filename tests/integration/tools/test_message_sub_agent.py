@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -277,7 +279,10 @@ async def test_a_wait_without_a_reply_says_why(children) -> None:
                     runtime,
                 )
             )
-            stopped = await harness.run_tool("stop_sub_agent", {"task_id": task_id}, runtime)
+            stop_runtime = replace(
+                runtime, execution=replace(runtime.execution, call_id=f"call_test_{uuid4().hex[:12]}")
+            )
+            stopped = await harness.run_tool("stop_sub_agent", {"task_id": task_id}, stop_runtime)
             assert stopped.ok()["stopped"] is True
             cancelled = await asyncio.wait_for(wait, SETTLE_TIMEOUT_SECONDS)
             assert cancelled.ok() == {

@@ -34,7 +34,14 @@ import sqlalchemy as sa
 
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch.job_store import JobMetadata, create_job, get_status, sub_agent_async_job_id
+from framework.batch.job_store import (
+    JobMetadata,
+    create_job,
+    get_results,
+    get_status,
+    is_terminal_async_job_status,
+    sub_agent_async_job_id,
+)
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
 from framework.budget.funder_authority import FunderRedisAuthority
@@ -44,6 +51,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
 from framework.registry import tool_registry
+from framework.security.redaction import redact_value
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
@@ -392,7 +400,17 @@ class BackgroundChildren:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
         while (job := await self.job(task_id))["status"] not in statuses:
-            assert self.provider.script_errors == []
+            if is_terminal_async_job_status(job["status"]):
+                items = await get_results(task_id, offset=0, limit=1)
+                evidence = {
+                    "task_id": task_id,
+                    "status": job["status"],
+                    "error": job.get("error"),
+                    "script_errors": self.provider.script_errors,
+                    "items": [{key: item[key] for key in ("index", "status", "result", "error")} for item in items],
+                }
+                raise AssertionError(f"Expected {statuses}, got terminal job: {redact_value(evidence, max_depth=7)}")
+            assert self.provider.script_errors == [], redact_value(self.provider.script_errors)
             assert loop.time() < deadline, f"timed out waiting for {task_id} to reach {statuses}"
             await asyncio.sleep(0.25)
         return job

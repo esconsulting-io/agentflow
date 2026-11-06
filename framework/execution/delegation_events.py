@@ -33,6 +33,7 @@ class DelegationResumeState:
     claim_token: UUID
     claim_generation: int
     turn_budget_checkpoint: Mapping[str, int | bool]
+    wait_request_part_id: str | None = None
 
 
 _RESUMED_DELEGATION: ContextVar[DelegationResumeState | None] = ContextVar("resumed_delegation", default=None)

@@ -6,7 +6,7 @@ All execution follows the Executable protocol (run() → _do() → events).
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 import contextlib
 import dataclasses
 from datetime import datetime
@@ -99,6 +99,7 @@ from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ConversationPartD
 from framework.database.connection import get_database
 from framework.evals.reference import eval_environment_now
 from framework.execution.background_turn_priority import yield_to_foreground
+from framework.execution.delegation_events import DelegationResumeState
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -4485,7 +4486,8 @@ class Agent(PromptMixin, Executable):
             raise ValueError("max_turns must be an integer")
         if resolved_max_turns < 0:
             raise ValueError("max_turns must be greater than or equal to 0")
-        resumed_turn_budget = self._native_turn_budget_resume(context)
+        native_resume = self._native_resume_state(context)
+        resumed_turn_budget = native_resume.turn_budget_checkpoint if native_resume is not None else None
         if resumed_turn_budget is not None:
             admitted_budget, _state = _RunState.parse_turn_budget_checkpoint(resumed_turn_budget)
             resolved_max_turns = admitted_budget.base_max_turns
@@ -4633,7 +4635,14 @@ class Agent(PromptMixin, Executable):
             context.conversation_history[positions[0]] = {**user_message, SEQ_KEY: recovered_user_seq}
         elif not any(part.part_type == "user" and not part.extra_metadata.get("injected") for part in resumed_parts):
             context.conversation_history.append(user_message)
-        resumed_history = build_sub_agent_scoped_history(resumed_parts)
+        resumed_history = build_sub_agent_scoped_history(
+            resumed_parts,
+            turn_boundary_part_ids=(
+                frozenset({native_resume.wait_request_part_id})
+                if native_resume is not None and native_resume.wait_request_part_id is not None
+                else frozenset()
+            ),
+        )
         context.conversation_history.extend(resumed_history)
         resumes_completed_turn = bool(resumed_history) and (
             resumed_history[-1].get("role") == "assistant" and not resumed_history[-1].get("tool_calls")
@@ -5040,7 +5049,7 @@ class Agent(PromptMixin, Executable):
                 )
 
     @staticmethod
-    def _native_turn_budget_resume(context: ExecutionContext) -> Mapping[str, int | bool] | None:
+    def _native_resume_state(context: ExecutionContext) -> DelegationResumeState | None:
         if context.parent_call_id is None or context.conversation_id is None:
             return None
         from framework.batch.job_store import current_job_claim, sub_agent_async_job_id
@@ -5058,7 +5067,7 @@ class Agent(PromptMixin, Executable):
             or claim.generation != state.claim_generation
         ):
             raise PermissionError("Native turn-budget resume lost its exact processing claim")
-        return state.turn_budget_checkpoint
+        return state
 
     @staticmethod
     async def _checkpoint_native_turn_budget(context: ExecutionContext, run_state: _RunState) -> None:
