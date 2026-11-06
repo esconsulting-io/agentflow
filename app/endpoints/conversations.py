@@ -3280,8 +3280,10 @@ async def get_conversation_timeline(
         detail = "Conversation not found" if scope == "visible" else f"Conversation {conversation_id} not found"
         raise HTTPException(status_code=404, detail=detail)
     conversation = timeline.conversation
+    parts = withhold_drafts_from_parts(timeline.parts, artifact_privacy)
+    parts = await expand_visible_citation_parts(parts, surface="conversation_timeline")
     ui_messages = _build_timeline_from_parts(
-        parts=withhold_drafts_from_parts(timeline.parts, artifact_privacy),
+        parts=parts,
         metrics=timeline.metrics,
         attachments=timeline.attachments,
         conversation_metadata=conversation.metadata,

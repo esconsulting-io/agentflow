@@ -12,9 +12,12 @@ from uuid import uuid4
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from app.endpoints import conversations
 from framework.citations.assignment import assign_kb_search_citations, assign_web_search_citations
 from framework.citations.authority import admitted_citation_authority, search_source_hint
 from framework.citations.egress import (
@@ -182,7 +185,7 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
         await assign_web_search_citations(hidden, conversation_id=conversation_id)
         assert hidden["sources"][0]["cite"] == f"c{count + 1}"
         owner_id = canonical_test_user_id("citation-owner")
-        set_full_context_fixture(None, get_current_tenant(), owner_id)
+        principal = set_full_context_fixture(None, get_current_tenant(), owner_id)
         async with standalone_conversation_writer(
             conversation_id=conversation_id,
             call_id="root-call",
@@ -222,6 +225,25 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
         assert stored.content == raw and visible.content == rendered
         assert CITATION_AUTHORITY_METADATA_KEY not in visible.extra_metadata
         assert "private.test" not in visible.content
+
+        # The SPA replaces streamed text with this endpoint after completion.
+        # Exercise its real visibility, privacy and timeline projection together.
+        app = FastAPI()
+        app.include_router(conversations.router)
+        app.dependency_overrides[conversations.get_current_principal] = lambda: principal
+        statements.clear()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(f"/conversations/{conversation_id}/timeline")
+        assert response.status_code == 200, response.text
+        messages = response.json()["messages"]
+        [reply] = [message for message in messages if message["role"] == "assistant"]
+        assert reply["content"] == rendered
+        assert reply["content"].count('<cite type="web"') == count
+        assert "<cite ref=" not in response.text
+        assert "private.test" not in response.text
+        assert CITATION_AUTHORITY_METADATA_KEY not in response.text
+        assert CITATION_SOURCE_HINT_KEY not in response.text
+        assert sum("FROM conversation_citation_handles AS handle" in sql for sql in statements) == 1
 
         # The same saved scope expands JSON string leaves without corrupting
         # quoting or retyping numbers, while the provider-owned JSON stays raw.

@@ -120,7 +120,8 @@ async def test_the_digest_reports_every_state_without_calling_the_model(children
         "content_trust": "sub_agent_output",
     }
 
-    answered = await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "EMEA"}, harness.runtime())
+    async with harness.parent_turn() as runtime:
+        answered = await harness.run_tool("message_sub_agent", {"task_id": task_id, "message": "EMEA"}, runtime)
     assert answered.ok()["sent"] is True
     await harness.wait_for_status(task_id, {"completed"})
     completed = (await harness.run_tool("get_sub_agent_progress", {"task_id": task_id}, harness.runtime())).ok()

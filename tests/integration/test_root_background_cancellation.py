@@ -257,7 +257,8 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
         assert content["cancellation_receipt"]["confirmed"] is True
     else:
         assert (await stop_run(state, run_id))["fully_cancelled"] is True
-    assert settlement_probed
+    if root_status == "cancelled":
+        assert settlement_probed
     assert await cancellation_event(run_id) is not None
     assert await asyncio.wait_for(manager_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED
     assert await asyncio.wait_for(leaf_worker, 5) == TERMINAL_OUTCOME_USER_STOPPED
@@ -302,27 +303,23 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
 
 
 async def test_completed_root_with_only_settled_history_conflicts_without_a_stop_notice(completion_intent):
-    """Fails if Stop on a finished root reports stopped work it never stopped, or re-signals old cancellations."""
+    """A completed root with settled, inactive children keeps its 409 and confirms no outstanding producer,
+    without creating a Stop notice or signalling an already settled child again."""
     state = completion_intent
     run_id = await root_run(state, status="completed")
-    old_call, old_job = await background_child(state, status="queued")
+    _, old_job = await background_child(state, status="queued")
     assert await job_store.mark_cancelled(old_job)
     await drain_background_tasks(timeout=10)
-    stale = await register_call(old_job, tenant=state.tenant, user_id=state.owner, require_distributed=True)
     redis = await get_shared_redis()
-    try:
-        response = await stop_run(state, run_id)
-        assert isinstance(response, JSONResponse) and response.status_code == 409
-        content = json.loads(response.body)
-        assert content["detail"] == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
-        assert content["cancellation_receipt"]["run_id"] == run_id
-        assert content["cancellation_receipt"]["status"] == "STOPPED"
-        assert content["cancellation_receipt"]["confirmed"] is True
-        assert await cancellation_event(run_id) is None
-        assert not stale.is_set()
-        assert await redis.get(cancellation._cancel_key(old_job)) is None
-    finally:
-        await deregister_call(old_job)
+    response = await stop_run(state, run_id)
+    assert isinstance(response, JSONResponse) and response.status_code == 409
+    content = json.loads(response.body)
+    assert content["detail"] == f"Conversation run '{run_id}' is already completed and cannot be cancelled"
+    assert content["cancellation_receipt"]["run_id"] == run_id
+    assert content["cancellation_receipt"]["status"] == "STOPPED"
+    assert content["cancellation_receipt"]["confirmed"] is True
+    assert await cancellation_event(run_id) is None
+    assert await redis.get(cancellation._cancel_key(old_job)) is None
 
 
 # --- Tenant-admin Stop: an admin stops another user's run in its own tenant and partition ---

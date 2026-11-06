@@ -53,6 +53,7 @@ from framework.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
     MODEL,
+    SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
     ProviderCall,
     ProviderError,
@@ -372,6 +373,21 @@ async def native_scenario(
         plugin_registry.restore(plugin_snapshot)
 
 
+async def create_independent_root(harness: BackgroundChildren, principal):
+    agent = await (await get_database()).create_agent(
+        AgentConfig(
+            id=str(uuid4()),
+            name=f"IndependentRoot{uuid4().hex[:10]}",
+            created_by_user_id=principal.user_id,
+            is_system_agent=False,
+            enable_reflection=False,
+            llm_config={"model": MODEL, "temperature": 0.0},
+        )
+    )
+    harness.agent_ids["IndependentRoot"] = agent.id
+    return agent
+
+
 async def start_root(
     harness: BackgroundChildren,
     client: httpx.AsyncClient,
@@ -569,11 +585,12 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
                 assert denied.status_code == 404, denied.text
                 assert [(part.id, part.seq, part.status) for part in await harness.parts()] == before_parts
                 assert len(harness.provider.calls) == before_calls
+                await create_independent_root(harness, principal)
                 independent = asyncio.create_task(
                     start_root(
                         harness,
                         other,
-                        agent="DefaultSubAgent",
+                        agent="IndependentRoot",
                         message="INDEPENDENT-B-ROOT",
                         correlation=body["call_id"],
                     )
@@ -678,18 +695,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
         independent = None
         independent_run = None
         if stop_mode == "client_switched":
-            db = await get_database()
-            independent_agent = await db.create_agent(
-                AgentConfig(
-                    id=str(uuid4()),
-                    name=f"IndependentRoot{uuid4().hex[:10]}",
-                    created_by_user_id=principal.user_id,
-                    is_system_agent=False,
-                    enable_reflection=False,
-                    llm_config={"model": MODEL, "temperature": 0.0},
-                )
-            )
-            harness.agent_ids["IndependentRoot"] = independent_agent.id
+            independent_agent = await create_independent_root(harness, principal)
             # A real second chat retargets the conversation to B; its blocked provider call must survive Stop A.
             independent = asyncio.create_task(
                 start_root(harness, client, agent="IndependentRoot", message="INDEPENDENT-B-ROOT")
@@ -700,18 +706,23 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             runs = await ConversationService.list_runs(harness.conversation_id, statuses=("running",))
             (independent_run,) = [run for run in runs if run.root_call_id != original_root.root_call_id]
         if stop_mode == "legacy_failed":
-            from framework.services import background_follow_up_jobs
+            from framework.services import root_agent_follow_up_service
 
-            dispatch = background_follow_up_jobs.process_background_follow_up_job
+            dispatch = root_agent_follow_up_service.trigger_agent_follow_up
 
-            async def hold_completion_dispatch(*, job_id, request_payload, tenant_id):
-                if request_payload["conversation_id"] == harness.conversation_id:
-                    await scenario.completion_dispatch_may_start.wait()
-                await dispatch(job_id=job_id, request_payload=request_payload, tenant_id=tenant_id)
+            async def hold_root_completion(**kwargs):
+                if (
+                    kwargs.get("conversation_id") == harness.conversation_id
+                    and kwargs.get("call_id_prefix") == "agent_bg_follow_up"
+                    and kwargs.get("extra_metadata", {}).get("task_id") == target.task_id
+                ):
+                    await asyncio.wait_for(scenario.completion_dispatch_may_start.wait(), SETTLE_TIMEOUT_SECONDS)
+                return await dispatch(**kwargs)
 
-            # Delay only committed wake dispatch, not producer settlement. A later follow-up run
-            # would supersede this failed turn before its safe Retry can be admitted.
-            monkeypatch.setattr(background_follow_up_jobs, "process_background_follow_up_job", hold_completion_dispatch)
+            # This owner is reached only after delegated-manager delivery selection. Let the
+            # nested child's real notice finish its manager; delay only A's resulting root turn
+            # so it cannot supersede the failed input before the safe Retry is admitted.
+            monkeypatch.setattr(root_agent_follow_up_service, "trigger_agent_follow_up", hold_root_completion)
             scenario.finish_owned_work = True
             scenario.parent_may_finish.set()
             scenario.descendant_may_finish.set()

@@ -154,7 +154,7 @@ async def enqueue_retained_root_stops_in_session(
                 "id": job_id,
                 "created_by_user_id": user_id,
                 "status": "queued",
-                "total_items": 0,
+                "total_items": 1,
                 "processed_items": 0,
                 "metadata": json.loads(
                     JobMetadata(
@@ -171,6 +171,11 @@ async def enqueue_retained_root_stops_in_session(
         )
         scheduled.append((job_id, {"operation": SUBTREE_CANCELLATION_OPERATION, **config}))
     await session.execute(sa.insert(BatchJob.__table__).values(rows))
+    await session.execute(
+        sa.insert(BatchJobItem.__table__).values(
+            [{"job_id": row["id"], "item_index": 0, "item_data": {}, "status": "pending"} for row in rows]
+        )
+    )
     return scheduled
 
 

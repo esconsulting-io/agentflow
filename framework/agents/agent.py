@@ -5096,7 +5096,7 @@ class Agent(PromptMixin, Executable):
             context.conversation_id, parent_call_id=context.call_id, root_call_id=context.root_call_id
         )
         # Fresh writes sort after everything the lost worker persisted.
-        context.seq_counter = await ConversationService.reserve_conversation_part_seq_block(context.conversation_id)
+        await adopt_owned_seq_block(context)
         # A send_and_wait reply already reached the model as its tool result.
         return sorted(
             (part for part in parts if not part.extra_metadata.get("reply_consumed_inline")),

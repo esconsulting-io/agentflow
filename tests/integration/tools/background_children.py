@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -44,7 +44,9 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
 from framework.registry import tool_registry
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
@@ -285,6 +287,33 @@ class BackgroundChildren:
     agent_ids: dict[str, str]
     user_id: str
 
+    @asynccontextmanager
+    async def parent_turn(self) -> AsyncIterator[ToolRuntimeContext]:
+        """Admit an actual new parent turn for positive tool writes, never for reader/denial probes."""
+        root_id = f"orch_parent_{uuid.uuid4().hex[:12]}"
+        async with standalone_conversation_writer(
+            conversation_id=self.conversation_id,
+            call_id=root_id,
+            parent_call_id=None,
+            user_id=self.user_id,
+            message_id=None,
+            agent_id=self.agent_ids["MainAgent"],
+        ) as run:
+            assert run is not None and run.root_call_id == root_id
+            with bind_response_root(run.root_call_id):
+                runtime = self.runtime()
+                runtime = replace(
+                    runtime,
+                    execution=replace(
+                        runtime.execution, parent_call_id=run.root_call_id, root_call_id=run.root_call_id
+                    ),
+                )
+                try:
+                    yield runtime
+                finally:
+                    await drain_background_tasks()
+                assert await settle_conversation_run(run_id=run.id, status="completed") is None
+
     async def root_turn(self, prompt: str) -> None:
         result = await trigger_agent_follow_up(
             conversation_id=self.conversation_id,
@@ -519,6 +548,7 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
     runners: list[web.AppRunner] = []
     worker_tasks: list[asyncio.Task[None]] = []
+    workers: list[BatchJobWorker] = []
     # Every provider attempt is admitted through the process-owned Redis pool; the
     # root conftest keeps ordinary tests off REDIS_URL, so bind the real admission
     # authority the way ``funded_processing_tenant`` does.
@@ -528,7 +558,7 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             async with FunderRedisAuthority.connect(admission_url) as admission_authority:
                 fixture_patch.setattr(funder_runtime, "_authority", admission_authority)
                 async with _background_children_tenant(
-                    fixture_patch, tenant, provisioner, runners, worker_tasks
+                    fixture_patch, tenant, provisioner, runners, worker_tasks, workers
                 ) as start:
                     yield start
     finally:
@@ -547,6 +577,7 @@ async def _background_children_tenant(
     provisioner: TenantProvisioner,
     runners: list[web.AppRunner],
     worker_tasks: list[asyncio.Task[None]],
+    workers: list[BatchJobWorker],
 ) -> AsyncIterator[Callable[..., Any]]:
     try:
         await provisioner.run_migrations(tenant)
@@ -600,6 +631,7 @@ async def _background_children_tenant(
                 port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
                 monkeypatch.setenv("ANTHROPIC_API_BASE", f"http://127.0.0.1:{port}")
                 worker = BatchJobWorker(tenant=tenant)
+                workers.append(worker)
                 worker_tasks.append(asyncio.create_task(worker.run()))
                 conversation = await ConversationService.create_conversation(
                     owner_user_id=principal.user_id,
@@ -620,7 +652,10 @@ async def _background_children_tenant(
                 for task in worker_tasks:
                     task.cancel()
                 await asyncio.gather(*worker_tasks, return_exceptions=True)
-                await drain_background_tasks()
+                async with AsyncExitStack() as cleanup:
+                    cleanup.push_async_callback(drain_background_tasks)
+                    for worker in workers:
+                        cleanup.push_async_callback(worker.shutdown_background_tasks)
     finally:
         for runner in runners:
             await runner.cleanup()
