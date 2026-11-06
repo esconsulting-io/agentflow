@@ -24,7 +24,7 @@ from framework.services.failed_turn_retry import (
 ERROR_CODE_TURN_RECOVERY_REQUIRED = "turn_recovery_required"
 ERROR_CODE_ACCEPTED_INPUT_CHANGED = "accepted_input_changed"
 
-# Delivery and identity fields: a retry may change how it is delivered, never what runs.
+# Delivery fields may change; explicit execution inputs remain identical under current authorized configuration.
 FAILED_TURN_RETRY_TRANSPORT_FIELDS = frozenset(
     {
         "conversation_id",
@@ -54,7 +54,7 @@ def accepted_chat_request(request: BaseAgentRequest) -> dict[str, Any]:
 def accepted_execution_request(
     inputs: dict[str, Any], agent: Any, settings: dict[str, Any], user_id: str
 ) -> dict[str, Any]:
-    """Bind original input to the actual hydrated execution graph without storing its secrets."""
+    """Audit the hydrated execution graph without freezing its configuration for future retries."""
     pending, seen, configurations = [agent], set(), []
     while pending:
         current = pending.pop()
@@ -99,28 +99,6 @@ def accepted_execution_request(
         },
         "principal_id": user_id,
     }
-
-
-async def authorize_retry_resources(request: BaseAgentRequest, *, current_user: Any, agent_id: str) -> None:
-    """Reapply current resource access even when completed work is replayed read-only."""
-    from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
-    from framework.database.connection import get_database
-    from framework.services.runtime_resource_catalog import runtime_resource_catalog
-
-    await gather_authorized_attachment_metadata_by_file_id(request.attachment_ids, current_user)
-    if request.skills or request.artifacts:
-        catalog = await runtime_resource_catalog(
-            db=await get_database(),
-            agent_id=agent_id,
-            skill_scope=request.skills,
-            artifact_scope=request.artifacts,
-        )
-        for requested, available in (
-            (request.skills, {resource.id for resource in catalog.skills}),
-            (request.artifacts, {resource.id for resource in catalog.artifacts}),
-        ):
-            if requested and not set(requested).issubset(available):
-                raise HTTPException(status_code=404, detail="Requested agent resource not found.")
 
 
 def failed_turn_retry_http_error(

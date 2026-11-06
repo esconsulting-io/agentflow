@@ -152,6 +152,20 @@ async def test_refusals_write_nothing(chat, monkeypatch):
     )
     assert unknown.status_code == 409 and unknown.json()["detail"]["reason"] == "accepted_turn_missing"
 
+    db = await get_database()
+    other = await db.create_agent(
+        AgentConfig(id=f"retry_other_{uuid.uuid4().hex}", name=f"RetryOther{uuid.uuid4().hex}", is_system_agent=False)
+    )
+    try:
+        retargeted = await client.post(
+            f"/api/v1/agent/{other.id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
+        )
+        assert retargeted.status_code == 422, retargeted.text
+        assert retargeted.json()["detail"]["error_code"] == "accepted_input_changed"
+        assert retargeted.json()["detail"]["fields"] == ["agent_id"]
+    finally:
+        await db.delete_agent(other.id)
+
     async with get_async_session() as session, session.begin():
         await session.execute(
             sa.text(
@@ -331,17 +345,16 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
                     {"id": agent_id},
                 )
             ).one()
-        calls_before_policy_change = len(harness.provider.calls)
+        calls_before = len(harness.provider.calls)
+        attempt["retry"] = True
         try:
             assert await db.update_agent_tool_config(agent_id, str(policy.tool_id), {"require_approval": True})
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
                 agent_id, tools=True, operation="retry_policy_change"
             )
-            policy_changed = await client.post(path, json={**body, "retry_failed_turn": True})
-            assert policy_changed.status_code == 422, policy_changed.text
-            assert "configuration_fingerprint" in policy_changed.json()["detail"]["fields"]
-            assert len(harness.provider.calls) == calls_before_policy_change
-            assert [run.id for run in await _runs(harness.conversation_id, message_id)] == [failed.id]
+            retried = await client.post(path, json={**body, "retry_failed_turn": True})
+            assert retried.status_code == 200, retried.text
+            assert retried.json()["run_status"] == "completed", retried.text
         finally:
             async with get_async_session() as session, session.begin():
                 await session.execute(
@@ -359,18 +372,20 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
                 agent_id, tools=True, operation="retry_policy_restored"
             )
-        attempt["retry"] = True
-        calls_before = len(harness.provider.calls)
-        retried = await client.post(path, json={**body, "retry_failed_turn": True})
         persisted_before_replay = await ConversationService.get_conversation_parts(harness.conversation_id)
         runs_before_replay = await _runs(harness.conversation_id, message_id)
         provider_count = len(harness.provider.calls)
         completed = await client.post(path, json={**body, "retry_failed_turn": True})
-        assert completed.status_code == 200, completed.text
-        assert completed.json()["already_processed"] is True
-        assert completed.json()["run_status"] == "completed"
-        assert completed.json()["assistant_part_id"] == retried.json()["assistant_part_id"]
-        stream_replay = await client.post(path, json={**body, "retry_failed_turn": True, "stream": True})
+        assert completed.status_code == 409, completed.text
+        assert completed.json()["detail"]["reason"] == "turn_not_failed"
+        completed_stream = await client.post(path, json={**body, "retry_failed_turn": True, "stream": True})
+        assert completed_stream.status_code == 409, completed_stream.text
+        assert completed_stream.json()["detail"]["reason"] == "turn_not_failed"
+        replay = await client.post(path, json=body)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["already_processed"] is True
+        assert replay.json()["assistant_part_id"] == retried.json()["assistant_part_id"]
+        stream_replay = await client.post(path, json={**body, "stream": True})
         assert stream_replay.status_code == 200, stream_replay.text
         stream_events = [json.loads(line[6:]) for line in stream_replay.text.splitlines() if line.startswith("data: ")]
         recovery = next(event["content"] for event in stream_events if event["type"] == "stream_recovery")
@@ -516,7 +531,7 @@ async def test_retry_recovers_accepted_input_persistence_failures(children, agen
 
 
 @pytest.mark.parametrize("changed_owner", ["agent", "prompt", "settings"])
-async def test_retry_rejects_current_execution_configuration_drift(chat, monkeypatch, changed_owner):
+async def test_retry_admits_current_execution_configuration_changes(chat, monkeypatch, changed_owner):
     client, agent_id, conversation_id = chat
     db = await get_database()
     block = None
@@ -554,6 +569,10 @@ async def test_retry_rejects_current_execution_configuration_drift(chat, monkeyp
         )
     try:
         message_id, failed = await _failed_turn(client, agent_id, conversation_id, monkeypatch)
+        # Released a15 receipts have no added root-ID field; the immutable Run already owns it.
+        original_receipt = failed.extra_metadata["accepted_request"]
+        assert "agent_id" not in original_receipt
+        assert failed.extra_metadata["agent_id"] == agent_id
         if changed_owner == "agent":
             await db.update_agent(agent_id, {"enable_reflection": True})
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
@@ -574,10 +593,13 @@ async def test_retry_rejects_current_execution_configuration_drift(chat, monkeyp
         changed = await client.post(
             f"/api/v1/agent/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
         )
-        assert changed.status_code == 422, changed.text
-        expected = "prompt_fingerprint" if changed_owner == "prompt" else "configuration_fingerprint"
-        assert expected in changed.json()["detail"]["fields"]
-        assert [run.id for run in await _runs(conversation_id, message_id)] == [failed.id]
+        # The intentional guardrail-store failure is downstream of actual retry admission.
+        # This proves admission under current configuration, not a successful provider response.
+        assert changed.status_code == 500, changed.text
+        first, retried = await _runs(conversation_id, message_id)
+        assert first.id == failed.id and retried.id != failed.id
+        assert retried.status == "failed" and retried.extra_metadata["retry_of_run_id"] == failed.id
+        assert retried.extra_metadata["accepted_request"] == original_receipt
     finally:
         if block is not None:
             async with get_async_session() as session, session.begin():

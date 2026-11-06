@@ -56,7 +56,6 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.failed_turn_retry import (
     accepted_chat_request,
     accepted_execution_request,
-    authorize_retry_resources,
     failed_turn_retry_http_error,
 )
 from app.endpoints.knowledge_base_scope import (
@@ -3268,42 +3267,6 @@ def _chat_experiment_origin_override(
     return EXPERIMENT_ORIGIN_TYPE, experiment_id, metadata
 
 
-async def _completed_retry_response(
-    *,
-    accepted_run: Any,
-    request: BaseAgentRequest,
-    current_user: AuthenticatedPrincipal,
-    lifecycle: _ExecutionLifecycle,
-    conversation_id: str,
-    message_id: str,
-    chat_setup_tasks: list[asyncio.Task[Any]],
-) -> Any:
-    if accepted_run.status != "completed":
-        return None
-    await authorize_retry_resources(request, current_user=current_user, agent_id=accepted_run.metadata["agent_id"])
-    existing_response = await _existing_chat_response_payload(
-        conversation_id,
-        message_id,
-        user_id=current_user.user_id,
-    )
-    if existing_response is None:
-        raise failed_turn_retry_http_error(
-            FailedTurnRetryRefused(
-                "completed_result_unavailable", run_id=accepted_run.id, root_call_id=accepted_run.root_call_id
-            ),
-            conversation_id=conversation_id,
-            message_id=message_id,
-        )
-    await _cancel_and_drain_tasks(chat_setup_tasks)
-    response = await _existing_chat_turn_lifecycle_response(
-        lifecycle=lifecycle,
-        existing_response=existing_response,
-        stream=request.stream,
-    )
-    lifecycle.hand_off()
-    return response
-
-
 async def _replay_or_serialize_chat_turn(
     *,
     request: BaseAgentRequest,
@@ -3317,6 +3280,7 @@ async def _replay_or_serialize_chat_turn(
     request_lock_ttl_sec: int,
     chat_setup_tasks: list[asyncio.Task[Any]],
     accepted_request: dict[str, Any],
+    agent_db_id: str,
     stamp_preflight: Callable[[str, float], None],
 ) -> Any:
     """Return an existing response, or serialize and validate the new/retried turn before execution."""
@@ -3352,26 +3316,16 @@ async def _replay_or_serialize_chat_turn(
 
     if request.retry_failed_turn:
         try:
-            accepted_run = await check_failed_turn_retry(
+            await check_failed_turn_retry(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 user_id=current_user.user_id,
+                agent_id=agent_db_id,
                 accepted_request=accepted_request,
-                completed_only=True,
+                preflight_only=True,
             )
         except FailedTurnRetryRefused as exc:
             raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
-        completed_response = await _completed_retry_response(
-            accepted_run=accepted_run,
-            request=request,
-            current_user=current_user,
-            lifecycle=lifecycle,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            chat_setup_tasks=chat_setup_tasks,
-        )
-        if completed_response is not None:
-            return completed_response
 
     # Existing conversations serialize normally. Origin-keyed creators also
     # serialize because a unique-key race can resolve two fresh requests to
@@ -3394,27 +3348,16 @@ async def _replay_or_serialize_chat_turn(
         # it; orphaned runs were reaped by the serialization guard above.
         step_at = time.perf_counter()
         try:
-            accepted_run = await check_failed_turn_retry(
+            await check_failed_turn_retry(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 user_id=current_user.user_id,
+                agent_id=agent_db_id,
                 accepted_request=accepted_request,
             )
         except FailedTurnRetryRefused as exc:
             raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
         stamp_preflight("failed_turn_retry_check", step_at)
-
-        completed_response = await _completed_retry_response(
-            accepted_run=accepted_run,
-            request=request,
-            current_user=current_user,
-            lifecycle=lifecycle,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            chat_setup_tasks=chat_setup_tasks,
-        )
-        if completed_response is not None:
-            return completed_response
 
     return None
 
@@ -3661,6 +3604,7 @@ async def _chat_with_agent_impl(
             request_lock_ttl_sec=request_lock_ttl_sec,
             chat_setup_tasks=chat_setup_tasks,
             accepted_request=accepted_request,
+            agent_db_id=agent_db_id,
             stamp_preflight=stamp_preflight,
         )
         if existing_response is not None:

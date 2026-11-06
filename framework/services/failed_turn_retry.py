@@ -78,7 +78,15 @@ class FailedTurnRetryAdmission:
 
 def changed_accepted_fields(accepted: dict[str, Any], requested: dict[str, Any]) -> list[str]:
     """Top-level request fields whose values differ between the two snapshots."""
-    receipt_fields = {"accepted_at", "user_started_at", "prior_user_seq"}
+    # Server configuration is audited, but a deliberate retry uses today's authorized configuration.
+    receipt_fields = {
+        "accepted_at",
+        "user_started_at",
+        "prior_user_seq",
+        "configuration_fingerprint",
+        "prompt_fingerprint",
+        "prompt_agents",
+    }
     fields = {
         key
         for key in (accepted.keys() | requested.keys()) - receipt_fields - {"request"}
@@ -291,7 +299,9 @@ async def admit_failed_turn_retry(
         conversation_metadata = await _lock_conversation(session, conversation_id)
         failed = await _latest_run_for_message(session, conversation_id, message_id)
         accepted_request = await with_prompt_fingerprint(session, accepted_request)
-        await _require_retryable(session, failed, conversation_id, message_id, user_id, accepted_request)
+        await _require_retryable(
+            session, failed, conversation_id, message_id, user_id, accepted_request, agent_id=agent_id
+        )
         actual_attempts = frozenset((row.id, row.root_call_id) for row in await session.execute(retired_attempts))
         if actual_attempts != scope_hint:
             # Never expand run locks after Conversation: another attempt must be
@@ -353,8 +363,9 @@ async def check_failed_turn_retry(
     conversation_id: str,
     message_id: str,
     user_id: str,
+    agent_id: str,
     accepted_request: dict[str, Any],
-    completed_only: bool = False,
+    preflight_only: bool = False,
 ) -> ConversationRunData:
     """Refuse a retry before its response is accepted, with the admission's own rules.
 
@@ -364,10 +375,12 @@ async def check_failed_turn_retry(
     async with get_async_session() as session, session.begin():
         failed = await _latest_run_for_message(session, conversation_id, message_id)
         requested = await with_prompt_fingerprint(session, accepted_request)
-        if failed.status == "completed" or completed_only:
-            _require_accepted_identity(failed, user_id, requested)
+        if failed.status == "completed" or preflight_only:
+            _require_accepted_identity(failed, user_id, requested, agent_id=agent_id)
+            if failed.status == "completed":
+                raise FailedTurnRetryRefused("turn_not_failed", run_id=failed.id, root_call_id=failed.root_call_id)
             return failed
-        await _require_retryable(session, failed, conversation_id, message_id, user_id, requested)
+        await _require_retryable(session, failed, conversation_id, message_id, user_id, requested, agent_id=agent_id)
         await _require_original_user_part(session, failed, conversation_id, message_id, requested)
         return failed
 
@@ -401,10 +414,14 @@ async def _latest_run_for_message(session: AsyncSession, conversation_id: str, m
     return (await get_database())._conversation_run_to_data(failed)
 
 
-def _require_accepted_identity(failed: ConversationRunData, user_id: str, requested: dict[str, Any]) -> None:
+def _require_accepted_identity(
+    failed: ConversationRunData, user_id: str, requested: dict[str, Any], *, agent_id: str
+) -> None:
     run_ref = {"run_id": failed.id, "root_call_id": failed.root_call_id}
     if failed.user_id != user_id:
         raise FailedTurnRetryRefused("not_callers_turn", **run_ref)
+    if not agent_id or agent_id != failed.metadata.get("agent_id"):
+        raise FailedTurnRetryInputChanged(fields=["agent_id"], **run_ref)
     snapshot = failed.metadata.get(ACCEPTED_REQUEST_METADATA_KEY)
     required = {
         "request",
@@ -430,9 +447,11 @@ async def _require_retryable(
     message_id: str,
     user_id: str,
     accepted_request: dict[str, Any],
+    *,
+    agent_id: str,
 ) -> None:
     run_ref = {"run_id": failed.id, "root_call_id": failed.root_call_id}
-    _require_accepted_identity(failed, user_id, accepted_request)
+    _require_accepted_identity(failed, user_id, accepted_request, agent_id=agent_id)
     in_flight = (
         await session.execute(
             sa.select(ConversationRun.id, ConversationRun.root_call_id)

@@ -1293,8 +1293,9 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Failed-turn retry (ES-443). Re-runs the caller's latest failed root turn
     # under its original ``conversation_id``/``message_id``: the persisted user
     # message is reused, the failed run stays failed, and a new run answers it.
-    # Every execution field must equal the snapshot accepted with the original
-    # turn (``FAILED_TURN_RETRY_TRANSPORT_FIELDS`` may differ).
+    # Explicit execution inputs must equal the accepted request; current authorized
+    # server configuration may change. Transport fields may differ. Completed
+    # turns reject explicit retry with 409; ordinary deduplication still replays.
     retry_failed_turn: StrictBool = False
 
     @field_validator("message")
