@@ -996,6 +996,13 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         result.errors.append(f"Tool sync failed: {e}")
         logger.warning(f"Tenant bootstrap: tool sync failed: {e}")
 
+    # Retire removed system skills before KB convergence validates active resource dependencies.
+    try:
+        result.skills_synced, result.artifacts_synced = await _sync_resource_catalog(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Resource catalog sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: resource catalog sync failed: {e}")
+
     try:
         from framework.database.connection import get_current_tenant
         from framework.knowledge.system_kbs import sync_system_kb_catalog
@@ -1009,12 +1016,6 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
         result.errors.append(f"KB sync failed: {e}")
         logger.warning(f"Tenant bootstrap: KB sync failed: {e}")
-
-    try:
-        result.skills_synced, result.artifacts_synced = await _sync_resource_catalog(db)
-    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
-        result.errors.append(f"Resource catalog sync failed: {e}")
-        logger.warning(f"Tenant bootstrap: resource catalog sync failed: {e}")
 
     try:
         result.guardrails_synced = await _sync_guardrail_catalog(db)
