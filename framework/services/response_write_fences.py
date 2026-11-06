@@ -467,6 +467,90 @@ async def capture_current_writer_in_session(session: Any, target: WriterIntentTa
     return issuer
 
 
+async def guard_root_memory_checkpoint_source_in_session(
+    session: Any, issuer_payload: Any, *, scope_partition_key: str | None
+) -> WriterIssuer:
+    """Lock and validate the exact live or normally completed root checkpoint owner.
+
+    Lock order is lease, exact Run, then conversation. This authority is limited
+    to the source-bound root checkpoint transaction; it does not install a
+    generated-writer context or authorize child/scoped writes.
+    """
+    from framework.database.connection import require_canonical_tenant_session
+
+    await require_canonical_tenant_session(session)
+    issuer = WriterIssuer.from_payload(issuer_payload)
+    if issuer.job_id is not None or issuer.tenant_name != resolved_tenant_name():
+        raise _lost("Only the exact root owner may persist a root checkpoint")
+    lease = (
+        (
+            await session.execute(
+                sa.text("""
+            SELECT conversation_id, owner_id, generation, attempt_id,
+                   expires_at > clock_timestamp() AS live
+            FROM conversation_root_turn_leases
+            WHERE conversation_id = :conversation_id
+            FOR SHARE
+            """),
+                {"conversation_id": issuer.conversation_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if lease is None or lease["generation"] != issuer.generation:
+        raise _lost("Root checkpoint owner generation is no longer current")
+
+    run, fence = await _run_fence(session, issuer.run_id, exclusive=True)
+    if (
+        run["conversation_id"] != issuer.conversation_id
+        or run["user_id"] != issuer.actor_id
+        or run["root_turn_generation"] != issuer.generation
+        or not json_values_equal(fence["issuer"], issuer.root_payload())
+        or issuer.response_root_call_id not in fence["response_root_call_ids"]
+        or issuer.response_root_call_id in fence["revoked_response_root_call_ids"]
+    ):
+        raise _lost("Root checkpoint source no longer belongs to its original response")
+
+    live_owner = (
+        lease["owner_id"] == issuer.owner_id
+        and lease["attempt_id"] == issuer.attempt_id
+        and lease["live"] is True
+        and (
+            (run["status"] in {"queued", "running", "waiting_for_user"} and fence["sealed"] is False)
+            or (run["status"] == "completed" and fence["sealed"] is True)
+        )
+    )
+    completed_owner = (
+        lease["owner_id"] is None
+        and lease["attempt_id"] is None
+        and run["status"] == "completed"
+        and fence["sealed"] is True
+    )
+    if not (live_owner or completed_owner):
+        raise _lost("Root checkpoint owner is neither live nor normally completed and released")
+
+    revoked_roots = fence["revoked_response_root_call_ids"]
+    if revoked_roots:
+        remaining_roots = [root for root in fence["response_root_call_ids"] if root not in revoked_roots]
+        selected_root = remaining_roots[0] if len(remaining_roots) == 1 else None
+    else:
+        selected_root = run["root_call_id"]
+    if selected_root is None or issuer.response_root_call_id != selected_root:
+        raise _lost("Root checkpoint response is not the selected response for this Run")
+
+    conversation = await session.execute(
+        sa.text(
+            "SELECT id FROM conversations WHERE id = :conversation_id "
+            "AND scope_partition_key IS NOT DISTINCT FROM :scope_partition_key FOR UPDATE"
+        ),
+        {"conversation_id": issuer.conversation_id, "scope_partition_key": scope_partition_key},
+    )
+    if conversation.first() is None:
+        raise _lost("Root checkpoint conversation is unavailable")
+    return issuer
+
+
 def _intent_groups(metadata: Any) -> dict[str, Any]:
     if not isinstance(metadata, dict):
         raise _lost("Claimed writer metadata is malformed")

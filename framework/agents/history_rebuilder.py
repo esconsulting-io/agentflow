@@ -15,6 +15,8 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from config.settings import settings
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.message_seq import SEQ_KEY
@@ -677,6 +679,41 @@ async def rebuild(
         )
 
     return history
+
+
+async def rebuild_in_session(
+    conversation_id: str,
+    session: AsyncSession,
+    *,
+    parent_call_id: str | None = None,
+    min_seq: int | None = None,
+) -> list[dict[str, Any]]:
+    """Rebuild canonical history from the caller's transaction, without cache access."""
+    from sqlalchemy import text
+
+    from framework.database.connection import require_canonical_tenant_session
+    from framework.services.conversation_service import ConversationService
+
+    await require_canonical_tenant_session(session)
+    conversation_row = await session.execute(
+        text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+        {"conversation_id": conversation_id},
+    )
+    if conversation_row.first() is None:
+        return []
+
+    all_parts = await ConversationService.get_conversation_parts(
+        conversation_id,
+        limit=None,
+        min_seq=min_seq,
+        omit_summarized_tool_output=True,
+        hydrate_trace_payloads=False,
+        session=session,
+    )
+    if not all_parts:
+        return []
+    rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts)
+    return await asyncio.to_thread(rebuilder.run)
 
 
 def _conversation_structural_version(conversation: Any | None) -> int | None:

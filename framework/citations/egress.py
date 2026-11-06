@@ -13,6 +13,8 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from framework.citations.authority import (
     CitationAuthority,
     admitted_citation_authority,
@@ -184,7 +186,9 @@ async def prepare_citation_invocation(authority: CitationAuthority, *, surface: 
     return CitationInvocation(authority, citations, surface=surface)
 
 
-async def expand_owned_citation_messages(messages: Sequence[dict[str, Any]], *, surface: str) -> list[dict[str, Any]]:
+async def expand_owned_citation_messages(
+    messages: Sequence[dict[str, Any]], *, surface: str, session: AsyncSession | None = None
+) -> list[dict[str, Any]]:
     """Canonicalize a copied, already-owned history before durable cross-context use.
 
     One mapping read covers the complete selected history, before summary chunking.
@@ -197,7 +201,7 @@ async def expand_owned_citation_messages(messages: Sequence[dict[str, Any]], *, 
             scopes[index] = admitted_citation_authority(
                 [message], conversation_id=hint["conversation_id"], call_id=hint["source_call_id"]
             )
-    citations = await load_admitted_citations(scopes.values())
+    citations = await load_admitted_citations(scopes.values(), session=session)
     result: list[dict[str, Any]] = []
     for index, message in enumerate(messages):
         copied = {key: value for key, value in message.items() if key != CITATION_SOURCE_HINT_KEY}

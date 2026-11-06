@@ -1127,6 +1127,300 @@ class PostgreSQLDatabase(
             logger.error(f"Failed CAS update for memory checkpoint conversation_id={conversation_id}: {e}")
             raise
 
+    async def compare_and_set_root_memory_checkpoint_source(
+        self,
+        *,
+        conversation_id: str,
+        checkpoint: dict[str, Any],
+        expected_checkpoint: dict[str, Any] | None,
+        issuer: dict[str, Any],
+        scope_partition_key: str | None,
+        covered_prefix: list[dict[str, Any]],
+        summary_material: dict[str, Any],
+        compacted_count: int,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        trigger_reason: str | None,
+    ) -> str:
+        """Atomically commit a source-verified root checkpoint and its events."""
+        from framework.agents.history_rebuilder import rebuild_in_session
+        from framework.agents.hydration_retention import evict_stale_tool_results
+        from framework.agents.message_seq import strip_seq_keys
+        from framework.citations.egress import expand_owned_citation_messages
+        from framework.prompts.system_context import conversation_summary_event
+        from framework.services.conversation_service import ConversationService
+        from framework.services.response_write_fences import guard_root_memory_checkpoint_source_in_session
+        from framework.services.system_events import SystemEventKind, build_system_event
+
+        if parent_call_id is not None or compacted_count < 0:
+            return "source_unverifiable"
+        if summary_material.get("messages") is None or not isinstance(summary_material.get("formatted_messages"), list):
+            return "source_unverifiable"
+        if root_call_id is None:
+            return "source_unverifiable"
+
+        try:
+            async with self.async_session_factory() as session:
+                await session.begin()
+                parsed_issuer = await guard_root_memory_checkpoint_source_in_session(
+                    session, issuer, scope_partition_key=scope_partition_key
+                )
+                if (
+                    parsed_issuer.conversation_id != conversation_id
+                    or parsed_issuer.response_root_call_id != root_call_id
+                ):
+                    return "source_unverifiable"
+
+                conversation_metadata = await session.scalar(
+                    text("SELECT extra_metadata FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                    {"conversation_id": conversation_id},
+                )
+                if not isinstance(conversation_metadata, dict):
+                    return "source_unverifiable"
+                previous = conversation_metadata.get("llm_memory_checkpoint")
+                if not json_values_equal(previous, expected_checkpoint):
+                    return "checkpoint_compare_lost"
+
+                covered_until_seq = checkpoint.get("covered_until_seq")
+                if type(covered_until_seq) is not int:
+                    return "source_unverifiable"
+                from framework.agents.conversation_memory import ConversationMemoryManager
+
+                memory_manager = ConversationMemoryManager()
+                checkpoint_window = bool(
+                    covered_prefix
+                    and covered_prefix[0].get("_seq") is None
+                    and memory_manager._is_conversation_summary_message(covered_prefix[0])
+                )
+                min_seq = None
+                if checkpoint_window:
+                    if not isinstance(previous, dict):
+                        return "source_unverifiable"
+                    min_seq = previous["covered_until_seq"]
+                current_history = await rebuild_in_session(conversation_id, session, min_seq=min_seq)
+                if checkpoint_window and isinstance(previous, dict):
+                    current_history.insert(
+                        0, {"role": "user", "content": conversation_summary_event(previous["summary_text"])}
+                    )
+                evict_stale_tool_results(current_history)
+                _, current_body = memory_manager._split_body_messages(current_history)
+                actual_prefix = current_body[: len(covered_prefix)]
+                if (
+                    not actual_prefix
+                    or actual_prefix[-1].get("_seq") != covered_until_seq
+                    or self._checkpoint_source_json(strip_seq_keys(actual_prefix))
+                    != self._checkpoint_source_json(strip_seq_keys(covered_prefix))
+                ):
+                    return "source_unverifiable"
+
+                source_messages = summary_material["messages"]
+                if not isinstance(source_messages, list):
+                    return "source_unverifiable"
+                if not all(isinstance(message, dict) for message in source_messages):
+                    return "source_unverifiable"
+                expanded_prefix = await expand_owned_citation_messages(
+                    actual_prefix, surface="history_compaction", session=session
+                )
+                candidates: list[dict[str, Any]] = []
+                cursor = 0
+                for message in source_messages:
+                    # Private seq/provenance keys are not part of the summarizer's input.
+                    expected = self._checkpoint_source_json(strip_seq_keys([message]))
+                    index = next(
+                        (
+                            index
+                            for index in range(cursor, len(expanded_prefix))
+                            if self._checkpoint_source_json(strip_seq_keys([expanded_prefix[index]])) == expected
+                        ),
+                        None,
+                    )
+                    if index is None:
+                        return "source_unverifiable"
+                    candidates.append(expanded_prefix[index])
+                    cursor = index + 1
+                formatted = [
+                    line
+                    for turn in memory_manager._complete_turns(candidates)
+                    for line in memory_manager._format_messages(turn)
+                ]
+                if formatted != summary_material["formatted_messages"]:
+                    return "source_unverifiable"
+
+                prior_covered_seq = previous.get("covered_until_seq", -1) if isinstance(previous, dict) else -1
+                events: list[dict[str, Any]] = []
+                if covered_until_seq > prior_covered_seq:
+                    hidden = build_system_event(
+                        kind=SystemEventKind.HISTORY_COMPACTION_CONTEXT,
+                        trigger_display="History summarized",
+                        body="History summary checkpoint recorded.",
+                        metadata={
+                            "covered_until_seq": covered_until_seq,
+                            "compacted_count": compacted_count,
+                            "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
+                        },
+                    )
+                    events.append(
+                        {
+                            "part_id": f"ctx_compaction_{conversation_id}_{covered_until_seq}",
+                            "content": hidden.content,
+                            "extra_metadata": hidden.extra_metadata,
+                            "parent_call_id": None,
+                            "root_call_id": None,
+                        }
+                    )
+                if compacted_count > 0:
+                    visible_metadata: dict[str, Any] = {
+                        "compacted_count": compacted_count,
+                        "covered_until_seq": covered_until_seq,
+                    }
+                    summary_text = checkpoint.get("summary_text")
+                    if isinstance(summary_text, str) and summary_text.strip():
+                        visible_metadata["summary_text"] = summary_text.strip()
+                    if trigger_reason:
+                        visible_metadata["trigger_reason"] = trigger_reason
+                    visible = build_system_event(
+                        kind=SystemEventKind.HISTORY_COMPACTION_VISIBLE,
+                        trigger_display=f"Compacted {compacted_count} earlier messages into a summary",
+                        body=(
+                            f"A history summary checkpoint was created here covering the preceding "
+                            f"{compacted_count} messages."
+                        ),
+                        metadata=visible_metadata,
+                    )
+                    scope = parent_call_id or "root"
+                    events.append(
+                        {
+                            "part_id": f"ctx_compaction_visible_{conversation_id}_{scope}_{covered_until_seq}",
+                            "content": visible.content,
+                            "extra_metadata": visible.extra_metadata,
+                            "parent_call_id": parent_call_id,
+                            "root_call_id": root_call_id,
+                        }
+                    )
+
+                result = await session.execute(
+                    text("""
+                    UPDATE conversations
+                    SET extra_metadata = jsonb_set(
+                        COALESCE(extra_metadata::jsonb, '{}'::jsonb),
+                        '{llm_memory_checkpoint}',
+                        CAST(:checkpoint_json AS jsonb),
+                        true
+                    )::jsonb,
+                    updated_at = :updated_at
+                    WHERE id = :conversation_id
+                    RETURNING id
+                    """),
+                    {
+                        "conversation_id": conversation_id,
+                        "checkpoint_json": json.dumps(checkpoint),
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                if result.first() is None:
+                    return "checkpoint_compare_lost"
+
+                existing_parts: dict[str, Any] = {}
+                new_events: list[dict[str, Any]] = []
+                for event in events:
+                    existing = await session.get(ConversationPart, event["part_id"])
+                    if existing is None:
+                        new_events.append(event)
+                    else:
+                        if (
+                            typing_cast(str, existing.conversation_id) != conversation_id
+                            or typing_cast(str, existing.part_type) != SYSTEM_EVENT_PART_TYPE
+                        ):
+                            raise ValueError("Deterministic compaction event ID belongs to another part")
+                        existing_parts[event["part_id"]] = event
+
+                start_seq = None
+                if new_events:
+                    block_size = len(new_events)
+                    reserved = await session.execute(
+                        text("""
+                        UPDATE conversations
+                        SET next_conversation_part_seq = GREATEST(
+                            next_conversation_part_seq,
+                            (SELECT COALESCE(MAX(seq), -1) + 1 FROM conversation_parts
+                             WHERE conversation_id = :conversation_id)
+                        ) + :block_size
+                        WHERE id = :conversation_id
+                        RETURNING next_conversation_part_seq - :block_size AS start_seq
+                        """),
+                        {"conversation_id": conversation_id, "block_size": block_size},
+                    )
+                    start_seq = int(reserved.scalar_one())
+
+                for event in existing_parts.values():
+                    existing = await session.get(ConversationPart, event["part_id"], with_for_update=True)
+                    if existing is None:
+                        raise RuntimeError("Existing compaction event disappeared during checkpoint write")
+                    self._apply_part_updates(
+                        existing,
+                        {
+                            "content": event["content"],
+                            "extra_metadata": event["extra_metadata"],
+                            "completed_at": utc_now_naive(),
+                            "replaced_at": None,
+                            "parent_call_id": event["parent_call_id"],
+                            "root_call_id": event["root_call_id"],
+                        },
+                    )
+                    # Match the canonical system-event upsert's visible activity bookkeeping.
+                    from framework.database.base import is_user_visible_part
+
+                    await session.execute(
+                        text("""
+                        UPDATE conversations
+                        SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now),
+                            last_message_at = CASE WHEN :is_visible
+                                THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)
+                                ELSE last_message_at END,
+                            replay_version = replay_version + 1,
+                            structural_version = structural_version + 1
+                        WHERE id = :conversation_id
+                        """),
+                        {
+                            "now": utc_now_naive(),
+                            "is_visible": is_user_visible_part(
+                                part_type=existing.part_type,
+                                parent_call_id=existing.parent_call_id,
+                                extra_metadata=existing.extra_metadata,
+                            ),
+                            "conversation_id": conversation_id,
+                        },
+                    )
+
+                for offset, event in enumerate(new_events):
+                    part = ConversationService._system_event_part_data(
+                        conversation_id=conversation_id,
+                        content=event["content"],
+                        part_id=event["part_id"],
+                        extra_metadata=event["extra_metadata"],
+                        parent_call_id=event["parent_call_id"],
+                        root_call_id=event["root_call_id"],
+                        seq=typing_cast(int, start_seq) + offset,
+                    )
+                    await self._insert_conversation_part_in_session(session, part, commit=False)
+
+                await session.commit()
+            await notify_conversation_stream_changed(conversation_id)
+            return "checkpoint_written"
+        except SQLAlchemyError as e:
+            logger.error(f"Failed source-bound memory checkpoint conversation_id={conversation_id}: {e}")
+            raise
+        except Exception as error:
+            from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
+
+            if isinstance(error, RootTurnAuthorityLost):
+                return "source_unverifiable"
+            raise
+
+    @staticmethod
+    def _checkpoint_source_json(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
     async def compare_and_set_scoped_memory_checkpoint(
         self,
         conversation_id: str,

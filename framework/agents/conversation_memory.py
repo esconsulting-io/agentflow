@@ -10,6 +10,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
 import contextlib
+import copy
 from datetime import datetime, timezone
 import json
 import threading
@@ -874,35 +875,27 @@ class ConversationMemoryManager:
         # A leading prior-compaction summary is NOT an anchor: it is body that
         # the next compaction replaces (folded into ``prior_summary``), so the
         # summary check runs before the system-event check.
-        first_system: dict[str, Any] | None = None
-        body_msgs: list[dict[str, Any]] = []
+        first_system, body_msgs = self._split_body_messages(history)
         body_seqs: list[int] = []
         body_seq_is_real: list[bool] = []
 
         last_seq = 0
-        for idx, msg in enumerate(history):
+        for index, msg in enumerate(history):
             seq = message_seq(msg)
             if isinstance(seq, int) and seq > last_seq:
                 last_seq = seq
-            if (
-                first_system is None
-                and idx == 0
-                and not self._is_conversation_summary_message(msg)
-                and (msg.get("role") in (MessageRole.SYSTEM, "system") or self._is_system_event_message(msg))
-            ):
-                first_system = msg
+            if index == 0 and first_system is not None:
                 continue
-            body_msgs.append(msg)
-            if isinstance(seq, int):
-                body_seqs.append(seq)
-                body_seq_is_real.append(True)
-            else:
+            if seq is None:
                 # Missing seq values still need a stable, positive ordering key
                 # so the pruning algorithm can preserve chronological order.
                 # They must never become durable checkpoint coverage.
                 last_seq += 1
                 body_seqs.append(last_seq)
                 body_seq_is_real.append(False)
+                continue
+            body_seqs.append(seq)
+            body_seq_is_real.append(True)
 
         front: list[dict[str, Any]] = [first_system] if first_system is not None else []
 
@@ -1144,7 +1137,7 @@ class ConversationMemoryManager:
                     "content": conversation_summary_event(existing_checkpoint.summary_text),
                 }
                 if can_persist:
-                    self._schedule_background_summarization(
+                    await self._schedule_background_summarization(
                         old_msgs=old_msgs,
                         conversation_seqs=body_seqs,
                         conversation_seq_is_real=body_seq_is_real,
@@ -1195,7 +1188,7 @@ class ConversationMemoryManager:
         # fast path. When the caller has not opted in (default), fall through
         # to the synchronous summarization path below.
         if allow_background_cold_start and can_persist and not force_refresh_summary and existing_checkpoint is None:
-            self._schedule_background_summarization(
+            await self._schedule_background_summarization(
                 old_msgs=old_msgs,
                 conversation_seqs=body_seqs,
                 conversation_seq_is_real=body_seq_is_real,
@@ -1354,7 +1347,7 @@ class ConversationMemoryManager:
 
         return pruned_history
 
-    def _schedule_background_summarization(
+    async def _schedule_background_summarization(
         self,
         *,
         old_msgs: list[dict[str, Any]],
@@ -1405,6 +1398,51 @@ class ConversationMemoryManager:
             else 0
         )
         compacted_count = max(0, target_covered_count - prior_covered_count)
+        captured_old_msgs = copy.deepcopy(old_msgs)
+        captured_covered_prefix = copy.deepcopy(captured_old_msgs)
+        captured_previous_checkpoint = (
+            existing_checkpoint.model_copy(deep=True) if existing_checkpoint is not None else None
+        )
+        captured_conversation_seqs = list(conversation_seqs)
+        captured_sequence_is_real = list(conversation_seq_is_real)
+        root_issuer: dict[str, Any] | None = None
+        scope_partition_key: str | None = None
+        if checkpoint_scope_key is None:
+            from sqlalchemy import text
+
+            from framework.database.connection import get_async_session
+            from framework.services.response_write_fences import (
+                WriterIntentTarget,
+                capture_current_writer_in_session,
+            )
+
+            try:
+                async with get_async_session() as session:
+                    issuer = await capture_current_writer_in_session(
+                        session,
+                        WriterIntentTarget(
+                            kind="scope",
+                            conversation_id=conversation_id,
+                            root_call_id=root_call_id,
+                        ),
+                    )
+                    scope_partition_key = (
+                        await session.execute(
+                            text("SELECT scope_partition_key FROM conversations WHERE id = :conversation_id FOR SHARE"),
+                            {"conversation_id": conversation_id},
+                        )
+                    ).scalar_one()
+                    await session.commit()
+                if issuer.job_id is None:
+                    root_issuer = issuer.to_payload()
+                if root_issuer is None:
+                    return
+            except (RuntimeError, ValueError, OSError) as exc:
+                logger.warning(
+                    "Background root summarization lacks a captured source owner",
+                    data={"conversation_id": conversation_id, "error_type": type(exc).__name__},
+                )
+                return
         log_data = {
             "conversation_id": conversation_id,
             "checkpoint_scope": checkpoint_scope_key,
@@ -1414,6 +1452,7 @@ class ConversationMemoryManager:
             "root_call_id": root_call_id,
             "trigger_reason": trigger_reason,
             "mode": "refresh" if existing_checkpoint else "cold_start",
+            "root_generation": root_issuer["generation"] if root_issuer else None,
         }
 
         # The detached LLM call still needs concrete attribution/correlation;
@@ -1428,32 +1467,73 @@ class ConversationMemoryManager:
 
         async def _background_summarize():
             try:
+                summary_material: dict[str, Any] = {}
                 summary_text = await self._resolve_summary_text(
-                    old_msgs=old_msgs,
-                    conversation_seqs=conversation_seqs,
-                    conversation_seq_is_real=conversation_seq_is_real,
+                    old_msgs=captured_old_msgs,
+                    conversation_seqs=captured_conversation_seqs,
+                    conversation_seq_is_real=captured_sequence_is_real,
                     target_covered_count=target_covered_count,
                     target_covered_seq=target_covered_seq,
-                    existing_checkpoint=existing_checkpoint,
+                    existing_checkpoint=captured_previous_checkpoint,
                     force_refresh_summary=False,
                     usage_context=usage_context,
+                    material_sink=summary_material,
                 )
                 if summary_text.strip():
                     checkpoint = self._build_checkpoint(
                         summary_text=summary_text,
                         covered_until_seq=target_covered_seq,
                     )
-                    checkpoint_written = await self._persist_checkpoint(
-                        conversation_id=conversation_id,
-                        checkpoint=checkpoint,
-                        previous=existing_checkpoint,
-                        compacted_count=compacted_count,
-                        checkpoint_scope_key=checkpoint_scope_key,
-                    )
+                    root_atomic = checkpoint_scope_key is None and root_issuer is not None
+                    if root_atomic:
+                        covered_prefix = captured_covered_prefix
+                        source_messages = summary_material.get("messages", [])
+                        if (
+                            not covered_prefix
+                            or not source_messages
+                            or covered_prefix[-1].get("_seq") != target_covered_seq
+                        ):
+                            checkpoint_outcome = "source_unverifiable"
+                        else:
+                            from framework.services.conversation_service import ConversationService
+
+                            checkpoint_outcome = (
+                                await ConversationService.compare_and_set_root_memory_checkpoint_source(
+                                    conversation_id=conversation_id,
+                                    checkpoint=checkpoint.model_dump(),
+                                    expected_checkpoint=(
+                                        captured_previous_checkpoint.model_dump()
+                                        if captured_previous_checkpoint
+                                        else None
+                                    ),
+                                    issuer=root_issuer,
+                                    scope_partition_key=scope_partition_key,
+                                    covered_prefix=covered_prefix,
+                                    summary_material=summary_material,
+                                    compacted_count=compacted_count,
+                                    parent_call_id=parent_call_id,
+                                    root_call_id=root_call_id,
+                                    trigger_reason=trigger_reason,
+                                )
+                            )
+                        checkpoint_written = checkpoint_outcome == "checkpoint_written"
+                        if not checkpoint_written:
+                            logger.info(
+                                "Background root checkpoint was not persisted",
+                                data={**log_data, "checkpoint_outcome": checkpoint_outcome},
+                            )
+                    else:
+                        checkpoint_written = await self._persist_checkpoint(
+                            conversation_id=conversation_id,
+                            checkpoint=checkpoint,
+                            previous=existing_checkpoint,
+                            compacted_count=compacted_count,
+                            checkpoint_scope_key=checkpoint_scope_key,
+                        )
                     # Only the writer that won the checkpoint CAS surfaces the
                     # visible compaction event; a concurrent background task that
                     # lost the race must not duplicate it on the timeline.
-                    if compacted_count > 0 and checkpoint_written:
+                    if compacted_count > 0 and checkpoint_written and not root_atomic:
                         await self._record_compaction_event(
                             conversation_id=conversation_id,
                             compacted_count=compacted_count,
@@ -1516,6 +1596,7 @@ class ConversationMemoryManager:
         existing_checkpoint: MemoryCheckpoint | None,
         force_refresh_summary: bool,
         usage_context: LLMUsageContext | None = None,
+        material_sink: dict[str, Any] | None = None,
     ) -> str:
         # When a prior compaction injected a summary message at the head of the
         # conversation, ``old_msgs[0]`` is that summary. Re-summarizing it would
@@ -1530,7 +1611,10 @@ class ConversationMemoryManager:
             log = logger.warning if level == "warning" else logger.info
             log(reason, data={"message_count": len(real_old_msgs), **extra})
             return await self._summarize_messages(
-                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+                real_old_msgs,
+                prior_summary=prior_summary,
+                usage_context=usage_context,
+                material_sink=material_sink,
             )
 
         if force_refresh_summary or not existing_checkpoint:
@@ -1584,7 +1668,12 @@ class ConversationMemoryManager:
                 "delta_count": len(delta_msgs),
             },
         )
-        return await self._summarize_messages(delta_msgs, prior_summary=base_summary, usage_context=usage_context)
+        return await self._summarize_messages(
+            delta_msgs,
+            prior_summary=base_summary,
+            usage_context=usage_context,
+            material_sink=material_sink,
+        )
 
     def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
         return is_memory_checkpoint_compatible(checkpoint, keep_messages=self.config.keep_messages)
@@ -1846,6 +1935,28 @@ class ConversationMemoryManager:
             )
 
     @staticmethod
+    def _split_body_messages(
+        history: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """Apply the same system-anchor projection used before memory compaction."""
+        first_system = None
+        body: list[dict[str, Any]] = []
+        for index, message in enumerate(history):
+            if (
+                index == 0
+                and first_system is None
+                and not ConversationMemoryManager._is_conversation_summary_message(message)
+                and (
+                    message.get("role") in (MessageRole.SYSTEM, "system")
+                    or ConversationMemoryManager._is_system_event_message(message)
+                )
+            ):
+                first_system = message
+            else:
+                body.append(message)
+        return first_system, body
+
+    @staticmethod
     def _is_system_event_message(message: dict[str, Any]) -> bool:
         # Durable system-event parts replay as user-role messages for provider
         # compatibility, but they must not count as actual user turns for
@@ -1985,10 +2096,17 @@ class ConversationMemoryManager:
         *,
         prior_summary: str | None = None,
         usage_context: LLMUsageContext | None = None,
+        material_sink: dict[str, Any] | None = None,
     ) -> str:
         model = DEFAULT_AGENT_LLM_MODEL
         messages = await expand_owned_citation_messages(messages, surface="history_compaction")
         turns = self._complete_turns(messages)
+        if material_sink is not None:
+            material_sink.update(
+                prior_summary=prior_summary,
+                messages=copy.deepcopy(messages),
+                formatted_messages=[line for turn in turns for line in self._format_messages(turn)],
+            )
         prompts: list[tuple[str, int]] = []
         start = 0
         while start < len(turns):

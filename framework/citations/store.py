@@ -16,6 +16,7 @@ import hashlib
 import json
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.citations.authority import CitationAuthority
 from framework.citations.handles import (
@@ -160,6 +161,8 @@ async def assign_citation_handles(
 
 async def load_admitted_citations(
     authorities: Iterable[CitationAuthority],
+    *,
+    session: AsyncSession | None = None,
 ) -> dict[ConversationHandleKey, Citation]:
     """Read one batch admitted by trusted invocation/segment authority.
 
@@ -169,13 +172,15 @@ async def load_admitted_citations(
     wanted = sorted({(scope.conversation_id, ordinal) for scope in authorities for ordinal in scope.ordinals})
     if not wanted:
         return {}
-    async with get_async_session() as session:
-        rows = (
-            await session.execute(
-                _LOOKUP_SQL,
-                {"keys": json.dumps([{"conversation_id": cid, "ordinal": ordinal} for cid, ordinal in wanted])},
-            )
-        ).all()
+    params = {"keys": json.dumps([{"conversation_id": cid, "ordinal": ordinal} for cid, ordinal in wanted])}
+    if session is not None:
+        from framework.database.connection import require_canonical_tenant_session
+
+        await require_canonical_tenant_session(session)
+        rows = (await session.execute(_LOOKUP_SQL, params)).all()
+    else:
+        async with get_async_session() as owned_session:
+            rows = (await owned_session.execute(_LOOKUP_SQL, params)).all()
     citations: dict[ConversationHandleKey, Citation] = {}
     for row in rows:
         try:

@@ -1096,6 +1096,7 @@ class _ConversationPartsMixin:
         hydrate_trace_payloads: bool = True,
         newest_first: bool = False,
         root_scope_only: bool = False,
+        session: AsyncSession | None = None,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq (descending when ``newest_first``).
 
@@ -1125,42 +1126,50 @@ class _ConversationPartsMixin:
                 children of root executions — the scope the root history
                 rebuilder replays — excluding nested sub-agent internals.
         """
-        try:
-            async with self.async_session_factory() as session:
-                stmt = self._conversation_parts_query(
-                    conversation_id,
-                    parent_call_id=parent_call_id,
-                    limit=limit,
-                    offset=offset,
-                    min_seq=min_seq,
-                    part_type=part_type,
-                    part_types=part_types,
-                    root_call_id=root_call_id,
-                    extra_metadata_contains=extra_metadata_contains,
-                    include_replaced=include_replaced,
-                    newest_first=newest_first,
-                    root_scope_only=root_scope_only,
+
+        async def _load_parts(db_session: AsyncSession) -> list[ConversationPartData]:
+            stmt = self._conversation_parts_query(
+                conversation_id,
+                parent_call_id=parent_call_id,
+                limit=limit,
+                offset=offset,
+                min_seq=min_seq,
+                part_type=part_type,
+                part_types=part_types,
+                root_call_id=root_call_id,
+                extra_metadata_contains=extra_metadata_contains,
+                include_replaced=include_replaced,
+                newest_first=newest_first,
+                root_scope_only=root_scope_only,
+            )
+            if omit_summarized_tool_output:
+                # The cached summary renders in place of these outputs, which can hold every
+                # row of a dataset; never transfer them for summary-only readers.
+                summarized = (
+                    func.jsonb_typeof(ConversationPart.extra_metadata[CACHED_TOOL_RESULT_KEY]["summary"]) == "object"
                 )
-                if omit_summarized_tool_output:
-                    # The cached summary renders in place of these outputs, which can hold every
-                    # row of a dataset; never transfer them for summary-only readers.
-                    summarized = (
-                        func.jsonb_typeof(ConversationPart.extra_metadata[CACHED_TOOL_RESULT_KEY]["summary"])
-                        == "object"
-                    )
-                    visible_stmt = stmt.add_columns(
-                        case((summarized, None), else_=ConversationPart.output_data).label("visible_output_data")
-                    ).options(defer(ConversationPart.output_data))
-                    parts = []
-                    for part, visible_output_data in (await session.execute(visible_stmt)).all():
-                        set_committed_value(part, "output_data", visible_output_data)
-                        parts.append(part)
-                else:
-                    parts = (await session.execute(stmt)).scalars().all()
-                part_data = [self._conversation_part_to_data(p) for p in parts]
-                if hydrate_trace_payloads:
-                    return await self._hydrate_trace_phase_payloads(session, part_data)
-                return part_data
+                visible_stmt = stmt.add_columns(
+                    case((summarized, None), else_=ConversationPart.output_data).label("visible_output_data")
+                ).options(defer(ConversationPart.output_data))
+                parts = []
+                for part, visible_output_data in (await db_session.execute(visible_stmt)).all():
+                    set_committed_value(part, "output_data", visible_output_data)
+                    parts.append(part)
+            else:
+                parts = (await db_session.execute(stmt)).scalars().all()
+            part_data = [self._conversation_part_to_data(p) for p in parts]
+            if hydrate_trace_payloads:
+                return await self._hydrate_trace_phase_payloads(db_session, part_data)
+            return part_data
+
+        try:
+            if session is not None:
+                from framework.database.connection import require_canonical_tenant_session
+
+                await require_canonical_tenant_session(session)
+                return await _load_parts(session)
+            async with self.async_session_factory() as owned_session:
+                return await _load_parts(owned_session)
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
             raise

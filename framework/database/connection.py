@@ -16,6 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import (
     DB_MAX_OVERFLOW_DEFAULT,
@@ -310,6 +311,15 @@ async def get_database() -> PostgreSQLDatabase:
     except Exception as e:
         logger.error(f"Failed to initialize database for tenant {tenant_name}: {e}")
         raise
+
+
+async def require_canonical_tenant_session(session: AsyncSession) -> None:
+    """Require an active transaction on the current tenant's canonical engine."""
+    if not session.in_transaction():
+        raise RuntimeError("Supplied database session must have an active transaction")
+    database = await get_database()
+    if session.bind is not database.engine:
+        raise RuntimeError("Supplied database session is not bound to the canonical tenant engine")
 
 
 def _is_missing_tenant_error(exc: BaseException) -> bool:

@@ -1880,6 +1880,7 @@ class ConversationService:
         hydrate_trace_payloads: bool = True,
         newest_first: bool = False,
         root_scope_only: bool = False,
+        session: Any | None = None,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
 
@@ -1913,6 +1914,7 @@ class ConversationService:
             hydrate_trace_payloads=hydrate_trace_payloads,
             newest_first=newest_first,
             root_scope_only=root_scope_only,
+            session=session,
         )
 
     @staticmethod
@@ -2404,6 +2406,37 @@ class ConversationService:
             conversation_id=conversation_id,
             checkpoint=checkpoint,
             expected_updated_at=expected_updated_at,
+        )
+
+    @staticmethod
+    async def compare_and_set_root_memory_checkpoint_source(
+        *,
+        conversation_id: str,
+        checkpoint: dict[str, Any],
+        expected_checkpoint: dict[str, Any] | None,
+        issuer: dict[str, Any],
+        scope_partition_key: str | None,
+        covered_prefix: list[dict[str, Any]],
+        summary_material: dict[str, Any],
+        compacted_count: int,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        trigger_reason: str | None,
+    ) -> str:
+        """Atomically persist a root checkpoint proven against its captured source."""
+        db = await get_database()
+        return await db.compare_and_set_root_memory_checkpoint_source(
+            conversation_id=conversation_id,
+            checkpoint=checkpoint,
+            expected_checkpoint=expected_checkpoint,
+            issuer=issuer,
+            scope_partition_key=scope_partition_key,
+            covered_prefix=covered_prefix,
+            summary_material=summary_material,
+            compacted_count=compacted_count,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            trigger_reason=trigger_reason,
         )
 
     @staticmethod
