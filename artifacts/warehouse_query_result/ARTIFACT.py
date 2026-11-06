@@ -68,7 +68,7 @@ class WarehouseQueryResultContent(BaseModel):
 
 
 @artifact(
-    artifact_type="warehouse_query_result",
+    name="warehouse_query_result",
     label="Query Result",
     icon="table_cells",
     default_status="Loaded",

@@ -33,7 +33,7 @@ class ArtifactActionSurface:
 
 
 def resolve_artifact_action_surface(
-    type_name: str,
+    name: str,
     state_actions: Mapping[str, str | None] | None = None,
     *,
     backend_mode: BackendActionMode = "append",
@@ -44,15 +44,15 @@ def resolve_artifact_action_surface(
     specialized backend actions are registered in code, so catalog endpoints must
     merge both sources before returning data to settings/sidebar consumers.
     """
-    default = get_artifact_default(type_name)
+    default = get_artifact_default(name)
     if state_actions is not None:
         resolved_state_actions = dict(state_actions)
     else:
         resolved_state_actions = dict(default.actions) if default else {}
 
-    event_actions = tuple(sorted(get_event_actions(type_name)))
+    event_actions = tuple(sorted(get_event_actions(name)))
     backend_actions = tuple(default.backend_actions) if default else ()
-    backend_action_routes = backend_action_route_metadata_for(type_name)
+    backend_action_routes = backend_action_route_metadata_for(name)
 
     include_state_and_events = backend_mode == "append" or not backend_actions
     action_names: list[str] = []
@@ -70,7 +70,7 @@ def resolve_artifact_action_surface(
             actions.setdefault(action_name, None)
             action_metadata[action_name] = {
                 "route": "event",
-                "triggers_follow_up": get_event_action_triggers_follow_up(type_name, action_name),
+                "triggers_follow_up": get_event_action_triggers_follow_up(name, action_name),
             }
 
     for action_name in backend_actions:
@@ -78,10 +78,10 @@ def resolve_artifact_action_surface(
         actions[action_name] = None
         route_metadata = backend_action_routes.get(action_name)
         if route_metadata is None:
-            raise ValueError(f"Missing backend action route metadata for {type_name}.{action_name}")
+            raise ValueError(f"Missing backend action route metadata for {name}.{action_name}")
         metadata: dict[str, Any] = {"route": "backend", "triggers_follow_up": False}
         metadata.update(route_metadata)
-        tool_action = get_artifact_tool_action_config(type_name, action_name)
+        tool_action = get_artifact_tool_action_config(name, action_name)
         if tool_action is not None:
             metadata["tool_names"] = list(tool_action.tool_names)
             metadata["approval_source"] = ARTIFACT_REVIEW_APPROVAL_SOURCE
@@ -103,9 +103,9 @@ def _append_once(items: list[str], item: str) -> None:
         items.append(item)
 
 
-def backend_action_route_metadata_for(type_name: str) -> BackendRouteMetadata:
+def backend_action_route_metadata_for(name: str) -> BackendRouteMetadata:
     """Return client-facing backend action route metadata for a registered artifact type."""
-    default = get_artifact_default(type_name)
+    default = get_artifact_default(name)
     if default is None:
         return {}
     return {

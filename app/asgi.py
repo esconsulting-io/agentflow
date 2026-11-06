@@ -91,7 +91,7 @@ from framework.llm.litellm_service import (
     TenantBudgetExceeded,
     UserBudgetExceeded,
 )
-from framework.llm.model_registry import ReasoningNotSupportedError
+from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
@@ -99,6 +99,7 @@ from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_RETRY_AFTER_SECONDS,
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
+    REASONING_BUDGET_TOO_LARGE_MESSAGE,
 )
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
@@ -728,6 +729,24 @@ async def reasoning_not_supported_handler(request: Request, exc: ReasoningNotSup
         code="reasoning_not_supported",
         category="model_policy",
         message=message,
+        retryable=False,
+    )
+
+
+@app.exception_handler(ReasoningBudgetTooLargeError)
+async def reasoning_budget_too_large_handler(request: Request, exc: ReasoningBudgetTooLargeError):
+    message = redact_text(str(exc), max_chars=512)
+    logger.warning(
+        f"Reasoning budget rejected at {request.url.path}: {message}",
+        event="llm.reasoning_budget_too_large",
+        data={"path": request.url.path, "error": message},
+    )
+    return _structured_error_response(
+        request,
+        status_code=422,
+        code="validation_error",
+        category="validation_error",
+        message=REASONING_BUDGET_TOO_LARGE_MESSAGE,
         retryable=False,
     )
 

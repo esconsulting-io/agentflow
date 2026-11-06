@@ -41,7 +41,7 @@ def _normalize_probe(data: dict[str, Any]) -> dict[str, Any]:
 
 
 @artifact(
-    artifact_type=PROBE_TYPE,
+    name=PROBE_TYPE,
     label="Cache ref probe",
     icon="article",
     supports_streaming=False,

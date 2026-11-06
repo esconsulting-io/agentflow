@@ -40,7 +40,7 @@ def _artifact_count(result: dict[str, Any]) -> int:
 
 
 @artifact(
-    artifact_type="python_execution_result",
+    name="python_execution_result",
     label="Python Result",
     icon="code_bracket",
     default_status="Completed",

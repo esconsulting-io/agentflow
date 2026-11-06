@@ -2223,15 +2223,15 @@ class ArtifactMiddleware:
             return
         payload = artifact_progress_payload(
             artifact_id=self.active_artifact_id,
-            artifact_type=self.tag_type,
+            name=self.tag_type,
             artifact_default=artifact_default,
             index=index,
         )
         if payload:
             self._queued_live_stream_payloads.append(payload)
 
-    def _terminal_artifact_state(self, artifact_type: str, stream_status: str) -> dict[str, Any]:
-        state = terminal_artifact_state(artifact_type, stream_status)
+    def _terminal_artifact_state(self, name: str, stream_status: str) -> dict[str, Any]:
+        state = terminal_artifact_state(name, stream_status)
         if self._is_artifact_revision and stream_status == "complete":
             state.update({"failure_reason": None, "revision_failure_reason": None})
         return state

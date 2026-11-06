@@ -46,7 +46,7 @@ def test_artifact_decorator_requires_exact_backend_route_ownership():
     with pytest.raises(ValueError, match="must exactly match backend_actions"):
 
         @artifact(
-            artifact_type="missing_backend_route",
+            name="missing_backend_route",
             label="Missing backend route",
             description="Invalid backend route ownership contract.",
             backend_actions=("apply",),
@@ -59,7 +59,7 @@ def test_artifact_decorator_rejects_invalid_policy_metadata():
     with pytest.raises(ValueError, match="server_managed_content_keys"):
 
         @artifact(
-            artifact_type="invalid_managed_key",
+            name="invalid_managed_key",
             label="Invalid managed key",
             description="Invalid managed content policy contract.",
             server_managed_content_keys=("bad key",),
@@ -70,7 +70,7 @@ def test_artifact_decorator_rejects_invalid_policy_metadata():
     with pytest.raises(ValueError, match="default_export_format"):
 
         @artifact(
-            artifact_type="invalid_export_default",
+            name="invalid_export_default",
             label="Invalid export default",
             description="Invalid export format policy contract.",
             export_formats=("csv",),
@@ -84,7 +84,7 @@ def test_artifact_decorator_requires_synchronous_cache_ref_normalizer():
     with pytest.raises(TypeError, match="cache_ref_normalizer must be callable"):
 
         @artifact(
-            artifact_type="invalid_cache_ref_normalizer",
+            name="invalid_cache_ref_normalizer",
             label="Invalid cache ref normalizer",
             description="Invalid cache result transform contract.",
             cache_ref_normalizer="not-callable",  # type: ignore[arg-type]
@@ -98,7 +98,7 @@ def test_artifact_decorator_requires_synchronous_cache_ref_normalizer():
     with pytest.raises(TypeError, match="cache_ref_normalizer must be synchronous"):
 
         @artifact(
-            artifact_type="async_cache_ref_normalizer",
+            name="async_cache_ref_normalizer",
             label="Async cache ref normalizer",
             description="Invalid asynchronous cache result transform contract.",
             cache_ref_normalizer=_async_normalizer,
@@ -791,7 +791,7 @@ def test_required_derived_outputs_are_rejected_at_registration_before_authoring(
 
     with pytest.raises(ValueError, match="Derived content fields must be declared in content_schema with defaults"):
         artifact(
-            artifact_type="invalid_required_derived_output",
+            name="invalid_required_derived_output",
             label="Invalid derived output",
             description="Reject output-only fields that prevent validating a new input document.",
             content_schema=InvalidContent,

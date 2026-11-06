@@ -22,7 +22,11 @@ import pytest
 from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget import tenant_budget_context
-from framework.context_usage import CONTEXT_USAGE_DETAIL_METRIC_KEY, CONTEXT_USAGE_SUMMARY_METRIC_KEY
+from framework.context_usage import (
+    CONTEXT_USAGE_DETAIL_METRIC_KEY,
+    CONTEXT_USAGE_SUMMARY_METRIC_KEY,
+    build_context_usage_snapshot,
+)
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.database.base import (
     ConversationAttentionStatus,
@@ -5528,6 +5532,29 @@ def test_snapshot_signature_changes_on_status_transition() -> None:
     )
 
 
+def test_snapshot_signature_excludes_full_tool_payload_from_internal_parts() -> None:
+    first = _make_part(
+        part_id="tool_part",
+        part_type="tool_request",
+        input_data={"payload": "a" * 100_000},
+        output_data={"result": "b" * 100_000},
+    )
+    second = _make_part(
+        part_id="tool_part",
+        part_type="tool_request",
+        input_data={"payload": "c" * 100_000},
+        output_data={"result": "d" * 100_000},
+    )
+    second.started_at = first.started_at
+    second.completed_at = first.completed_at
+    first_snapshot = {"_parts": [conversations._conversation_stream_part_payload(first)]}
+    second_snapshot = {"_parts": [conversations._conversation_stream_part_payload(second)]}
+
+    first_signature = conversations._conversation_snapshot_signature(first_snapshot)
+    second_signature = conversations._conversation_snapshot_signature(second_snapshot)
+    assert first_signature == second_signature
+
+
 def test_topic_filter_requires_tenant_scope():
     client = TestClient(_build_test_app(_test_user))
     response = client.get("/conversations", params={"topic_id": "other"})
@@ -5536,3 +5563,325 @@ def test_topic_filter_requires_tenant_scope():
     invalid = client.get("/conversations", params={"topic_id": "", "scope": "tenant"})
     assert invalid.status_code == 422
     assert invalid.json()["detail"][0]["loc"] == ["query", "topic_id"]
+
+
+@pytest.mark.parametrize(
+    (
+        "content",
+        "source_type",
+        "metadata",
+        "draft_ids",
+        "private_call_ids",
+        "delegated_call_ids",
+        "secret",
+        "expected_status",
+    ),
+    [
+        (
+            '{"artifact_type":"draft_email","artifact_id":"art_private123","content":"unpublished body"}',
+            "assistant",
+            {},
+            frozenset({"art_private123"}),
+            frozenset(),
+            frozenset(),
+            "unpublished body",
+            403,
+        ),
+        (
+            "api_key=top-secret-value",
+            "assistant",
+            {},
+            frozenset(),
+            frozenset(),
+            frozenset(),
+            "top-secret-value",
+            403,
+        ),
+        (
+            "private tool data",
+            "tool",
+            {"message_index": 1, "tool_call_id": "call_private"},
+            frozenset(),
+            frozenset({"call_private"}),
+            frozenset(),
+            "private tool data",
+            403,
+        ),
+        (
+            "clean unrelated tool data",
+            "tool",
+            {"message_index": 1, "tool_call_id": "call_clean"},
+            frozenset(),
+            frozenset({"call_private"}),
+            frozenset(),
+            None,
+            200,
+        ),
+        (
+            "legacy tool item without its id",
+            "tool",
+            {"message_index": 1},
+            frozenset(),
+            frozenset({"call_private"}),
+            frozenset(),
+            "legacy tool item without its id",
+            403,
+        ),
+        (
+            "conflicting tool identities",
+            "tool",
+            {"message_index": 1, "tool_call_id": "call_clean", "tool_use_id": "toolu_other"},
+            frozenset(),
+            frozenset({"call_private"}),
+            frozenset(),
+            "conflicting tool identities",
+            403,
+        ),
+        (
+            "clean context beside an unrelated private call",
+            "assistant",
+            {},
+            frozenset(),
+            frozenset({"call_private"}),
+            frozenset(),
+            None,
+            200,
+        ),
+        (
+            '{"artifact_type":"report","id":"art_public","content":{"body":"published"}}',
+            "assistant",
+            {},
+            frozenset(),
+            frozenset(),
+            frozenset(),
+            None,
+            200,
+        ),
+        (
+            '{"artifact_type":"report","id":"art_public","content":{"body":"historical child"}}',
+            "assistant",
+            {},
+            frozenset(),
+            frozenset(),
+            frozenset({"call_private_context"}),
+            "historical child",
+            403,
+        ),
+        (
+            "clean " + "x" * 5000,
+            "assistant",
+            {"tag": "x" * 5000, "nested": {"values": [{"annotation": "clean"}]}},
+            frozenset(),
+            frozenset({"call_private"}),
+            frozenset(),
+            None,
+            200,
+        ),
+    ],
+)
+def test_get_conversation_context_usage_detail_withholds_private_and_preserves_long_clean_items(
+    content,
+    source_type,
+    metadata,
+    draft_ids,
+    private_call_ids,
+    delegated_call_ids,
+    secret,
+    expected_status,
+):
+    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    metric = _make_metric(
+        call_id="call_private_context",
+        custom_metrics={
+            "primary_input_tokens": 12,
+            "primary_context_window_size": 100,
+            CONTEXT_USAGE_SUMMARY_METRIC_KEY: {
+                "version": 1,
+                "context_window_tokens": 100,
+                "detail_available": True,
+                "categories": [{"id": "conversation", "label": "Conversation", "tokens": 12, "item_count": 1}],
+            },
+            CONTEXT_USAGE_DETAIL_METRIC_KEY: {
+                "version": 1,
+                "model": "openai/gpt-5.4",
+                "categories": [
+                    {
+                        "id": "conversation",
+                        "label": "Conversation",
+                        "tokens": 12,
+                        "items": [
+                            {
+                                "id": "conversation-1",
+                                "label": "Assistant message 1",
+                                "source_type": source_type,
+                                "tokens": 12,
+                                "content": content,
+                                "metadata": metadata,
+                                "render_order": 0,
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+    )
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock(return_value=[metric])
+    candidate = _make_conversation(
+        origin_type="agent_lab",
+        metadata=_agent_lab_metadata(experiment_id="conv_parent", candidate_id="candidate-main"),
+    )
+    privacy = ArtifactPrivacyContext(
+        draft_ids=draft_ids,
+        delegated_call_ids=delegated_call_ids,
+        producer_types={},
+        private_result_call_ids=private_call_ids,
+    )
+    load_privacy = AsyncMock(return_value=privacy)
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=candidate)),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "load_artifact_privacy_context", new=load_privacy),
+    ):
+        response = client.get("/conversations/conv_1/context-usage/call_private_context")
+
+    assert response.status_code == expected_status
+    expected_call_ids = ["call_private_context"]
+    tool_call_id = metadata.get("tool_call_id") if source_type == "tool" else None
+    if isinstance(tool_call_id, str) and tool_call_id and tool_call_id == tool_call_id.strip():
+        expected_call_ids.append(tool_call_id)
+    load_privacy.assert_awaited_once_with("conv_1", call_ids=expected_call_ids)
+    if expected_status == 403:
+        assert response.json()["detail"]["code"] == "context_usage_detail_withheld"
+        assert "unpublished body" not in response.text
+        assert "private tool data" not in response.text
+        assert "legacy tool item without its id" not in response.text
+        assert "historical child" not in response.text
+        if secret is not None:
+            assert secret not in response.text
+    else:
+        assert response.json()["detail"]["categories"][0]["items"][0]["content"] == content
+        assert response.json()["detail"]["categories"][0]["items"][0]["metadata"] == metadata
+
+
+@pytest.mark.parametrize(
+    (
+        "arguments",
+        "producer_types",
+        "private_call_ids",
+        "contains_sensitive",
+        "expected_status",
+        "secret",
+        "legacy_snapshot",
+    ),
+    [
+        ('{"api_key":"opaque-secret"}', {}, frozenset(), True, 403, "opaque-secret", False),
+        ('{"credentials":{"username":"u","value":"opaque"}}', {}, frozenset(), True, 403, "opaque", True),
+        ('{"password":12345}', {}, frozenset(), True, 403, "12345", False),
+        (
+            '{"artifact_type":"draft_email","id":"art_child","content":"unpublished body"}',
+            {"call_context_lookup": "draft_email"},
+            frozenset(),
+            False,
+            403,
+            "unpublished body",
+            True,
+        ),
+        ('{"query":"current weather"}', {}, frozenset(), False, 200, None, False),
+    ],
+)
+def test_context_usage_route_withholds_json_encoded_tool_argument_secrets(
+    arguments,
+    producer_types,
+    private_call_ids,
+    contains_sensitive,
+    expected_status,
+    secret,
+    legacy_snapshot,
+    monkeypatch,
+):
+    from framework.models.enums import MessageRole
+    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+
+    monkeypatch.setattr("framework.context_usage._count_tokens", lambda _model, text: len(text.split()))
+    monkeypatch.setattr("framework.context_usage._model_context_window", lambda _model: 200_000)
+    snapshot = build_context_usage_snapshot(
+        model="openai/gpt-5.4",
+        messages=[
+            {
+                "role": MessageRole.ASSISTANT,
+                "content": "Checking this request.",
+                "tool_calls": [
+                    {
+                        "id": "call_context_lookup",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": arguments},
+                    }
+                ],
+            },
+            {
+                "role": MessageRole.TOOL,
+                "tool_call_id": "call_context_lookup",
+                "name": "lookup",
+                "content": '{"status":"ok"}',
+            },
+        ],
+        tools=[],
+    )
+    assistant_snapshot_item = snapshot["detail"]["categories"][-1]["items"][0]
+    assert assistant_snapshot_item["metadata"]["_assistant_tool_call_ids"] == ["call_context_lookup"]
+    assert assistant_snapshot_item["metadata"]["_contains_sensitive_data"] is contains_sensitive
+    if legacy_snapshot:
+        for category in snapshot["detail"]["categories"]:
+            for item in category["items"]:
+                for key in ("_privacy_scan_version", "_contains_sensitive_data", "_assistant_tool_call_ids"):
+                    item["metadata"].pop(key, None)
+    input_tokens = sum(category["tokens"] for category in snapshot["summary"]["categories"])
+    metric = _make_metric(
+        call_id="call_private_context",
+        custom_metrics={
+            "primary_input_tokens": input_tokens,
+            "primary_context_window_size": 200_000,
+            CONTEXT_USAGE_SUMMARY_METRIC_KEY: snapshot["summary"],
+            CONTEXT_USAGE_DETAIL_METRIC_KEY: snapshot["detail"],
+        },
+    )
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock(return_value=[metric])
+    candidate = _make_conversation(
+        origin_type="agent_lab",
+        metadata=_agent_lab_metadata(experiment_id="conv_parent", candidate_id="candidate-main"),
+    )
+    privacy = ArtifactPrivacyContext(
+        draft_ids=frozenset(),
+        delegated_call_ids=frozenset(),
+        producer_types=producer_types,
+        private_result_call_ids=private_call_ids,
+    )
+    load_privacy = AsyncMock(return_value=privacy)
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=candidate)),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "load_artifact_privacy_context", new=load_privacy),
+    ):
+        response = client.get("/conversations/conv_1/context-usage/call_private_context")
+
+    assert response.status_code == expected_status
+    load_privacy.assert_awaited_once_with("conv_1", call_ids=["call_private_context", "call_context_lookup"])
+    assistant_item, tool_item = (
+        response.json()["detail"]["categories"][-1]["items"] if expected_status == 200 else (None, None)
+    )
+    if expected_status == 403:
+        assert response.json()["detail"]["code"] == "context_usage_detail_withheld"
+        assert secret not in response.text
+    else:
+        assert assistant_item["content"] == snapshot["detail"]["categories"][-1]["items"][0]["content"]
+        assert assistant_item["metadata"] == {"message_index": 0}
+        assert tool_item["metadata"] == {"message_index": 1, "tool_call_id": "call_context_lookup"}

@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 
-def validate_preview(artifact_type: str, preview: Any) -> dict[str, Any]:
+def validate_preview(name: str, preview: Any) -> dict[str, Any]:
     """Validate the shape a summarizer returned and echo it back.
 
     Returns the validated dict unchanged. Raises ``TypeError`` if the
@@ -31,21 +31,21 @@ def validate_preview(artifact_type: str, preview: Any) -> dict[str, Any]:
     """
     if not isinstance(preview, dict):
         raise TypeError(
-            f"Artifact {artifact_type!r} summarizer returned {type(preview).__name__} "
+            f"Artifact {name!r} summarizer returned {type(preview).__name__} "
             f"but must return a dict. Include a 'title' key (str) as the minimum."
         )
     title = preview.get("title")
     if not isinstance(title, str) or not title.strip():
         raise ValueError(
-            f"Artifact {artifact_type!r} summarizer returned a dict without a non-empty "
+            f"Artifact {name!r} summarizer returned a dict without a non-empty "
             f"'title' string. The title is what the inline chat card renders; it must "
             f"always be present. Got preview keys: {sorted(preview.keys())}"
         )
     return preview
 
 
-def compute_artifact_preview(artifact_type: str, content: Any) -> dict[str, Any] | None:
-    """Run the registered summarizer for ``artifact_type`` and return the
+def compute_artifact_preview(name: str, content: Any) -> dict[str, Any] | None:
+    """Run the registered summarizer for ``name`` and return the
     validated preview dict.
 
     Returns ``None`` when no summarizer is registered (unknown or tenant
@@ -66,18 +66,18 @@ def compute_artifact_preview(artifact_type: str, content: Any) -> dict[str, Any]
     """
     from framework.artifacts.summarizers import get_summarizer, is_registered
 
-    if not is_registered(artifact_type):
+    if not is_registered(name):
         return None
     if not isinstance(content, dict):
         raise TypeError(
-            f"Artifact {artifact_type!r} content is {type(content).__name__} but must be a dict to "
+            f"Artifact {name!r} content is {type(content).__name__} but must be a dict to "
             f"summarize. Corrupt artifact content cannot produce a meaningful preview."
         )
-    summarizer = get_summarizer(artifact_type)
+    summarizer = get_summarizer(name)
     raw = summarizer(content)
     if not raw:
         return None
-    return validate_preview(artifact_type, raw)
+    return validate_preview(name, raw)
 
 
 __all__ = ["compute_artifact_preview", "validate_preview"]

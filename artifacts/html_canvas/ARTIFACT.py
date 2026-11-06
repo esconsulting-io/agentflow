@@ -14,7 +14,7 @@ class HtmlCanvasContent(BaseModel):
 
 @artifact(
     required_skills=("html-canvas",),
-    artifact_type="html_canvas",
+    name="html_canvas",
     label="HTML Canvas",
     icon="code_bracket",
     default_status="Ready",

@@ -74,7 +74,7 @@ def test_state_action_registers_into_defaults_actions_dict():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={"sent": StateAction(timestamp_key="sent_at")},
         )
@@ -95,7 +95,7 @@ def test_state_action_without_timestamp_is_none_in_defaults():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={"deleted": StateAction()},
         )
@@ -116,7 +116,7 @@ def test_event_action_skips_defaults_actions_dict():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={"row_updated": EventAction()},
         )
@@ -139,7 +139,7 @@ def test_mixed_state_and_event_actions_split_correctly():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={
                 "finalized": StateAction(timestamp_key="finalized_at"),
@@ -163,7 +163,7 @@ def test_requires_review_registers_explicit_resolvers():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={"sent": StateAction(timestamp_key="sent_at")},
             requires_review=True,
@@ -186,7 +186,7 @@ def test_requires_review_accepts_event_action_resolvers():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={"row_created": EventAction()},
             requires_review=True,
@@ -215,7 +215,7 @@ def test_event_action_summary_schema_registers():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={"row_updated": EventAction(summary_schema=RowUpdated)},
         )
@@ -234,7 +234,7 @@ def test_event_action_follow_up_metadata_registers():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Test",
             actions={
                 "choice_selected": EventAction(triggers_follow_up=True),
@@ -260,7 +260,7 @@ def test_content_schema_registers():
 
     try:
 
-        @artifact(description="Test fixture artifact.", type=type_name, label="Test", content_schema=MyContent)
+        @artifact(description="Test fixture artifact.", name=type_name, label="Test", content_schema=MyContent)
         def summarize(content):
             """Fixture tag contract."""
             return {"x": 1}
@@ -280,7 +280,7 @@ def test_state_schema_and_backend_actions_register():
 
         @artifact(
             description="Test fixture artifact.",
-            type=type_name,
+            name=type_name,
             label="Test",
             state_schema=MyState,
             backend_actions=("create", "delete"),
@@ -306,7 +306,7 @@ def test_tool_action_registers_generic_execution_contract():
 
         @artifact(
             description="Test fixture artifact.",
-            type=type_name,
+            name=type_name,
             label="Test",
             content_schema=MyContent,
             actions={
@@ -346,7 +346,7 @@ def test_tool_action_must_reference_backend_and_state_actions():
 
         @artifact(
             description="Test fixture artifact.",
-            type="test_tool_action_missing_backend",
+            name="test_tool_action_missing_backend",
             label="Test",
             content_schema=MyContent,
             actions={
@@ -369,7 +369,7 @@ def test_tool_action_must_reference_backend_and_state_actions():
 
         @artifact(
             description="Test fixture artifact.",
-            type="test_tool_action_missing_state",
+            name="test_tool_action_missing_state",
             label="Test",
             content_schema=MyContent,
             actions={"discarded": StateAction()},
@@ -393,7 +393,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
 
         @artifact(
             description="Test fixture artifact.",
-            type="test_tool_action_missing_content_schema",
+            name="test_tool_action_missing_content_schema",
             label="Test",
             actions={"completed": StateAction(), "discarded": StateAction()},
             backend_actions=("execute",),
@@ -417,7 +417,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
 
         @artifact(
             description="Test fixture artifact.",
-            type="test_tool_action_state_collision",
+            name="test_tool_action_state_collision",
             label="Test",
             content_schema=MyContent,
             actions={
@@ -447,7 +447,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
 
         @artifact(
             description="Test fixture artifact.",
-            type="test_tool_action_internal_state_collision",
+            name="test_tool_action_internal_state_collision",
             label="Test",
             content_schema=MyContent,
             actions={
@@ -479,7 +479,7 @@ def test_tool_action_can_omit_discard_and_declares_lease_budget() -> None:
 
         @artifact(
             description="Test fixture artifact.",
-            type=type_name,
+            name=type_name,
             label="Test",
             content_schema=MyContent,
             actions={"completed": StateAction()},
@@ -512,7 +512,7 @@ def test_tool_action_can_omit_discard_and_declares_lease_budget() -> None:
 def test_artifact_type_must_be_a_valid_xml_tag(artifact_type: str):
     with pytest.raises(ValueError, match="XML tag name"):
 
-        @artifact(description="Test fixture artifact.", type=artifact_type, label="Test")
+        @artifact(description="Test fixture artifact.", name=artifact_type, label="Test")
         def summarize(content):
             """Fixture tag contract."""
             return {"x": 1}
@@ -524,7 +524,7 @@ def test_backend_actions_are_validated_without_coercion(backend_action):
 
         @artifact(
             description="Test fixture artifact.",
-            type="test_invalid_backend_action",
+            name="test_invalid_backend_action",
             label="Test",
             backend_actions=(backend_action,),
         )
@@ -538,7 +538,7 @@ def test_backend_actions_reject_duplicates() -> None:
 
         @artifact(
             description="Test fixture artifact.",
-            type="test_duplicate_backend_actions",
+            name="test_duplicate_backend_actions",
             label="Test",
             backend_actions=("create", "create"),
         )
@@ -563,14 +563,14 @@ def test_get_all_schemas_aggregates_types_with_schemas():
 
     try:
 
-        @artifact(description="Test fixture artifact.", type=type_name_a, label="A", content_schema=ContentA)
+        @artifact(description="Test fixture artifact.", name=type_name_a, label="A", content_schema=ContentA)
         def summarize_a(content):
             """Fixture tag contract."""
             return {}
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name_b,
+            name=type_name_b,
             label="B",
             actions={"ev": EventAction(summary_schema=EventB)},
         )
@@ -578,7 +578,7 @@ def test_get_all_schemas_aggregates_types_with_schemas():
             """Fixture tag contract."""
             return {}
 
-        @artifact(description="Test fixture artifact.", artifact_type=type_name_c, label="C", state_schema=StateC)
+        @artifact(description="Test fixture artifact.", name=type_name_c, label="C", state_schema=StateC)
         def summarize_c(content):
             """Fixture tag contract."""
             return {}
@@ -606,7 +606,7 @@ def test_requires_review_requires_resolving_action():
 
             @artifact(
                 description="Test fixture artifact.",
-                artifact_type=type_name,
+                name=type_name,
                 label="Test",
                 actions={"sent": StateAction()},
                 requires_review=True,
@@ -625,7 +625,7 @@ def test_review_resolver_must_be_declared_action():
 
             @artifact(
                 description="Test fixture artifact.",
-                artifact_type=type_name,
+                name=type_name,
                 label="Test",
                 actions={"sent": StateAction()},
                 requires_review=True,
@@ -648,7 +648,7 @@ def test_rejects_non_spec_action_value():
 
             @artifact(
                 description="Test fixture artifact.",
-                artifact_type=type_name,
+                name=type_name,
                 label="Test",
                 actions={"sent": "sent_at"},
             )
@@ -666,7 +666,7 @@ def test_rejects_malformed_action_name():
 
             @artifact(
                 description="Test fixture artifact.",
-                artifact_type=type_name,
+                name=type_name,
                 label="Test",
                 actions={"Bad Name": StateAction()},
             )
@@ -684,7 +684,7 @@ def test_rejects_unknown_display_mode():
 
             @artifact(
                 description="Test fixture artifact.",
-                artifact_type=type_name,
+                name=type_name,
                 label="Test",
                 display_mode="drawer",
             )

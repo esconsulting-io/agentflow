@@ -8,7 +8,7 @@ from framework.tools.draft import ToolDraftContent, ToolDraftState
 
 @artifact(
     required_skills=("tool-authoring",),
-    artifact_type="draft_tool",
+    name="draft_tool",
     label="Tool draft",
     icon="code_bracket",
     description="A reviewable, editable JavaScript tool draft awaiting explicit registration from Settings.",

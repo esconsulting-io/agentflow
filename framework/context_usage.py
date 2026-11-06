@@ -13,11 +13,15 @@ import re
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import is_sensitive_key, redact_text
 
 logger = get_logger()
 
 CONTEXT_USAGE_SUMMARY_METRIC_KEY = "primary_context_usage_summary"
 CONTEXT_USAGE_DETAIL_METRIC_KEY = "primary_context_usage_detail"
+CONTEXT_USAGE_PRIVACY_SCAN_VERSION = 1
+_CONTEXT_PRIVACY_SCAN_MAX_DEPTH = 64
+_CONTEXT_PRIVACY_SCAN_MAX_NODES = 10_000
 PRIVATE_CONTEXT_USAGE_METRIC_KEYS = frozenset({CONTEXT_USAGE_DETAIL_METRIC_KEY})
 
 _CATEGORY_DEFS: tuple[tuple[str, str], ...] = (
@@ -244,13 +248,24 @@ class _ContextUsageBuilder:
         text = _message_text(message)
         if not text.strip():
             return
+        category_counts = {category_id: len(items) for category_id, items in self._items.items()}
         if role == "system":
             self._add_system_message(text, index=index)
-            return
-        if role == "user":
+        elif role == "user":
             self._add_user_message(text, index=index)
-            return
-        self._add_item("conversation", f"{role.title() if role else 'Conversation'} message {index + 1}", role, text)
+        else:
+            self._add_item(
+                "conversation",
+                f"{role.title() if role else 'Conversation'} message {index + 1}",
+                role,
+                text,
+                _message_identity_metadata(message, index=index),
+            )
+        contains_sensitive_data = _message_contains_sensitive_data(message)
+        for category_id, items in self._items.items():
+            for item in items[category_counts[category_id] :]:
+                item["metadata"]["_privacy_scan_version"] = CONTEXT_USAGE_PRIVACY_SCAN_VERSION
+                item["metadata"]["_contains_sensitive_data"] = contains_sensitive_data
 
     def add_tool(self, tool_def: dict[str, Any], *, index: int) -> None:
         label = _tool_label(tool_def) or f"Tool schema {index + 1}"
@@ -489,6 +504,36 @@ def _message_role(message: dict[str, Any]) -> str:
     return value if isinstance(value, str) else "message"
 
 
+def _message_identity_metadata(message: dict[str, Any], *, index: int) -> dict[str, Any]:
+    metadata: dict[str, Any] = {"message_index": index}
+    role = _message_role(message)
+    identity_keys = {"tool_call_id", "tool_use_id", "call_id"}
+    present_identity_keys = identity_keys.intersection(message)
+    if role == "tool":
+        if present_identity_keys - {"tool_call_id"}:
+            raise ValueError("Context message has conflicting tool-result identity fields")
+        identity = message.get("tool_call_id")
+        if identity is not None and (not isinstance(identity, str) or not identity or identity != identity.strip()):
+            raise ValueError("Context tool_call_id must be a non-empty string")
+        if identity is not None:
+            metadata["tool_call_id"] = identity
+    elif present_identity_keys:
+        raise ValueError("Context message has an identity without a canonical tool role")
+
+    if role == "assistant" and "tool_calls" in message:
+        raw_tool_calls = message["tool_calls"]
+        if not isinstance(raw_tool_calls, list):
+            raise ValueError("Context assistant tool_calls must be a list")
+        call_ids: list[str] = []
+        for tool_call in raw_tool_calls:
+            call_id = tool_call.get("id") if isinstance(tool_call, dict) else None
+            if not isinstance(call_id, str) or not call_id or call_id != call_id.strip() or call_id in call_ids:
+                raise ValueError("Context assistant tool call IDs must be unique non-empty strings")
+            call_ids.append(call_id)
+        metadata["_assistant_tool_call_ids"] = call_ids
+    return metadata
+
+
 def _message_text(message: dict[str, Any]) -> str:
     parts: list[str] = []
     content = message.get("content")
@@ -503,6 +548,43 @@ def _message_text(message: dict[str, Any]) -> str:
     if isinstance(message.get("tool_calls"), list):
         parts.append(_json_text(message["tool_calls"]))
     return "\n\n".join(part for part in parts if part)
+
+
+def context_usage_value_contains_sensitive_data(value: Any) -> bool:
+    """Detect credentials in exact structured values or JSON-encoded strings without rewriting them."""
+    pending = [(value, 0)]
+    nodes = 0
+    while pending:
+        current, depth = pending.pop()
+        nodes += 1
+        if depth > _CONTEXT_PRIVACY_SCAN_MAX_DEPTH or nodes > _CONTEXT_PRIVACY_SCAN_MAX_NODES:
+            return True
+        if isinstance(current, str):
+            if redact_text(current, max_chars=max(1, len(current))) != current:
+                return True
+            if not current.lstrip().startswith(("{", "[", '"')):
+                continue
+            try:
+                decoded = json.loads(current)
+            except json.JSONDecodeError:
+                continue
+            except RecursionError:
+                return True
+            if decoded != current:
+                pending.append((decoded, depth + 1))
+        elif isinstance(current, dict):
+            for key, item in current.items():
+                if is_sensitive_key(key):
+                    return True
+                pending.append((item, depth + 1))
+        elif isinstance(current, (list, tuple)):
+            pending.extend((item, depth + 1) for item in current)
+    return False
+
+
+def _message_contains_sensitive_data(message: dict[str, Any]) -> bool:
+    """Inspect structured and JSON-encoded request values before flattening them for detail display."""
+    return any(context_usage_value_contains_sensitive_data(value) for value in message.values())
 
 
 def _xml_sections(text: str) -> list[dict[str, Any]]:

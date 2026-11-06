@@ -99,6 +99,10 @@ class ReasoningNotSupportedError(ValueError):
     """
 
 
+class ReasoningBudgetTooLargeError(ReasoningNotSupportedError):
+    """The requested reasoning budget leaves no room for answer tokens."""
+
+
 class ResponsesAPIRequiredError(ValueError):
     """A model that cannot be sent through the Chat Completions API."""
 

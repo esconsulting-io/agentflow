@@ -9,7 +9,7 @@ from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 import contextlib
 import dataclasses
-from datetime import datetime
+from datetime import datetime, timezone
 import functools
 from functools import cached_property
 import hashlib
@@ -5619,12 +5619,16 @@ class Agent(PromptMixin, Executable):
             # Rejected final candidates must not survive a crash as visible
             # checkpoints. Persist only after response-format and blocking
             # guardrail checks approve the candidate.
+            delegation_state_message = None
             turn_budget_warning_message = self._append_turn_budget_warning_message(
                 context=context,
                 run_state=run_state,
             )
             try:
                 try:
+                    delegation_state_message = await self._append_active_delegation_state(
+                        context=context, request_context=run_state.request_context
+                    )
                     turn_stream = self._process_chat_turn(
                         context,
                         durable_stream=not has_private_final_candidate,
@@ -5717,6 +5721,12 @@ class Agent(PromptMixin, Executable):
                         context=context,
                         warning_message=turn_budget_warning_message,
                     )
+                    if delegation_state_message is not None:
+                        context.conversation_history[:] = [
+                            message
+                            for message in context.conversation_history
+                            if message is not delegation_state_message
+                        ]
             except _RETRYABLE_TURN_STREAM_EXCEPTIONS as exc:
                 if (
                     isinstance(exc, ResponsesPreOutputEOFError)
@@ -6075,6 +6085,54 @@ class Agent(PromptMixin, Executable):
             _record_context_error(context, "Agent.supersede retried attempt row", cleanup_exc)
         context.assistant_message_state_part_id = None
         context.assistant_message_state = None
+
+    async def _append_active_delegation_state(
+        self, *, context: ExecutionContext, request_context: RuntimeContext
+    ) -> dict[str, Any] | None:
+        if context.parent_call_id is not None or not context.conversation_id or not self._db_agent_id:
+            return None
+        if not self.list_sub_agents():
+            return None
+        from framework.services.sub_agent_messaging_service import list_observed_sub_agent_tasks
+
+        runtime = build_tool_runtime_context(
+            call_id=context.call_id,
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            conversation_id=context.conversation_id,
+            agent_id=self._db_agent_id,
+            tenant_id=get_tenant_id(),
+            user_id=get_user_id(),
+            request_context=request_context,
+        )
+        observation_started_at = datetime.now(timezone.utc).isoformat()
+        tasks, total = await list_observed_sub_agent_tasks(runtime)
+        observation_completed_at = datetime.now(timezone.utc).isoformat()
+        context.add_custom_metric("active_immediate_background_task_count", total)
+        message = _active_turn_system_message(
+            "Observed immediate background sub-agent task snapshot (UTC observation interval below):\n"
+            + json.dumps(
+                {
+                    "observation_started_at": observation_started_at,
+                    "observation_completed_at": observation_completed_at,
+                    "active_task_count": total,
+                    "tasks": tasks,
+                    "truncated": total > len(tasks),
+                }
+            )
+            + "\nReport counts and statuses as observed during this interval, not as continuously current state. "
+            "Tasks can change while you generate a response. Queued means awaiting a worker claim, possibly after "
+            "an earlier attempt; running means claimed and unfinished, including tool, provider or child waits, "
+            "not necessarily active model execution. These immediate tasks had not reached terminal state at "
+            "observation; their status does not establish descendant health. Report deeper status as last reported "
+            "or unverified unless current descendant evidence supports it. Send changed constraints or acceptance "
+            "to the existing exact task_id; do not duplicate work. Do not claim that all work is finalized while "
+            "active_task_count is nonzero. You may give an interim answer and continue independent work. Completion "
+            "is pushed automatically. A truncated page omits active tasks. Tools validate current status when you "
+            "act on a task."
+        )
+        context.conversation_history.append(message)
+        return message
 
     def _append_turn_budget_warning_message(
         self,

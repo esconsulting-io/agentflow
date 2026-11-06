@@ -97,6 +97,9 @@ PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 # verbatim rather than replaced by canned wording — but it must never reach the
 # user as a bare ``internal_error``.
 REASONING_ERROR_TYPE = "ReasoningNotSupportedError"
+REASONING_BUDGET_TOO_LARGE_MESSAGE = (
+    "The reasoning budget leaves no room for the model's answer. Increase max tokens or lower the reasoning budget."
+)
 RESPONSES_API_REQUIRED_ERROR_TYPE = "ResponsesAPIRequiredError"
 
 # Error types whose root cause is "the request no longer fits the model's
@@ -310,6 +313,8 @@ def _category_from_error(
         return "budget_enforcement"
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
+    if error_type == "ReasoningBudgetTooLargeError":
+        return "validation_error"
     if (
         error_type
         in {
@@ -467,6 +472,8 @@ def classify_agent_chat_error(
         result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
     elif effective_error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
         result["user_message"] = _CHARGE_UNKNOWN_USER_MESSAGE
+    elif effective_error_type == "ReasoningBudgetTooLargeError":
+        result["user_message"] = REASONING_BUDGET_TOO_LARGE_MESSAGE
     elif effective_error_type == REASONING_ERROR_TYPE and (reasoning_message := _clean_string(effective_error_message)):
         result["user_message"] = reasoning_message
     elif effective_error_type == RESPONSES_API_REQUIRED_ERROR_TYPE and (

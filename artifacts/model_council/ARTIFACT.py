@@ -5,7 +5,7 @@ from framework.artifacts import artifact
 
 @artifact(
     required_tools=("model_council",),
-    artifact_type="model_council",
+    name="model_council",
     label="Model Council",
     icon="chats",
     default_status="Complete",

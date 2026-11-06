@@ -102,7 +102,7 @@ MAGAZINE_PROGRESS_UPDATES = (
 )
 
 @artifact(
-    artifact_type="magazine",
+    name="magazine",
     label="Magazine",
     stream_progress=True,
     progress_updates=MAGAZINE_PROGRESS_UPDATES,

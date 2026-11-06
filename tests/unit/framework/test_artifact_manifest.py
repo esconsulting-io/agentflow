@@ -44,7 +44,7 @@ def test_manifest_exposes_event_action_follow_up_metadata():
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type=type_name,
+            name=type_name,
             label="Follow Up Test",
             actions={
                 "choice_selected": EventAction(triggers_follow_up=True),

@@ -185,12 +185,12 @@ def _default_artifacts_root() -> Path:
     return Path(__file__).resolve().parents[2] / "artifacts"
 
 
-def _artifact_module_name(type_name: str) -> str:
-    return f"framework.artifacts._discovered.{type_name}"
+def _artifact_module_name(name: str) -> str:
+    return f"framework.artifacts._discovered.{name}"
 
 
-def _artifact_module_loaded_from(type_name: str, path: Path) -> bool:
-    module = sys.modules.get(_artifact_module_name(type_name))
+def _artifact_module_loaded_from(name: str, path: Path) -> bool:
+    module = sys.modules.get(_artifact_module_name(name))
     if module is None:
         return False
     spec = getattr(module, "__spec__", None)
@@ -200,14 +200,14 @@ def _artifact_module_loaded_from(type_name: str, path: Path) -> bool:
     return Path(origin).resolve() == path.resolve()
 
 
-def _import_artifact_module(type_name: str, path: Path) -> None:
+def _import_artifact_module(name: str, path: Path) -> None:
     """Import one ``ARTIFACT.py`` so its ``@artifact`` side-effect fires.
 
     Uses a stable ``framework.artifacts._discovered.<type>`` module name so
     sys.modules caches the import; subsequent scans short-circuit and do not
     re-fire the decorator.
     """
-    module_name = _artifact_module_name(type_name)
+    module_name = _artifact_module_name(name)
     if module_name in sys.modules:
         return
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -394,14 +394,14 @@ def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -
             )
             import_skipped = True
             continue
-        # Folder-name ↔ ``@artifact(artifact_type=...)`` kwarg must match. Catches
+        # Folder-name ↔ ``@artifact(name=...)`` kwarg must match. Catches
         # the common copy-the-template-and-forget-to-rename-type bug where
         # the decorator registers under the template's placeholder name.
         if type_dir.name not in _DEFAULTS:
             msg = (
                 f"Artifact folder {type_dir.name!r} imported but no entry "
                 f"matching that name appeared in _DEFAULTS. Ensure "
-                f"ARTIFACT.py declares @artifact(artifact_type={type_dir.name!r}, ...)."
+                f"ARTIFACT.py declares @artifact(name={type_dir.name!r}, ...)."
             )
             if strict:
                 raise ValueError(msg)

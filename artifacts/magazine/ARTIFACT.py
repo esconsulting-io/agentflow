@@ -22,7 +22,7 @@ MAGAZINE_PROGRESS_UPDATES = (
 
 
 @artifact(
-    artifact_type="magazine",
+    name="magazine",
     label="Magazine",
     icon="article",
     default_status="Ready",

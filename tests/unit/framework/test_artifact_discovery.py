@@ -108,7 +108,7 @@ class TestArtifactDecorator:
         from framework.artifacts.defaults import _DEFAULTS
         from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
-        @artifact(description="Test fixture artifact.", type="test_decorator_basic", label="Test")
+        @artifact(description="Test fixture artifact.", name="test_decorator_basic", label="Test")
         def summarize(content):
             """**Test:** `<test_decorator_basic><x>...</x></test_decorator_basic>`"""
             return {"x": content.get("x")}
@@ -124,7 +124,7 @@ class TestArtifactDecorator:
         # The common docstring shape: first line inline with opening ``"""``,
         # later lines indented to match the source. The decorator must strip
         # the source indentation so the LLM doesn't see ragged indentation.
-        @artifact(description="Test fixture artifact.", type="test_docstring", label="Test")
+        @artifact(description="Test fixture artifact.", name="test_docstring", label="Test")
         def summarize(content):
             """**Test:**
             `<test_docstring><x>...</x></test_docstring>`
@@ -145,11 +145,11 @@ class TestArtifactDecorator:
 
         with pytest.raises(ValueError, match="teaching body is empty"):
 
-            @artifact(description="Test fixture artifact.", type="test_empty_doc", label="Test")
+            @artifact(description="Test fixture artifact.", name="test_empty_doc", label="Test")
             def summarize(content):
                 return {}
 
-        @artifact(description="Test fixture artifact.", type="test_tool_doc", label="Test", llm_authored=False)
+        @artifact(description="Test fixture artifact.", name="test_tool_doc", label="Test", llm_authored=False)
         def summarize_tool_produced(content):
             return {}
 
@@ -163,7 +163,7 @@ class TestArtifactDecorator:
         from framework.artifacts.defaults import _DEFAULTS
 
         @artifact(
-            artifact_type="test_metadata",
+            name="test_metadata",
             label="Full Meta",
             icon="sparkles",
             default_status="Ready",
@@ -198,28 +198,35 @@ class TestArtifactDecorator:
 
         with pytest.raises(TypeError, match="description"):
 
-            @artifact(type="test_desc_required", label="The Label")
+            @artifact(name="test_desc_required", label="The Label")
             def summarize(content):
                 """Fixture tag contract."""
                 return {}
+
+    @pytest.mark.parametrize("legacy_keyword", ["artifact_type", "type"])
+    def test_legacy_identifier_keywords_are_rejected(self, isolated_registries, legacy_keyword):
+        from framework.artifacts import artifact
+
+        with pytest.raises(TypeError, match="unexpected keyword argument"):
+            artifact(**{legacy_keyword: "legacy_name", "label": "Legacy", "description": "Fixture."})
 
     def test_blank_description_is_rejected(self, isolated_registries):
         from framework.artifacts import artifact
 
         with pytest.raises(ValueError, match="requires a non-empty description"):
 
-            @artifact(description="   ", type="test_desc_blank", label="The Label")
+            @artifact(description="   ", name="test_desc_blank", label="The Label")
             def summarize(content):
                 """Fixture tag contract."""
                 return {}
 
-    def test_artifact_type_alias_accepts_single_agent_name(self, isolated_registries):
+    def test_artifact_accepts_single_agent_default(self, isolated_registries):
         from framework.artifacts import artifact
         from framework.artifacts.defaults import _DEFAULTS
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type="test_agent_single_name",
+            name="test_agent_single_name",
             label="Test",
             agent="MainAgent",
         )
@@ -233,7 +240,7 @@ class TestArtifactDecorator:
         from framework.artifacts import artifact
         from framework.artifacts.defaults import _DEFAULTS
 
-        @artifact(description="Test fixture artifact.", artifact_type="test_agent_opt_out", label="Test", agent=[])
+        @artifact(description="Test fixture artifact.", name="test_agent_opt_out", label="Test", agent=[])
         def summarize(content):
             """Fixture tag contract."""
             return {}
@@ -246,7 +253,7 @@ class TestArtifactDecorator:
 
         @artifact(
             description="Test fixture artifact.",
-            artifact_type="test_agent_specific",
+            name="test_agent_specific",
             label="Test",
             agent=["RecordsAgent"],
         )
@@ -263,7 +270,7 @@ class TestArtifactDecorator:
 
             @artifact(
                 description="Test fixture artifact.",
-                artifact_type="test_agent_whitespace",
+                name="test_agent_whitespace",
                 label="Test",
                 agent=[" MainAgent "],
             )
@@ -275,7 +282,7 @@ class TestArtifactDecorator:
 
             @artifact(
                 description="Test fixture artifact.",
-                artifact_type="test_agent_duplicate",
+                name="test_agent_duplicate",
                 label="Test",
                 agent=["MainAgent", "MainAgent"],
             )
@@ -286,14 +293,14 @@ class TestArtifactDecorator:
     def test_duplicate_type_raises(self, isolated_registries):
         from framework.artifacts import artifact
 
-        @artifact(description="Test fixture artifact.", type="test_dup", label="Test")
+        @artifact(description="Test fixture artifact.", name="test_dup", label="Test")
         def first(content):
             """Fixture tag contract."""
             return {}
 
         with pytest.raises(ValueError, match="Duplicate @artifact registration"):
 
-            @artifact(description="Test fixture artifact.", type="test_dup", label="Test")
+            @artifact(description="Test fixture artifact.", name="test_dup", label="Test")
             def second(content):
                 """Fixture tag contract."""
                 return {}
@@ -306,9 +313,9 @@ class TestArtifactDecorator:
             """Fixture tag contract."""
             return {}
 
-        decorated = artifact(description="Test fixture artifact.", type="test_reregister", label="Test")(summarize)
+        decorated = artifact(description="Test fixture artifact.", name="test_reregister", label="Test")(summarize)
         # Re-applying the decorator with the same function must not raise.
-        decorated_again = artifact(description="Test fixture artifact.", type="test_reregister", label="Test")(
+        decorated_again = artifact(description="Test fixture artifact.", name="test_reregister", label="Test")(
             summarize
         )
         assert decorated is summarize
@@ -331,14 +338,14 @@ class TestArtifactDecorator:
 
         with pytest.raises(ValueError):
             artifact(
-                description="Test fixture artifact.", type=bad_type, label="x"
+                description="Test fixture artifact.", name=bad_type, label="x"
             )  # rejected at decorator call, before fn is seen
 
     def test_empty_label_rejected(self, isolated_registries):
         from framework.artifacts import artifact
 
         with pytest.raises(ValueError, match="non-empty label"):
-            artifact(description="Test fixture artifact.", type="ok_name", label="")
+            artifact(description="Test fixture artifact.", name="ok_name", label="")
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +361,7 @@ class TestTeachingBodyResolution:
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="fromfile_type", label="FromFile")
+@artifact(description="Fixture artifact.", name="fromfile_type", label="FromFile")
 def summarize(content, _type):
     """docstring should be ignored when PROMPT.md is present."""
     return {}
@@ -379,7 +386,7 @@ def summarize(content, _type):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="doconly_type", label="DocOnly")
+@artifact(description="Fixture artifact.", name="doconly_type", label="DocOnly")
 def summarize(content, _type):
     """**DocOnly:** docstring used when no PROMPT.md."""
     return {}
@@ -399,7 +406,7 @@ def summarize(content, _type):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="empty_type", label="Empty", llm_authored=False)
+@artifact(description="Fixture artifact.", name="empty_type", label="Empty", llm_authored=False)
 def summarize(content, _type):
     return {}
 """,
@@ -471,7 +478,7 @@ class TestRegisterCachedToolArtifact:
         from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
         from framework.tools.result_summarizers import _REGISTRY, TTL_CRM, register_cached_tool
 
-        @artifact(description="Test fixture artifact.", type="cache_ref_fixture", label="Cache Ref Fixture")
+        @artifact(description="Test fixture artifact.", name="cache_ref_fixture", label="Cache Ref Fixture")
         def summarize(content):
             """Stub teaching prompt."""
             return {}
@@ -514,7 +521,7 @@ class TestFilesystemDiscovery:
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="fixture_type", label="Fixture")
+@artifact(description="Fixture artifact.", name="fixture_type", label="Fixture")
 def summarize(content):
     """**Fixture:** teaching prompt for tests."""
     return {"x": content.get("x")}
@@ -541,7 +548,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="should_not_register", label="Template")
+@artifact(description="Fixture artifact.", name="should_not_register", label="Template")
 def summarize(content):
     """stub"""
     return {}
@@ -597,7 +604,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="idempotent", label="Idempotent")
+@artifact(description="Fixture artifact.", name="idempotent", label="Idempotent")
 def summarize(content):
     """stub"""
     return {}
@@ -618,9 +625,9 @@ def summarize(content):
         assert "idempotent" in _DEFAULTS
         assert not any("idempotent" in message and "shadows" in message for message in warnings)
 
-    def test_folder_name_must_match_type_kwarg(self, isolated_registries, tmp_path: Path, monkeypatch):
+    def test_folder_name_must_match_name_kwarg(self, isolated_registries, tmp_path: Path, monkeypatch):
         # Common bug: dev copies _template/, renames the folder, forgets to
-        # update @artifact(type=...). The decorator registers under the
+        # update @artifact(name=...). The decorator registers under the
         # template's placeholder name while the folder says something else.
         # Default mode: warn loudly so it's noticed.
         from framework.artifacts import defaults
@@ -631,7 +638,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="wrong_name", label="Mismatched")
+@artifact(description="Fixture artifact.", name="wrong_name", label="Mismatched")
 def summarize(content):
     '''Fixture tag contract.'''
     return {}
@@ -651,7 +658,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="wrong_name", label="Mismatched")
+@artifact(description="Fixture artifact.", name="wrong_name", label="Mismatched")
 def summarize(content):
     '''Fixture tag contract.'''
     return {}
@@ -686,7 +693,7 @@ class TestExternalRootsUnion:
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="extension_only_type", label="Extension")
+@artifact(description="Fixture artifact.", name="extension_only_type", label="Extension")
 def summarize(content):
     """Extension-shipped artifact."""
     return {}
@@ -714,7 +721,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="shadowed_type", label="Extension Version")
+@artifact(description="Fixture artifact.", name="shadowed_type", label="Extension Version")
 def summarize(content):
     """Extension attempt to shadow a framework artifact."""
     return {"extension": True}
@@ -814,7 +821,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="shadowed_type", label="Base Version")
+@artifact(description="Fixture artifact.", name="shadowed_type", label="Base Version")
 def summarize(content):
     """Base artifact."""
     return {"base": True}
@@ -826,7 +833,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="shadowed_type", label="Extension Version")
+@artifact(description="Fixture artifact.", name="shadowed_type", label="Extension Version")
 def summarize(content):
     """Extension artifact."""
     return {"extension": True}
@@ -856,7 +863,7 @@ def summarize(content):
 from framework.artifacts import artifact
 
 
-@artifact(description="Fixture artifact.", type="shadowed_type", label="Base Version")
+@artifact(description="Fixture artifact.", name="shadowed_type", label="Base Version")
 def summarize(content):
     """Base replacement for a framework artifact."""
     return {"base": True}
@@ -959,7 +966,7 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
         """
 from framework.artifacts import artifact
 
-@artifact(description="Late extension", type="late_discovery_fixture", label="Late", stream_result=False)
+@artifact(description="Late extension", name="late_discovery_fixture", label="Late", stream_result=False)
 def summarize(content, _type):
     '''Fixture tag contract.'''
     return {}
@@ -1000,7 +1007,7 @@ from framework.artifacts import artifact
 
 @artifact(
     description="Server-owned type",
-    type="flaky_locked_fixture",
+    name="flaky_locked_fixture",
     label="Flaky",
     llm_authored=False,
     server_managed_state_keys=frozenset({{"locked"}}),

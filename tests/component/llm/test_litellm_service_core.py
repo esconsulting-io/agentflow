@@ -33,6 +33,7 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.model_registry import (
     ModelSpec,
+    ReasoningBudgetTooLargeError,
     ReasoningCapabilities,
     ReasoningConfig,
     ReasoningNotSupportedError,
@@ -1966,12 +1967,22 @@ async def test_budget_mode_reaches_anthropic_as_a_native_thinking_budget(service
 
 
 @pytest.mark.asyncio
-async def test_budget_mode_is_validated_against_max_tokens_like_the_effort_path(service):
+@pytest.mark.parametrize("provider", ["anthropic", "openrouter"])
+async def test_budget_mode_is_validated_against_max_tokens_like_the_effort_path(service, provider):
     """A budget that does not fit under max_tokens is rejected before dispatch."""
     model = "anthropic/claude-sonnet-4-5-20250929"
+    spec = get_model_spec(model)
+    assert spec is not None
+    if provider == "openrouter":
+        from dataclasses import replace
+
+        model = "openrouter/test/reasoning-model"
+        spec = replace(spec, provider="openrouter", thinking_mechanism=None)
+    service.enable_cost_tracking = False
     with (
         _anthropic_dispatch(model) as mock_litellm,
-        pytest.raises(ReasoningNotSupportedError, match="must exceed reasoning budget 4096"),
+        patch("framework.llm.litellm_service.get_model_spec", return_value=spec),
+        pytest.raises(ReasoningBudgetTooLargeError, match="must exceed reasoning budget 4096"),
     ):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
@@ -2010,22 +2021,31 @@ async def test_background_pin_dispatches_a_title_sized_call_on_budget_models(ser
 
 
 @pytest.mark.asyncio
-async def test_include_reasoning_is_rejected_for_non_openrouter_models(service):
+@pytest.mark.parametrize(
+    ("method", "model", "include_reasoning"),
+    [
+        ("create_chat_completion", "anthropic/claude-sonnet-4-5-20250929", False),
+        ("create_response", "openai/gpt-5.4", False),
+        ("create_response", "openai/gpt-5.4", True),
+    ],
+)
+async def test_include_reasoning_is_rejected_for_non_openrouter_models(service, method, model, include_reasoning):
     """Reasoning-output visibility is an OpenRouter control; never silently dropped."""
-    model = "anthropic/claude-sonnet-4-5-20250929"
     with (
         _anthropic_dispatch(model) as mock_litellm,
         pytest.raises(ReasoningNotSupportedError, match="OpenRouter control"),
     ):
-        await service.create_chat_completion(
+        mock_litellm.aresponses = AsyncMock()
+        await getattr(service, method)(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
             temperature=0.3,
             stream=False,
             reasoning=ReasoningConfig(mode="effort", effort="low"),
-            include_reasoning=False,
+            include_reasoning=include_reasoning,
         )
     assert mock_litellm.acompletion.await_count == 0
+    assert mock_litellm.aresponses.await_count == 0
 
 
 @pytest.mark.asyncio

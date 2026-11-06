@@ -69,42 +69,42 @@ class ArtifactProgressContractError(ToolError):
         )
 
 
-def _missing_artifact_progress_contract(artifact_type: str, *, owner_label: str) -> ArtifactProgressContractError:
+def _missing_artifact_progress_contract(name: str, *, owner_label: str) -> ArtifactProgressContractError:
     return ArtifactProgressContractError(
-        f"Artifact type {artifact_type!r} must declare stream_progress and progress_updates.",
+        f"Artifact type {name!r} must declare stream_progress and progress_updates.",
         tool_name=owner_label,
     )
 
 
 def _resolve_artifact_default(
-    artifact_type: str | None = None,
+    name: str | None = None,
     artifact_default: ArtifactDefault | None = None,
 ) -> ArtifactDefault | None:
     if artifact_default is not None:
         return artifact_default
-    if not artifact_type:
+    if not name:
         return None
-    return get_artifact_default(artifact_type)
+    return get_artifact_default(name)
 
 
 def artifact_uses_progress_stream(
-    artifact_type: str | None = None,
+    name: str | None = None,
     *,
     artifact_default: ArtifactDefault | None = None,
 ) -> bool:
     """Return True when an artifact type declares reusable progress copy."""
-    resolved = _resolve_artifact_default(artifact_type, artifact_default)
+    resolved = _resolve_artifact_default(name, artifact_default)
     return bool(resolved and resolved.stream_progress and resolved.progress_updates)
 
 
 def artifact_progress_update(
-    artifact_type: str | None = None,
+    name: str | None = None,
     *,
     index: int = 0,
     artifact_default: ArtifactDefault | None = None,
 ) -> ProgressPhrase | None:
     """Return a clamped progress update from an artifact's default metadata."""
-    resolved = _resolve_artifact_default(artifact_type, artifact_default)
+    resolved = _resolve_artifact_default(name, artifact_default)
     if resolved is None or not artifact_uses_progress_stream(artifact_default=resolved):
         return None
     safe_index = max(0, min(index, len(resolved.progress_updates) - 1))
@@ -112,13 +112,13 @@ def artifact_progress_update(
 
 
 def artifact_progress_state(
-    artifact_type: str | None = None,
+    name: str | None = None,
     *,
     index: int = 0,
     artifact_default: ArtifactDefault | None = None,
 ) -> dict[str, str]:
     """Return artifact state fields consumed by registered artifact renderers."""
-    update = artifact_progress_update(artifact_type, index=index, artifact_default=artifact_default)
+    update = artifact_progress_update(name, index=index, artifact_default=artifact_default)
     if update is None:
         return {}
     return {
@@ -129,19 +129,19 @@ def artifact_progress_state(
 
 def artifact_progress_payload(
     artifact_id: str,
-    artifact_type: str | None = None,
+    name: str | None = None,
     *,
     index: int = 0,
     artifact_default: ArtifactDefault | None = None,
 ) -> dict[str, Any] | None:
     """Build an ``ArtifactProgress`` live-delta payload from artifact defaults."""
-    resolved = _resolve_artifact_default(artifact_type, artifact_default)
-    state = artifact_progress_state(artifact_type, index=index, artifact_default=resolved)
+    resolved = _resolve_artifact_default(name, artifact_default)
+    state = artifact_progress_state(name, index=index, artifact_default=resolved)
     if not resolved or not state:
         return None
     return ArtifactProgress(
         artifact_id=artifact_id,
-        artifact_type=artifact_type or resolved.name,
+        artifact_type=name or resolved.name,
         phase=state["progress_phase"],
         status=state["status_label"],
     ).model_dump(exclude_none=True)
@@ -211,7 +211,7 @@ def artifact_progress_payload_from_updates(
 
 
 def require_artifact_progress_state(
-    artifact_type: str,
+    name: str,
     *,
     index: int,
     progress_updates: Sequence[ProgressPhrase] | None = None,
@@ -220,16 +220,16 @@ def require_artifact_progress_state(
     """Return artifact progress state, requiring registered artifact progress metadata."""
     if progress_updates is not None:
         return artifact_progress_state_from_updates(progress_updates, index=index, owner_label=owner_label)
-    resolved = _resolve_artifact_default(artifact_type)
+    resolved = _resolve_artifact_default(name)
     if not artifact_uses_progress_stream(artifact_default=resolved):
-        raise _missing_artifact_progress_contract(artifact_type, owner_label=owner_label)
+        raise _missing_artifact_progress_contract(name, owner_label=owner_label)
     assert resolved is not None
     return artifact_progress_state_from_updates(resolved.progress_updates, index=index, owner_label=owner_label)
 
 
 def require_artifact_progress_payload(
     artifact_id: str,
-    artifact_type: str,
+    name: str,
     *,
     index: int,
     progress_updates: Sequence[ProgressPhrase] | None = None,
@@ -239,18 +239,18 @@ def require_artifact_progress_payload(
     if progress_updates is not None:
         return artifact_progress_payload_from_updates(
             artifact_id,
-            artifact_type,
+            name,
             progress_updates,
             index=index,
             owner_label=owner_label,
         )
-    resolved = _resolve_artifact_default(artifact_type)
+    resolved = _resolve_artifact_default(name)
     if not artifact_uses_progress_stream(artifact_default=resolved):
-        raise _missing_artifact_progress_contract(artifact_type, owner_label=owner_label)
+        raise _missing_artifact_progress_contract(name, owner_label=owner_label)
     assert resolved is not None
     return artifact_progress_payload_from_updates(
         artifact_id,
-        artifact_type,
+        name,
         resolved.progress_updates,
         index=index,
         owner_label=owner_label,
@@ -259,7 +259,7 @@ def require_artifact_progress_payload(
 
 async def advance_artifact_progress(
     artifact_id: str,
-    artifact_type: str,
+    name: str,
     index: int,
     progress_updates: Sequence[ProgressPhrase] | None = None,
     owner_label: str = "Artifact producer",
@@ -270,7 +270,7 @@ async def advance_artifact_progress(
     state_update = {
         "stream_status": "executing",
         **require_artifact_progress_state(
-            artifact_type,
+            name,
             index=index,
             progress_updates=progress_updates,
             owner_label=owner_label,
@@ -281,7 +281,7 @@ async def advance_artifact_progress(
         raise RuntimeError(f"Artifact {artifact_id} disappeared while advancing progress")
     return require_artifact_progress_payload(
         artifact_id,
-        artifact_type,
+        name,
         index=index,
         progress_updates=progress_updates,
         owner_label=owner_label,
@@ -383,17 +383,17 @@ def artifact_result_delta_payload(
     ).model_dump(exclude_none=True)
 
 
-def terminal_artifact_state(artifact_type: str, stream_status: str) -> dict[str, Any]:
+def terminal_artifact_state(name: str, stream_status: str) -> dict[str, Any]:
     """Build the persisted ``state`` patch for an artifact's terminal status.
 
-    Pure function of ``artifact_type`` + ``stream_status`` (no middleware
+    Pure function of ``name`` + ``stream_status`` (no middleware
     instance state), so the reflection-reject supersede path can reuse the
     exact patch the streaming finalize/rescue paths write.
     """
     state: dict[str, Any] = {"stream_status": stream_status}
     if stream_status in {"complete", "error", "cancelled"} and artifact_uses_progress_stream(
-        artifact_type,
-        artifact_default=get_artifact_default(artifact_type),
+        name,
+        artifact_default=get_artifact_default(name),
     ):
         state.update({"status_label": None, "progress_phase": None})
     return state

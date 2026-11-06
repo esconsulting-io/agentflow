@@ -13,21 +13,21 @@ from framework.artifacts.specs import (
 from framework.artifacts.summarizers import _SUMMARIZERS
 
 
-def artifact_manifest(type_name: str) -> dict[str, Any] | None:
+def artifact_manifest(name: str) -> dict[str, Any] | None:
     """Return the generated manifest for one registered artifact type."""
-    if type_name not in _DEFAULTS:
+    if name not in _DEFAULTS:
         load_artifact_defaults()
-    default = _DEFAULTS.get(type_name)
+    default = _DEFAULTS.get(name)
     if default is None:
         return None
 
-    action_surface = resolve_artifact_action_surface(type_name, default.actions, backend_mode="replace")
+    action_surface = resolve_artifact_action_surface(name, default.actions, backend_mode="replace")
     state_actions = tuple(default.actions or ())
     event_actions = action_surface.event_actions
     backend_actions = action_surface.backend_actions
 
-    state_schema = get_state_schema(type_name)
-    content_schema = get_content_schema(type_name)
+    state_schema = get_state_schema(name)
+    content_schema = get_content_schema(name)
     return {
         "type": default.name,
         "display": default.label,
@@ -53,7 +53,7 @@ def artifact_manifest(type_name: str) -> dict[str, Any] | None:
 def artifact_manifests() -> list[dict[str, Any]]:
     """Return manifests for every discovered base/framework/extension artifact."""
     load_artifact_defaults()
-    return [manifest for type_name in sorted(_DEFAULTS) if (manifest := artifact_manifest(type_name)) is not None]
+    return [manifest for name in sorted(_DEFAULTS) if (manifest := artifact_manifest(name)) is not None]
 
 
 __all__ = ["artifact_manifest", "artifact_manifests"]

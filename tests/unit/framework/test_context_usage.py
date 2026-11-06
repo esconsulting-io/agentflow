@@ -318,6 +318,49 @@ def test_build_context_usage_snapshot_groups_system_blocks_and_tool_schemas(monk
     assert categories["tools"]["items"][0]["label"] == "search_records"
 
 
+def test_build_context_usage_snapshot_preserves_outbound_chat_tool_result_identity(monkeypatch):
+    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
+    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+
+    from framework.models.enums import MessageRole
+
+    snapshot = build_context_usage_snapshot(
+        model="openai/gpt-5.4",
+        messages=[
+            {
+                "role": MessageRole.TOOL,
+                "tool_call_id": "call_private",
+                "name": "private_tool",
+                "content": '{"status":"ok","value":"private result"}',
+            },
+        ],
+        tools=[],
+    )
+
+    items = snapshot["detail"]["categories"][-1]["items"]
+    assert len(items) == 1
+    assert items[0]["source_type"] == MessageRole.TOOL.value
+    assert items[0]["metadata"] == {
+        "message_index": 0,
+        "tool_call_id": "call_private",
+        "_privacy_scan_version": context_usage.CONTEXT_USAGE_PRIVACY_SCAN_VERSION,
+        "_contains_sensitive_data": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"role": "tool", "tool_call_id": "call_1", "tool_use_id": "toolu_1", "content": "result"},
+        {"role": "tool", "call_id": "call_1", "content": "result"},
+        {"role": "assistant", "tool_call_id": "call_1", "content": "result"},
+    ],
+)
+def test_context_usage_rejects_conflicting_or_noncanonical_tool_result_identity(message):
+    with pytest.raises(ValueError, match="identity|fields"):
+        context_usage._message_identity_metadata(message, index=0)
+
+
 def test_build_context_usage_snapshot_separates_system_runtime_blocks(monkeypatch):
     monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
     monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)

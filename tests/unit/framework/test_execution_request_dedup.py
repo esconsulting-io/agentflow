@@ -29,6 +29,7 @@ from framework.database.base import (
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event
@@ -5020,17 +5021,19 @@ async def test_non_stream_run_event_finalized_failure_persists_error_message(mon
 
 
 @pytest.mark.asyncio
-async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch):
+@pytest.mark.parametrize("error_class", [RuntimeError, ReasoningNotSupportedError, ReasoningBudgetTooLargeError])
+async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch, error_class):
     from app.endpoints import execution as exec_mod
 
     _, release_lock_mock = _patch_common_chat_dependencies(
         monkeypatch,
         exec_mod,
         lock_acquired=True,
-        runtime_kwargs_error=RuntimeError("runtime kwargs failure"),
+        runtime_kwargs_error=error_class("runtime kwargs failure"),
     )
 
-    with pytest.raises(HTTPException, match="Internal error") as exc_info:
+    expected_exception = HTTPException if error_class is RuntimeError else error_class
+    with pytest.raises(expected_exception) as exc_info:
         await exec_mod.chat_with_agent(
             _build_request(exec_mod),
             id="AnyAgent",
@@ -5038,7 +5041,16 @@ async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch
             credentials=None,
         )
 
-    assert exc_info.value.status_code == 500
+    if error_class is RuntimeError:
+        assert exc_info.value.status_code == 500
+    else:
+        assert type(exc_info.value) is error_class
+        settlement = exec_mod.agent_chat_runtime.settle_conversation_run.call_args.kwargs
+        assert settlement["status"] == "failed"
+        assert settlement["error_info"]["error_type"] == error_class.__name__
+        assert settlement["error_info"]["error_category"] == (
+            "validation_error" if error_class is ReasoningBudgetTooLargeError else "model_policy"
+        )
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 

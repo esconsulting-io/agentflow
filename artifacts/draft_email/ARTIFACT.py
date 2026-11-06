@@ -38,7 +38,7 @@ class DraftEmailContent(BaseModel):
 
 
 @artifact(
-    artifact_type="draft_email",
+    name="draft_email",
     label="Email",
     icon="email",
     actions={"sent": StateAction(timestamp_key="sent_at")},

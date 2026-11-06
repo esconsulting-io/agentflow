@@ -21,6 +21,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
+from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
 from app.endpoints.conversation_title_generation import (
     generate_title_background as _generate_title_background,
     log_title_generation_error as _log_title_generation_error,
@@ -72,11 +73,17 @@ from app.schemas.goals import (
     goal_overview_response,
 )
 from framework.agents.agent import Agent
+from framework.artifacts.child_drafts import withhold_artifact_drafts
 from framework.budget.context import budget_context_scope
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.tool_context import get_knowledge_base_scope
-from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
+from framework.context_usage import (
+    CONTEXT_USAGE_PRIVACY_SCAN_VERSION,
+    context_usage_detail_from_metrics,
+    context_usage_value_contains_sensitive_data,
+    public_context_usage_from_metrics,
+)
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -128,6 +135,7 @@ from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
+from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_candidate_conversation
@@ -187,6 +195,66 @@ CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
 COMPARE_VARIANT_SETTLE_WAIT_SECONDS = 1.0
 COMPARE_VARIANT_SETTLE_POLL_INTERVAL_SECONDS = 0.05
+
+
+def _context_metadata_redaction_limits(value: Any) -> tuple[int, int, int]:
+    """Size redaction bounds to the captured JSON metadata, avoiding false truncation changes."""
+    max_depth = 1
+    max_items = 1
+    max_string = 1
+    pending = [(value, 0)]
+    while pending:
+        current, depth = pending.pop()
+        max_depth = max(max_depth, depth + 1)
+        if isinstance(current, dict):
+            max_items = max(max_items, len(current))
+            pending.extend((item, depth + 1) for item in current.values())
+        elif isinstance(current, (list, tuple)):
+            max_items = max(max_items, len(current))
+            pending.extend((item, depth + 1) for item in current)
+        elif isinstance(current, str):
+            max_string = max(max_string, len(current))
+    return max_depth, max_items, max_string
+
+
+def _context_usage_json_segments(content: str) -> list[Any]:
+    values = []
+    for segment in content.split("\n\n"):
+        if not segment.lstrip().startswith(("{", "[")):
+            continue
+        try:
+            values.append(json.loads(segment))
+        except json.JSONDecodeError:
+            continue
+    return values
+
+
+def _context_usage_assistant_call_ids(item: dict[str, Any]) -> tuple[list[str], bool]:
+    metadata = item["metadata"]
+    if "_assistant_tool_call_ids" in metadata:
+        call_ids = metadata["_assistant_tool_call_ids"]
+        if (
+            not isinstance(call_ids, list)
+            or any(not isinstance(call_id, str) or not call_id or call_id != call_id.strip() for call_id in call_ids)
+            or len(call_ids) != len(set(call_ids))
+        ):
+            return [], True
+        return call_ids, False
+    if metadata.get("_privacy_scan_version") == CONTEXT_USAGE_PRIVACY_SCAN_VERSION:
+        return [], False
+
+    call_ids: list[str] = []
+    for value in _context_usage_json_segments(item["content"]):
+        if not isinstance(value, list) or not any(
+            isinstance(call, dict) and ("function" in call or call.get("type") == "function") for call in value
+        ):
+            continue
+        for call in value:
+            call_id = call.get("id") if isinstance(call, dict) else None
+            if not isinstance(call_id, str) or not call_id or call_id != call_id.strip() or call_id in call_ids:
+                return call_ids, True
+            call_ids.append(call_id)
+    return call_ids, False
 
 
 def _strip_string(value: Any) -> Any:
@@ -1709,6 +1777,7 @@ def _conversation_stream_sse_id(
 
 
 def _conversation_stream_part_payload(part: ConversationPartData) -> dict[str, Any]:
+    """Build the compact internal part view used for stream delta detection."""
     return {
         "id": part.id,
         "conversation_id": part.conversation_id,
@@ -1720,8 +1789,6 @@ def _conversation_stream_part_payload(part: ConversationPartData) -> dict[str, A
         "parent_call_id": part.parent_call_id,
         "root_call_id": part.root_call_id,
         "tool_name": part.tool_name,
-        "input_data": part.input_data,
-        "output_data": part.output_data,
         "error_info": part.error_info,
         "status": part.status,
         "started_at": _to_iso(part.started_at),
@@ -3302,6 +3369,43 @@ async def get_conversation_timeline(
     }
 
 
+@router.get("/{conversation_id}/changes/stream")
+async def stream_conversation_changes(
+    conversation_id: Annotated[str, Path(description="The conversation ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
+):
+    """Observe durable invalidations while visible, including when the conversation is idle.
+
+    Reconnect starts with the current revision. This observer does not attach
+    execution presence or cancel a producer when its browser disconnects.
+    """
+    await require_conversation_access(conversation_id, current_user.user_id)
+    sse_lease = await acquire_sse_slot_or_503(
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.user_id,
+        acquire=try_acquire_sse_slot,
+    )
+    try:
+        # Capture the hint before reading durable state so a concurrent commit
+        # cannot disappear between the initial read and subscribing.
+        cursor = await capture_conversation_stream_wake_cursor(conversation_id, tenant_id=current_user.tenant_name)
+        revision = await conversation_revision(conversation_id)
+        return create_sse_response(
+            conversation_change_events(
+                conversation_id,
+                current_user.user_id,
+                tenant_id=current_user.tenant_name,
+                cursor=cursor,
+                revision=revision,
+            ),
+            cancel_on_disconnect=False,
+            sse_lease=sse_lease,
+        )
+    except BaseException:
+        sse_lease.release()
+        raise
+
+
 @router.get("/{conversation_id}/stream")
 async def stream_conversation_updates(
     conversation_id: str = Path(..., description="The conversation ID"),
@@ -3878,6 +3982,142 @@ async def get_conversation_context_usage_detail(
     if summary is None or detail is None:
         raise HTTPException(status_code=404, detail=f"Context usage for call {call_id} not found")
 
+    privacy_call_ids = [call_id]
+    assistant_tool_call_ids_by_item: dict[int, tuple[list[str], bool]] = {}
+    for category in detail["categories"]:
+        for item in category["items"]:
+            if item["source_type"] == "tool":
+                tool_call_id = item["metadata"].get("tool_call_id")
+                if isinstance(tool_call_id, str) and tool_call_id and tool_call_id == tool_call_id.strip():
+                    privacy_call_ids.append(tool_call_id)
+            elif item["source_type"] == "assistant":
+                assistant_call_ids, invalid = _context_usage_assistant_call_ids(item)
+                assistant_tool_call_ids_by_item[id(item)] = (assistant_call_ids, invalid)
+                privacy_call_ids.extend(assistant_call_ids)
+    privacy = await load_artifact_privacy_context(conversation_id, call_ids=list(dict.fromkeys(privacy_call_ids)))
+    private_call_ids = privacy.private_result_call_ids | frozenset(privacy.producer_types)
+    for category in detail["categories"]:
+        for item in category["items"]:
+            content = item["content"]
+            stored_metadata = item["metadata"]
+            scan_version = stored_metadata.get("_privacy_scan_version")
+            scan_result = stored_metadata.get("_contains_sensitive_data")
+            structured_secret = scan_result is True
+            scan_state_invalid = (scan_version is None) != (scan_result is None) or (
+                scan_version is not None
+                and (
+                    type(scan_version) is not int
+                    or scan_version != CONTEXT_USAGE_PRIVACY_SCAN_VERSION
+                    or type(scan_result) is not bool
+                )
+            )
+            assistant_call_ids, assistant_call_ids_invalid = assistant_tool_call_ids_by_item.get(id(item), ([], False))
+            assistant_arguments_private = bool(private_call_ids.intersection(assistant_call_ids))
+            if scan_version is None and scan_result is None:
+                structured_secret = context_usage_value_contains_sensitive_data(content) or any(
+                    context_usage_value_contains_sensitive_data(value)
+                    for value in _context_usage_json_segments(content)
+                )
+            metadata = {
+                key: value
+                for key, value in stored_metadata.items()
+                if key not in {"_privacy_scan_version", "_contains_sensitive_data", "_assistant_tool_call_ids"}
+            }
+            item["metadata"] = metadata
+            message = {"role": item["source_type"], "content": content}
+            identity_keys = {"tool_call_id", "tool_use_id", "call_id"}
+            present_identity_keys = identity_keys.intersection(metadata)
+            private_result_identity_key = "tool_call_id" if item["source_type"] == "tool" else None
+            identity_metadata_invalid = bool(
+                present_identity_keys - ({private_result_identity_key} if private_result_identity_key else set())
+            )
+            if private_result_identity_key is not None and private_result_identity_key in metadata:
+                message[private_result_identity_key] = metadata[private_result_identity_key]
+            private_result = public_model_messages(message, privacy) != message
+            private_result_identity = metadata.get(private_result_identity_key)
+            missing_tool_identity = (
+                private_result_identity_key is not None
+                and privacy.private_result_call_ids
+                and private_result_identity is None
+            )
+            if private_result_identity is not None and (
+                not isinstance(private_result_identity, str)
+                or not private_result_identity
+                or private_result_identity != private_result_identity.strip()
+            ):
+                identity_metadata_invalid = True
+            if item["source_type"] == "assistant" and assistant_call_ids_invalid:
+                identity_metadata_invalid = True
+            historical_snapshots = call_id in privacy.delegated_call_ids
+            projected_content = withhold_artifact_drafts(
+                content,
+                privacy.draft_ids,
+                historical_snapshots=historical_snapshots,
+            )
+            structured_draft_content = False
+            for value in _context_usage_json_segments(content):
+                if item["source_type"] == "assistant" and isinstance(value, list):
+                    for tool_call in value:
+                        if not isinstance(tool_call, dict) or not isinstance(tool_call.get("function"), dict):
+                            continue
+                        tool_call_id = tool_call.get("id")
+                        call_is_delegated = isinstance(tool_call_id, str) and tool_call_id in privacy.delegated_call_ids
+                        if (
+                            withhold_artifact_drafts(
+                                tool_call,
+                                privacy.draft_ids,
+                                historical_snapshots=call_is_delegated,
+                            )
+                            != tool_call
+                        ):
+                            structured_draft_content = True
+                            break
+                    if structured_draft_content:
+                        break
+                elif (
+                    withhold_artifact_drafts(
+                        value,
+                        privacy.draft_ids,
+                        historical_snapshots=historical_snapshots,
+                    )
+                    != value
+                ):
+                    structured_draft_content = True
+                    break
+            projected_metadata = withhold_artifact_drafts(
+                metadata,
+                privacy.draft_ids,
+                historical_snapshots=historical_snapshots,
+            )
+            max_depth, max_items, max_string = _context_metadata_redaction_limits(metadata)
+            redacted_metadata = redact_value(
+                metadata,
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string=max_string,
+            )
+            if (
+                private_result
+                or structured_secret
+                or scan_state_invalid
+                or assistant_arguments_private
+                or identity_metadata_invalid
+                or missing_tool_identity
+                or projected_content != content
+                or structured_draft_content
+                or projected_metadata != metadata
+                or redact_text(content, max_chars=max(1, len(content))) != content
+                or redacted_metadata != metadata
+            ):
+                # Rewriting captured input would make the diagnostic inaccurate.
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "context_usage_detail_withheld",
+                        "message": "Context usage detail contains private artifact or credential data.",
+                    },
+                )
+
     return ConversationContextUsageDetailResponse(
         conversation_id=conversation_id,
         call_id=call_id,
@@ -4138,6 +4378,8 @@ async def get_full_conversation(
         )
 
     parts = await ConversationService.get_conversation_parts(conversation_id, omit_summarized_tool_output=True)
+    artifact_privacy = await load_artifact_privacy_context(conversation_id)
+    parts = withhold_drafts_from_parts(parts, artifact_privacy)
     parts = [part for part in parts if _is_visible_flat_message_part(part)]
     parts = await expand_visible_citation_parts(parts, surface="conversation_full")
 

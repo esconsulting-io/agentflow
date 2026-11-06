@@ -15,7 +15,7 @@ def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> st
 @artifact(
     required_tools=("planning", "update_plan"),
     required_skills=("planning",),
-    artifact_type="draft_plan",
+    name="draft_plan",
     label="Plan",
     icon="checklist",
     in_progress_status="Planning",

@@ -28,7 +28,7 @@ class ReportContent(BaseModel):
 
 @artifact(
     required_skills=("report-preparation",),
-    artifact_type="report",
+    name="report",
     label="Report",
     icon="description",
     default_status="Ready",

@@ -8,7 +8,7 @@ from starlette.requests import Request
 
 import app.asgi as asgi
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
-from framework.llm.model_registry import ReasoningNotSupportedError
+from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.tenant_llm_service import TenantModelPolicyError
 
@@ -177,6 +177,25 @@ async def test_reasoning_not_supported_handler_returns_structured_422_with_resol
     }
     assert response.status_code == 422
     assert response.body == _expected_body_bytes(expected_body)
+
+
+@pytest.mark.asyncio
+async def test_reasoning_budget_fit_handler_returns_structured_nonretryable_validation():
+    response = await asgi.reasoning_budget_too_large_handler(
+        _request("/api/v1/llm/chat"),
+        ReasoningBudgetTooLargeError("max_tokens=4096 must exceed reasoning budget 4096"),
+    )
+    assert response.status_code == 422
+    assert json.loads(response.body) == {
+        "error": "validation_error",
+        "error_source": "agentflow",
+        "error_category": "validation_error",
+        "retryable": False,
+        "message": (
+            "The reasoning budget leaves no room for the model's answer. "
+            "Increase max tokens or lower the reasoning budget."
+        ),
+    }
 
 
 @pytest.mark.asyncio

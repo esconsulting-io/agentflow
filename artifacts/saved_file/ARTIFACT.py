@@ -7,7 +7,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    artifact_type="saved_file",
+    name="saved_file",
     label="File",
     icon="description",
     default_status="Ready",

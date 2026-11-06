@@ -93,7 +93,7 @@ from framework.artifacts import artifact
 
 
 @artifact(
-    type="{name}",
+    name="{name}",
     label="{label}",
     icon="sparkles",
     description="Describe this artifact.",

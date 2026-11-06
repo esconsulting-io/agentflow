@@ -86,7 +86,7 @@ def normalize_cached_result(result):
 
 
 @artifact(
-    type="schedule_followup",  # must match the folder name
+    name="schedule_followup",  # must match the folder name
     label="Follow-up",
     icon="clock",
     agent=["MainAgent"],

@@ -32,23 +32,23 @@ class AuthoredArtifactContent:
         self.conversation_id = conversation_id
 
     @staticmethod
-    def normalize(artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
-        return coalesce_draft_email_content(content) if artifact_type == "draft_email" else content
+    def normalize(name: str, content: dict[str, Any]) -> dict[str, Any]:
+        return coalesce_draft_email_content(content) if name == "draft_email" else content
 
-    async def prepare(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
-        content = self.normalize(artifact_type, content)
-        if artifact_type == "draft_tool":
+    async def prepare(self, name: str, content: dict[str, Any]) -> dict[str, Any]:
+        content = self.normalize(name, content)
+        if name == "draft_tool":
             await asyncio.to_thread(validate_generated_tool_draft, content)
-        if artifact_type in ATTACHMENT_CARRIER_TYPES:
-            return await self._enrich_attachments(artifact_type, content)
-        if artifact_type == "report" and isinstance(content.get("content"), str):
+        if name in ATTACHMENT_CARRIER_TYPES:
+            return await self._enrich_attachments(name, content)
+        if name == "report" and isinstance(content.get("content"), str):
             try:
                 return {**content, "content": await prepare_report_charts(self.conversation_id, content["content"])}
             except ReportChartError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
         return content
 
-    async def _enrich_attachments(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+    async def _enrich_attachments(self, name: str, content: dict[str, Any]) -> dict[str, Any]:
         """Normalize, auto-materialize ``art_id``, and enrich ``attachments`` for any
         draft artifact that carries an ``attachments`` field
         (``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``).
@@ -85,7 +85,7 @@ class AuthoredArtifactContent:
             raise AuthoredArtifactValidationError(
                 f"An artifact can contain at most {MAX_ARTIFACT_ATTACHMENTS} attachments"
             )
-        attachments = await self._auto_materialize_art_id_attachments(attachments, artifact_type)
+        attachments = await self._auto_materialize_art_id_attachments(attachments, name)
 
         # Look up conversation attachments to get file metadata.
         # Cache the result for the lifetime of this stream so repeated

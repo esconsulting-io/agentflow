@@ -19,7 +19,7 @@ class GeneratedImageContent(BaseModel):
 
 @artifact(
     required_tools=("generate_image",),
-    artifact_type="generated_image",
+    name="generated_image",
     label="Generated Image",
     icon="image",
     content_schema=GeneratedImageContent,

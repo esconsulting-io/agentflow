@@ -8,15 +8,15 @@ CACHE_FORMATS: frozenset[str] = frozenset({"csv", "xlsx"})
 WORKSPACE_FILE_SOURCE_TAG = "workspace_file"
 
 
-def artifact_export_formats(artifact_type: str) -> frozenset[ArtifactExportFormat]:
+def artifact_export_formats(name: str) -> frozenset[ArtifactExportFormat]:
     """Return the declared export formats for one artifact type."""
-    default = get_artifact_default(artifact_type)
+    default = get_artifact_default(name)
     return default.export_formats if default else frozenset()
 
 
-def artifact_default_export_format(artifact_type: str) -> ArtifactExportFormat | None:
+def artifact_default_export_format(name: str) -> ArtifactExportFormat | None:
     """Return the declared default export format for one artifact type."""
-    default = get_artifact_default(artifact_type)
+    default = get_artifact_default(name)
     return default.default_export_format if default else None
 
 
@@ -25,9 +25,9 @@ def exportable_artifact_types() -> tuple[str, ...]:
     return tuple(sorted(default.name for default in load_artifact_defaults() if default.export_formats))
 
 
-def artifact_source_tag(artifact_type: str, fmt: str) -> str:
+def artifact_source_tag(name: str, fmt: str) -> str:
     """Source tag persisted in attachment metadata for a materialized artifact."""
-    return f"{artifact_type}_{fmt}"
+    return f"{name}_{fmt}"
 
 
 def cache_source_tag(fmt: str) -> str:

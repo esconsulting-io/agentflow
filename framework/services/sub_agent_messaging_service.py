@@ -251,6 +251,34 @@ def owned_background_jobs(
     )
 
 
+async def list_observed_sub_agent_tasks(runtime: ToolRuntimeContext) -> tuple[list[dict[str, str]], int]:
+    """Read one bounded snapshot of immediate tasks under the current tool authority.
+
+    The count covers all matching active rows, even when the page is truncated.
+    It is an observation, not a promise that a task remains active after this read.
+    """
+    scope = require_runtime_scope(runtime, "background_task_observation")
+    stmt = (
+        owned_background_jobs(scope, runtime, operations=(_SUB_AGENT_OPERATION,))
+        .with_only_columns(
+            BatchJob.id.label("task_id"),
+            BatchJob.job_metadata["config"]["tool_name"].astext.label("tool_name"),
+            BatchJob.status,
+            sa.func.count().over().label("total_count"),
+            maintain_column_froms=True,
+        )
+        .where(BatchJob.status.in_(("queued", "processing")))
+        .order_by(BatchJob.created_at.desc(), BatchJob.id)
+        .limit(50)
+    )
+    async with get_async_session() as session:
+        rows = (await session.execute(stmt)).mappings().all()
+    return [
+        {"task_id": row["task_id"], "tool_name": row["tool_name"], "status": public_async_job_status(row["status"])}
+        for row in rows
+    ], rows[0]["total_count"] if rows else 0
+
+
 async def raise_task_not_found(
     tool_name: str, task_id: str, scope: RuntimeScope, runtime: ToolRuntimeContext
 ) -> NoReturn:

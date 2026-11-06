@@ -8,7 +8,7 @@ from framework.spreadsheets.models import SpreadsheetContent
 
 
 @artifact(
-    artifact_type="spreadsheet",
+    name="spreadsheet",
     label="Spreadsheet",
     icon="table_cells",
     default_status="Ready",

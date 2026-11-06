@@ -389,13 +389,13 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
 
     async def _build_review_marker_projection(
         _db: _FakeArtifactDatabase,
-        _artifact_type: str,
+        _name: str,
         **_kwargs,
     ):
-        return _review_projection(artifact_type=_artifact_type)
+        return _review_projection(artifact_type=_name)
 
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
-        return _context_spec(label=_artifact_type, actions={}, artifact_type=_artifact_type), None
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
+        return _context_spec(label=_name, actions={}, artifact_type=_name), None
 
     monkeypatch.setattr(artifact_service_module, "get_database", _get_database)
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
@@ -574,7 +574,7 @@ async def test_artifact_service_action_state_records_transition_events(monkeypat
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
 
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
         return spec, lambda _content: {"subject": "Hello"}
 
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
@@ -624,7 +624,7 @@ async def test_artifact_service_conditional_action_state_records_events_when_sta
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
 
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
         return spec, lambda _content: {"subject": "Hello"}
 
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
@@ -660,7 +660,7 @@ async def test_artifact_service_conditional_action_state_returns_recorded_events
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
 
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
         return spec, lambda _content: {"subject": "Hello"}
 
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
@@ -714,7 +714,7 @@ async def test_artifact_service_action_state_skips_unchanged_action(monkeypatch:
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
 
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
         return spec, lambda _content: {"subject": "Hello"}
 
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
@@ -791,7 +791,7 @@ async def test_artifact_service_action_state_rejects_non_boolean_transition(
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
 
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
         return spec, lambda _content: {"subject": "Hello"}
 
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
@@ -1995,7 +1995,7 @@ def test_describe_plan_delta_returns_none_for_malformed_steps() -> None:
 
 
 def _patch_plan_context_spec(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _load_artifact_context_spec(_db: Any, _artifact_type: str):
+    async def _load_artifact_context_spec(_db: Any, _name: str):
         return _context_spec(label="Plan", artifact_type=PLAN_ARTIFACT_TYPE), None
 
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)

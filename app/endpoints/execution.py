@@ -169,7 +169,12 @@ from framework.execution.scoped_runtime import (
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
-from framework.llm.model_registry import agent_turn_reasoning, cheapest_supported_reasoning, get_model_spec
+from framework.llm.model_registry import (
+    ReasoningNotSupportedError,
+    agent_turn_reasoning,
+    cheapest_supported_reasoning,
+    get_model_spec,
+)
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 
@@ -4241,7 +4246,7 @@ async def _chat_with_agent_impl(
             error_type=type(e).__name__,
             error_message=str(e),
         )
-        if retryable_registry_error:
-            # Keep the app's retryable 503 contract after releasing execution resources.
+        if retryable_registry_error or isinstance(e, ReasoningNotSupportedError):
+            # Preserve expected admission errors after rightful failure cleanup.
             raise
         raise HTTPException(status_code=500, detail="Internal error") from e

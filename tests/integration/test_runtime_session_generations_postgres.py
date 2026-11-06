@@ -331,9 +331,15 @@ async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_trans
 
 async def test_machine_session_restores_identity_partition_settings_and_budget(monkeypatch) -> None:
     """Public extension API crosses real config, snapshot, auth, and consumer boundaries."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from httpx import ASGITransport, AsyncClient
     import jwt
     from starlette.requests import Request
 
+    from app.asgi import app as asgi_app
+    from app.endpoints import conversations as conversations_endpoint
     from app.endpoints.principal_guards import principal_has_scope
     from app.middleware import auth0_middleware as auth
     from config import settings as config_settings
@@ -348,6 +354,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
     from framework.plugins.registry import plugin_registry
     from framework.services import _scoped_storage_common, runtime_session_service, tenant_config_service
+    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
     from framework.services.scoped_config_override_service import ScopedConfigOverrideService
     from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -356,11 +363,12 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     db = make_postgresql_db()
     db._async_session_factory = sessions
     provider = "test_directory_" + uuid.uuid4().hex
-    tenant = "es384_" + uuid.uuid4().hex
+    tenant = os.environ["TENANT"]
     identity = PrincipalRef(
         provider="auth0", issuer="https://issuer.test", subject=uuid.uuid4().hex + "@clients", kind="service"
     )
     families = []
+    issued_tokens = {}
     conversation_id = "es384-" + uuid.uuid4().hex
 
     class _PersistedScopeResolver:
@@ -451,6 +459,8 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
             sa.event.remove(engine.sync_engine, "before_cursor_execute", record_statement)
             # Count the complete issuance path at 1 and 33 scope nodes.
             families.append(result.sessionFamily)
+            if account == "one":
+                issued_tokens["owner"] = result.accessToken
             issue_counts.append(len(issue_statements))
             claims = await auth._verify_runtime_session_token(result.accessToken)
             assert claims["exp"] == result.expiresAt
@@ -509,6 +519,94 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
         assert partitions[0] != partitions[1]
         assert issue_counts[0] > 0
         assert issue_counts[0] == issue_counts[1]
+
+        # Exercise the actual bearer-auth dependency and real viewer grant check
+        # with two signed runtime sessions sharing the same runtime partition.
+        no_grant_identity = PrincipalRef(
+            provider="auth0", issuer="https://issuer.test", subject=uuid.uuid4().hex + "@clients", kind="service"
+        )
+        owner_scope_path = ScopePath(
+            segments=(
+                ScopeOption(
+                    ref=ScopeRef(provider=provider, scope_type="account", scope_id="one"),
+                    display_name="one",
+                ),
+            )
+        )
+        no_grant_session = await issue_machine_runtime_session(
+            MachineRuntimeSessionRequest(
+                identity=no_grant_identity,
+                tenant_name=tenant,
+                scope_path=owner_scope_path,
+                grants=("agentflow:conversations",),
+                lifetime_seconds=300,
+                client_id="client-id",
+            )
+        )
+        families.append(no_grant_session.sessionFamily)
+
+        custom_metrics = {
+            "debug_capture": True,
+            "primary_input_tokens": 10,
+            "primary_context_window_size": 100,
+            "primary_context_usage_summary": {
+                "version": 1,
+                "context_window_tokens": 100,
+                "detail_available": True,
+                "categories": [{"id": "instructions", "label": "System instructions", "tokens": 10, "item_count": 1}],
+            },
+            "primary_context_usage_detail": {
+                "version": 1,
+                "model": "integration/test-model",
+                "categories": [
+                    {
+                        "id": "instructions",
+                        "label": "System instructions",
+                        "tokens": 10,
+                        "items": [
+                            {
+                                "id": "instructions-1",
+                                "label": "System instructions 1",
+                                "source_type": "system_message",
+                                "tokens": 10,
+                                "content": "A clean captured instruction.",
+                                "metadata": {},
+                                "render_order": 0,
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        metric = SimpleNamespace(conversation_id=conversation_id, custom_metrics=custom_metrics)
+        metric_db = SimpleNamespace(get_execution_metrics=AsyncMock(return_value=[metric]))
+        monkeypatch.setattr(conversations_endpoint, "get_database", AsyncMock(return_value=metric_db))
+        monkeypatch.setattr(
+            conversations_endpoint,
+            "load_artifact_privacy_context",
+            AsyncMock(
+                return_value=ArtifactPrivacyContext(
+                    draft_ids=frozenset(),
+                    delegated_call_ids=frozenset(),
+                    producer_types={},
+                    private_result_call_ids=frozenset(),
+                )
+            ),
+        )
+        async with AsyncClient(transport=ASGITransport(app=asgi_app), base_url="http://test") as client:
+            allowed = await client.get(
+                f"/api/v1/conversations/{conversation_id}/context-usage/call_context",
+                headers={"Authorization": f"Bearer {issued_tokens['owner']}"},
+            )
+            denied = await client.get(
+                f"/api/v1/conversations/{conversation_id}/context-usage/call_context",
+                headers={"Authorization": f"Bearer {no_grant_session.accessToken}"},
+            )
+        assert allowed.status_code == 200
+        assert allowed.json()["detail"]["categories"][0]["items"][0]["content"] == "A clean captured instruction."
+        assert denied.status_code == 404
+        assert denied.json()["detail"] == "Conversation not found"
+        metric_db.get_execution_metrics.assert_awaited_once_with("call_context")
     finally:
         plugin_registry.restore(registry_snapshot)
         reset_reference_data_cache()

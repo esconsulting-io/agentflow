@@ -185,6 +185,7 @@ from framework.llm.message_content import prepare_message_content
 from framework.llm.model_registry import (
     DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
+    ReasoningBudgetTooLargeError,
     ReasoningConfig,
     ReasoningNotSupportedError,
     ResponsesAPIRequiredError,
@@ -8146,10 +8147,16 @@ class LiteLLMService:
                     custom_llm_provider=target_spec.provider,
                 )
                 thinking_budget = anthropic_thinking.get("budget_tokens") if anthropic_thinking else None
-            if thinking_budget is not None and max_tokens is not None and max_tokens <= thinking_budget:
-                raise ReasoningNotSupportedError(
-                    f"max_tokens={max_tokens} must exceed reasoning budget {thinking_budget} for model '{target_model}'"
-                )
+        elif (
+            target_spec is not None
+            and target_spec.provider == OPENROUTER_PROVIDER_ID
+            and reasoning_config.mode == "budget"
+        ):
+            thinking_budget = reasoning_config.reasoning_budget_tokens
+        if thinking_budget is not None and max_tokens is not None and max_tokens <= thinking_budget:
+            raise ReasoningBudgetTooLargeError(
+                f"max_tokens={max_tokens} must exceed reasoning budget {thinking_budget} for model '{target_model}'"
+            )
         if (
             (reasoning_decision.effective_effort is not None or reasoning_config.mode == "budget")
             and target_spec is not None
@@ -10141,7 +10148,14 @@ class LiteLLMService:
             if reasoning is not None and reasoning_effort is not None:
                 raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
             reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)
-            reasoning_decision = resolve_reasoning(reasoning_config, get_model_spec(target_model))
+            target_spec = get_model_spec(target_model)
+            reasoning_decision = resolve_reasoning(reasoning_config, target_spec)
+            if include_reasoning is not None and (
+                target_spec is None or target_spec.provider != OPENROUTER_PROVIDER_ID
+            ):
+                raise ReasoningNotSupportedError(
+                    f"reasoning output visibility is an OpenRouter control; model '{target_model}' does not support it"
+                )
             effective_service_tier = service_tier_for_model(service_tier, target_model)
             _set_diagnostic_fields(
                 response_metadata,

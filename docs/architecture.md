@@ -362,7 +362,7 @@ lineages and catalog bootstrap.
   in `agents/tool_defaults.py`; runtime assignment is an `agent_tools` DB row
   loaded lazily by `TenantToolState` (`framework/registry.py`).
 - **Artifacts.** `artifacts/<type>/ARTIFACT.py` with
-  `@artifact(type="...")` registers the artifact type, its
+  `@artifact(name="...")` registers the artifact type, its
   summarizer, and its teaching prompt;
   `register_cached_tool(tool_name=..., summarizer=fn)` in the same
   file wires a tool's `result_cache` to use that summarizer. An optional strict-positive

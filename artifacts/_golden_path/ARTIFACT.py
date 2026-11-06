@@ -22,7 +22,7 @@ class CustomerNoteState(BaseModel):
 
 
 @artifact(
-    artifact_type="customer_note",
+    name="customer_note",
     label="Customer Note",
     description="A tiny reference artifact with typed content, typed state, one action, and a preview.",
     icon="article",

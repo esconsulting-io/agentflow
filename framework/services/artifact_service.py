@@ -330,12 +330,12 @@ def _validate_custom_content(spec: Artifact, content: dict[str, Any]) -> dict[st
     return content
 
 
-async def _load_artifact_context_spec(db: Any, artifact_type: str) -> tuple[Any | None, Any | None]:
+async def _load_artifact_context_spec(db: Any, name: str) -> tuple[Any | None, Any | None]:
     from framework.artifacts.summarizers import get_summarizer
 
     spec = await get_artifact(
         db,
-        artifact_type,
+        name,
         include_unavailable=True,
         include_archived=True,
     )
@@ -468,13 +468,13 @@ def _serialize_replay_summary(summary_dict: dict[str, Any]) -> str:
     )
 
 
-def _state_action_flag(type_name: str, action_name: str, value: Any) -> bool:
+def _state_action_flag(name: str, action_name: str, value: Any) -> bool:
     if value is None:
         return False
     if isinstance(value, bool):
         return value
     raise ArtifactStateValidationError(
-        type_name,
+        name,
         [
             {
                 "loc": (action_name,),

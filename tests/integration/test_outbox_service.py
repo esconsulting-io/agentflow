@@ -826,7 +826,48 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         from app.endpoints.batches import _public_metadata
 
         assert "_writer_intents" not in _public_metadata((await get_job(job_id))["metadata"])
-    assert await drain_outbox(limit=1) == 1
+    if (producer, kind, outcome) == ("claimed", "text", "completed"):
+        from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
+        from app.endpoints.conversations import get_conversation_timeline
+        from framework.services.access_control_service import require_conversation_access
+        from framework.utils.conversation_stream_notifications import capture_conversation_stream_wake_cursor
+
+        # The real claimed producer has already closed and sealed its retained
+        # intent. Observe the later replay without acquiring a new writer lease.
+        await require_conversation_access(writer.conversation_id, writer.user_id)
+        cursor = await capture_conversation_stream_wake_cursor(writer.conversation_id, tenant_id=tenant_id)
+        initial_revision = await conversation_revision(writer.conversation_id)
+        observer = conversation_change_events(
+            writer.conversation_id,
+            writer.user_id,
+            tenant_id=tenant_id,
+            cursor=cursor,
+            revision=initial_revision,
+        )
+        try:
+            initial = await anext(observer)
+            assert initial["content"] == {"conversation_id": writer.conversation_id, "revision": initial_revision}
+            assert await drain_outbox(limit=1) == 1
+            # This transaction-owned replay need not emit a wake hint. The
+            # observer must recover it through its real 30-second scalar check.
+            changed = await asyncio.wait_for(anext(observer), timeout=35)
+            assert changed["content"]["revision"] != initial_revision
+            assert changed["content"] == {"conversation_id": writer.conversation_id, "revision": changed["event_id"]}
+            assert await conversation_revision(writer.conversation_id) == changed["event_id"]
+            timeline = await get_conversation_timeline(writer.conversation_id, principal, scope="visible")
+            transcript = [
+                content
+                for message in timeline["messages"]
+                for content in [
+                    message["content"],
+                    *[event["content"] for event in message.get("unifiedEvents", []) if event["type"] == "delta"],
+                ]
+            ]
+            assert "Owned delayed output" in transcript
+        finally:
+            await observer.aclose()
+    else:
+        assert await drain_outbox(limit=1) == 1
     if producer == "claimed":
         assert "_writer_intents" not in (await get_job(job_id))["metadata"]
         if outcome == "completed":

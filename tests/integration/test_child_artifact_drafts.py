@@ -266,6 +266,48 @@ async def test_a_child_artifact_is_hidden_from_every_user_read_until_the_root_pr
     assert await _summary_event_count(draft.id) == 1
 
 
+async def test_full_conversation_withholds_historical_child_snapshot_and_keeps_published_root_item(
+    calls: Calls, bootstrapped_tenant: str
+) -> None:
+    artifact = await _create_report(calls.child)
+    await _present(calls.root, artifact.id)
+    historical_snapshot = json.dumps(
+        {"id": artifact.id, "artifact_type": "report", "content": {"title": "Plan", "content": _SECRET}}
+    )
+    await ExecutionService.record_agent_text_segment(
+        conversation_id=calls.conversation_id,
+        call_id=calls.child.agent_call_id,
+        parent_call_id=None,
+        root_call_id=calls.root.agent_call_id,
+        content=historical_snapshot,
+        seq=20,
+    )
+    published_root_item = f'Published report: <artifact ref="{artifact.id}" />'
+    await ExecutionService.record_agent_text_segment(
+        conversation_id=calls.conversation_id,
+        call_id=calls.root.agent_call_id,
+        parent_call_id=None,
+        root_call_id=calls.root.agent_call_id,
+        content=published_root_item,
+        seq=21,
+    )
+
+    principal = authenticated_principal_fixture(user_id=_OWNER, tenant_name=bootstrapped_tenant)
+    app = FastAPI()
+    app.include_router(conversation_endpoints.agent_conversations_router, prefix="/api/v1")
+    app.dependency_overrides[conversation_endpoints.get_current_principal] = lambda: principal
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get(f"/api/v1/agent/conversations/{calls.conversation_id}")
+
+    assert response.status_code == 200, response.text
+    messages = response.json()["messages"]
+    contents = [message["content"] for message in messages]
+    assert published_root_item in contents
+    projected_snapshot = next(content for content in contents if "artifact_draft" in content)
+    assert artifact.id not in projected_snapshot
+    assert _SECRET not in response.text
+
+
 async def test_an_unpresented_draft_stays_hidden_and_kept_while_its_sibling_is_published(calls: Calls) -> None:
     presented = await _create_report(calls.child, "presented body")
     kept = await _create_report(calls.child, "kept body")

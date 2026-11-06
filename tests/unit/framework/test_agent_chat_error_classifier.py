@@ -202,6 +202,19 @@ def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_messa
 def test_reasoning_rejection_is_not_an_internal_error() -> None:
     assert classify_agent_chat_error(error_type="ValueError")["error_category"] == "internal_error"
     assert classify_agent_chat_error(error_type="ReasoningNotSupportedError")["error_category"] == "model_policy"
+    budget_fit = classify_agent_chat_error(
+        error_type="ReasoningBudgetTooLargeError",
+        error_message="max_tokens=4096 must exceed reasoning budget 4096",
+    )
+    assert budget_fit == {
+        "error_source": "agentflow",
+        "error_category": "validation_error",
+        "retryable": False,
+        "user_message": (
+            "The reasoning budget leaves no room for the model's answer. "
+            "Increase max tokens or lower the reasoning budget."
+        ),
+    }
     assert classify_agent_chat_error(
         error_type="ResponsesAPIRequiredError",
         error_message="Model 'xai/grok-4.20-multi-agent' must be called through the Responses API",

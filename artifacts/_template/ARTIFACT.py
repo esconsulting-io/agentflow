@@ -4,7 +4,7 @@ To add a new artifact:
 
   1. Copy this folder to ``artifacts/<my_type>/`` (drop the ``_`` prefix —
      underscore folders are skipped by discovery).
-  2. Update BOTH the folder name AND the ``artifact_type=`` kwarg below — they must
+  2. Update BOTH the folder name AND the ``name=`` kwarg below — they must
      match or discovery will log a mismatch warning at startup.
   3. Fill in ``label`` (required, user-visible chip), ``description``
      (one-sentence summary shown in the /artifact-types catalog), and
@@ -72,7 +72,7 @@ class MyTypeState(BaseModel):
 
 
 @artifact(
-    artifact_type="my_type",  # MUST match the folder name once renamed.
+    name="my_type",  # MUST match the folder name once renamed.
     label="My Type",
     description="One-sentence summary of what this artifact represents.",
     icon="sparkles",
