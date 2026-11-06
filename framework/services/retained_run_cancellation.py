@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 import json
 from typing import Any, Literal, cast
 
@@ -13,6 +14,8 @@ from framework.batch.subtree_cancellation import (
     ConversationRunCancellationSource,
     RootCancellationScope,
     enqueue_subtree_cancellation_job_in_session,
+    load_original_stop_timestamps,
+    parse_stop_intent_started_at,
     read_subtree_cancellation_results,
     subtree_stopped_since,
 )
@@ -98,6 +101,7 @@ async def stop_retained_run(
     owner = execution_actor.user_id
     stop_job_id: str | None = None
     dispatch: tuple[str, dict] | None = None
+    stop_started_at: datetime | None = None
     async with get_async_session() as session:
         # Match generated-writer lock ordering before taking the exact source run.
         await session.execute(
@@ -177,6 +181,22 @@ async def stop_retained_run(
             )
             if previous is None:
                 return RetainedRunStopResult(base.model_copy(update={"reason_code": "STOP_SOURCE_UNAVAILABLE"}), False)
+            if "started_at" in intent:
+                try:
+                    stop_started_at = parse_stop_intent_started_at(intent["started_at"])
+                except ValueError:
+                    return RetainedRunStopResult(
+                        base.model_copy(update={"reason_code": "STOP_SOURCE_UNAVAILABLE"}), False
+                    )
+            else:
+                # Recover only legacy intents without a saved clock. Every
+                # linked attempt must still prove the same owned Stop source.
+                try:
+                    stop_started_at = (await load_original_stop_timestamps(session, [previous.id]))[previous.id]
+                except ValueError:
+                    return RetainedRunStopResult(
+                        base.model_copy(update={"reason_code": "STOP_SOURCE_UNAVAILABLE"}), False
+                    )
         else:
             intent = {
                 "tenant_id": actor.tenant_name,
@@ -184,7 +204,8 @@ async def stop_retained_run(
                 "authority": authority,
                 "scope_partition_key": scope.scope_partition_key,
             }
-        if previous is None or cast(str, previous.status) in {"failed", "cancelled"}:
+        needs_new_stop = previous is None or cast(str, previous.status) in {"failed", "cancelled"}
+        if needs_new_stop:
             stop_job_id, payload = await enqueue_subtree_cancellation_job_in_session(
                 session,
                 tenant_id=actor.tenant_name,
@@ -195,6 +216,15 @@ async def stop_retained_run(
                 scope_source=source,
                 retry_of_job_id=previous.id if previous is not None else None,
             )
+            if stop_started_at is None:
+                stop_started_at = await session.scalar(sa.select(BatchJob.created_at).where(BatchJob.id == stop_job_id))
+                if not isinstance(stop_started_at, datetime) or stop_started_at.tzinfo is None:
+                    raise ValueError("New retained Stop has no actual database creation time")
+            dispatch = stop_job_id, payload
+        elif previous is not None and cast(str, previous.status) == "queued":
+            dispatch = cast(str, previous.id), {"operation": SUBTREE_CANCELLATION_OPERATION, **expected_config}
+        if needs_new_stop or "started_at" not in intent:
+            assert stop_started_at is not None
             # A Stop receipt is operational metadata. The run's accepted
             # outcome and all original clocks stay unchanged, including the
             # ORM's automatic updated_at value on ordinary model updates.
@@ -204,15 +234,15 @@ async def stop_retained_run(
                     "extra_metadata, '{retained_stop}', CAST(:metadata AS jsonb)) WHERE id = :run_id"
                 ),
                 {
-                    "metadata": json.dumps({**intent, "job_id": stop_job_id}, allow_nan=False),
+                    "metadata": json.dumps(
+                        {**intent, "job_id": stop_job_id, "started_at": stop_started_at.isoformat()}, allow_nan=False
+                    ),
                     "run_id": saved.id,
                 },
             )
-            dispatch = stop_job_id, payload
-        elif cast(str, previous.status) == "queued":
-            dispatch = cast(str, previous.id), {"operation": SUBTREE_CANCELLATION_OPERATION, **expected_config}
         await session.commit()
     assert stop_job_id is not None
+    assert stop_started_at is not None
     attempt_failed = False
     if dispatch is not None:
         from framework.batch.processor import process_async_job
@@ -261,7 +291,7 @@ async def stop_retained_run(
         parent_call_id=scope.root_call_id,
         tenant_id=actor.tenant_name,
         user_id=owner,
-        since=outcome["created_at"],
+        since=stop_started_at,
         root_scope=scope,
     )
     return RetainedRunStopResult(

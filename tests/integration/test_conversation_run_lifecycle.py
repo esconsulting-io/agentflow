@@ -178,6 +178,8 @@ async def test_late_marker_projection_cannot_resurrect_terminal_run(run_row) -> 
         "standalone_unowned_nested",
         "compare_selected",
         "compare_stopped",
+        "compare_selected_legacy",
+        "compare_stopped_legacy",
     ],
 )
 async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funded_agent_runtime, monkeypatch, outcome):
@@ -208,6 +210,8 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     # The same canonical registry application startup installs, backed by real PG agents/relationships.
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     if outcome.startswith("compare_"):
+        compare_outcome = outcome.removesuffix("_legacy")
+        legacy_source = outcome.endswith("_legacy")
         import asyncio
         import contextlib
 
@@ -240,6 +244,9 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         published = []
         children = {}
         recorded_stop_jobs = []
+        old_cancelled = None
+        response_started_at = None
+        legacy_intent = None
 
         async def finish_recorded_stop(job_id):
             from datetime import datetime, timezone
@@ -263,12 +270,22 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     assert delay <= 3, "Only actual producer-drain deferral is expected"
                     if delay > 0:
                         await asyncio.sleep(delay)
-                await process_subtree_cancellation_job(
-                    job_id=job_id,
-                    request_payload={"operation": "subtree_cancellation", **job["metadata"]["config"]},
-                    tenant_id=state.tenant,
-                    user_id=state.owner,
-                )
+                if legacy_source:
+                    from framework.batch.processor import process_async_job
+
+                    await process_async_job(
+                        job_id,
+                        request_payload={"operation": "subtree_cancellation", **job["metadata"]["config"]},
+                        tenant_id=state.tenant,
+                        user_id=state.owner,
+                    )
+                else:
+                    await process_subtree_cancellation_job(
+                        job_id=job_id,
+                        request_payload={"operation": "subtree_cancellation", **job["metadata"]["config"]},
+                        tenant_id=state.tenant,
+                        user_id=state.owner,
+                    )
             async with (await get_database()).async_session_factory() as session:
                 proof = (
                     await read_subtree_cancellation_results(
@@ -376,6 +393,58 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                 )
                             children[slot.root_call_id] = (job_id, request_part.id)
 
+                        cancellation_signals = []
+                        if compare_outcome == "compare_selected" or legacy_source:
+                            from framework.batch import subtree_cancellation
+
+                            old_call = RealTestDataFactory.create_unique_id("compare-old-cancelled")
+                            old_job = job_store.sub_agent_async_job_id(owned_conversation.id, old_call)
+                            with bind_response_root(slots[0].root_call_id):
+                                old_seq = await ConversationService.reserve_conversation_part_seq_block(
+                                    owned_conversation.id, block_size=2
+                                )
+                                await ExecutionService.start_execution_part(
+                                    old_call,
+                                    owned_conversation.id,
+                                    state.child_name,
+                                    "sub_agent_request",
+                                    {"input": "Work cancelled before response selection"},
+                                    parent_call_id=slots[0].root_call_id,
+                                    root_call_id=slots[0].root_call_id,
+                                    seq=old_seq,
+                                    status="queued",
+                                )
+                                assert (
+                                    await job_store.create_job(
+                                        old_job,
+                                        state.owner,
+                                        [],
+                                        job_store.JobMetadata(
+                                            operation="sub_agent_async",
+                                            tenant_id=state.tenant,
+                                            config={
+                                                "agent_id": state.agent_id,
+                                                "conversation_id": owned_conversation.id,
+                                                "tool_call_id": old_call,
+                                                "tool_name": state.child_name,
+                                                "parent_call_id": slots[0].root_call_id,
+                                                "root_call_id": slots[0].root_call_id,
+                                                "depth": 1,
+                                            },
+                                        ),
+                                    )
+                                    is None
+                                )
+                                assert await job_store.mark_cancelled(old_job, "Stopped before response selection")
+                            old_cancelled = (old_call, old_job)
+                            deliver = subtree_cancellation.deliver_call_cancellation
+
+                            async def record_signal(call_id, **kwargs):
+                                cancellation_signals.append(call_id)
+                                return await deliver(call_id, **kwargs)
+
+                            monkeypatch.setattr(subtree_cancellation, "deliver_call_cancellation", record_signal)
+
                         async def primary_provider():
                             primary_entered.set()
                             # Actual registered producer cancellation releases the provider,
@@ -383,10 +452,11 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             await asyncio.wait_for(slots[0].cancellation_token.wait(), timeout=15)
 
                         async def other_provider():
+                            nonlocal response_started_at, legacy_intent
                             await asyncio.wait_for(primary_entered.wait(), timeout=5)
                             assert await is_call_active(slots[0].cancellation_handle)
                             assert not token.is_set()
-                            if outcome == "compare_stopped":
+                            if compare_outcome == "compare_stopped":
                                 assert await cancel_call(turn_root, tenant=state.tenant, user_id=state.owner)
                                 await asyncio.wait_for(slots[1].cancellation_token.wait(), timeout=5)
                                 return
@@ -398,13 +468,25 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             with detached_root_turn():
                                 set_auth_principal(selector)
                                 try:
-                                    async with httpx.AsyncClient(
-                                        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-                                    ) as client:
-                                        selected = await client.post(
-                                            f"/api/v1/conversations/{owned_conversation.id}/compare/select",
-                                            json={"root_call_id": slots[1].root_call_id},
-                                        )
+                                    with monkeypatch.context() as dispatch_profile:
+                                        if legacy_source:
+                                            from framework.batch import subtree_cancellation
+
+                                            def unavailable_dispatch(*args, **kwargs):
+                                                raise ConnectionError("Postcommit response dispatcher unavailable")
+
+                                            dispatch_profile.setattr(
+                                                subtree_cancellation,
+                                                "schedule_subtree_cancellation",
+                                                unavailable_dispatch,
+                                            )
+                                        async with httpx.AsyncClient(
+                                            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+                                        ) as client:
+                                            selected = await client.post(
+                                                f"/api/v1/conversations/{owned_conversation.id}/compare/select",
+                                                json={"root_call_id": slots[1].root_call_id},
+                                            )
                                 finally:
                                     set_auth_principal(principal)
                             assert current_root_turn() is lease and get_auth_principal() is principal
@@ -412,6 +494,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             selected_run = await ConversationService.get_run(run.id)
                             assert selected_run is not None
                             stop = selected_run.metadata["_writer_fence"]["response_stops"][slots[0].root_call_id]
+                            response_started_at = stop["started_at"]
                             assert stop["requested_by"] == selector.user_id
                             recorded_stop_jobs.append(stop["job_id"])
                             stop_job = await job_store.get_job(stop["job_id"])
@@ -421,6 +504,29 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                 "run_id": run.id,
                                 "response_root_call_id": slots[0].root_call_id,
                             }
+                            if legacy_source:
+                                assert stop_job["status"] == "queued"
+                                legacy_intent = {key: value for key, value in stop.items() if key != "started_at"}
+                                async with (await get_database()).async_session_factory() as session:
+                                    await session.execute(
+                                        sa.text(
+                                            "UPDATE conversation_runs SET extra_metadata = "
+                                            "extra_metadata #- CAST(:path AS text[]) "
+                                            "WHERE id=:run AND conversation_id=:cid AND user_id=:owner"
+                                        ),
+                                        {
+                                            "path": [
+                                                "_writer_fence",
+                                                "response_stops",
+                                                slots[0].root_call_id,
+                                                "started_at",
+                                            ],
+                                            "run": run.id,
+                                            "cid": owned_conversation.id,
+                                            "owner": state.owner,
+                                        },
+                                    )
+                                    await session.commit()
                             assert not token.is_set() and not slots[1].cancellation_token.is_set()
                             assert slots[0].cancellation_token.is_set()
                             with bind_response_root(turn_root), pytest.raises(RootTurnAuthorityLost):
@@ -482,10 +588,10 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             timeout=30,
                         )
                         settled = await ConversationService.get_run(run.id)
-                        expected = "completed" if outcome == "compare_selected" else "cancelled"
+                        expected = "completed" if compare_outcome == "compare_selected" else "cancelled"
                         assert settled is not None and settled.status == result.status == expected
                         parts = await ConversationService.get_conversation_parts(owned_conversation.id)
-                        if outcome == "compare_selected":
+                        if compare_outcome == "compare_selected":
                             assert any(
                                 p.root_call_id == slots[1].root_call_id
                                 and "Selected response persists." in (p.content or "")
@@ -500,16 +606,48 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 assert current_root_turn() is None
                 await drain_background_tasks(timeout=30)
                 with detached_root_turn():
-                    if outcome == "compare_stopped":
-                        stopped = await stop_retained_run(settled, principal, authority="owner")
+                    if compare_outcome == "compare_stopped":
+                        with monkeypatch.context() as dispatch_profile:
+                            if legacy_source:
+                                from framework.batch import processor
+
+                                async def unavailable_dispatch(*args, **kwargs):
+                                    raise ConnectionError("Postcommit retained dispatcher unavailable")
+
+                                dispatch_profile.setattr(processor, "process_async_job", unavailable_dispatch)
+                            stopped = await stop_retained_run(settled, principal, authority="owner")
                         assert stopped.receipt.stop_job_id is not None
                         recorded_stop_jobs.append(stopped.receipt.stop_job_id)
+                        if legacy_source:
+                            assert (await job_store.get_job(stopped.receipt.stop_job_id))["status"] == "queued"
+                            committed = await ConversationService.get_run(run.id)
+                            assert committed is not None
+                            assert isinstance(committed.metadata["retained_stop"]["started_at"], str)
+                            legacy_intent = {
+                                key: value
+                                for key, value in committed.metadata["retained_stop"].items()
+                                if key != "started_at"
+                            }
+                            async with (await get_database()).async_session_factory() as session:
+                                await session.execute(
+                                    sa.text(
+                                        "UPDATE conversation_runs SET extra_metadata = "
+                                        "extra_metadata #- '{retained_stop,started_at}' "
+                                        "WHERE id=:run AND conversation_id=:cid AND user_id=:owner"
+                                    ),
+                                    {"run": run.id, "cid": owned_conversation.id, "owner": state.owner},
+                                )
+                                await session.commit()
                     for stop_job_id in recorded_stop_jobs:
                         await finish_recorded_stop(stop_job_id)
+                if old_cancelled is not None:
+                    assert set(old_cancelled).isdisjoint(cancellation_signals)
+                    assert children[slots[0].root_call_id][0] in cancellation_signals
+                    assert (await job_store.get_status(old_cancelled[1]))["status"] == "cancelled"
                 actual_children = {root: await job_store.get_status(job_id) for root, (job_id, _) in children.items()}
                 assert actual_children[slots[0].root_call_id]["status"] == "cancelled"
                 assert actual_children[slots[1].root_call_id]["status"] == (
-                    "queued" if outcome == "compare_selected" else "cancelled"
+                    "queued" if compare_outcome == "compare_selected" else "cancelled"
                 )
                 assert all(child["created_by_user_id"] == state.owner for child in actual_children.values())
                 persisted = {
@@ -521,18 +659,37 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 }
                 assert persisted[children[slots[0].root_call_id][1]].status == "cancelled"
                 assert persisted[children[slots[1].root_call_id][1]].status == (
-                    "queued" if outcome == "compare_selected" else "cancelled"
+                    "queued" if compare_outcome == "compare_selected" else "cancelled"
                 )
                 actual_run = await ConversationService.get_run(run.id)
                 assert actual_run is not None and actual_run.status == expected
+                if legacy_source:
+                    intent = (
+                        actual_run.metadata["_writer_fence"]["response_stops"][slots[0].root_call_id]
+                        if compare_outcome == "compare_selected"
+                        else actual_run.metadata["retained_stop"]
+                    )
+                    assert intent == legacy_intent  # Direct worker reads legacy proof without rewriting it.
+                    assert "started_at" not in intent
+                elif compare_outcome == "compare_selected":
+                    assert (
+                        actual_run.metadata["_writer_fence"]["response_stops"][slots[0].root_call_id]["started_at"]
+                        == response_started_at
+                    )
                 assert actual_run.metadata["_writer_fence"]["revoked_response_root_call_ids"] == (
-                    [slots[0].root_call_id] if outcome == "compare_selected" else list(lease.response_root_call_ids)
+                    [slots[0].root_call_id]
+                    if compare_outcome == "compare_selected"
+                    else list(lease.response_root_call_ids)
                 )
         finally:
             await drain_background_tasks(timeout=30)
             # These exact IDs were created by this flow. Cleanup occurs only
             # after the real outcome assertions, without manufacturing proof.
-            for job_id in {*recorded_stop_jobs, *(job_id for job_id, _ in children.values())}:
+            for job_id in {
+                *recorded_stop_jobs,
+                *(job_id for job_id, _ in children.values()),
+                *([old_cancelled[1]] if old_cancelled is not None else []),
+            }:
                 await job_store.mark_cancelled(job_id, reason="Compare fixture cleanup")
                 await job_store.delete_job(job_id)
             if owned_conversation is not None:

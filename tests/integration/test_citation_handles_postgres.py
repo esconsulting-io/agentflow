@@ -9,6 +9,7 @@ import importlib
 import json
 from types import SimpleNamespace
 from uuid import uuid4
+from xml.etree import ElementTree
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -70,6 +71,12 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
     # exact identity must survive using its fixed-size digest index instead.
     long_url = "https://example.com/search?q=" + "-".join(uuid4().hex for _ in range(500))
     result["sources"][0]["citation"]["url"] = long_url
+    web_summary = (
+        "**Closing prices**\n\n| Date | Open | Close |\n| --- | --- | --- |\n"
+        "| Oct 28, 2026 | $173.49 | $182.34 |\n| Oct 9, 2026 | $222.30 | $221.07 |\n\n"
+        'Source says "quoted" & <untrusted>.'
+    )
+    result["sources"][0]["citation"]["description"] = web_summary
     db = await get_database()
     statements: list[str] = []
 
@@ -173,6 +180,10 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
         for source in result["sources"]:
             assert f'url="{source["citation"]["url"]}"' in rendered
         assert rendered.endswith("Future guess")
+        [first_cite, *_] = ElementTree.fromstring(f"<response>{rendered}</response>").findall("cite")
+        assert first_cite.attrib["url"] == long_url
+        assert first_cite.attrib["description"] == web_summary
+        assert "&#10;" in rendered
 
         # A private child/source allocated later cannot retroactively authorize
         # the earlier guess, even though the caller can access this conversation.
@@ -238,6 +249,8 @@ async def test_admitted_sources_survive_stream_and_reload_without_disclosing_gue
         messages = response.json()["messages"]
         [reply] = [message for message in messages if message["role"] == "assistant"]
         assert reply["content"] == rendered
+        [reloaded_cite, *_] = ElementTree.fromstring(f"<response>{reply['content']}</response>").findall("cite")
+        assert reloaded_cite.attrib["description"] == web_summary
         assert reply["content"].count('<cite type="web"') == count
         assert "<cite ref=" not in response.text
         assert "private.test" not in response.text

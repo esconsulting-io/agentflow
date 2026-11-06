@@ -799,7 +799,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             expected_error = {"error_type": "LookupError", "error_message": "Provider failed with api_key=[REDACTED]"}
             assert response.output_data == expected_error
             (item,) = await get_results(job_id, offset=0, limit=1)
-            assert item["status"] == "failed" and item["result"] == expected_error
+            assert item["status"] == "failed" and item["result"] is None
+            assert item["error"] == expected_error["error_message"]
             assert settled["error"] == str(expected_error)
         if outcome == "completed":
             assert response.output_data == {"ok": True, "terminal_outcome": "not_a_contract_value"}

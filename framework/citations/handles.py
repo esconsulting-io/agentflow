@@ -31,10 +31,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from html import escape
 import re
 from typing import Any, ClassVar, Literal
-
-from framework.prompts.utils import xml_attr
 
 CitationType = Literal["kb", "web"]
 
@@ -173,7 +172,13 @@ def citation_handle_ordinal(handle: str) -> int:
 def render_cite_opener(citation: Citation) -> str:
     """The opening tag of the full cite the SPA renders: ``type`` first, then the type's attributes in order."""
     attributes = (("type", citation.citation_type), *citation.attributes())
-    return "<cite " + " ".join(f'{name}="{xml_attr(value)}"' for name, value in attributes) + ">"
+    # Citation descriptions can contain Markdown tables. XML character
+    # references preserve their row boundaries through attribute parsing.
+    encoded_attributes = []
+    for name, value in attributes:
+        encoded = escape(value, quote=True).replace("\r", "&#13;").replace("\n", "&#10;")
+        encoded_attributes.append(f'{name}="{encoded}"')
+    return "<cite " + " ".join(encoded_attributes) + ">"
 
 
 def render_cite_tag(citation: Citation) -> str:

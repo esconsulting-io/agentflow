@@ -27,7 +27,6 @@ from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_non_empty_str
 
 if TYPE_CHECKING:
@@ -84,6 +83,57 @@ class ConversationRunCancellationSource(BaseModel):
         if value != value.strip():
             raise ValueError("run_id must be an exact persisted identity")
         return value
+
+
+def parse_stop_intent_started_at(value: Any) -> datetime:
+    """Decode only the aware ISO value captured from the original server-owned Stop job."""
+    if not isinstance(value, str):
+        raise ValueError("Retained Stop has no canonical original intent timestamp")
+    started_at = datetime.fromisoformat(value)
+    if started_at.tzinfo is None or started_at.isoformat() != value:
+        raise ValueError("Retained Stop has no canonical original intent timestamp")
+    return started_at
+
+
+async def load_original_stop_timestamps(session: Any, job_ids: list[str]) -> dict[str, datetime]:
+    """Resolve first-intent DB clocks together; legacy links never authorize a different Stop source."""
+    if not job_ids:
+        return {}
+    rows = (
+        (
+            await session.execute(
+                sa.text("""
+        WITH RECURSIVE attempts AS (
+            SELECT job.id AS origin_id, job.id, job.created_at, job.created_by_user_id, job.metadata,
+                   ARRAY[job.id]::text[] AS visited
+            FROM batch_jobs job
+            WHERE job.id=ANY(CAST(:ids AS text[])) AND job.metadata->>'operation'='subtree_cancellation'
+            UNION ALL
+            SELECT attempts.origin_id, prior.id, prior.created_at, prior.created_by_user_id, prior.metadata,
+                   attempts.visited || prior.id
+            FROM attempts JOIN batch_jobs prior
+              ON prior.id=attempts.metadata->>'retry_of_job_id'
+             AND prior.created_by_user_id=attempts.created_by_user_id
+             AND prior.metadata->>'tenant_id'=attempts.metadata->>'tenant_id'
+             AND prior.metadata->>'operation'='subtree_cancellation'
+             AND prior.metadata->'config'=attempts.metadata->'config'
+             AND prior.created_at <= attempts.created_at
+             AND NOT prior.id=ANY(attempts.visited)
+        )
+        SELECT origin_id, created_at FROM attempts WHERE metadata->>'retry_of_job_id' IS NULL
+    """),
+                {"ids": job_ids},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    clocks = {row["origin_id"]: row["created_at"] for row in rows}
+    if set(clocks) != set(job_ids) or any(
+        not isinstance(value, datetime) or value.tzinfo is None for value in clocks.values()
+    ):
+        raise ValueError("Stop has no proven original intent timestamp")
+    return clocks
 
 
 class ResponseCancellationSource(BaseModel):
@@ -324,6 +374,8 @@ async def enqueue_response_stops_in_session(
         raise PermissionError("Response Stop no longer matches its authorized selection")
     stops = dict(fence["response_stops"])
     scheduled = []
+    clocks: dict[str, datetime] = {}
+    clock_jobs: dict[str, str] = {}
     for root, handle in selected.cancellation_handles:
         if (
             root not in fence["revoked_response_root_call_ids"]
@@ -347,11 +399,17 @@ async def enqueue_response_stops_in_session(
             intent = stops[root]
             if (
                 not isinstance(intent, dict)
-                or set(intent) != {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key"}
+                or set(intent)
+                not in (
+                    {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key"},
+                    {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key", "started_at"},
+                )
                 or intent["authority"] != "conversation_editor"
             ):
                 raise PermissionError("Response Stop has an invalid admitted intent")
             parse_canonical_principal_id(intent["requested_by"])
+            if "started_at" in intent:
+                clocks[root] = parse_stop_intent_started_at(intent["started_at"])
             previous = (
                 (
                     await session.execute(
@@ -380,6 +438,8 @@ async def enqueue_response_stops_in_session(
                 or not json_values_equal(previous["metadata"].get("config"), expected)
             ):
                 raise PermissionError("Response Stop lost its exact durable job backlink")
+            if "started_at" not in intent:
+                clock_jobs[root] = previous["id"]
             if previous["status"] not in {"failed", "cancelled"}:
                 if previous["status"] == "queued":
                     scheduled.append((previous["id"], {"operation": SUBTREE_CANCELLATION_OPERATION, **expected}))
@@ -401,7 +461,14 @@ async def enqueue_response_stops_in_session(
             "tenant_id": tenant_id,
             "scope_partition_key": scope_partition_key,
         }
+        if root not in clocks:
+            clock_jobs[root] = job_id
         scheduled.append((job_id, payload))
+    timestamps = await load_original_stop_timestamps(session, list(clock_jobs.values()))
+    for root, job_id in clock_jobs.items():
+        clocks[root] = timestamps[job_id]
+    for root, started_at in clocks.items():
+        stops[root] = {**stops[root], "started_at": started_at.isoformat()}
     await session.execute(
         sa.text("""
             UPDATE conversation_runs SET extra_metadata=jsonb_set(
@@ -439,7 +506,11 @@ async def _response_stop_proof(
         or row["extra_metadata"].get("agent_id") != root_scope.agent_id
         or parent_call_id not in fence["revoked_response_root_call_ids"]
         or not isinstance(intent, dict)
-        or set(intent) != {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key"}
+        or set(intent)
+        not in (
+            {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key"},
+            {"job_id", "requested_by", "authority", "tenant_id", "scope_partition_key", "started_at"},
+        )
         or intent["job_id"] != stop_job_id
         or intent["authority"] != "conversation_editor"
         or intent["tenant_id"] != tenant_id
@@ -461,7 +532,12 @@ async def _response_stop_proof(
     )
     if not isinstance(started_at, datetime):
         raise PermissionError("Response Stop lost its actual admitted run")
-    return as_utc_aware(started_at), handle
+    stop_started_at = (
+        parse_stop_intent_started_at(intent["started_at"])
+        if "started_at" in intent
+        else (await load_original_stop_timestamps(session, [stop_job_id]))[stop_job_id]
+    )
+    return stop_started_at, handle
 
 
 def schedule_subtree_cancellation(
@@ -927,7 +1003,7 @@ async def _retained_scope_started_at(
     tenant_id: str,
     user_id: str,
 ) -> datetime:
-    """Read the actual immutable source boundary, never a timestamp supplied by a caller."""
+    """Validate the actual source; terminal runs retain their original server-owned Stop cutoff."""
     producer_drained: bool | None = None
     db = await get_database()
     response_handle = None
@@ -951,9 +1027,11 @@ async def _retained_scope_started_at(
 
             if root_scope is not None or source.task_id != sub_agent_async_job_id(conversation_id, parent_call_id):
                 raise PermissionError("Retained cancellation source does not match its invocation")
-            created_at = await session.scalar(
-                sa.text("""
-                    SELECT created_at FROM batch_jobs
+            row = (
+                await session.execute(
+                    sa.text("""
+                    SELECT created_at, metadata->'config'->'event_wait'->>'cancellation_requested_at' AS stop_started_at
+                    FROM batch_jobs
                     WHERE id = :task_id AND created_by_user_id = :user_id
                       AND metadata->>'tenant_id' = :tenant_id
                       AND metadata->>'operation' = 'sub_agent_async'
@@ -971,23 +1049,27 @@ async def _retained_scope_started_at(
                       AND metadata->'config'->'event_wait'->>'cancellation_scope_partition_key'
                           IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
                 """),
-                {
-                    "task_id": source.task_id,
-                    "user_id": user_id,
-                    "tenant_id": tenant_id,
-                    "conversation_id": conversation_id,
-                    "parent_call_id": parent_call_id,
-                    "stop_job_id": stop_job_id,
-                    "scope_partition_key": current_runtime_scope_partition(),
-                },
-            )
+                    {
+                        "task_id": source.task_id,
+                        "user_id": user_id,
+                        "tenant_id": tenant_id,
+                        "conversation_id": conversation_id,
+                        "parent_call_id": parent_call_id,
+                        "stop_job_id": stop_job_id,
+                        "scope_partition_key": current_runtime_scope_partition(),
+                    },
+                )
+            ).one_or_none()
+            if row is None or not isinstance(row.created_at, datetime):
+                raise PermissionError("Native cancellation lost its actual source job")
+            created_at = parse_stop_intent_started_at(row.stop_started_at)
         elif isinstance(source, AdmissionCancellationSource):
             if root_scope is None or root_scope.root_call_id != parent_call_id:
                 raise PermissionError("Retained cancellation source requires its exact root scope")
             row = (
                 await session.execute(
                     sa.text("""
-                        SELECT admission.created_at, admission.drained_at
+                        SELECT admission.created_at, admission.drained_at, fence.stop_requested_at
                         FROM client_request_execution_admissions admission
                         JOIN client_request_cancellation_fences fence ON fence.id = admission.fence_id
                         WHERE admission.id = CAST(:admission_id AS uuid)
@@ -1014,13 +1096,17 @@ async def _retained_scope_started_at(
             if row is None:
                 raise PermissionError("Retained cancellation admission was not found in its owned scope")
             producer_drained = row.drained_at is not None
-            created_at = row.created_at
+            created_at = row.stop_requested_at
         else:
             if root_scope is None or root_scope.root_call_id != parent_call_id:
                 raise PermissionError("Retained run cancellation requires its exact root scope")
-            created_at = await session.scalar(
-                sa.text("""
-                    SELECT run.started_at FROM conversation_runs run
+            row = (
+                await session.execute(
+                    sa.text("""
+                    SELECT run.started_at,
+                           (run.extra_metadata->'retained_stop') ? 'started_at' AS has_stop_started_at,
+                           run.extra_metadata->'retained_stop'->>'started_at' AS stop_started_at
+                    FROM conversation_runs run
                     JOIN conversations conversation ON conversation.id = run.conversation_id
                     WHERE run.id = :run_id AND run.conversation_id = :conversation_id
                       AND run.root_call_id = :parent_call_id AND run.user_id = :user_id
@@ -1037,20 +1123,25 @@ async def _retained_scope_started_at(
                       AND run.extra_metadata->'retained_stop'->>'scope_partition_key'
                           IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
                 """),
-                {
-                    "run_id": source.run_id,
-                    "conversation_id": conversation_id,
-                    "parent_call_id": parent_call_id,
-                    "agent_id": root_scope.agent_id,
-                    "user_id": user_id,
-                    "tenant_id": tenant_id,
-                    "scope_partition_key": root_scope.scope_partition_key,
-                    "stop_job_id": stop_job_id,
-                },
+                    {
+                        "run_id": source.run_id,
+                        "conversation_id": conversation_id,
+                        "parent_call_id": parent_call_id,
+                        "agent_id": root_scope.agent_id,
+                        "user_id": user_id,
+                        "tenant_id": tenant_id,
+                        "scope_partition_key": root_scope.scope_partition_key,
+                        "stop_job_id": stop_job_id,
+                    },
+                )
+            ).one_or_none()
+            if row is None or not isinstance(row.started_at, datetime):
+                raise PermissionError("Retained Stop lost its actual source run")
+            created_at = (
+                parse_stop_intent_started_at(row.stop_started_at)
+                if row.has_stop_started_at
+                else (await load_original_stop_timestamps(session, [stop_job_id]))[stop_job_id]
             )
-            if isinstance(created_at, datetime):
-                # conversation_runs.started_at is the existing UTC-naive column.
-                created_at = as_utc_aware(created_at)
         if isinstance(source, AdmissionCancellationSource | ConversationRunCancellationSource):
             actual_runs = (
                 (

@@ -45,6 +45,7 @@ from framework.plugins.contracts import (
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import plugin_registry
 from framework.registry import tool_registry
+from framework.security.redaction import redact_value
 from framework.services.conversation_root_turn_service import detached_root_turn
 from framework.services.delegation_events import inspect_delegation_event_target
 from framework.services.tool_service import ToolService
@@ -306,6 +307,10 @@ async def native_scenario(
                 assert row is not None
                 db = await get_database()
                 await db.assign_tool_to_agent(harness.agent_ids["ResearchAgent"], row.id)
+                if scenario.mode == "wait":
+                    calculator = await ToolService.get_tool_by_name("calculator")
+                    assert calculator is not None
+                    await db.assign_tool_to_agent(harness.agent_ids["ResearchAgent"], calculator.id)
                 await db.update_agent(harness.agent_ids["ResearchAgent"], {"max_turns": 4, "enable_reflection": False})
                 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 
@@ -629,12 +634,25 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
             },
         )
         assert delivered.status_code == 200 and delivered.json()["duplicate"] is False
-        completed = await harness.wait_for_status(target.task_id, {"completed"})
-        assert completed["id"] == target.task_id
-        assert completed["metadata"]["config"]["admitted_runtime_identity"] == accepted_identity
+        # This script deliberately requests tools until its saved four-round budget is exhausted.
+        terminal = await harness.wait_for_status(target.task_id, {"failed"})
+        assert terminal["id"] == target.task_id
+        assert terminal["metadata"]["config"]["admitted_runtime_identity"] == accepted_identity
         assert len(scenario.targets) == 1
         parts = await harness.parts()
-        child_call = completed["metadata"]["config"]["tool_call_id"]
+        child_call = terminal["metadata"]["config"]["tool_call_id"]
+        (response,) = [part for part in parts if part.part_type == "sub_agent_response" and part.call_id == child_call]
+        assert response.status == "failed"
+        assert {
+            key: response.extra_metadata[key]
+            for key in ("terminal_outcome", "stop_reason", "truncated", "max_turns", "turns")
+        } == {
+            "terminal_outcome": "incomplete",
+            "stop_reason": "max_turns",
+            "truncated": True,
+            "max_turns": 4,
+            "turns": 4,
+        }
         calculator_requests = [
             part
             for part in parts
@@ -665,7 +683,10 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
             },
         )
         assert conflict.status_code == 409
-        assert len([call for call in harness.provider.calls if call.agent == "ResearchAgent"]) == 5
+        research_calls = [call for call in harness.provider.calls if call.agent == "ResearchAgent"]
+        assert len(research_calls) == 5
+        assert all(call.tool_names and call.tool_choice != {"type": "none"} for call in research_calls[:4])
+        assert not research_calls[-1].tool_names or research_calls[-1].tool_choice == {"type": "none"}
         assert prepared["execution_actor"]["subject"] == principal.identity.subject
 
 
@@ -699,6 +720,63 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
         )
         before_children = await harness.background_task_ids("DefaultSubAgent")
         assert len(before_children) == 1
+        old_cancelled = None
+        cancellation_signals = []
+        if stop_mode in {"native", "client_switched"}:
+            from framework.batch import job_store, subtree_cancellation
+            from framework.database.base import ConversationPartData
+            from framework.services.execution_contract import build_execution_part_id
+            from framework.utils.datetime_utils import utc_now_naive
+            from tests.fixtures.conversation_history import insert_historical_conversation_parts
+
+            # Explicit retained business history; the Stop source itself is the
+            # actual admitted HTTP/runtime owner above, never this seeded row.
+            old_call = f"old_cancelled_{uuid4().hex}"
+            old_job = job_store.sub_agent_async_job_id(harness.conversation_id, old_call)
+            source_job = await harness.job(before_children[0])
+            source_config = source_job["metadata"]["config"]
+            old_config = {
+                key: source_config[key]
+                for key in ("agent_id", "conversation_id", "tool_name", "parent_call_id", "root_call_id", "depth")
+            }
+            old_config["tool_call_id"] = old_call
+            assert (
+                await job_store.create_job(
+                    old_job,
+                    harness.user_id,
+                    [],
+                    job_store.JobMetadata(operation="sub_agent_async", tenant_id=harness.tenant, config=old_config),
+                )
+                is None
+            )
+            with detached_root_turn():
+                old_seq = await ConversationService.reserve_conversation_part_seq_block(
+                    harness.conversation_id, block_size=1
+                )
+                await insert_historical_conversation_parts(
+                    ConversationPartData(
+                        id=build_execution_part_id(harness.conversation_id, old_call),
+                        conversation_id=harness.conversation_id,
+                        part_type="sub_agent_request",
+                        seq=old_seq,
+                        call_id=old_call,
+                        parent_call_id=old_config["parent_call_id"],
+                        root_call_id=old_config["root_call_id"],
+                        tool_name=old_config["tool_name"],
+                        status="queued",
+                        started_at=utc_now_naive(),
+                        input_data={"input": "Already cancelled retained work"},
+                    )
+                )
+                assert await job_store.mark_cancelled(old_job, "Stopped before this Stop intent")
+            old_cancelled = (old_call, old_job)
+            deliver = subtree_cancellation.deliver_call_cancellation
+
+            async def record_signal(call_id, **kwargs):
+                cancellation_signals.append(call_id)
+                return await deliver(call_id, **kwargs)
+
+            monkeypatch.setattr(subtree_cancellation, "deliver_call_cancellation", record_signal)
         independent = None
         independent_run = None
         if stop_mode == "client_switched":
@@ -733,7 +811,37 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             scenario.finish_owned_work = True
             scenario.parent_may_finish.set()
             scenario.descendant_may_finish.set()
-            await harness.wait_for_status(target.task_id, {"completed"})
+            try:
+                await harness.wait_for_status(target.task_id, {"completed"})
+            except AssertionError as exc:
+                child_call = (await harness.job(target.task_id))["metadata"]["config"]["tool_call_id"]
+                evidence = {
+                    "research_requests": [
+                        {
+                            "tool_choice": call.tool_choice,
+                            "tool_names": sorted(call.tool_names),
+                            "last_messages": call.messages[-2:],
+                            "last_tool_results": call.last_tool_results(),
+                        }
+                        for call in harness.provider.calls
+                        if call.agent == "ResearchAgent"
+                    ],
+                    "owned_parts": [
+                        {
+                            "id": part.id,
+                            "seq": part.seq,
+                            "type": part.part_type,
+                            "status": part.status,
+                            "tool_name": part.tool_name,
+                            "content": part.content,
+                            "output": part.output_data,
+                            "metadata": part.extra_metadata,
+                        }
+                        for part in await harness.parts()
+                        if part.call_id == child_call or part.parent_call_id == child_call
+                    ],
+                }
+                raise AssertionError(redact_value(evidence, max_depth=12, max_items=100, max_string=16384)) from exc
             await harness.wait_for_status(before_children[0], {"completed"})
             completed_calls = {
                 (await harness.job(job_id))["metadata"]["config"]["tool_call_id"]
@@ -840,12 +948,16 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             if stop_mode == "native":
                 slot = (await harness.job(target.task_id))["metadata"]["config"]["event_wait"]
                 stop_id = slot["cancellation_job_id"]
+                first_cutoff = slot["cancellation_requested_at"]
             elif stop_mode == "client_switched":
                 result = await harness.execute(
-                    "SELECT stop_job_id FROM client_request_execution_admissions WHERE fence_id=:fence",
+                    "SELECT admission.stop_job_id, fence.stop_requested_at "
+                    "FROM client_request_execution_admissions admission "
+                    "JOIN client_request_cancellation_fences fence ON fence.id=admission.fence_id "
+                    "WHERE admission.fence_id=:fence",
                     {"fence": prepared["scope_id"]},
                 )
-                (stop_id,) = result.scalars().all()
+                stop_id, first_cutoff = result.one()
             else:
                 stop_id = first["stop_job_id"]
             assert isinstance(stop_id, str)
@@ -857,6 +969,20 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             assert final["status"] == "STOPPED" and final["confirmed"] is True
             repeat = await stop_once()
             assert repeat["status"] == "STOPPED" and repeat["confirmed"] is True
+            if old_cancelled is not None:
+                assert set(old_cancelled).isdisjoint(cancellation_signals)
+                assert before_children[0] in cancellation_signals
+                assert (await harness.job(old_cancelled[1]))["status"] == "cancelled"
+                if stop_mode == "native":
+                    assert (await harness.job(target.task_id))["metadata"]["config"]["event_wait"][
+                        "cancellation_requested_at"
+                    ] == first_cutoff
+                else:
+                    repeated = await harness.execute(
+                        "SELECT stop_requested_at FROM client_request_cancellation_fences WHERE id=:fence",
+                        {"fence": prepared["scope_id"]},
+                    )
+                    assert repeated.scalar_one() == first_cutoff
             stop_items = await harness.execute(
                 "SELECT item_index, status, error, result FROM batch_job_items WHERE job_id=:id ORDER BY item_index",
                 {"id": stop_id},
@@ -975,14 +1101,50 @@ async def test_scoped_native_access_denies_other_authority_and_bounds_real_resum
             },
         )
         assert admitted.status_code == 200, admitted.text
-        expected_status = "completed" if unavailable_attempts == 2 else "failed"
-        terminal = await harness.wait_for_status(target.task_id, {expected_status})
+        terminal = await harness.wait_for_status(target.task_id, {"failed"})
         assert directory.unavailable_calls == (0 if unavailable_attempts is None else unavailable_attempts)
         assert terminal["metadata"]["config"]["admitted_runtime_identity"] == original_identity
         claims = await claim_facts(harness, target.task_id)
         assert len(scenario.targets) == 1
         assert claims["claim_generation"] == (2 if unavailable_attempts is None else 4)
         if unavailable_attempts == 2:
+            parts = await harness.parts()
+            child_call = terminal["metadata"]["config"]["tool_call_id"]
+            (response,) = [
+                part for part in parts if part.part_type == "sub_agent_response" and part.call_id == child_call
+            ]
+            assert response.status == "failed"
+            assert {
+                key: response.extra_metadata[key]
+                for key in ("terminal_outcome", "stop_reason", "truncated", "max_turns", "turns")
+            } == {
+                "terminal_outcome": "incomplete",
+                "stop_reason": "max_turns",
+                "truncated": True,
+                "max_turns": 4,
+                "turns": 4,
+            }
+            research_calls = [call for call in harness.provider.calls if call.agent == "ResearchAgent"]
+            assert len(research_calls) == 5
+            assert all(call.tool_names and call.tool_choice != {"type": "none"} for call in research_calls[:4])
+            assert not research_calls[-1].tool_names or research_calls[-1].tool_choice == {"type": "none"}
+            assert (
+                len(
+                    [
+                        part
+                        for part in parts
+                        if part.part_type == "tool_request"
+                        and part.parent_call_id == child_call
+                        and part.tool_name == "calculator"
+                    ]
+                )
+                == 2
+            )
+            assert [
+                part.output_data
+                for part in parts
+                if part.part_type == "tool_response" and part.tool_name == "wait_for_event"
+            ] == [{"status": "delivered", "delivery_id": "delivery-one", "event": {"value": 731}}]
             assert claims["failed_attempts"] == 2
             assert (
                 terminal["metadata"]["config"]["event_wait"]["turn_budget_checkpoint"]["base_max_turns"]

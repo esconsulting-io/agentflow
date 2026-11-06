@@ -323,6 +323,88 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
     assert await redis.get(cancellation._cancel_key(old_job)) == prior_cancel_marker
 
 
+async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_intent, monkeypatch):
+    """A linked retry re-signals work settled after its first intent, while older history stays untouched."""
+    from framework.batch import processor
+
+    state = completion_intent
+    run_id = await root_run(state, status="completed")
+    _, old_job = await background_child(state, status="queued")
+    _, pending_job = await background_child(state, status="queued")
+    assert await job_store.mark_cancelled(old_job)
+    await drain_background_tasks(timeout=10)
+    redis = await get_shared_redis()
+    old_marker = await redis.get(cancellation._cancel_key(old_job))
+    dispatches = []
+    dispatch = processor.process_async_job
+
+    async def unavailable_dispatch(job_id, *, request_payload, tenant_id, user_id):
+        if (
+            request_payload.get("operation") == "subtree_cancellation"
+            and request_payload.get("conversation_id") == state.cid
+        ):
+            dispatches.append(job_id)
+            raise ConnectionError("Owned Stop dispatcher unavailable")
+        return await dispatch(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+
+    # Fault only the dispatch boundary after the actual owner has committed its
+    # Stop job/backlink. No synthetic failure status or authority is inserted.
+    with monkeypatch.context() as patch:
+        patch.setattr(processor, "process_async_job", unavailable_dispatch)
+        first = await stop_run(state, run_id)
+    assert isinstance(first, JSONResponse) and first.status_code == 409
+    first_receipt = json.loads(first.body)["cancellation_receipt"]
+    assert first_receipt["status"] == "UNKNOWN" and first_receipt["reason_code"] == "DELIVERY_UNAVAILABLE"
+    [first_stop] = dispatches
+    assert first_receipt["stop_job_id"] == first_stop
+    assert await job_store.mark_cancelled(first_stop)
+    assert await job_store.mark_cancelled(pending_job)
+    await drain_background_tasks(timeout=10)
+    pending_marker = await redis.get(cancellation._cancel_key(pending_job))
+    assert pending_marker is None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(processor, "process_async_job", unavailable_dispatch)
+        second = await stop_run(state, run_id)
+    assert isinstance(second, JSONResponse) and second.status_code == 409
+    receipt = json.loads(second.body)["cancellation_receipt"]
+    assert receipt["status"] == "UNKNOWN" and receipt["reason_code"] == "DELIVERY_UNAVAILABLE"
+    retry_stop = receipt["stop_job_id"]
+    assert dispatches == [first_stop, retry_stop] and retry_stop != first_stop
+    original = await job_store.get_status(first_stop)
+    retry = await job_store.get_status(retry_stop)
+    pending = await job_store.get_status(pending_job)
+    assert original is not None and retry is not None and pending is not None
+    assert original["status"] == "cancelled" and retry["status"] == "queued"
+    assert retry["metadata"]["retry_of_job_id"] == first_stop
+    assert original["created_at"] <= pending["completed_at"] < retry["created_at"]
+    saved = await ConversationService.get_run(run_id)
+    assert saved is not None
+    assert saved.metadata["retained_stop"]["started_at"] == original["created_at"].isoformat()
+    # The current intent owns its saved cutoff; deleting an obsolete ancestor
+    # cannot strand the real queued retry or force a replacement timestamp.
+    assert await job_store.delete_job(first_stop)
+    assert await job_store.get_status(first_stop) is None
+    resumed = await stop_run(state, run_id)
+    assert isinstance(resumed, JSONResponse) and resumed.status_code == 409
+    resumed_receipt = json.loads(resumed.body)["cancellation_receipt"]
+    assert resumed_receipt["stop_job_id"] == retry_stop
+    assert resumed_receipt["status"] == "STOPPED" and resumed_receipt["confirmed"] is True
+    assert await statuses(retry_stop) == {retry_stop: "completed"}
+    saved = await ConversationService.get_run(run_id)
+    assert saved is not None
+    assert saved.metadata["retained_stop"]["started_at"] == original["created_at"].isoformat()
+    assert await redis.get(cancellation._cancel_key(old_job)) == old_marker
+    pending_marker = await redis.get(cancellation._cancel_key(pending_job))
+    assert pending_marker is not None
+    assert json.loads(pending_marker) == {
+        "generation": None,
+        "tenant": state.tenant,
+        "user_id": state.owner,
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
+
+
 # --- Tenant-admin Stop: an admin stops another user's run in its own tenant and partition ---
 
 
