@@ -19,6 +19,7 @@ import random
 import re
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 
@@ -230,15 +231,27 @@ class TestMiddlewareBasics:
         assert result == markdown
 
     @pytest.mark.asyncio
-    async def test_disallowed_artifact_tag_passes_through_without_creating(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "mode",
+        ["plain", "revision", "revision_single", "revision_attributes", "literal_revision", "data_id", "quoted_id"],
+    )
+    async def test_disallowed_artifact_tag_cannot_claim_a_saved_revision(self, monkeypatch, mode):
         _register_test_artifact("restricted_artifact", supports_streaming=False)
         try:
 
-            async def fail_create_artifact(**_kwargs):
+            async def fail_create_artifact(*_args, **_kwargs):
                 raise AssertionError("create_artifact should not be called for disallowed artifacts")
 
             monkeypatch.setattr(
                 "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                fail_create_artifact,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+                fail_create_artifact,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
                 fail_create_artifact,
             )
             middleware = ArtifactMiddleware(
@@ -247,10 +260,33 @@ class TestMiddlewareBasics:
                 allowed_artifact_types=frozenset({"allowed_artifact"}),
             )
 
-            xml = "<restricted_artifact><title>Secret</title></restricted_artifact>"
-            result = await middleware.process_chunk(xml)
+            attribute = {
+                "plain": "",
+                "revision": ' id="art_existing_123"',
+                "revision_single": " id='art_existing_123'",
+                "revision_attributes": ' title="Draft" id="art_existing_123"',
+                "literal_revision": ' id="art_existing_123"',
+                "data_id": ' data-id="art_existing_123"',
+                "quoted_id": " title=\"Example id='art_existing_123'\"",
+            }[mode]
+            xml = f"<restricted_artifact{attribute}><title>Revised draft</title></restricted_artifact>"
+            if mode == "literal_revision":
+                xml = f"```xml\n{xml}\n```"
+            # Providers split the opener and ID across arbitrary deltas.
+            chunks = [await middleware.process_chunk(character) for character in xml]
+            chunks.append(await middleware.flush())
+            result = "".join(chunks)
 
-            assert result == xml
+            if mode.startswith("revision"):
+                assert result == ""
+                assert middleware.generation_feedback is not None
+                assert "not saved" in middleware.generation_feedback
+                assert "not assigned" in middleware.generation_feedback
+                assert "parent" in middleware.generation_feedback
+                assert "Revised draft" not in middleware.generation_feedback
+            else:
+                assert result == xml
+                assert middleware.generation_feedback is None
             assert middleware.in_tag is False
             assert middleware.streamed_artifact_ids == []
         finally:
@@ -1020,6 +1056,50 @@ class TestStreamingArtifacts:
             conversation_id="conv_test_123",
             message_id="msg_test_456",
         )
+
+    @pytest.mark.asyncio
+    async def test_non_streaming_revision_publishes_saved_content_to_open_panels(self, middleware, monkeypatch):
+        type_name = "saved_renderer_fixture"
+        _register_test_artifact(type_name, supports_streaming=False)
+        existing = SimpleNamespace(
+            id="art_delivery_123",
+            conversation_id="conv_test_123",
+            artifact_type=type_name,
+            content={"completion": 0.37},
+            state={"stream_status": "complete"},
+        )
+
+        async def get_artifact(artifact_id):
+            assert artifact_id == existing.id
+            return existing
+
+        async def persist_revision(**kwargs):
+            existing.content = kwargs["content"]
+            existing.state = {**existing.state, **kwargs["state"]}
+            return existing
+
+        monkeypatch.setattr(ArtifactService, "get_artifact", get_artifact)
+        monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", persist_revision)
+        try:
+            await middleware.process_chunk(
+                f'<{type_name} id="{existing.id}">{{"completion":1,"state":"awaiting sign-off"}}</{type_name}>'
+            )
+            assert existing.content == {"completion": 1, "state": "awaiting sign-off"}
+            updates = middleware.drain_live_stream_payloads()
+            assert len(updates) == 1
+            assert {
+                key: updates[0][key]
+                for key in ("type", "artifact_id", "artifact_type", "conversation_id", "content", "state")
+            } == {
+                "type": "artifact_result_delta",
+                "artifact_id": existing.id,
+                "artifact_type": type_name,
+                "conversation_id": "conv_test_123",
+                "content": existing.content,
+                "state": {"stream_status": "complete"},
+            }
+        finally:
+            _unregister_test_artifact(type_name)
 
     def test_stream_status_transition_guard_rejects_regression(self, middleware):
         middleware.tag_type = "draft_plan"
@@ -2961,10 +3041,10 @@ class TestArtifactWorkflowHardeningRegression:
         # Clean content must pass through untouched.
         middleware._raise_if_parse_error("report", {"content": "# ok"})
 
-    async def test_unparseable_artifact_close_emits_terminal_error_not_raw_xml(self, middleware, monkeypatch):
-        # Drive a streaming artifact whose final payload fails to parse. Pristine
-        # es/main silently emitted the raw ``tag_xml`` (SPA hangs on the loading
-        # state forever); the fix marks it terminal-error so the SPA recovers.
+    async def test_unparseable_artifact_close_returns_private_repair_feedback_not_raw_xml(
+        self, middleware, monkeypatch
+    ):
+        # Parse failures must end the partial row and go back to the agent privately.
         captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_bad_parse")
 
         def _explode(artifact_type, xml, *, partial=False):
@@ -2976,10 +3056,12 @@ class TestArtifactWorkflowHardeningRegression:
         out = "".join([await middleware.process_chunk(c) for c in full]) + await middleware.flush()
 
         assert middleware.in_tag is False
-        assert 'stream_status="error"' in out
-        assert 'failure_reason="artifact_content_invalid"' in out
-        assert "broken" not in out
-        assert "<report>" not in out
+        assert out == (
+            '<artifact-marker type="report" id="art_bad_parse" '
+            'stream_status="in_progress" has_renderable_payload="false" />'
+        )
+        assert middleware.generation_feedback is not None
+        assert "Failed to parse report artifact" in middleware.generation_feedback
         assert any(s["state"].get("stream_status") == "error" for s in captured["state_updates"])
 
     async def test_partial_open_with_attrs_inside_code_fence_is_not_buffered(self, middleware):
@@ -2994,3 +3076,23 @@ class TestArtifactWorkflowHardeningRegression:
         assert out == chunk
         assert middleware.buffer == ""
         assert middleware.in_tag is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [False, True])
+async def test_nonstreaming_persistence_value_error_is_not_model_repair_feedback(monkeypatch, closed):
+    failure = ValueError("private storage policy failure")
+    save = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(ArtifactService, "create_artifact_with_context", save)
+    middleware = ArtifactMiddleware("conv_failure", "msg_failure", allowed_artifact_types={"draft_artifact_renderer"})
+    source = '@surface draft catalog=basic\n@root\n<Text id="title">Example</Text>'
+    content = {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}}
+
+    closing = "</draft_artifact_renderer>" if closed else ""
+    with pytest.raises(ValueError) as caught:
+        await middleware.process_chunk(f"<draft_artifact_renderer>{json.dumps(content)}{closing}")
+        await middleware.flush()
+
+    assert caught.value is failure
+    assert middleware.generation_feedback is None
+    save.assert_awaited_once()

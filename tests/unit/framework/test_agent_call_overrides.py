@@ -1,5 +1,7 @@
 """Agent configuration and per-call overrides passed to the LLM boundary."""
 
+from copy import deepcopy
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -41,6 +43,57 @@ async def _run_chat(agent: Agent, *, depth: int = 0, **param_kwargs) -> None:
     params = LLMCallOverrides(**param_kwargs) if param_kwargs else None
     async for _ in agent.chat(messages=[{"role": "user", "content": "hi"}], context=context, params=params):
         pass
+
+
+@pytest.mark.asyncio
+async def test_model_request_projects_display_markers_without_mutating_transcript_or_code_examples():
+    marker = '<artifact-marker type="report" id="art_report" stream_status="complete" has_renderable_payload="true" />'
+    example = marker
+    failed = (
+        '<artifact-marker type="report" id="art_failed" stream_status="error" '
+        'has_renderable_payload="false" failure_reason="artifact_persistence_failed" />'
+    )
+    unrenderable = (
+        '<artifact-marker type="report" id="art_empty" stream_status="complete" has_renderable_payload="false" />'
+    )
+    messages = [
+        {"role": "user", "content": marker},
+        {
+            "role": "assistant",
+            "content": f"Here is the report. {marker}\nFailed: {failed}\nEmpty: {unrenderable}\nExample: `{example}`",
+            "_seq": 2,
+        },
+        {"role": "user", "content": "Create a new report."},
+    ]
+    original = deepcopy(messages)
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(name="ArtifactHistoryAgent", llm_service=service)
+    context = ExecutionContext(call_id="call_history", root_call_id="call_history")
+    async for _ in agent.chat(
+        messages=messages, context=context, system_messages=[{"role": "system", "content": "Agent instructions."}]
+    ):
+        pass
+    sent = service.create_response_calls[0]["messages"]
+    assert sent[0] == {"role": "system", "content": "Agent instructions."}
+    assert sent[1]["role"] == "system"
+    facts = json.loads(sent[1]["content"].splitlines()[-2])
+    assert facts == [
+        {"artifact_type": "report", "artifact_id": "art_report", "stream_status": "complete", "renderable": "true"},
+        {
+            "artifact_type": "report",
+            "artifact_id": "art_failed",
+            "stream_status": "error",
+            "renderable": "false",
+            "failure_reason": "artifact_persistence_failed",
+        },
+        {"artifact_type": "report", "artifact_id": "art_empty", "stream_status": "complete", "renderable": "false"},
+    ]
+    assert sent[2]["content"] == marker
+    assert sent[3]["content"] == (
+        f'Here is the report. <artifact ref="art_report" />\nFailed: \nEmpty: \nExample: `{example}`'
+    )
+    assert sent[4]["content"] == "Create a new report."
+    assert messages == original
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,9 @@ ERROR_CLASSIFICATION_KEYS = (
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
+GENERATED_CONTENT_FAILURE_USER_MESSAGE = (
+    "I couldn't create a valid result after trying to correct it. Please try again."
+)
 # Every pricing-family failure a user can reach before or after dispatch. Each
 # one is a model-policy problem with an action the user can actually take, so
 # none of them may fall through to a bare ``internal_error``.
@@ -203,6 +206,7 @@ def _default_retryable(category: str) -> bool:
         "stream_parse",
         "internal_error",
         "response_format",
+        "generation_failed",
         "required_context",
     }
 
@@ -265,6 +269,10 @@ def _category_from_error(
         return "validation_error"
     if error_type == "ResponseFormatValidationError":
         return "response_format"
+    if error_type in {"GeneratedContentValidationError", "ArtifactPresentationContractError"}:
+        return "generation_failed"
+    if error_type == "ToolDraftValidationUnavailableError":
+        return "tool_unavailable"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
@@ -364,7 +372,14 @@ def classify_agent_chat_error(
         "error_category": category,
         "retryable": _default_retryable(category) if explicit_retryable is None else bool(explicit_retryable),
     }
-    if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
+    if effective_error_type == "ArtifactPresentationContractError":
+        result["user_message"] = "I couldn't display a valid artifact. Please try again."
+    elif category == "generation_failed":
+        result["user_message"] = GENERATED_CONTENT_FAILURE_USER_MESSAGE
+    elif effective_error_type == "ToolDraftValidationUnavailableError":
+        result["user_message"] = "The tool validation service is unavailable. Please try again later."
+        result["retryable"] = True
+    elif effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
     elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
         result["user_message"] = (

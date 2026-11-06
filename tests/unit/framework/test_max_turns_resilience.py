@@ -223,6 +223,13 @@ INVALID_EMAIL_HTML = """<!doctype html>
             [("final", '{"letters":["A","B"]}')],
             None,
         ),
+        (
+            strict_json_schema("workflow_response", properties={"answer": {"type": "string"}}),
+            ['{"answer":3}', '{"answer":"repaired"}'],
+            ['{"answer":"repaired"}'],
+            [("final", '{"answer":"repaired"}')],
+            None,
+        ),
         ({"type": "json_object"}, '["A","B"]', [], [], "ResponseFormatValidationError"),
         ({"type": "json_object"}, "Here is your answer.", [], [], "ResponseFormatValidationError"),
         ({"type": "json_object"}, '```json\n{"answer":"done"}\n```', [], [], "ResponseFormatValidationError"),
@@ -248,17 +255,18 @@ async def test_structured_final_response_is_validated_before_publish(
     candidate_results: list[ChatTurnResult] = []
 
     async def _candidate_turn(self, context, *, durable_stream=True, params=None, **_kwargs):  # noqa: ANN001
+        candidate = content[min(len(calls), len(content) - 1)] if isinstance(content, list) else content
         calls.append((durable_stream, params.tool_choice))
         yield (
             Event.delta(
                 call_id=context.call_id,
-                content=content,
+                content=candidate,
                 root_call_id=context.root_call_id,
                 seq=context.next_seq(),
             ),
             None,
         )
-        turn_result = _chat_turn_result(context, content)
+        turn_result = _chat_turn_result(context, candidate)
         candidate_results.append(turn_result)
         yield None, turn_result
 
@@ -269,9 +277,9 @@ async def test_structured_final_response_is_validated_before_publish(
     visible_deltas = [event for event in events if event.type == EventType.DELTA]
     assert [event.content for event in visible_deltas] == visible_content
     assert captured_persist == persisted_content
-    assert calls == [(False, None)]
+    assert calls == [(False, None)] * (len(content) if isinstance(content, list) else 3 if error_type else 1)
     if visible_deltas:
-        assert visible_deltas[0].seq == candidate_results[0].content_start_seq
+        assert visible_deltas[0].seq == candidate_results[-1].content_start_seq
         publish_index = events.index(visible_deltas[0])
         persist_start_index = next(
             index
@@ -732,7 +740,7 @@ async def test_structured_forced_final_fails_closed_without_streaming_invalid_co
     error = next(event for event in events if event.type == EventType.ERROR)
     assert error.content["error_type"] == "ResponseFormatValidationError"
     assert captured_persist == []
-    assert calls == [(False, "none")]
+    assert calls == [(False, "none")] * 3
     assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
 
 

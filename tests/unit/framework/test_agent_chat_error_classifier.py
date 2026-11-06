@@ -528,3 +528,34 @@ def test_error_part_extra_metadata_carries_each_diagnostic_once() -> None:
         classification=classification,
     )
     assert "error_info" not in without_extras
+
+
+@pytest.mark.parametrize(
+    ("error_type", "category", "message"),
+    [
+        (
+            "GeneratedContentValidationError",
+            "generation_failed",
+            "I couldn't create a valid result after trying to correct it. Please try again.",
+        ),
+        (
+            "ArtifactPresentationContractError",
+            "generation_failed",
+            "I couldn't display a valid artifact. Please try again.",
+        ),
+        (
+            "ToolDraftValidationUnavailableError",
+            "tool_unavailable",
+            "The tool validation service is unavailable. Please try again later.",
+        ),
+    ],
+)
+def test_generated_rejection_and_validator_outage_keep_controlled_messages(error_type, category, message):
+    failure = enrich_error_info(
+        {"error_type": error_type, "error_message": "artifact art_private is invalid in conversation conv_private"},
+        request_id="call_repair",
+    )
+    assert failure["error_category"] == category
+    assert failure["error_message"] == message
+    assert failure["retryable"] is True
+    assert failure["request_id"] == "call_repair"

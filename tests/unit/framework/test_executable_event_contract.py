@@ -18,6 +18,7 @@ from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
+    RESULT_SEGMENT_DISCARD_KEY,
     Event,
     EventMetadata,
     EventType,
@@ -210,6 +211,13 @@ class _MultiTurnTextSubAgent(Executable):
             root_call_id=context.root_call_id,
             seq=context.next_seq(),
         )
+        yield Event.delta(call_id=context.call_id, content="Rejected success claim.", seq=context.next_seq())
+        yield Event(
+            type=EventType.REFINEMENT,
+            call_id=context.call_id,
+            metadata=EventMetadata(additional_data={RESULT_SEGMENT_DISCARD_KEY: context.call_id}),
+            seq=context.next_seq(),
+        )
         # Turn 2: the final answer, closed by its own text_output boundary.
         for event in _text_turn_events(context, ["I could not retrieve yesterday's meetings."]):
             yield event
@@ -259,6 +267,13 @@ class _DescendantBoundaryLeakSubAgent(Executable):
         yield Event.delta(call_id=context.call_id, content="The meeting ", seq=context.next_seq())
         for event in self._emit_descendant_boundary(context):
             yield event
+        yield Event(
+            type=EventType.REFINEMENT,
+            call_id="descendant_sub_agent_call",
+            parent_call_id=context.call_id,
+            metadata=EventMetadata(additional_data={RESULT_SEGMENT_DISCARD_KEY: "descendant_sub_agent_call"}),
+            seq=context.next_seq(),
+        )
         yield Event.delta(call_id=context.call_id, content="is at noon.", seq=context.next_seq())
         yield stream_phase.end_event(context)
         for event in completed_phase_events(
