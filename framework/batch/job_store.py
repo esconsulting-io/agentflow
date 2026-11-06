@@ -1820,6 +1820,7 @@ async def _mark_cancelled_with_cascade_in_session(
                 error = :error,
                 completed_at = :now,
                 claim_token = NULL,
+                claim_owner_id = NULL,
                 claim_started_at = NULL,
                 lease_expires_at = NULL,
                 heartbeat_at = NULL,
@@ -1894,6 +1895,98 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
         subtree_job_id, request_payload, tenant_id, user_id = subtree_stop
         schedule_subtree_cancellation(subtree_job_id, request_payload, tenant_id=tenant_id, user_id=user_id)
     return cancelled
+
+
+async def cancel_processing_sub_agent(job_id: str, user_id: str) -> tuple[str, bool]:
+    """Durably cancel an owned sub-agent job before its runtime signal is sent."""
+    from framework.database.connection import resolved_tenant_name
+
+    db = await get_database()
+    subtree_stop = None
+    async with db.async_session_factory() as session, session.begin():
+        row = (
+            (
+                await session.execute(
+                    sa.text(
+                        """
+                        SELECT id, status, metadata, created_by_user_id
+                        FROM batch_jobs WHERE id=:job_id FOR UPDATE
+                        """
+                    ),
+                    {"job_id": job_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise LookupError(f"Background task '{job_id}' not found")
+
+        job = dict(row)
+        metadata = validate_async_job_access(
+            job,
+            user_id,
+            required_operation="sub_agent_async",
+            required_config_fields=("conversation_id", "tool_call_id", "tool_name"),
+        )
+        status = str(row["status"] or "")
+        if status in {"cancelled", "completed", "failed"}:
+            return status, False
+        if status not in {"queued", "processing"}:
+            raise ValueError(f"Background task cannot be cancelled from state '{status}'")
+
+        config = metadata["config"]
+        conversation_id = config["conversation_id"]
+        call_id = config["tool_call_id"]
+        if (
+            metadata.get("tenant_id") != resolved_tenant_name()
+            or job_id != sub_agent_async_job_id(conversation_id, call_id)
+        ):
+            raise ValueError("Background task does not match its tenant-scoped sub-agent request")
+
+        conversation = await session.scalar(
+            sa.text("SELECT id FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id}
+        )
+        request = (
+            (
+                await session.execute(
+                    sa.text(
+                        """
+                        SELECT conversation_id, call_id, parent_call_id, root_call_id, tool_name, part_type
+                        FROM conversation_parts WHERE id=:id FOR UPDATE
+                        """
+                    ),
+                    {"id": build_execution_part_id(conversation_id, call_id)},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if conversation is None or request is None:
+            raise ValueError("Background task has no persisted sub-agent request")
+        if (
+            request["conversation_id"] != conversation_id
+            or request["call_id"] != call_id
+            or request["root_call_id"]
+            != (call_id if config.get("root_call_id") is None else config["root_call_id"])
+            or request["parent_call_id"] != config.get("parent_call_id")
+            or request["tool_name"] != config["tool_name"]
+            or request["part_type"] != "sub_agent_request"
+        ):
+            raise ValueError("Background task does not match its persisted sub-agent request")
+
+        cancelled, subtree_stop = await _mark_cancelled_with_cascade_in_session(
+            session, job_id, "Operation cancelled by user request"
+        )
+        if not cancelled:
+            raise ValueError("Background task changed state while it was being cancelled")
+
+    if subtree_stop is not None:
+        subtree_job_id, request_payload, tenant_id, subtree_user_id = subtree_stop
+        schedule_subtree_cancellation(
+            subtree_job_id, request_payload, tenant_id=tenant_id, user_id=subtree_user_id
+        )
+    return "cancelled", status == "processing"
 
 
 async def _cancel_background_source_in_session(
@@ -3186,6 +3279,7 @@ __all__ = [
     "mark_provider_batch_submitted",
     "checkpoint_provider_batch_submission_intent",
     "mark_cancelled",
+    "cancel_processing_sub_agent",
     "complete_provider_batch_poll",
     "fail_provider_batch_poll",
     "cancel_provider_batch_poll",

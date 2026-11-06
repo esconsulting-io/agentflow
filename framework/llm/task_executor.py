@@ -44,6 +44,7 @@ class OperationConfig:
     top_p: float | None = None
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
+    allow_model_policy_fallback: bool = True
 
 
 def _build_message_builder(config: OperationConfig) -> Callable[[OperationItem], list[dict]]:
@@ -127,6 +128,7 @@ async def execute_operation(
         top_p=config.top_p,
         frequency_penalty=config.frequency_penalty,
         presence_penalty=config.presence_penalty,
+        allow_model_policy_fallback=config.allow_model_policy_fallback,
         max_concurrent=max_concurrent,
         tenant_id=tenant_id,
         cancellation_token=cancellation_token,

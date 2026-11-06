@@ -75,6 +75,7 @@ class BatchLLMService:
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
         context: Any | None = None,
+        allow_model_policy_fallback: bool = True,
     ) -> list[dict]:
         """
         Process a batch of items through the LLM.
@@ -142,6 +143,7 @@ class BatchLLMService:
                 cancellation_token=cancellation_token,
                 usage_event_keys=message_usage_event_keys,
                 context=context,
+                allow_model_policy_fallback=allow_model_policy_fallback,
             )
         if len(llm_results) != len(message_index_map):
             _record_batch_result_count_mismatch(

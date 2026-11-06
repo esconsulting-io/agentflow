@@ -33,6 +33,7 @@ from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
     async_job_id,
+    cancel_processing_sub_agent,
     get_status,
     mark_cancelled,
     validate_async_job_access,
@@ -958,6 +959,41 @@ async def cancel_background_task(
     config = metadata.get("config", {})
 
     tool_call_id = config.get("tool_call_id")
+
+    if status == "processing" and metadata.get("operation") == "sub_agent_async":
+        try:
+            status, should_signal = await cancel_processing_sub_agent(task_id, current_user.user_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        if status in {"completed", "failed"}:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Background task '{task_id}' is already {status} and cannot be cancelled",
+            )
+        if not should_signal:
+            return {
+                "success": True,
+                "task_id": task_id,
+                "status": "cancelled",
+                "message": f"Background task '{task_id}' has been cancelled",
+            }
+
+        await cancel_call(task_id, tenant=current_user.tenant_name, user_id=current_user.user_id)
+        logger.info(
+            "Processing background sub-agent task cancelled",
+            extra={"task_id": task_id, "tool_call_id": tool_call_id, "user_id": current_user.user_id},
+        )
+        return {
+            "success": True,
+            "task_id": task_id,
+            "status": "cancelled",
+            "message": f"Background task '{task_id}' has been cancelled",
+        }
 
     if status == "queued":
         cancelled = await mark_cancelled(task_id)

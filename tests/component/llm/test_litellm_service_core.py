@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import litellm
@@ -401,6 +401,65 @@ async def test_create_chat_completion_requires_model(service):
             model="",
             temperature=0.7,
         )
+
+
+@pytest.mark.asyncio
+async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_selection(service, monkeypatch):
+    """The real operation/batch/single-call chain must reauthorize the checked model, never replace it."""
+    from framework.llm.batch_service import BatchLLMService
+    from framework.llm.provider_model_access import ProviderModelAccess
+    from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
+    from framework.services import ServiceRegistry, tenant_llm_service
+
+    checked_model, replacement_model = "openai/gpt-5.4-mini", "openai/gpt-5.4"
+    policy = tenant_llm_service.TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        enabled_models=frozenset({replacement_model}),
+        disabled_models=frozenset({checked_model}),
+    )
+    assert not policy.is_model_enabled(checked_model)
+    assert policy.is_model_enabled(replacement_model)
+    # Only the policy storage and cached entitlement data are supplied by the
+    # test. The real model selection/strict refusal guard remains in place.
+    policy_service = tenant_llm_service.TenantLLMService.__new__(tenant_llm_service.TenantLLMService)
+    monkeypatch.setattr(policy_service, "get_model_policy", AsyncMock(return_value=policy))
+    monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: policy_service)
+    monkeypatch.setattr(
+        "framework.llm.provider_model_access.resolve_provider_model_access",
+        AsyncMock(return_value={replacement_model: ProviderModelAccess(accessible=True)}),
+    )
+    monkeypatch.setitem(ServiceRegistry.all(), "batch_service", BatchLLMService(service))
+    prepare_provider = Mock(side_effect=AssertionError("Unchecked replacement reached provider preparation"))
+    monkeypatch.setattr("framework.llm.litellm_service._install_shared_http_client_for_request", prepare_provider)
+
+    results = await execute_operation(
+        OperationConfig(
+            operation="checked_input",
+            system_prompt="Summarize the complete input.",
+            user_prompt_template="{content}",
+            template_name=None,
+            response_format=None,
+            model=checked_model,
+            temperature=0.7,
+            max_tokens=10,
+            items=[OperationItem(id="input", payload={"content": "Complete checked input."})],
+            allow_model_policy_fallback=False,
+        ),
+        tenant_id="test_tenant",
+    )
+
+    assert results == [
+        {
+            "index": 0,
+            "id": "input",
+            "success": False,
+            "result": None,
+            "error": "Model 'openai/gpt-5.4-mini' is disabled in tenant 'test_tenant'. Choose an enabled model.",
+        }
+    ]
+    prepare_provider.assert_not_called()
 
 
 @pytest.mark.asyncio

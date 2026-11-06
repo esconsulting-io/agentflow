@@ -11408,6 +11408,7 @@ class LiteLLMService:
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
         context: Any | None = None,
+        allow_model_policy_fallback: bool = True,
     ) -> list[dict[str, Any]]:
         """
         Create multiple chat completions in parallel with concurrency control.
@@ -11463,6 +11464,7 @@ class LiteLLMService:
                             tenant_id=tenant_id,
                             usage_event_key=usage_event_key,
                             context=context,
+                            allow_model_policy_fallback=allow_model_policy_fallback,
                         )
                         exact_execution_cost = _LAST_EXECUTION_COST_USD.get()
                     finally:
