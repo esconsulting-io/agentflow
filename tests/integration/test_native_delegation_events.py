@@ -8,7 +8,7 @@ is manufactured here.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 import json
 import os
@@ -792,23 +792,18 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             runs = await ConversationService.list_runs(harness.conversation_id, statuses=("running",))
             (independent_run,) = [run for run in runs if run.root_call_id != original_root.root_call_id]
         if stop_mode == "legacy_failed":
-            from framework.services import root_agent_follow_up_service
+            from framework.services import background_follow_up_jobs
 
-            dispatch = root_agent_follow_up_service.trigger_agent_follow_up
+            persist_receipt = background_follow_up_jobs._persist_completion_receipt
 
-            async def hold_root_completion(**kwargs):
-                if (
-                    kwargs.get("conversation_id") == harness.conversation_id
-                    and kwargs.get("call_id_prefix") == "agent_bg_follow_up"
-                    and kwargs.get("extra_metadata", {}).get("task_id") == target.task_id
-                ):
+            async def hold_root_completion(ownership, request):
+                if request.conversation_id == harness.conversation_id and request.completion.job_id == target.task_id:
                     await asyncio.wait_for(scenario.completion_dispatch_may_start.wait(), SETTLE_TIMEOUT_SECONDS)
-                return await dispatch(**kwargs)
+                return await persist_receipt(ownership, request)
 
-            # This owner is reached only after delegated-manager delivery selection. Let the
-            # nested child's real notice finish its manager; delay only A's resulting root turn
-            # so it cannot supersede the failed input before the safe Retry is admitted.
-            monkeypatch.setattr(root_agent_follow_up_service, "trigger_agent_follow_up", hold_root_completion)
+            # Manager delivery selection already happened; the nested child can finish Research.
+            # Hold only Research's root receipt, before its new input would supersede the failed turn.
+            monkeypatch.setattr(background_follow_up_jobs, "_persist_completion_receipt", hold_root_completion)
             scenario.finish_owned_work = True
             scenario.parent_may_finish.set()
             scenario.descendant_may_finish.set()
@@ -895,7 +890,27 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                     },
                 )
             )
-            await asyncio.wait_for(scenario.independent_active.wait(), timeout=30)
+            provider_entry = asyncio.create_task(scenario.independent_active.wait())
+            try:
+                done, _pending = await asyncio.wait(
+                    {independent, provider_entry}, timeout=30, return_when=asyncio.FIRST_COMPLETED
+                )
+                if independent in done:
+                    early_response = await independent
+                    raise AssertionError(
+                        "Retry HTTP completed before its held provider: "
+                        + str(
+                            redact_value(
+                                {"status_code": early_response.status_code, "body": early_response.text},
+                                max_string=16384,
+                            )
+                        )
+                    )
+                assert provider_entry in done, "Retry did not reach its actual provider within 30 seconds"
+            finally:
+                provider_entry.cancel()
+                with suppress(asyncio.CancelledError):
+                    await provider_entry
             scenario.completion_dispatch_may_start.set()
             attempts = await ConversationService.list_runs(harness.conversation_id, message_id=body["message_id"])
             assert len(attempts) == 2
