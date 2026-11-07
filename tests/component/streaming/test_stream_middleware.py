@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
+from framework.artifacts.authored_content import AuthoredArtifactValidationError
 from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
 from framework.extensions import register_extension_streaming_tags
 from framework.extensions.contributions import extension_contribution_registry
@@ -40,7 +41,6 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
-    UNBUFFERED_UI_COMPONENT_TAGS,
     get_all_buffered_tags,
     get_artifact_types,
     invalidate_artifact_type_caches,
@@ -199,12 +199,6 @@ class TestPatternMatching:
         for text in test_cases:
             match = _get_tag_open_pattern().search(text)
             assert match is not None, f"Pattern should match: {text}"
-
-    def test_tag_open_pattern_excludes_unbuffered_tags(self):
-        """Unbuffered tags should never enter buffered middleware flow."""
-        for tag in UNBUFFERED_UI_COMPONENT_TAGS:
-            match = _get_tag_open_pattern().search(f"<{tag}>")
-            assert match is None, f"Unbuffered tag should not match _get_tag_open_pattern(): {tag}"
 
     def test_self_closing_pattern(self):
         """Test SELF_CLOSING_PATTERN matches self-closing tags."""
@@ -535,23 +529,6 @@ class TestUIComponentBuffering:
         )
 
     @pytest.mark.asyncio
-    async def test_timeline_tag_buffered_until_complete(self, middleware):
-        """Timeline opening tags should emit a visible loading shell before the body is complete."""
-        result1 = await middleware.process_chunk("Here is a timeline: <timeline>")
-        assert result1 == "Here is a timeline: <timeline>"
-        assert middleware.in_tag is True
-        assert middleware.tag_type == "timeline"
-
-        result2 = await middleware.process_chunk("step 1")
-        assert result2 == ""  # Buffered, not emitted
-
-        result3 = await middleware.process_chunk("</timeline> Done!")
-        assert result3 == "step 1</timeline> Done!"
-        assert "Done!" in result3
-        assert middleware.in_tag is False
-        assert result1 + result2 + result3 == "Here is a timeline: <timeline>step 1</timeline> Done!"
-
-    @pytest.mark.asyncio
     async def test_task_list_tag_buffered(self, middleware):
         """Task-list bodies should buffer after the visible opening shell."""
         result1 = await middleware.process_chunk("<task_list>")
@@ -626,7 +603,7 @@ class TestUIComponentBuffering:
     @pytest.mark.asyncio
     async def test_multiple_ui_tags_in_sequence(self, middleware):
         """Test multiple UI component tags processed correctly."""
-        content = "Text <highlight>Important</highlight> more <timeline>{}</timeline> end"
+        content = "Text <highlight>Important</highlight> more <task_list>{}</task_list> end"
 
         # Process in chunks
         result = ""
@@ -636,7 +613,7 @@ class TestUIComponentBuffering:
         result += await middleware.flush()
 
         assert "<highlight>Important</highlight>" in result
-        assert "<timeline>{}</timeline>" in result
+        assert "<task_list>{}</task_list>" in result
 
     @pytest.mark.asyncio
     async def test_magazine_artifact_marker_replaces_loading_xml(self, middleware, monkeypatch):
@@ -748,18 +725,6 @@ class TestSelfClosingTags:
         )
 
     @pytest.mark.asyncio
-    async def test_table_self_closing_passthrough(self, middleware):
-        """Table tags are intentionally passthrough (not middleware-buffered)."""
-        result = await middleware.process_chunk('<table data="[{"a":1}]" />')
-        assert '<table data="[{"a":1}]" />' in result
-
-    @pytest.mark.asyncio
-    async def test_chart_self_closing(self, middleware):
-        """Test self-closing chart tags."""
-        result = await middleware.process_chunk('<line_chart x="a,b" y="1,2" />')
-        assert '<line_chart x="a,b" y="1,2" />' in result
-
-    @pytest.mark.asyncio
     async def test_cite_self_closing(self, middleware):
         """Test self-closing cite tag."""
         cite_tag = (
@@ -769,16 +734,12 @@ class TestSelfClosingTags:
         assert cite_tag in result
 
     @pytest.mark.asyncio
-    async def test_table_passthrough_with_content_before(self, middleware):
-        """Unbuffered table passthrough preserves preceding text."""
-        result = await middleware.process_chunk('Here is data: <table data="[]" />')
-        assert result == 'Here is data: <table data="[]" />'
-
-    @pytest.mark.asyncio
     async def test_multiple_self_closing_tags(self, middleware):
         """Test multiple self-closing tags in one chunk."""
-        result = await middleware.process_chunk('<sparkline values="1,2" /> and <badge variant="info" />')
-        assert '<sparkline values="1,2" />' in result
+        result = await middleware.process_chunk(
+            '<cite type="web" url="https://example.test" /> and <badge variant="info" />'
+        )
+        assert '<cite type="web" url="https://example.test" />' in result
         assert '<badge variant="info" />' in result
 
 
@@ -798,13 +759,13 @@ class TestPartialTagHandling:
     async def test_partial_tag_buffered(self, middleware):
         """Test that partial tags at chunk end are buffered."""
         # Chunk ends with partial tag
-        result1 = await middleware.process_chunk("Text ending with <time")
+        result1 = await middleware.process_chunk("Text ending with <high")
         assert result1 == "Text ending with "
-        assert middleware.buffer == "<time"
+        assert middleware.buffer == "<high"
 
         # Complete the tag
-        result2 = await middleware.process_chunk("line>{}</timeline>")
-        assert "<timeline>{}</timeline>" in result2
+        result2 = await middleware.process_chunk("light>{}</highlight>")
+        assert "<highlight>{}</highlight>" in result2
 
     @pytest.mark.asyncio
     async def test_partial_tag_that_isnt_buffered_type(self, middleware):
@@ -844,9 +805,9 @@ class TestPartialTagHandling:
         assert middleware.in_tag is False
 
     @pytest.mark.asyncio
-    async def test_streaming_timeline_character_by_character(self, middleware):
-        """Test timeline tag streamed character by character."""
-        full_content = "<timeline>{}</timeline>"
+    async def test_streaming_highlight_character_by_character(self, middleware):
+        """Test highlight tag streamed character by character."""
+        full_content = "<highlight>{}</highlight>"
 
         accumulated = ""
         for char in full_content:
@@ -854,7 +815,7 @@ class TestPartialTagHandling:
             accumulated += result
         accumulated += await middleware.flush()
 
-        assert "<timeline>{}</timeline>" in accumulated
+        assert "<highlight>{}</highlight>" in accumulated
 
     @pytest.mark.asyncio
     async def test_partial_open_tag_with_attributes_buffered(self, middleware):
@@ -875,19 +836,19 @@ class TestPartialTagHandling:
         The opener must stay held back across chunks instead of being flushed
         as visible raw XML once a '<' arrives before the closing '>'.
         """
-        result1 = await middleware.process_chunk('<timeline label="Hi ')
+        result1 = await middleware.process_chunk('<highlight label="Hi ')
         assert result1 == ""
-        assert middleware.buffer == '<timeline label="Hi '
+        assert middleware.buffer == '<highlight label="Hi '
 
         # '<' arrives inside the still-open attribute quote: must not leak.
         result2 = await middleware.process_chunk("a < b")
         assert result2 == ""
-        assert middleware.buffer == '<timeline label="Hi a < b'
+        assert middleware.buffer == '<highlight label="Hi a < b'
 
         # Quote closes, the real '>' arrives: opener resolves to a tag, never
-        # leaking the held-back '<timeline label="Hi a < b' prefix as prose.
-        result3 = await middleware.process_chunk('">{}</timeline> done')
-        assert result3 == '<timeline label="Hi a < b">{}</timeline> done'
+        # leaking the held-back '<highlight label="Hi a < b' prefix as prose.
+        result3 = await middleware.process_chunk('">{}</highlight> done')
+        assert result3 == '<highlight label="Hi a < b">{}</highlight> done'
         assert middleware.buffer == ""
         assert middleware.in_tag is False
 
@@ -908,8 +869,8 @@ class TestBufferSafeguards:
     async def test_buffer_overflow_flushes(self, middleware):
         """Test that exceeding buffer size causes flush."""
         # Start a tag that will never close
-        opening = await middleware.process_chunk("<timeline>")
-        assert opening == "<timeline>"
+        opening = await middleware.process_chunk("<highlight>")
+        assert opening == "<highlight>"
         assert middleware.in_tag is True
 
         # Add content exceeding max buffer
@@ -918,7 +879,7 @@ class TestBufferSafeguards:
 
         # Buffer should have been flushed
         assert middleware.in_tag is False
-        assert opening + result == f"<timeline>{large_content}</timeline>"
+        assert opening + result == f"<highlight>{large_content}</highlight>"
 
     @pytest.mark.asyncio
     async def test_close_tag_chunk_that_crosses_buffer_cap_finalizes_artifact(self, middleware, monkeypatch):
@@ -957,15 +918,15 @@ class TestBufferSafeguards:
     @pytest.mark.asyncio
     async def test_flush_incomplete_tag_at_stream_end(self, middleware):
         """Test that incomplete tags are flushed with a synthesized close tag."""
-        result1 = await middleware.process_chunk("<timeline>partial content")
-        assert result1 == "<timeline>"
+        result1 = await middleware.process_chunk("<highlight>partial content")
+        assert result1 == "<highlight>"
         assert middleware.in_tag is True
 
-        # Flush at stream end — the rescue helper appends </timeline> so the
+        # Flush at stream end — the rescue helper appends </highlight> so the
         # emitted XML block is well-formed instead of discarding the opening tag.
         result = await middleware.flush()
-        assert result == "partial content</timeline>"
-        assert result1 + result == "<timeline>partial content</timeline>"
+        assert result == "partial content</highlight>"
+        assert result1 + result == "<highlight>partial content</highlight>"
         assert middleware.in_tag is False
 
 
@@ -984,8 +945,8 @@ class TestEdgeCases:
     @pytest.mark.asyncio
     async def test_empty_tag(self, middleware):
         """Test empty tag content."""
-        result = await middleware.process_chunk("<timeline></timeline>")
-        assert result == "<timeline></timeline>"
+        result = await middleware.process_chunk("<highlight></highlight>")
+        assert result == "<highlight></highlight>"
 
     @pytest.mark.asyncio
     async def test_nested_angle_brackets_in_content(self, middleware):
@@ -1227,167 +1188,34 @@ class TestStreamingArtifacts:
         assert marker == ""
 
     @pytest.mark.asyncio
-    async def test_streaming_artifact_id_from_other_conversation_creates_fresh_artifact(
-        self,
-        middleware,
-        monkeypatch,
-    ):
+    async def test_streaming_artifact_id_from_other_conversation_is_refused(self, middleware, monkeypatch):
         middleware.tag_type = "report"
-        updated_states = []
-        created = []
+        foreign = SimpleNamespace(id="art_foreign_123", conversation_id="conv_other", artifact_type="report", state={})
+        create, update = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=foreign))
+        monkeypatch.setattr(ArtifactService, "create_artifact", create)
+        monkeypatch.setattr(ArtifactService, "update_artifact_state", update)
 
-        async def fake_get_artifact(artifact_id: str):
-            return SimpleNamespace(
-                id=artifact_id,
-                conversation_id="conv_other",
-                artifact_type="report",
-                state={},
-            )
-
-        async def fake_update_artifact_state(artifact_id: str, state: dict):
-            updated_states.append({"artifact_id": artifact_id, "state": state})
-            return SimpleNamespace(id=artifact_id, content={}, state=state)
-
-        async def fake_create_artifact(
-            *,
-            conversation_id: str,
-            artifact_type: str,
-            content: dict,
-            created_by_part_id: str,
-            artifact_id: str | None = None,
-            state: dict | None = None,
-            validate_content: bool = True,
-        ):
-            created.append(
-                {
-                    "conversation_id": conversation_id,
-                    "artifact_type": artifact_type,
-                    "artifact_id": artifact_id,
-                    "state": state or {},
-                }
-            )
-            return SimpleNamespace(id="art_fresh_123", content=content, state=state or {})
-
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-            fake_get_artifact,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
-            fake_update_artifact_state,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
-            fake_create_artifact,
-        )
-
-        marker = await middleware._emit_streaming_artifact_marker_if_needed('<report id="art_foreign_123">')
-
-        assert marker == artifact_marker(
-            artifact_type="report",
-            artifact_id="art_fresh_123",
-            stream_status="in_progress",
-            has_renderable_payload=False,
-        )
-        assert updated_states == []
-        assert created == [
-            {
-                "conversation_id": "conv_test_123",
-                "artifact_type": "report",
-                "artifact_id": None,
-                "state": {"stream_status": "in_progress"},
-            }
-        ]
+        assert await middleware._emit_streaming_artifact_marker_if_needed('<report id="art_foreign_123">') == ""
+        assert "revision ID is not available" in middleware.generation_feedback
+        create.assert_not_awaited()
+        update.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_close_time_artifact_id_from_other_conversation_creates_fresh_artifact(
-        self,
-        middleware,
-        monkeypatch,
-    ):
+    async def test_close_time_artifact_id_from_other_conversation_is_refused(self, middleware, monkeypatch):
         middleware.tag_type = "report"
-        updated_contents = []
-        created = []
+        foreign = SimpleNamespace(id="art_foreign_123", conversation_id="conv_other", artifact_type="report", state={})
+        create, update = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=foreign))
+        monkeypatch.setattr(ArtifactService, "create_artifact", create)
+        monkeypatch.setattr(ArtifactService, "update_artifact_content", update)
 
-        async def fake_get_artifact(artifact_id: str):
-            return SimpleNamespace(
-                id=artifact_id,
-                conversation_id="conv_other",
-                artifact_type="report",
-                state={"stream_status": "complete"},
+        with pytest.raises(AuthoredArtifactValidationError, match="revision ID is not available"):
+            await middleware._create_or_update_artifact(
+                '<report id="art_foreign_123"><title>Safe copy</title><content>Body</content></report>'
             )
-
-        async def fake_update_artifact_content(
-            *,
-            artifact_id: str,
-            content: dict,
-            updated_by_part_id: str,
-            validate_content: bool = True,
-            bump_conversation_activity: bool = True,  # noqa: ARG001
-        ):
-            updated_contents.append(
-                {
-                    "artifact_id": artifact_id,
-                    "content": content,
-                    "updated_by_part_id": updated_by_part_id,
-                }
-            )
-            return SimpleNamespace(id=artifact_id, content=content, state={})
-
-        async def fake_create_artifact(
-            *,
-            conversation_id: str,
-            artifact_type: str,
-            content: dict,
-            created_by_part_id: str,
-            artifact_id: str | None = None,
-            state: dict | None = None,
-            validate_content: bool = True,
-        ):
-            created.append(
-                {
-                    "conversation_id": conversation_id,
-                    "artifact_type": artifact_type,
-                    "content": content,
-                    "artifact_id": artifact_id,
-                    "state": state or {},
-                }
-            )
-            return SimpleNamespace(id="art_fresh_close_123", content=content, state=state or {})
-
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-            fake_get_artifact,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
-            fake_update_artifact_content,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
-            fake_create_artifact,
-        )
-
-        marker = await middleware._create_or_update_artifact(
-            '<report id="art_foreign_123"><title>Safe copy</title><content>Body</content></report>'
-        )
-
-        assert marker == artifact_marker(
-            artifact_type="report",
-            artifact_id="art_fresh_close_123",
-            stream_status="complete",
-            has_renderable_payload=True,
-        )
-        assert updated_contents == []
-        assert created == [
-            {
-                "conversation_id": "conv_test_123",
-                "artifact_type": "report",
-                "content": {"title": "Safe copy", "content": "Body"},
-                "artifact_id": None,
-                "state": {"stream_status": "complete"},
-            }
-        ]
+        create.assert_not_awaited()
+        update.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_close_time_preserves_model_requested_id_when_no_existing_artifact(
@@ -1905,31 +1733,6 @@ class TestUnbufferedStreamingTags:
         )
 
     @pytest.mark.asyncio
-    async def test_partial_table_is_held_until_its_quote_aware_close(self, middleware):
-        chunk1 = """Before <table data='[{"account":"Acme > Co"}"""
-        chunk2 = """,{"account":"Syncly"}]' columns='[]'/> after"""
-
-        result1 = await middleware.process_chunk(chunk1)
-        result2 = await middleware.process_chunk(chunk2)
-
-        # The ``>`` inside the quoted value does not end the tag; nothing half-formed is shown.
-        assert result1 == "Before "
-        assert result1 + result2 == chunk1 + chunk2
-
-    @pytest.mark.asyncio
-    async def test_partial_unbuffered_tag_prefix_passes_through(self, middleware):
-        # ``<tab`` could still become ``<table …/>``, so the prefix waits one delta.
-        chunk1 = "Before <tab"
-        chunk2 = 'le data="[]" /> after'
-
-        result1 = await middleware.process_chunk(chunk1)
-        result2 = await middleware.process_chunk(chunk2)
-
-        assert result1 == "Before "
-        assert result1 + result2 == chunk1 + chunk2
-        assert middleware.buffer == ""
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "chunks",
         [
@@ -1948,17 +1751,10 @@ class TestUnbufferedStreamingTags:
         assert middleware.buffer == ""
 
     @pytest.mark.asyncio
-    async def test_bare_view_tag_in_prose_is_reported_not_held(self, middleware):
-        result = await middleware.process_chunk("Use a <table> for this, then keep writing.")
-
-        assert result == "Use a "
-        assert "must be one self-closing tag" in middleware.generation_feedback
-
-    @pytest.mark.asyncio
-    async def test_stream_end_releases_a_bare_tag_name_prefix(self, middleware):
+    async def test_stream_end_drops_an_ambiguous_visual_tag_prefix(self, middleware):
         result = await middleware.process_chunk("Wrap it in an HTML ") + await middleware.process_chunk("<tab")
 
-        assert result + await middleware.flush() == "Wrap it in an HTML <tab"
+        assert result + await middleware.flush() == "Wrap it in an HTML "
         assert middleware.generation_feedback is None
 
     @pytest.mark.asyncio
@@ -1968,36 +1764,6 @@ class TestUnbufferedStreamingTags:
 
         assert result1 == "Before "
         assert result2 == "<draft_px visible text"
-
-    @pytest.mark.asyncio
-    async def test_inline_chart_round_trip_at_every_chunk_boundary(self, middleware):
-        source = (
-            "Before <chart data='"
-            '{"title":"A &amp; B","categories":["Jan"],'
-            '"series":[{"name":"Actual","type":"bar","data":[2]}]}'
-            "' /> after"
-        )
-        for split in range(1, len(source)):
-            first = await middleware.process_chunk(source[:split])
-            second = await middleware.process_chunk(source[split:])
-            tail = await middleware.flush()
-            assert first + second + tail == source, f"split={split}"
-            # Like every view tag, an open ``<chart`` is held until its ``/>`` arrives.
-            if len("Before ") < split < len(source) - len(" after"):
-                assert first == "Before ", f"chart leaked at split={split}"
-            else:
-                assert first == source[:split], f"prose held at split={split}"
-
-    @pytest.mark.asyncio
-    async def test_partial_line_chart_is_held_until_complete(self, middleware):
-        chunk1 = 'Before <line_chart x="Jan,Feb" y="10,20'
-        chunk2 = ',30" theme="modern" /> after'
-
-        result1 = await middleware.process_chunk(chunk1)
-        result2 = await middleware.process_chunk(chunk2)
-
-        assert result1 == "Before "
-        assert result2 == 'Before <line_chart x="Jan,Feb" y="10,20,30" theme="modern" /> after'.removeprefix("Before ")
 
     @pytest.mark.asyncio
     async def test_extension_unbuffered_tag_chunks_pass_through(self, middleware):
@@ -2176,17 +1942,12 @@ class TestAllUIComponentTags:
     @pytest.mark.parametrize(
         "tag",
         [
-            "timeline",
-            "kpi",
             "highlight",
             "code",
             "json",
-            "quiz",
-            "map",
             "task_list",
             "task",
             "cta",
-            "word_cloud",
             "cite",
         ],
     )
@@ -2463,8 +2224,8 @@ class TestArtifactHotPathFixes:
 
         # Open a buffered-tag opener with an attribute quote that never closes
         # until the very end, so the opener stays held back the whole time.
-        assert await middleware.process_chunk('<timeline label="') == ""
-        assert middleware.buffer == '<timeline label="'
+        assert await middleware.process_chunk('<highlight label="') == ""
+        assert middleware.buffer == '<highlight label="'
 
         # Stream a long attribute value in small deltas. Each delta must only
         # read the freshly-appended bytes, not the whole growing opener.
@@ -2473,9 +2234,9 @@ class TestArtifactHotPathFixes:
             assert await middleware.process_chunk("data, " * 4) == ""
 
         # The opener resolves once the quote and '>' arrive: nothing leaked.
-        out = await middleware.process_chunk('">{}</timeline> done')
-        assert out.startswith("<timeline label=")
-        assert out.endswith("</timeline> done")
+        out = await middleware.process_chunk('">{}</highlight> done')
+        assert out.startswith("<highlight label=")
+        assert out.endswith("</highlight> done")
         assert middleware.buffer == ""
 
         n = len(out)

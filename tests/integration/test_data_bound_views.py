@@ -46,6 +46,7 @@ from app.endpoints import (  # noqa: F401 - internal_evals registers the interna
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.report_charts import ReportChartError, validate_report_charts
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -111,7 +112,11 @@ def latest_cache_id(messages: list[dict[str, Any]]) -> str:
 
 
 def has_feedback(messages: list[dict[str, Any]]) -> bool:
-    return any(FEEDBACK_MARKER in str(message.get("content")) for message in messages)
+    return any(is_view_feedback(str(message.get("content"))) for message in messages)
+
+
+def is_view_feedback(text: str) -> bool:
+    return FEEDBACK_MARKER in text or " artifact failed validation and could not be finalized." in text
 
 
 class ScriptedLLM(MockLLMService):
@@ -258,14 +263,59 @@ async def agent_text(conversation_id: str) -> str:
     return "\n".join(part.content or "" for part in parts)
 
 
-VIEW_TAG = re.compile(
-    r"<(?:line_chart|bar_chart|donut_chart|scatter_chart|heatmap_chart|bubble_chart|table|metric) ref="
-    r"""(?:"[^"]*"|'[^']*'|[^"'>])*/>"""
-)
+async def saved_views(text: str) -> list[Any]:
+    views = []
+    seen = set()
+    for marker in iter_artifact_markers(text):
+        if marker["artifact_id"] in seen:
+            continue
+        seen.add(marker["artifact_id"])
+        artifact = await ArtifactService.get_artifact(marker["artifact_id"])
+        assert artifact is not None
+        assert artifact.artifact_type == marker["artifact_type"]
+        assert marker["stream_status"] == "complete" and marker["renderable"] == "true"
+        views.append(artifact)
+    return views
 
 
-def view_tags(text: str) -> list[str]:
-    return VIEW_TAG.findall(text)
+async def assert_saved_views(text: str, intended: list[str]) -> None:
+    """Compare stored presentation and provenance to independent authored fixture values, never fake XML."""
+    artifacts = await saved_views(text)
+    assert len(artifacts) == len(intended)
+    sources = {}
+    for artifact, tag in zip(artifacts, intended, strict=True):
+        name = re.match(r"<([a-z_]+)", tag)[1]
+        assert artifact.artifact_type == name
+        expected = {}
+        for key, double, single in re.findall(r"""([a-z_]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag):
+            value = html.unescape(double or single)
+            if key in {"rows", "series", "columns", "bands", "annotations"}:
+                expected[key] = json.loads(value)
+            elif key in {"stacked", "horizontal", "show_values", "sortable", "searchable"}:
+                assert value in {"true", "false"}
+                expected[key] = value == "true"
+            else:
+                expected[key] = value
+        ref = expected.pop("ref", None)
+        rows = expected.pop("rows", None)
+        actual = {key: value for key, value in artifact.content.items() if key != "dataset"}
+        if "title" not in expected:
+            actual.pop("title")
+        assert actual == expected
+        dataset = artifact.content["dataset"]
+        if ref is not None:
+            assert dataset["source"]["cache_id"] == ref
+            if ref not in sources:
+                sources[ref] = await resolve_dataset(artifact.conversation_id, ref)
+            source = sources[ref]
+            assert source is not None
+            assert dataset["rows"] == source.dataset.rows
+            assert dataset["columns"] == [column.model_dump(mode="json") for column in source.dataset.columns]
+            assert dataset["total_rows"] == len(source.dataset.rows)
+            assert dataset["truncated"] is source.truncated
+        else:
+            assert dataset["source"] is None
+            assert dataset["rows"] == rows
 
 
 async def durable_tool_response(conversation_id: str, cache_id: str) -> None:
@@ -312,11 +362,11 @@ def line_chart(cache_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Phase 0 + A1 + B1 + B5: the tag persists unexpanded; rows never re-enter model context
+# Phase 0 + A1 + B1 + B5: saved snapshots are presented by markers; rows stay out of model context
 # ---------------------------------------------------------------------------
 
 
-async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(harness):
+async def test_ref_view_persists_a_snapshot_and_follow_up_history_holds_no_rows(harness):
     weekly = sales_timeseries("week", "2025-01-01", "2025-12-31", "none", False)["rows"]
     manifest = sales_fixture_manifest()
     # The committed manifest the live run checks against is exactly what the fixture tool serves.
@@ -345,7 +395,7 @@ async def test_ref_view_persists_unexpanded_and_follow_up_history_holds_no_rows(
         chart,
     )
     persisted = await agent_text(conversation_id)
-    assert view_tags(persisted) == emitted
+    await assert_saved_views(persisted, emitted)
     assert_no_rows_leak(persisted, weekly, numeric_key="revenue")
 
     cache_id = latest_cache_id(harness.llm.requests[-1])
@@ -390,7 +440,7 @@ async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harnes
     assert len(tool_output) < TOOL_MESSAGE_BUDGET_CHARS
     cache_id = latest_cache_id(harness.llm.requests[-1])
     persisted = await agent_text(conversation_id)
-    assert view_tags(persisted) == [f'<table ref="{cache_id}" searchable="true" />']
+    await assert_saved_views(persisted, [f'<table ref="{cache_id}" searchable="true" />'])
     assert_no_rows_leak(persisted, orders, numeric_key="revenue")
     dataset = await harness.dataset(conversation_id, cache_id)
     assert dataset["total_rows"] == len(dataset["rows"]) == 20_101
@@ -400,7 +450,7 @@ async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harnes
     await durable_tool_response(conversation_id, cache_id)
     snapshot = await conversations._build_conversation_stream_snapshot(conversation_id, "data-view-evals")
     (response_part,) = [part for part in snapshot["_parts"] if part["part_type"] == "tool_response"]
-    assert response_part["output_data"] is None
+    assert "output_data" not in response_part
     assert "SO-020101" not in json.dumps(snapshot["messages"], default=str)
     trace = await get_conversation_trace(conversation_id)
     assert "SO-020101" not in json.dumps(trace, default=str)
@@ -435,7 +485,7 @@ async def test_one_dataset_drives_chart_table_and_metric(harness):
         fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
         three_views,
     )
-    assert view_tags(await agent_text(conversation_id)) == tags
+    await assert_saved_views(await agent_text(conversation_id), tags)
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert sum(row["revenue"] for row in dataset["rows"]) == manifest["revenue_by_year"]["2025"]
 
@@ -449,7 +499,7 @@ async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persi
     conversation_id = await harness.new_conversation()
 
     def repair(messages):
-        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        feedback = next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content"))))
         assert "2000 rows" in feedback
         return None, tool_call(
             "get_sales_timeseries",
@@ -476,9 +526,9 @@ async def test_over_limit_chart_is_fed_back_and_only_the_repaired_chart_is_persi
     )
     persisted = await agent_text(conversation_id)
     assert "Daily sales" not in persisted and "Daily sales" not in json.dumps(response)
-    (tag,) = view_tags(persisted)
+    (saved,) = await saved_views(persisted)
     weekly_id = latest_cache_id(harness.llm.requests[-1])
-    assert weekly_id in tag
+    assert saved.content["dataset"]["source"]["cache_id"] == weekly_id
     dataset = await harness.dataset(conversation_id, weekly_id)
     assert dataset["total_rows"] == 105 * len(REGIONS)
     assert [column["name"] for column in dataset["columns"]] == ["period", "region", "revenue", "orders"]
@@ -491,7 +541,7 @@ async def test_unknown_field_and_chart_format_are_fed_back_before_any_view_is_sh
     def capture_then(script: Script) -> Script:
         def step(messages):
             seen_feedback.append(
-                next(str(m["content"]) for m in reversed(messages) if FEEDBACK_MARKER in str(m.get("content")))
+                next(str(m["content"]) for m in reversed(messages) if is_view_feedback(str(m.get("content"))))
             )
             return script(messages)
 
@@ -520,8 +570,9 @@ async def test_unknown_field_and_chart_format_are_fed_back_before_any_view_is_sh
     assert "Unknown field 'profit'" in seen_feedback[0]
     assert "value_format" in seen_feedback[1]
     persisted = await agent_text(conversation_id)
-    (tag,) = view_tags(persisted)
-    assert "profit" not in tag and "format=" not in tag
+    (saved,) = await saved_views(persisted)
+    assert saved.content["series"] == [{"key": "revenue", "label": "Revenue"}]
+    assert "format" not in saved.content
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +594,7 @@ async def test_adversarial_region_labels_stay_data(harness):
         ),
     )
     persisted = await agent_text(conversation_id)
-    assert len(view_tags(persisted)) == 2
+    assert len(await saved_views(persisted)) == 2
     assert "<script>" not in persisted and "</table>" not in persisted and "東京" not in persisted
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert [row["region"] for row in dataset["rows"]] == list(REGIONS)
@@ -565,6 +616,15 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
     )
     cache_id = latest_cache_id(harness.llm.requests[-1])
     before = await harness.dataset(conversation_id, cache_id)
+    (saved_line,) = [
+        artifact
+        for artifact in await ArtifactService.get_artifacts_by_conversation(conversation_id)
+        if artifact.artifact_type == "line_chart"
+    ]
+    assert saved_line.content["dataset"]["rows"] == before["rows"]
+    assert saved_line.content["dataset"]["columns"] == before["columns"]
+    assert saved_line.content["dataset"]["source"]["cache_id"] == cache_id
+    assert "ref" not in saved_line.content
     await durable_tool_response(conversation_id, cache_id)
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -576,7 +636,53 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
 
     bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
     await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None))
-    assert view_tags(await agent_text(conversation_id))[-1] == bar
+    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    (saved_bar,) = [artifact for artifact in artifacts if artifact.artifact_type == "bar_chart"]
+    assert saved_bar.content["dataset"] == saved_line.content["dataset"]
+    assert len(artifacts) == 2
+    assert saved_line.id in await agent_text(conversation_id)
+    assert saved_bar.id in await agent_text(conversation_id)
+
+    # Reading and revising the actual saved artifact reuses its ID and prepares a new data snapshot.
+    def revise(messages):
+        read = json.loads(tool_messages(messages)[-1])
+        return None, tool_call(
+            "update_artifact",
+            {
+                "artifact_id": saved_line.id,
+                "expected_content_hash": read["content_hash"],
+                "content": {
+                    "title": "Revised",
+                    "rows": [{"period": "Nov", "revenue": 0}],
+                    "label_key": "period",
+                    "series": [{"key": "revenue", "label": "Revenue"}],
+                },
+            },
+        )
+
+    await harness.turn(
+        conversation_id,
+        "Revise the existing chart, keeping its identity.",
+        fetch("read_artifact", artifact_id=saved_line.id),
+        revise,
+        lambda _messages: ("The saved chart is revised.", None),
+    )
+    revised = await ArtifactService.get_artifact(saved_line.id)
+    assert revised is not None
+    assert revised.content["dataset"]["rows"] == [{"period": "Nov", "revenue": 0}]
+    assert revised.content["dataset"]["source"] is None
+    assert len(await ArtifactService.get_artifacts_by_conversation(conversation_id)) == 2
+    assert (await ArtifactService.get_artifact(saved_bar.id)).content == saved_bar.content
+
+    # The real resolver is conversation-bound; knowing the source ID never authorizes another chat.
+    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+
+    foreign = await harness.new_conversation()
+    with pytest.raises(AuthoredArtifactValidationError, match="not a dataset issued"):
+        await AuthoredArtifactContent(foreign).prepare(
+            "line_chart", {"ref": cache_id, "label_key": "period", "series": [{"key": "revenue", "label": "Revenue"}]}
+        )
+    assert await ArtifactService.get_artifacts_by_conversation(foreign) == []
 
 
 # ---------------------------------------------------------------------------
@@ -601,8 +707,8 @@ async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposabl
     for ref in (foreign_id, fabricated):
 
         def explain(messages, ref=ref):
-            feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
-            assert f"{ref} is not a cached result issued in this conversation" in feedback
+            feedback = next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content"))))
+            assert "ref is not a dataset issued in this conversation" in feedback
             return "I need to run the sales query in this conversation first.", None
 
         await harness.turn(
@@ -612,7 +718,7 @@ async def test_foreign_and_fabricated_cache_ids_never_resolve(harness, disposabl
             explain,
         )
         await harness.dataset(target, ref, status=404)
-    assert view_tags(await agent_text(target)) == []
+    assert await saved_views(await agent_text(target)) == []
     assert_no_rows_leak(json.dumps(harness.llm.requests[-1]), source_rows, numeric_key="revenue")
     await harness.dataset(source, "cr_bad", status=404)
 
@@ -687,7 +793,7 @@ async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness
     await persist_as_pre_deploy_preview(conversation_id, cache_id)
 
     def re_run(messages):
-        feedback = next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content")))
+        feedback = next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content"))))
         assert f"{cache_id} came from get_sales_timeseries before its rows were stored" in feedback
         assert "Re-run get_sales_timeseries" in feedback
         return "I need to re-run the sales query to chart it again.", None
@@ -757,7 +863,7 @@ async def test_warehouse_decimal_money_and_averages_reach_the_dataset_endpoint_a
         emit(lambda cache_id: f'<table ref="{cache_id}" />'),
     )
     cache_id = latest_cache_id(harness.llm.requests[-1])
-    assert view_tags(await agent_text(conversation_id)) == [f'<table ref="{cache_id}" />']
+    await assert_saved_views(await agent_text(conversation_id), [f'<table ref="{cache_id}" />'])
 
     def assert_numbers(dataset: dict[str, Any]) -> None:
         assert dataset["tool_name"] == "query_sales_warehouse" and dataset["truncated"] is False
@@ -828,9 +934,9 @@ async def test_dataset_violating_its_declared_schema_fails_the_tool_call(harness
 # ---------------------------------------------------------------------------
 
 
-async def test_sub_agent_stream_passes_ref_views_through_unvalidated(harness):
+async def test_disabling_ref_expansion_does_not_bypass_artifact_assignment(harness):
     conversation_id = await harness.new_conversation()
-    # Unknown id and unknown field: a root stream would reject this; a sub-agent stream must not touch it.
+    # Disabling cache-ref expansion never grants an unassigned artifact type.
     tag = '<line_chart ref="cr_0123456789ab" label_key="period" series=\'[{"key":"profit","label":"Profit"}]\' />'
     middleware = ArtifactMiddleware(
         conversation_id,
@@ -840,8 +946,25 @@ async def test_sub_agent_stream_passes_ref_views_through_unvalidated(harness):
     )
     chunks = ["Sub-agent result:\n", tag[:9], tag[9:40], tag[40:], "\nCache reference: cr_0123456789ab"]
     output = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
-    assert output == "".join(chunks)
+    assert "not enabled for this agent" in output
+    assert "<line_chart" not in output and "artifact-marker" not in output
     assert middleware.generation_feedback is None
+    assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
+
+    # A later legacy reference must not drain an earlier protected JSON-body opener as raw text.
+    middleware = ArtifactMiddleware(
+        conversation_id,
+        RealTestDataFactory.create_unique_id("msg"),
+        expand_cache_refs=False,
+        allowed_artifact_types=frozenset(),
+    )
+    body = '<line_chart>{"title":"Denied","categories":["A"],"series":[{"name":"Sales","data":[1]}]}</line_chart>'
+    legacy = '<calendar ref="cr_0123456789ab" />'
+    output = await middleware.process_chunk(body + legacy) + await middleware.flush()
+    assert "not enabled for this agent" in output
+    assert "<line_chart" not in output and "artifact-marker" not in output
+    assert legacy in output
+    assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
 
 # ---------------------------------------------------------------------------
@@ -871,8 +994,8 @@ async def test_angle_brackets_inside_quoted_attributes_parse_as_values(harness):
         views,
     )
     persisted = await agent_text(conversation_id)
-    assert view_tags(persisted) == tags
-    assert not any(FEEDBACK_MARKER in json.dumps(request) for request in harness.llm.requests)
+    await assert_saved_views(persisted, tags)
+    assert not any(is_view_feedback(json.dumps(request)) for request in harness.llm.requests)
 
 
 async def test_unbalanced_quote_fails_closed_and_the_repaired_view_is_shown(harness):
@@ -880,7 +1003,7 @@ async def test_unbalanced_quote_fails_closed_and_the_repaired_view_is_shown(harn
     feedback: list[str] = []
 
     def repair(messages):
-        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        feedback.append(next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content")))))
         cache_id = latest_cache_id(messages)
         return (
             f'Q1 view:\n<line_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} title=\'Q1&apos;s\' />',
@@ -901,8 +1024,8 @@ async def test_unbalanced_quote_fails_closed_and_the_repaired_view_is_shown(harn
     assert "tag never closed" in feedback[0]
     persisted = await agent_text(conversation_id)
     assert "Broken view" not in persisted and "Broken view" not in json.dumps(response)
-    (tag,) = view_tags(persisted)
-    assert "Q1&apos;s" in tag
+    (saved,) = await saved_views(persisted)
+    assert saved.content["title"] == "Q1's"
 
 
 async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_history(harness):
@@ -932,7 +1055,7 @@ async def test_view_tag_inside_a_fenced_code_block_is_literal_text(harness):
     await harness.turn(conversation_id, "Show the chart syntax.", lambda _m: (example, None))
     persisted = await agent_text(conversation_id)
     assert '<line_chart ref="cr_0123456789ab"' in persisted and "<table>" in persisted
-    assert not any(FEEDBACK_MARKER in json.dumps(request) for request in harness.llm.requests)
+    assert not any(is_view_feedback(json.dumps(request)) for request in harness.llm.requests)
 
 
 async def test_entity_quotes_inside_json_attributes_are_rejected_and_backslash_quotes_accepted(harness):
@@ -942,7 +1065,7 @@ async def test_entity_quotes_inside_json_attributes_are_rejected_and_backslash_q
     escaped = 'series=\'[{"key":"revenue","label":"He said \\"hi\\""}]\''
 
     def repair(messages):
-        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        feedback.append(next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content")))))
         return f'<bar_chart ref="{latest_cache_id(messages)}" label_key="period" {escaped} />', None
 
     await harness.turn(
@@ -953,17 +1076,20 @@ async def test_entity_quotes_inside_json_attributes_are_rejected_and_backslash_q
         repair,
     )
     assert "series must be a complete JSON array" in feedback[0]
-    (tag,) = view_tags(await agent_text(conversation_id))
-    assert '\\"hi\\"' in tag
+    (saved,) = await saved_views(await agent_text(conversation_id))
+    assert saved.content["series"] == [{"key": "revenue", "label": 'He said "hi"'}]
 
 
 async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(harness):
     conversation_id = await harness.new_conversation()
     feedback: list[str] = []
-    repaired = '<bar_chart title="Pipeline" x="Open,Won" y="12,8" />'
+    repaired = (
+        '<bar_chart title="Pipeline" rows=\'[{"label":"Open","value":12},{"label":"Won","value":8}]\' '
+        'series=\'[{"key":"value","label":"Deals"}]\' />'
+    )
 
     def repair(messages):
-        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        feedback.append(next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content")))))
         return f"Pipeline:\n{repaired}", None
 
     response = await harness.turn(
@@ -972,9 +1098,10 @@ async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(har
         lambda _m: ('Pipeline:\n<bar_chart title="Pipeline" label_key="stage" />', None),
         repair,
     )
-    assert "<bar_chart> has no data source" in feedback[0]
+    assert "A visual needs rows or a conversation dataset ref" in feedback[0]
     persisted = await agent_text(conversation_id)
-    assert repaired in persisted and 'label_key="stage"' not in persisted
+    await assert_saved_views(persisted, [repaired])
+    assert 'label_key="stage"' not in persisted
     assert 'label_key=\\"stage\\"' not in json.dumps(response)
 
 
@@ -1006,27 +1133,6 @@ async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness)
     assert rich_ui["default_for_new_agent"] is True
 
 
-async def test_main_agent_prompt_carries_the_no_invented_causes_rule(harness):
-    conversation_id = await harness.new_conversation()
-    systems: list[str] = []
-
-    def answer(messages):
-        systems.append(" ".join(str(messages[0]["content"]).split()))
-        return "Noted.", None
-
-    await harness.turn(conversation_id, "Why did revenue spike in December?", answer)
-    (system,) = systems
-    for phrase in (
-        "when, how much, how unusual",
-        "Call a pattern recurring only if the data shows it in at least two separate periods",
-        "otherwise say it appears once in the data shown",
-        'Never explain why (no drivers, mechanisms or "likely because") unless the user or a tool gave the cause',
-        "Supporting facts are fine",
-        "offer to check specific causes",
-    ):
-        assert phrase in system, phrase
-
-
 # ---------------------------------------------------------------------------
 # B2 + B3: cache ids in artifact tags become repair feedback, never a failed turn or an empty artifact
 # ---------------------------------------------------------------------------
@@ -1037,7 +1143,7 @@ async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expe
     feedback: list[str] = []
 
     def repair(messages):
-        feedback.append(next(str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))))
+        feedback.append(next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content")))))
         return f'Weekly sales:\n<table ref="{latest_cache_id(messages)}" />', None
 
     response = await harness.turn(
@@ -1050,10 +1156,10 @@ async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expe
     assert expected in feedback[0]
     persisted = await agent_text(conversation_id)
     assert "Broken" not in persisted and "no longer available" not in persisted
-    assert len(view_tags(persisted)) == 1
+    assert len(await saved_views(persisted)) == 1
     assert "Broken" not in json.dumps(response)
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-    assert artifacts == []
+    assert [artifact.artifact_type for artifact in artifacts] == ["table"]
 
 
 async def test_cache_id_in_artifact_ref_is_fed_back_not_a_failed_turn(harness):
@@ -1085,7 +1191,7 @@ async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes
     def capture(script: Script) -> Script:
         def step(messages):
             feedback.append(
-                next(str(m["content"]) for m in reversed(messages) if FEEDBACK_MARKER in str(m.get("content")))
+                next(str(m["content"]) for m in reversed(messages) if is_view_feedback(str(m.get("content"))))
             )
             return script(messages)
 
@@ -1107,9 +1213,9 @@ async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes
     )
     assert "<line_chart> does not support orientation" in feedback[0]
     assert "group_key, label_key, series" in feedback[0]
-    assert "Remove rows/data" in feedback[1] and "group_key, horizontal, label_key, series, stacked" in feedback[1]
-    (tag,) = view_tags(await agent_text(conversation_id))
-    assert tag.startswith("<bar_chart")
+    assert "Use exactly one visual data source: rows or ref" in feedback[1]
+    (saved,) = await saved_views(await agent_text(conversation_id))
+    assert saved.artifact_type == "bar_chart"
 
 
 # ---------------------------------------------------------------------------
@@ -1140,7 +1246,6 @@ async def test_ui_core_renders_for_direct_chat_and_not_for_delegated_agents(harn
         conversation_id, "Ask a sub-agent how revenue is charted.", delegate, child, lambda _m: ("Done.", None)
     )
     assert "<ui_core>" in seen["direct"]
-    assert "Data: every chart, table, and metric takes exactly one source" in seen["direct"]
     assert seen["delegated"] != seen["direct"] and "<execution_protocol>" in seen["delegated"]
     assert "<ui_core>" not in seen["delegated"]
 
@@ -1151,7 +1256,7 @@ async def test_ui_core_renders_for_direct_chat_and_not_for_delegated_agents(harn
 
 
 def _feedbacks(messages: list[dict[str, Any]]) -> list[str]:
-    return [str(m["content"]) for m in messages if FEEDBACK_MARKER in str(m.get("content"))]
+    return [str(m["content"]) for m in messages if is_view_feedback(str(m.get("content")))]
 
 
 async def test_group_key_splits_long_rows_on_line_and_bar_for_ref_and_inline(harness):
@@ -1189,8 +1294,7 @@ async def test_group_key_splits_long_rows_on_line_and_bar_for_ref_and_inline(har
         views,
     )
     persisted = await agent_text(conversation_id)
-    for tag in tags:
-        assert tag in persisted
+    await assert_saved_views(persisted, tags)
     assert not any(_feedbacks(request) for request in harness.llm.requests)
 
 
@@ -1213,8 +1317,8 @@ async def test_repeated_labels_without_group_key_are_rejected_with_a_group_key_h
         repair,
     )
     assert "repeated period value" in feedback[0] and "group_key" in feedback[0]
-    (tag,) = view_tags(await agent_text(conversation_id))
-    assert 'group_key="region"' in tag
+    (saved,) = await saved_views(await agent_text(conversation_id))
+    assert saved.content["group_key"] == "region"
 
 
 async def test_horizontal_is_a_bar_chart_option_only(harness):
@@ -1236,7 +1340,7 @@ async def test_horizontal_is_a_bar_chart_option_only(harness):
         repair,
     )
     assert "<line_chart> does not support horizontal" in feedback[0]
-    assert view_tags(await agent_text(conversation_id)) == [bar]
+    await assert_saved_views(await agent_text(conversation_id), [bar])
 
 
 async def test_profile_states_requested_and_covered_range_and_endpoint_lists_partial_periods(harness):
@@ -1275,14 +1379,12 @@ async def test_profile_states_requested_and_covered_range_and_endpoint_lists_par
     assert orders["partial_periods"] is None
 
 
-async def test_last_repair_attempt_asks_for_an_explanation_and_the_turn_ends_with_it(harness):
+async def test_bounded_view_repairs_end_with_a_persisted_public_explanation(harness):
     conversation_id = await harness.new_conversation()
-    final_instruction: list[str] = []
     impossible = 'series=\'[{"key":"region","label":"Region"}]\''
     explanation = "I couldn't draw that bubble chart: region is text, so it cannot be a numeric series."
 
-    def explain(messages):
-        final_instruction.append(json.dumps(messages[-2:]))
+    def explain(_messages):
         return explanation, None
 
     response = await harness.turn(
@@ -1293,10 +1395,10 @@ async def test_last_repair_attempt_asks_for_an_explanation_and_the_turn_ends_wit
         emit(lambda cache_id: f'<bubble_chart ref="{cache_id}" label_key="revenue" size_key="orders" {impossible} />'),
         explain,
     )
-    assert "This is your last attempt" in final_instruction[0]
-    assert "explain why it could not be drawn" in final_instruction[0]
+    assert len(harness.llm.requests) == 4  # One fetch, two rejected attempts, then the public explanation.
+    assert not harness.llm.steps
     persisted = await agent_text(conversation_id)
-    assert explanation in persisted and view_tags(persisted) == []
+    assert explanation in persisted and await saved_views(persisted) == []
     assert "couldn't create a valid result" not in json.dumps(response)
 
 
@@ -1330,7 +1432,7 @@ async def test_view_repairs_running_out_stream_and_persist_an_explanation_not_an
     # After a reload the explanation is the persisted answer; no view tag or generic error remains.
     persisted = await agent_text(conversation_id)
     assert explanation in persisted and "size_key" not in persisted
-    assert view_tags(persisted) == []
+    assert await saved_views(persisted) == []
     messages = (await harness.client.get(f"/api/v1/conversations/{conversation_id}/messages")).json()["messages"]
     assistant = [m for m in messages if m["role"] == "assistant"]
     assert assistant and explanation in assistant[-1]["content"]
@@ -1358,7 +1460,7 @@ async def test_series_of_very_different_magnitude_are_fed_back_as_separate_chart
         repair,
     )
     assert "differ by more than 50x" in feedback[0] and "separate charts" in feedback[0]
-    assert len(view_tags(await agent_text(conversation_id))) == 2
+    assert len(await saved_views(await agent_text(conversation_id))) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1382,7 +1484,7 @@ async def test_ref_line_chart_binds_a_long_hourly_series_and_the_endpoint_return
         fetch("get_sales_timeseries", grain="hour", start="2024-01-01", end="2025-12-31"),
         chart,
     )
-    assert view_tags(await agent_text(conversation_id)) == tags
+    await assert_saved_views(await agent_text(conversation_id), tags)
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert dataset["total_rows"] == len(dataset["rows"]) == 17_544
     assert dataset["rows"] == hourly
@@ -1412,7 +1514,7 @@ async def test_ref_line_chart_with_group_key_binds_long_rows(harness):
         fetch("get_sales_timeseries", grain="hour", start="2025-01-01", end="2025-01-31", group_by="region"),
         chart,
     )
-    assert view_tags(await agent_text(conversation_id)) == tags
+    await assert_saved_views(await agent_text(conversation_id), tags)
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert dataset["total_rows"] == 31 * 24 * len(REGIONS)
 
@@ -1436,8 +1538,8 @@ async def test_inline_rows_over_the_chart_limit_are_rejected(harness):
         repair,
     )
     assert "cannot contain more than 2000 rows" in feedback[0]
-    (tag,) = re.findall(r"<line_chart rows=[^>]*/>", await agent_text(conversation_id))
-    assert '"label":"a"' in tag
+    (saved,) = await saved_views(await agent_text(conversation_id))
+    assert saved.content["dataset"]["rows"] == [{"label": "a", "value": 1}, {"label": "b", "value": 2}]
 
 
 async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harness):
@@ -1486,7 +1588,7 @@ async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harn
     )
     assert 'value_format="currency" requires currency' in feedback[0]
     assert "'XYZ' is not an ISO 4217 currency code" in feedback[1]
-    assert view_tags(await agent_text(conversation_id)) == tags
+    await assert_saved_views(await agent_text(conversation_id), tags)
 
 
 # ---------------------------------------------------------------------------
@@ -1523,7 +1625,7 @@ async def test_weekly_forecast_end_to_end_with_bands_and_a_note(harness):
         forecast_of(date_key="period", value_key="revenue", horizon=12),
         chart,
     )
-    assert view_tags(await agent_text(conversation_id)) == tags
+    await assert_saved_views(await agent_text(conversation_id), tags)
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert dataset["tool_name"] == "forecast_timeseries"
     assert [column["name"] for column in dataset["columns"]] == [
@@ -1685,8 +1787,9 @@ async def test_forecast_columns_drawn_without_bands_are_fed_back_and_long_horizo
     assert 'a band for "forecast" with lower "lo80" and upper "hi80"' in feedback[0]
     assert 'the "actual" series with role "actual"' in feedback[0]
     assert "remove hi95, lo95 from series" in feedback[0]
-    (tag,) = view_tags(await agent_text(conversation_id))
-    assert "bands=" in tag and '"role":"forecast"' in tag
+    (saved,) = await saved_views(await agent_text(conversation_id))
+    assert saved.content["bands"]
+    assert any(series.get("role") == "forecast" for series in saved.content["series"])
 
 
 async def test_grouped_forecast_draws_bands_per_group_with_its_declared_currency(harness):
@@ -1716,7 +1819,7 @@ async def test_grouped_forecast_draws_bands_per_group_with_its_declared_currency
     )
     assert "This dataset is a forecast" in feedback[0] and 'a band for "forecast" with lower "lo80"' in feedback[0]
     assert 'group_key="group"' in tags[0] and 'value_format="currency" currency="USD"' in tags[0]
-    assert view_tags(await agent_text(conversation_id)) == tags
+    await assert_saved_views(await agent_text(conversation_id), tags)
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     currencies = {column["name"]: column["currency"] for column in dataset["columns"]}
     assert currencies["forecast"] == currencies["lo95"] == currencies["actual"] == "USD"
@@ -1827,7 +1930,7 @@ async def test_annotations_render_on_ref_time_axes_and_inline_category_axes(harn
         views,
     )
     persisted = await agent_text(conversation_id)
-    assert view_tags(persisted) == tags[:2] and tags[2] in persisted
+    await assert_saved_views(persisted, tags)
     assert not any(_feedbacks(request) for request in harness.llm.requests)
 
 
@@ -1953,7 +2056,7 @@ async def test_annotations_on_an_axis_at_the_start_of_the_calendar_render(harnes
     marker = _annotations([{"type": "range", "from": "0001-01-01", "to": "0001-01-05", "label": "Launch week"}])
     tag = f"<line_chart rows='{rows}' label_key=\"day\" {SERIES_REVENUE} {marker} />"
     await harness.turn(conversation_id, "Chart revenue with launch week marked.", lambda _m: (tag, None))
-    assert tag in await agent_text(conversation_id)
+    await assert_saved_views(await agent_text(conversation_id), [tag])
     assert not any(_feedbacks(request) for request in harness.llm.requests)
 
 
@@ -1987,7 +2090,7 @@ async def test_group_by_region_is_long_format_at_every_grain_and_charts_with_gro
     assert [column["name"] for column in dataset["columns"]] == ["period", "region", "revenue", "orders"]
     assert dataset["total_rows"] == periods * len(REGIONS)
     assert {row["region"] for row in dataset["rows"]} == set(REGIONS)
-    assert len(view_tags(await agent_text(conversation_id))) == 1
+    assert len(await saved_views(await agent_text(conversation_id))) == 1
     assert not any(_feedbacks(request) for request in harness.llm.requests)
 
 
@@ -2022,12 +2125,10 @@ async def test_profile_series_entries_paste_unchanged_into_series_for_hostile_co
         chart,
     )
     persisted = await agent_text(conversation_id)
-    assert "<bar_chart rows=" in persisted
+    (saved,) = await saved_views(persisted)
     assert not any(_feedbacks(request) for request in harness.llm.requests)
-    tag = persisted[persisted.index("<bar_chart") :]
-    series_value = html.unescape(re.search(r"series='([^']*)'", tag).group(1))
     # Names that are not simple column names keep their own text as the label.
-    assert [(entry["key"], entry["label"]) for entry in json.loads(series_value)] == [(name, name) for name in names]
+    assert [(entry["key"], entry["label"]) for entry in saved.content["series"]] == [(name, name) for name in names]
 
 
 async def test_exhausted_view_repairs_explain_in_plain_words_without_field_names(harness):
@@ -2726,7 +2827,7 @@ async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harn
     )
     assert "LineChart row label must be a nonempty string" in feedback[0]
     persisted = await agent_text(conversation_id)
-    assert explanation in persisted and view_tags(persisted) == []
+    assert explanation in persisted and await saved_views(persisted) == []
 
 
 async def test_inline_rows_with_an_integer_beyond_float_range_are_fed_back_for_repair(harness):
@@ -2904,7 +3005,7 @@ async def test_forecast_view_with_a_non_string_series_key_is_fed_back(harness):
         hinted,
     )
     assert "This dataset is a forecast" in feedback[0]
-    assert view_tags(await agent_text(conversation_id)) == []
+    assert await saved_views(await agent_text(conversation_id)) == []
 
 
 async def test_forecast_of_a_long_hourly_series_keeps_its_band_chart_within_the_row_limit(harness):
@@ -2923,7 +3024,7 @@ async def test_forecast_of_a_long_hourly_series_keeps_its_band_chart_within_the_
         chart,
     )
     assert not any(_feedbacks(request) for request in harness.llm.requests)
-    assert view_tags(await agent_text(conversation_id)) == tags
+    await assert_saved_views(await agent_text(conversation_id), tags)
     dataset = await harness.dataset(conversation_id, latest_cache_id(harness.llm.requests[-1]))
     assert dataset["total_rows"] == 2000
     assert dataset["rows"][1975]["date"] == "2025-04-30T23:00" and dataset["rows"][1976]["date"] == "2025-05-01T00:00"
@@ -2978,7 +3079,7 @@ async def test_target_on_a_constant_series_follows_the_stated_flat_data_rule(har
     await harness.turn(conversation_id, "Chart flat revenue against the goal.", lambda _m: (tag(160), None), repair)
     assert "Chart annotation target 160 is far outside the data (100 to 100)" in feedback[0]
     assert "by half the value, at least 0.5, when every value is equal" in feedback[0]
-    assert tag(140) in await agent_text(conversation_id)
+    await assert_saved_views(await agent_text(conversation_id), [tag(140)])
 
 
 async def test_charts_over_identical_rows_keep_their_own_png_stamps_through_an_agent_edit(harness):

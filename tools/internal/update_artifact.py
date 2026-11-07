@@ -134,7 +134,9 @@ async def update_artifact(
     except ValueError as exc:
         raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactEditInvalid") from exc
     try:
-        prepared = await AuthoredArtifactContent(conversation_id).prepare(current.artifact_type, content)
+        prepared = await AuthoredArtifactContent(conversation_id).prepare(
+            current.artifact_type, content, previous=current.content
+        )
         saved = await ArtifactService.update_artifact_content_state_with_context(
             artifact_id,
             prepared,

@@ -12,6 +12,20 @@ from framework.streaming.artifact_parsers import parse_artifact_xml
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit]
 
 
+def test_self_closing_visual_reference_keeps_typed_attributes_and_quoted_tag_delimiters() -> None:
+    parsed = parse_artifact_xml(
+        "bar_chart",
+        '<bar_chart ref="cr_0123456789ab" label_key="period" '
+        'series=\'[{"key":"value","label":"A /> B"}]\' horizontal="false" />',
+    )
+    assert parsed == {
+        "ref": "cr_0123456789ab",
+        "label_key": "period",
+        "series": [{"key": "value", "label": "A /> B"}],
+        "horizontal": False,
+    }
+
+
 @pytest.mark.timeout(2, func_only=True)
 @pytest.mark.parametrize(
     "case",

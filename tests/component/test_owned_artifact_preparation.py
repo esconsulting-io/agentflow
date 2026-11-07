@@ -89,3 +89,142 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
     assert failure.value.feedback == ": Document must have text"
     assert writes == [{"text": "four five", "source_id": "source", "word_count": 2}]
     assert current.content == writes[0]
+
+
+async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_presentation_edits(monkeypatch):
+    """A saved visual cannot accept forged data/provenance or discard forecast obligations on an edit."""
+    from copy import deepcopy
+
+    from framework.artifacts import authored_content
+    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from framework.artifacts.specs import normalize_artifact_content
+    from framework.services.dataset_service import ResolvedDataset
+    from framework.tools.datasets import Dataset, DatasetColumn
+
+    rows = [{"date": "2026-11-01", "actual": 2, "forecast": 2, "lo80": 1, "hi80": 4}]
+    dataset = ResolvedDataset(
+        cache_id="cr_0123456789ab",
+        tool_name="forecast_timeseries",
+        tool_call_id="call_forecast",
+        created_at=datetime(2026, 11, 6, tzinfo=timezone.utc),
+        dataset=Dataset(rows=rows, columns=[DatasetColumn(name=key, type_family=None) for key in rows[0]]),
+        truncated=False,
+        partial_periods=None,
+        note="Forecast",
+        forecast_levels=[80],
+    )
+    resolver = AsyncMock(
+        side_effect=lambda cid, cache_id: dataset if cid == "conv_owned" and cache_id == dataset.cache_id else None
+    )
+    monkeypatch.setattr(authored_content, "resolve_dataset", resolver)
+    author = AuthoredArtifactContent("conv_owned")
+    presentation = {
+        "label_key": "date",
+        "series": [
+            {"key": "actual", "label": "Actual", "role": "actual"},
+            {"key": "forecast", "label": "Forecast", "role": "forecast"},
+        ],
+        "bands": [{"for": "forecast", "lower": "lo80", "upper": "hi80", "label": "80% interval"}],
+    }
+    saved = normalize_artifact_content(
+        "line_chart", await author.prepare("line_chart", {**presentation, "ref": dataset.cache_id})
+    )
+    assert saved["dataset"]["rows"] == rows
+    assert saved["dataset"]["forecast_levels"] == [80]
+    assert saved["dataset"]["source"] == {
+        "cache_id": dataset.cache_id,
+        "tool_name": "forecast_timeseries",
+        "tool_call_id": "call_forecast",
+    }
+    renamed = await author.prepare("line_chart", {**presentation, "title": "Outlook"}, previous=saved)
+    assert renamed["dataset"] == saved["dataset"]
+    assert renamed["title"] == "Outlook"
+    resolver.assert_awaited_once_with("conv_owned", dataset.cache_id)
+    with pytest.raises(AuthoredArtifactValidationError, match="forecast"):
+        await author.prepare(
+            "line_chart", {"label_key": "date", "series": [{"key": "actual", "label": "Actual"}]}, previous=saved
+        )
+    with pytest.raises(AuthoredArtifactValidationError, match="snapshots cannot be authored"):
+        await author.prepare("line_chart", {**presentation, "dataset": saved["dataset"]})
+    forged = deepcopy(saved["dataset"])
+    forged["source"]["cache_id"] = "cr_ffffffffffff"
+    with pytest.raises(AuthoredArtifactValidationError, match="snapshots cannot be authored"):
+        await author.prepare("line_chart", {**presentation, "dataset": forged}, previous=saved)
+    with pytest.raises(AuthoredArtifactValidationError, match="not a dataset issued"):
+        await AuthoredArtifactContent("conv_foreign").prepare("line_chart", {**presentation, "ref": dataset.cache_id})
+    replacement = await author.prepare(
+        "line_chart",
+        {
+            "rows": [{"period": "Nov", "value": 0}],
+            "label_key": "period",
+            "series": [{"key": "value", "label": "Value"}],
+        },
+        previous=saved,
+    )
+    assert replacement["dataset"]["rows"] == [{"period": "Nov", "value": 0}]
+    assert replacement["dataset"]["source"] is None
+
+    long_rows = [{"period": f"p{index:04}", "value": index} for index in range(2001)]
+    long_source = replace(
+        dataset,
+        cache_id="cr_abcdef012345",
+        forecast_levels=None,
+        dataset=Dataset(
+            rows=long_rows, columns=[DatasetColumn(name=key, type_family=None) for key in ("period", "value")]
+        ),
+    )
+    resolver.side_effect = lambda cid, cache_id: (
+        long_source if cid == "conv_owned" and cache_id == long_source.cache_id else None
+    )
+    long_presentation = {"label_key": "period", "series": [{"key": "value", "label": "Value"}]}
+    long_saved = normalize_artifact_content(
+        "line_chart", await author.prepare("line_chart", {**long_presentation, "ref": long_source.cache_id})
+    )
+    assert long_saved["dataset"]["rows"] == long_rows
+    with pytest.raises(AuthoredArtifactValidationError, match="2000"):
+        await author.prepare("line_chart", {**long_presentation, "rows": long_rows})
+
+    current = ArtifactData(
+        id="art_visual",
+        conversation_id="conv_owned",
+        artifact_type="line_chart",
+        content=saved,
+        updated_at=datetime(2026, 11, 6, tzinfo=timezone.utc),
+    )
+    save = AsyncMock(
+        side_effect=lambda _id, content, *_args, **_kwargs: current.model_copy(update={"content": content})
+    )
+    database = SimpleNamespace(
+        get_artifact=AsyncMock(return_value=current),
+        verify_artifact_mutation_access=AsyncMock(return_value=True),
+        update_artifact_content_with_system_events=save,
+    )
+    monkeypatch.setattr(service, "get_database", AsyncMock(return_value=database))
+    catalog = Artifact(
+        id="visual_type",
+        name="line_chart",
+        description="Trend",
+        label="Trend",
+        icon="show_chart",
+        body="",
+        default_status="Ready",
+        in_progress_status="",
+        updated_at=current.updated_at,
+    )
+    monkeypatch.setattr(service, "_load_artifact_context_spec", AsyncMock(return_value=(catalog, None)))
+    for candidate in (
+        {**presentation, "dataset": forged},
+        {**presentation, "rows": rows},
+        {**presentation, "ref": dataset.cache_id},
+        {**presentation, "source": forged["source"]},
+    ):
+        with pytest.raises(service.ArtifactContentPermissionError):
+            await service.ArtifactService.update_artifact_content_for_user(current.id, candidate, "part", "writer")
+    save.assert_not_awaited()
+    result = await service.ArtifactService.update_artifact_content_for_user(
+        current.id, {**presentation, "title": "Reviewed"}, "part", "writer"
+    )
+    assert result.content["dataset"] == saved["dataset"]
+    assert result.content["title"] == "Reviewed"
+    assert save.await_args.kwargs["expected_updated_at"] == current.updated_at.isoformat()
+    assert save.await_args.kwargs["preserve_content_keys"] == ("dataset",)

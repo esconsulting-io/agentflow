@@ -257,7 +257,11 @@ def validate_view_spec(
             raise ValueError(f"Field {key!r} is {families[key]}, not numeric; plot a numeric column")
     component = VIEW_COMPONENTS[view]
     if view == "table":
-        validate_table_view(attributes, rows)
+        if bound_by_ref:
+            validate_table_view(attributes, rows)
+        else:
+            table_data: dict[str, JsonValue] = {"rows": list(rows)}
+            validate_component_values("Table", {**attributes, "rows": "{{/rows}}"}, table_data)
         return
     if view in _CHARTS and title is not None:
         attributes["title"] = title

@@ -63,6 +63,16 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     forecast_timeseries result with the `report_chart` from its summary, as-is apart from title and formatting.
     Annotate only with events, causes and targets the user or a tool gave; describe peaks and dips by when and how
     much, never with drivers you were not told.
+    Line/bar annotations have at most 12 entries: {"type":"event","at":"AXIS_VALUE","label":"TEXT"},
+    {"type":"range","from":"START","to":"END","label":"TEXT"}, or
+    {"type":"target","value":NUMBER,"label":"TEXT"}. Event/range may also have detail (at most 160 characters);
+    labels are plain text of 1–40 characters. Date positions lie within the source range and use the same offset
+    form as the axis; category positions name existing label_key values. A range starts before it ends. Targets
+    lie within the observed value range extended by half its span (or half the equal value, at least 0.5).
+    Forecast bands are 1–3 {"for":"FORECAST_KEY","lower":"LOW_COLUMN","upper":"HIGH_COLUMN","label":"80% interval"}
+    objects. Preserve actual/forecast roles and every declared interval: lower<=forecast<=upper, null bounds exactly
+    where forecast is null, wider bands contain narrower ones, and forecast begins at the last actual value.
+    Preserve the tool note (model/holdout error) and partial-period metadata. Never invent forecasts or intervals.
     ```chart
     {"type":"line","ref":"cr_0123456789ab","title":"Weekly revenue","label_key":"period",
      "series":[{"key":"revenue","label":"Revenue"}],"value_format":"currency","currency":"USD",

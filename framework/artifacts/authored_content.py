@@ -1,14 +1,20 @@
 """Canonical preparation shared by streamed and tool-created authored artifacts."""
 
 import asyncio
+from copy import deepcopy
 import json
 from typing import Any
 
+from framework.artifacts.data_views import VIEW_COMPONENTS, validate_view_spec
+from framework.artifacts.inline_visuals import VisualDataset
+from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.report_charts import ReportChartError, prepare_report_charts
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.services.artifact_service import ArtifactService
+from framework.services.dataset_service import ResolvedDataset, resolve_dataset
+from framework.tools.datasets import DatasetColumn
 from framework.tools.draft import validate_generated_tool_draft
 
 ATTACHMENT_CARRIER_TYPES = frozenset({"draft_email", "draft_slack_message", "draft_meeting_invite"})
@@ -30,13 +36,21 @@ def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
 class AuthoredArtifactContent:
     def __init__(self, conversation_id: str):
         self.conversation_id = conversation_id
+        self._visual_datasets: dict[str, ResolvedDataset] = {}
 
     @staticmethod
     def normalize(name: str, content: dict[str, Any]) -> dict[str, Any]:
         return coalesce_draft_email_content(content) if name == "draft_email" else content
 
-    async def prepare(self, name: str, content: dict[str, Any]) -> dict[str, Any]:
+    async def prepare(
+        self, name: str, content: dict[str, Any], *, previous: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         content = self.normalize(name, content)
+        if name in VIEW_COMPONENTS:
+            try:
+                return await self._prepare_visual(name, content, previous=previous)
+            except ValueError as exc:
+                raise AuthoredArtifactValidationError(str(exc)) from exc
         if name == "draft_tool":
             await asyncio.to_thread(validate_generated_tool_draft, content)
         if name in ATTACHMENT_CARRIER_TYPES:
@@ -47,6 +61,95 @@ class AuthoredArtifactContent:
             except ReportChartError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
         return content
+
+    async def _prepare_visual(
+        self, name: str, content: dict[str, Any], *, previous: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        presentation = dict(content)
+        if "source" in presentation:
+            raise AuthoredArtifactValidationError("Visual source provenance cannot be authored")
+        submitted_dataset = presentation.pop("dataset", None)
+        prior_dataset = previous.get("dataset") if previous is not None else None
+        if "dataset" in content and (prior_dataset is None or not json_values_equal(submitted_dataset, prior_dataset)):
+            raise AuthoredArtifactValidationError("Visual dataset snapshots cannot be authored")
+        has_ref, has_rows = "ref" in presentation, "rows" in presentation
+        if has_ref and has_rows:
+            raise AuthoredArtifactValidationError("Use exactly one visual data source: rows or ref")
+        title = presentation.pop("title", None)
+        if not has_ref and not has_rows:
+            if prior_dataset is None:
+                raise AuthoredArtifactValidationError("A visual needs rows or a conversation dataset ref")
+            snapshot = VisualDataset.model_validate(prior_dataset)
+            validate_view_spec(
+                name,
+                title,
+                presentation,
+                snapshot.rows,
+                snapshot.columns,
+                bound_by_ref=snapshot.source is not None,
+                forecast_levels=snapshot.forecast_levels,
+            )
+            return {"title": title, **presentation, "dataset": deepcopy(prior_dataset)}
+        if has_ref:
+            cache_id = presentation.pop("ref")
+            if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
+                raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
+            resolved = self._visual_datasets.get(cache_id)
+            if resolved is None:
+                try:
+                    resolved = await resolve_dataset(self.conversation_id, cache_id)
+                except ValueError as exc:
+                    raise AuthoredArtifactValidationError(str(exc)) from exc
+                if resolved is None:
+                    raise AuthoredArtifactValidationError("ref is not a dataset issued in this conversation")
+                self._visual_datasets[cache_id] = resolved
+            validate_view_spec(
+                name,
+                title,
+                presentation,
+                resolved.dataset.rows,
+                resolved.dataset.columns,
+                bound_by_ref=True,
+                forecast_levels=resolved.forecast_levels,
+            )
+            dataset = {
+                "rows": resolved.dataset.rows,
+                "columns": [column.model_dump(mode="json") for column in resolved.dataset.columns],
+                "total_rows": len(resolved.dataset.rows),
+                "truncated": resolved.truncated,
+                "partial_periods": (
+                    {"column": resolved.partial_periods.column, "values": resolved.partial_periods.values}
+                    if resolved.partial_periods is not None
+                    else None
+                ),
+                "forecast_levels": resolved.forecast_levels,
+                "note": resolved.note,
+                "created_at": resolved.created_at.isoformat(),
+                "source": {
+                    "cache_id": resolved.cache_id,
+                    "tool_name": resolved.tool_name,
+                    "tool_call_id": resolved.tool_call_id,
+                },
+            }
+        else:
+            rows = presentation.pop("rows")
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise AuthoredArtifactValidationError("rows must be an array of objects")
+            columns = [
+                DatasetColumn(name=key, type_family=None) for key in dict.fromkeys(key for row in rows for key in row)
+            ]
+            validate_view_spec(name, title, presentation, rows, columns, bound_by_ref=False)
+            dataset = {
+                "rows": rows,
+                "columns": [column.model_dump(mode="json") for column in columns],
+                "total_rows": len(rows),
+                "truncated": False,
+            }
+        return {
+            "title": title,
+            **presentation,
+            "dataset": VisualDataset.model_validate(dataset).model_dump(mode="json"),
+        }
 
     async def _enrich_attachments(self, name: str, content: dict[str, Any]) -> dict[str, Any]:
         """Normalize, auto-materialize ``art_id``, and enrich ``attachments`` for any

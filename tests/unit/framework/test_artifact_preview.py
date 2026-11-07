@@ -124,7 +124,48 @@ def test_report_preview_uses_visible_markdown_text_without_changing_literal_valu
 def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
     """Contract test: every framework-registered artifact summarizer returns
     a preview dict with a non-empty ``title`` when given minimal content."""
+    from framework.artifacts.inline_visuals import VisualModel
+    from framework.artifacts.specs import ArtifactContentValidationError, get_content_schema, normalize_artifact_content
+
     content = MINIMAL_CONTENT_BY_TYPE[artifact_type]
+    schema = get_content_schema(artifact_type)
+    if schema is not None and issubclass(schema, VisualModel):
+        content = normalize_artifact_content(artifact_type, content)
+    if artifact_type == "chart":
+        for invalid in (
+            {"title": "   "},
+            {"unit": ""},
+            {"categories": [" "]},
+            {"series": [{"name": " ", "type": "bar", "data": [1, 2]}]},
+            {"series": [{"name": "Missing", "type": "line", "data": [None, None]}]},
+            {"series": [{"name": "Unsafe", "type": "line", "data": [9_007_199_254_740_992, 1]}]},
+        ):
+            with pytest.raises(ArtifactContentValidationError):
+                normalize_artifact_content(artifact_type, {**content, **invalid})
+    if artifact_type in {"sparkline", "kpi_card"}:
+        huge_value = (
+            {"values": [10**400]} if artifact_type == "sparkline" else {"kpis": [{"title": "Count", "value": 10**400}]}
+        )
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content(artifact_type, huge_value)
+    if artifact_type == "table":
+        from copy import deepcopy
+
+        no_columns = {key: value for key, value in content.items() if key != "columns"}
+        no_identity = {key: value for key, value in content.items() if key != "row_key"}
+        too_many = deepcopy(content)
+        too_many["dataset"]["rows"] = [{"name": f"Row {index}", "count": index} for index in range(2001)]
+        too_many["dataset"]["total_rows"] = 2001
+        for invalid in (no_columns, no_identity, too_many):
+            with pytest.raises(ArtifactContentValidationError):
+                normalize_artifact_content(artifact_type, invalid)
+        # The identical complete source is supported when genuinely snapshotted from a ref.
+        too_many["dataset"]["source"] = {
+            "cache_id": "cr_0123456789ab",
+            "tool_name": "records",
+            "tool_call_id": "call_rows",
+        }
+        assert len(normalize_artifact_content(artifact_type, too_many)["dataset"]["rows"]) == 2001
     preview = compute_artifact_preview(artifact_type, content)
     assert preview is not None, f"{artifact_type!r} summarizer returned falsy for minimal content"
     assert "title" in preview

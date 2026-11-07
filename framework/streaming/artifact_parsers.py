@@ -199,46 +199,48 @@ def _invalidate_all_middleware_tag_caches() -> None:
 # Extension-owned tags are added at runtime through
 # ``register_extension_streaming_tags``. Core stays unaware of the concrete
 # renderer vocabulary.
+INLINE_VISUAL_ARTIFACT_TYPES = frozenset(
+    {
+        "line_chart",
+        "bar_chart",
+        "donut_chart",
+        "scatter_chart",
+        "bubble_chart",
+        "heatmap_chart",
+        "table",
+        "metric",
+        "chart",
+        "sparkline",
+        "timeline",
+        "map",
+        "quiz",
+        "kpi_card",
+        "word_cloud",
+        "youtube_video",
+    }
+)
+
 UI_COMPONENT_TAGS: set[str] = {
-    "timeline",
-    "kpi",
     "highlight",
     "code",
     "json",
-    "quiz",
-    "map",
     "badge",
     "cta",
-    "word_cloud",
     "cite",
     "task_list",
     "mention",
-    "youtube_video",
     "carousel",
     "split",
     "gallery",
 }
 
 # Core UI component tags that should stream through raw text immediately.
-UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
-    "chart",
-    "table",
-    "line_chart",
-    "bar_chart",
-    "donut_chart",
-    "scatter_chart",
-    "bubble_chart",
-    "heatmap_chart",
-    "sparkline",
-    # Ref-bound only: ``<metric ref="cr_…" …/>`` aggregates one field of a cached dataset.
-    "metric",
-}
+UNBUFFERED_UI_COMPONENT_TAGS: set[str] = set()
 
 SELF_CLOSING_TAGS: set[str] = {
     "badge",
     "cite",
     "mention",
-    "youtube_video",
 }
 
 
@@ -282,7 +284,9 @@ _XML_ATTRIBUTE_NAME_RE = re.compile(r"[A-Za-z_][\w.:-]*")
 _XML_LITERAL_TERMINATORS = {"<![CDATA[": "]]>", "<!--": "-->", "<?": "?>"}
 
 
-def _iter_xml_tags(content: str, *, start: int = 0) -> Iterator[tuple[str, bool, int, int]]:
+def _iter_xml_tags(
+    content: str, *, start: int = 0, include_self_closing: bool = False
+) -> Iterator[tuple[str, bool, int, int]]:
     """Frame tags once, keeping quoted values and literal blocks opaque."""
     position = start
     while match := _XML_TAG_START_RE.search(content, position):
@@ -328,14 +332,21 @@ def _iter_xml_tags(content: str, *, start: int = 0) -> Iterator[tuple[str, bool,
         if closing:
             if suffix:
                 continue
-        elif (suffix and not suffix[0].isspace()) or suffix.rstrip().endswith("/"):
-            continue
+        else:
+            self_closing = suffix.rstrip().endswith("/")
+            if self_closing and not include_self_closing:
+                continue
+            attributes = suffix.rstrip()[:-1] if self_closing else suffix
+            if attributes and not attributes[0].isspace():
+                continue
         yield name, closing, match.start(), position
 
 
-def _find_xml_opening_tag(artifact_type: str, xml_content: str) -> tuple[int, int] | None:
+def _find_xml_opening_tag(
+    artifact_type: str, xml_content: str, *, include_self_closing: bool = False
+) -> tuple[int, int] | None:
     expected_name = artifact_type.lower()
-    for name, closing, start, end in _iter_xml_tags(xml_content):
+    for name, closing, start, end in _iter_xml_tags(xml_content, include_self_closing=include_self_closing):
         if not closing and name.lower() == expected_name:
             return start, end
     return None
@@ -762,6 +773,52 @@ def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any
     return result
 
 
+def _parse_inline_visual_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
+    from framework.artifacts.data_views import _tag_attributes
+
+    opening = _find_xml_opening_tag(artifact_type, xml_content, include_self_closing=True)
+    if opening is None:
+        raise ValueError("A complete visual opening tag is required")
+    start, end = opening
+    attribute_text = xml_content[start + len(artifact_type) + 1 : end - 1]
+    self_closing = attribute_text.endswith("/")
+    attributes = _tag_attributes(attribute_text[:-1] if self_closing else attribute_text)
+    content: dict[str, Any] = {}
+    json_fields = {"rows", "series", "columns", "bands", "annotations", "data"}
+    boolean_fields = {"stacked", "horizontal", "show_values", "sortable", "searchable", "showLegend"}
+    for key, value in attributes.items():
+        if key in {"id", "supersedes"}:
+            continue
+        if key in json_fields:
+            try:
+                content[key] = json.loads(value)
+            except json.JSONDecodeError as exc:
+                shape = "object" if key == "data" else "array"
+                raise ValueError(f"{key} must be a complete JSON {shape}: {exc.msg}") from exc
+        elif key in boolean_fields:
+            if value not in {"true", "false"}:
+                raise ValueError(f"{key} must be true or false")
+            content[key] = value == "true"
+        else:
+            content[key] = value
+    if not self_closing:
+        inner = _extract_inner_content_from_artifact_xml(artifact_type, xml_content)
+        if inner is None:
+            raise ValueError("A complete visual closing tag is required")
+        if inner.strip():
+            body = json.loads(inner)
+            if not isinstance(body, dict):
+                raise ValueError("Visual content must be one JSON object")
+            if content.keys() & body.keys():
+                raise ValueError("Visual fields must not be repeated in attributes and body")
+            content.update(body)
+    if artifact_type == "chart" and "data" in content:
+        if content.keys() != {"data"} or not isinstance(content["data"], dict):
+            raise ValueError("chart data must be the sole content object")
+        return content["data"]
+    return content
+
+
 def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = False) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
 
@@ -785,6 +842,8 @@ def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = 
         return {} if partial else _parse_magazine_content(xml_content)
 
     try:
+        if artifact_type in INLINE_VISUAL_ARTIFACT_TYPES:
+            return {} if partial else _parse_inline_visual_xml(artifact_type, xml_content)
         # Fast path: many artifacts embed raw JSON inside the tag body.
         # Parsing that directly avoids XML parser failures when message text
         # contains angle brackets (e.g. Slack links like <https://...>).

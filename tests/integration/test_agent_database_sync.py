@@ -169,8 +169,54 @@ class TestAgentDatabaseSync:
                     {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "id": ids[0]},
                 )
             await session.commit()
-        await _sync_resource_catalog(db)
+        visual_names = {
+            "line_chart",
+            "bar_chart",
+            "donut_chart",
+            "scatter_chart",
+            "bubble_chart",
+            "heatmap_chart",
+            "table",
+            "metric",
+            "chart",
+            "sparkline",
+            "timeline",
+            "map",
+            "quiz",
+            "kpi_card",
+            "word_cloud",
+            "youtube_video",
+        }
+        async with db.async_session_factory() as session, session.begin():
+            actual = (
+                await session.execute(
+                    text(
+                        "SELECT a.name,a.display_mode,aa.is_active FROM artifacts a JOIN agent_artifacts aa "
+                        "ON aa.artifact_id=a.id WHERE aa.agent_id=:agent AND a.name=ANY(:names)"
+                    ),
+                    {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "names": sorted(visual_names)},
+                )
+            ).all()
+            assert {row.name for row in actual} == visual_names
+            assert {(row.display_mode, row.is_active) for row in actual} == {("inline", True)}
+            await session.execute(
+                text("UPDATE agent_artifacts SET is_active=false WHERE agent_id=:agent AND artifact_id=:artifact"),
+                {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("line_chart")},
+            )
+        for _ in range(2):
+            await _sync_resource_catalog(db)
         async with db.async_session_factory() as session:
+            assert (
+                await session.execute(
+                    text("SELECT is_active FROM agent_artifacts WHERE agent_id=:agent AND artifact_id=:artifact"),
+                    {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("line_chart")},
+                )
+            ).scalar_one() is False
+            assert (
+                await session.execute(
+                    text("SELECT count(*) FROM artifacts WHERE name=ANY(:names)"), {"names": sorted(visual_names)}
+                )
+            ).scalar_one() == 16
             for table, column, ident in (
                 ("agent_skills", "skill_id", skill_id_for("skill-authoring")),
                 ("agent_artifacts", "artifact_id", artifact_id_for("draft_skill")),

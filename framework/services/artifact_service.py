@@ -1587,6 +1587,20 @@ class ArtifactService:
 
         current_content = artifact.content if isinstance(artifact.content, dict) else {}
         current_state = artifact.state if isinstance(artifact.state, dict) else {}
+        from framework.artifacts.data_views import VIEW_COMPONENTS
+
+        if artifact.artifact_type in VIEW_COMPONENTS:
+            # Bind this presentation edit to the snapshot that was actually checked above,
+            # even when a caller did not supply an optimistic-lock token.
+            if expected_updated_at is None:
+                if artifact.updated_at is None:
+                    raise RuntimeError("A persisted visual artifact must have an update timestamp")
+                expected_updated_at = artifact.updated_at.isoformat()
+            if {"rows", "ref", "source"}.intersection(content):
+                raise ArtifactContentPermissionError(artifact.artifact_type, ["dataset"])
+            if "dataset" in content and not json_values_equal(content["dataset"], current_content.get("dataset")):
+                raise ArtifactContentPermissionError(artifact.artifact_type, ["dataset"])
+            content = {**content, "dataset": current_content["dataset"]}
         safe_content = _preserve_server_managed_content(
             artifact.artifact_type,
             current_content,
@@ -1594,6 +1608,9 @@ class ArtifactService:
             current_state,
         )
         server_managed_content_keys = tuple(artifact_server_managed_content_keys(artifact.artifact_type))
+        if artifact.artifact_type in VIEW_COMPONENTS:
+            # Preserve the actual locked row's snapshot if a tool rebinds while a user edits presentation.
+            server_managed_content_keys += ("dataset",)
         spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
         if spec is None:
             raise ArtifactCatalogChangedError("This artifact type is no longer available.")
