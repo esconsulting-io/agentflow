@@ -372,7 +372,7 @@ async def load_owned_sub_agent_job(task_id: str, runtime: ToolRuntimeContext, *,
         )
     except (PermissionError, ValueError):
         await raise_task_not_found(tool_name, task_id, scope, runtime)
-    return _sub_agent_job(task_id, job, metadata["config"])
+    return _sub_agent_job(task_id, job, metadata["config"], metadata)
 
 
 async def load_own_background_job(runtime: ToolRuntimeContext, *, tool_name: str) -> SubAgentJob:
