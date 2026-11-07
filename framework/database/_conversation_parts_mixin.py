@@ -727,7 +727,9 @@ class _ConversationPartsMixin:
                 return None
             from framework.services.response_write_fences import fence_part_writer_in_session
 
-            await fence_part_writer_in_session(active_session, db_part)
+            # User feedback annotates saved output; its caller owns editor authorization.
+            if not updates or not updates.keys() <= {"feedback", "feedback_updated_at"}:
+                await fence_part_writer_in_session(active_session, db_part)
             await active_session.execute(
                 text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                 {"conversation_id": db_part.conversation_id},

@@ -1,0 +1,109 @@
+"""Editor feedback persists independently of the released generated-response writer."""
+
+from uuid import uuid4
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import sqlalchemy as sa
+
+from app.endpoints import conversations
+from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import Conversation, ConversationPart
+from framework.services.agent_chat_runtime import settle_conversation_run
+from framework.services.conversation_root_turn_service import RootTurnAuthorityLost, current_root_turn
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
+from framework.services.response_write_fences import standalone_conversation_writer
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
+
+
+async def test_feedback_save_reload_and_clear_do_not_grant_generated_write_authority():
+    owner = canonical_test_user_id("feedback-owner")
+    principal = set_full_context_fixture(None, get_current_tenant(), owner)
+    conversation = await ConversationService.create_conversation(owner_user_id=owner, title="Feedback persistence")
+    root_call_id = f"feedback-root-{uuid4().hex}"
+    async with standalone_conversation_writer(
+        conversation_id=conversation.id,
+        call_id=root_call_id,
+        parent_call_id=None,
+        user_id=owner,
+        message_id=None,
+        agent_id=None,
+    ) as run:
+        part = await ExecutionService.record_agent_text_segment(
+            conversation_id=conversation.id,
+            call_id=root_call_id,
+            parent_call_id=None,
+            root_call_id=root_call_id,
+            content="Persisted assistant answer",
+            seq=1,
+            status="completed",
+        )
+        assert run is not None
+        await settle_conversation_run(run_id=run.id, status="completed")
+    assert current_root_turn() is None
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        saved_conversation = await session.get(Conversation, conversation.id)
+        assert saved_conversation is not None
+        replay_version = saved_conversation.replay_version
+        last_message_at = saved_conversation.last_message_at
+
+    app = FastAPI()
+    app.include_router(conversations.router)
+    acting = {"principal": principal}
+    app.dependency_overrides[conversations.get_current_principal] = lambda: acting["principal"]
+    path = f"/conversations/{conversation.id}/parts/{part.id}/feedback"
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as client:
+        response = await client.patch(path, json={"feedback": "thumbs_up"})
+        assert response.status_code == 200, response.text
+        assert response.json()["feedback"] == "thumbs_up"
+        timestamp = response.json()["feedback_updated_at"]
+        assert timestamp is not None
+        reloaded = await client.get(f"/conversations/{conversation.id}/timeline")
+        assert reloaded.status_code == 200, reloaded.text
+        [message] = [item for item in reloaded.json()["messages"] if item["role"] == "assistant"]
+        assert message["feedback"] == "thumbs_up" and message["feedback_updated_at"] == timestamp
+
+        acting["principal"] = set_full_context_fixture(
+            None, get_current_tenant(), canonical_test_user_id("feedback-foreign")
+        )
+        refused = await client.patch(path, json={"feedback": "thumbs_down"})
+        assert refused.status_code == 404, refused.text
+        assert refused.json() == {"detail": "Conversation not found"}
+        acting["principal"] = set_full_context_fixture(None, get_current_tenant(), owner)
+        async with db.async_session_factory() as session:
+            unchanged = await session.get(ConversationPart, part.id)
+            assert unchanged is not None and unchanged.feedback == "thumbs_up"
+        cleared = await client.patch(path, json={"feedback": None})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["feedback"] is None and cleared.json()["feedback_updated_at"] is None
+        reloaded = await client.get(f"/conversations/{conversation.id}/timeline")
+        assert reloaded.status_code == 200, reloaded.text
+        [message] = [item for item in reloaded.json()["messages"] if item["role"] == "assistant"]
+        assert message["feedback"] is None and message["feedback_updated_at"] is None
+
+    for updates in [{"content": "forged"}, {"content": "forged", "feedback": "thumbs_down"}, {}]:
+        with pytest.raises(RootTurnAuthorityLost, match="Generated conversation persistence has no actual writer"):
+            await db.update_conversation_part(part.id, updates)
+    async with db.async_session_factory() as session:
+        saved = await session.get(ConversationPart, part.id)
+        assert saved is not None
+        assert saved.content == part.content
+        assert (saved.call_id, saved.root_call_id, saved.parent_call_id) == (root_call_id, root_call_id, None)
+        assert saved.feedback is None and saved.feedback_updated_at is None
+        saved_conversation = await session.get(Conversation, conversation.id)
+        assert saved_conversation is not None
+        assert saved_conversation.last_message_at == last_message_at
+        assert saved_conversation.replay_version == replay_version + 2
+        assert (
+            await session.scalar(
+                sa.text("SELECT count(*) FROM conversation_runs WHERE conversation_id=:id"), {"id": conversation.id}
+            )
+            == 1
+        )
