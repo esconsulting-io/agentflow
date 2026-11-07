@@ -2,9 +2,10 @@
 
 Each case runs against real, freshly provisioned and bootstrapped tenant databases. Pages are replayed by a local
 aiohttp server serving HTML recorded on 2026-10-01 (``tests/fixtures/web_pages``). The URL-level SSRF guard runs
-unchanged, including its real DNS lookup of the public test hosts; the test installs the per-loop pooled session with
-a resolver that connects those hosts to the local server instead of the production public-network resolver, so a URL
-that the guard refuses never reaches the server. The ``real_api`` case reads a live page.
+unchanged against recorded public DNS answers for the two explicit replay hosts; the test installs the per-loop
+pooled session with a resolver that connects those hosts to the owned local server. Private-address and redirect
+checks remain real, but this replay does not prove live DNS or public socket behavior. The ``real_api`` case keeps
+real DNS and reads a live page.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import url_context as url_context_module
-from tools.research.url_context import MAX_CONTENT_LENGTH, get_url_context
+from tools.research.url_context import get_url_context
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
@@ -128,7 +129,17 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def site() -> AsyncIterator[RecordedSite]:
+async def site(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RecordedSite]:
+    original_getaddrinfo = socket.getaddrinfo
+
+    def recorded_addresses(host, port, *args, **kwargs):
+        if host in _RECORDED_HOSTS:
+            return original_getaddrinfo("93.184.216.34", port, *args, **kwargs)
+        if host in {None, "localhost", "127.0.0.1", "::1"}:
+            return original_getaddrinfo(host, port, *args, **kwargs)
+        raise AssertionError(f"Unexpected DNS lookup for {host}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", recorded_addresses)
     recorded = RecordedSite()
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", recorded.handle)
@@ -205,19 +216,19 @@ async def test_get_url_context_returns_a_typed_page_with_collapsed_whitespace(
     assert site.requests == ["www.postgresql.org" + _RELEASE_NOTES]
 
 
-async def test_get_url_context_caps_a_long_page_and_drops_unfollowable_link_targets(
+async def test_get_url_context_returns_full_long_page_and_drops_unfollowable_link_targets(
     tenants: tuple[str, str],
     site: RecordedSite,
 ) -> None:
-    """Fails when a long page is not capped with truncated/total_chars or keeps fragment and relative link targets."""
+    """Fails when tool-level truncation loses page text or fragment and relative link targets reach the model."""
     site.route("www.postgresql.org", _RELEASE_18, _page("postgresql_release_18.html"))
 
     page = _final_result(await _run(tenants[0], {"urls": [_url("www.postgresql.org", _RELEASE_18)]}))["pages"][0]
 
     assert page["status"] == "ok"
-    assert page["truncated"] is True
-    assert len(page["text"]) == MAX_CONTENT_LENGTH
-    assert page["total_chars"] > MAX_CONTENT_LENGTH
+    assert page["truncated"] is False
+    assert len(page["text"]) == page["total_chars"]
+    assert page["total_chars"] > 15000
     assert "](#" not in page["text"] and "](/" not in page["text"] and "](</" not in page["text"]
 
 
@@ -293,6 +304,7 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
         "status": "error",
         "error_type": "HTTP_ERROR",
         "error_message": "HTTP 404",
+        "http_status": 404,
         "is_retryable": False,
     }
     assert metadata == {
@@ -321,16 +333,37 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
 async def test_get_url_context_raises_all_urls_failed_when_no_page_is_readable(
     tenants: tuple[str, str],
     site: RecordedSite,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fails when a call with no readable page succeeds, or its retryability ignores a retryable page."""
+    """Preserve every URL's typed HTTP failure for agent feedback and bounded operational logs."""
+    site.route("www.postgresql.org", "/forbidden/", Reply(403, b"private provider body"))
     site.route("www.postgresql.org", "/missing/", Reply(404, b"gone"))
     site.route("www.postgresql.org", "/busy/", Reply(503, b"busy"))
-    urls = [_url("www.postgresql.org", "/missing/"), _url("www.postgresql.org", "/busy/")]
+    urls = [_url("www.postgresql.org", path) for path in ["/forbidden/", "/missing/", "/busy/"]]
 
-    error = _error(await _run(tenants[0], {"urls": urls}))
+    with caplog.at_level(logging.WARNING):
+        error = _error(await _run(tenants[0], {"urls": urls}))
 
     assert (error["error_type"], error["retryable"]) == ("ALL_URLS_FAILED", True)
-    assert [page["error_type"] for page in error["error_info"]["details"]["pages"]] == ["HTTP_ERROR", "HTTP_ERROR"]
+    assert error["error_info"]["details"]["pages"] == [
+        {
+            "url": url,
+            "status": "error",
+            "error_type": "HTTP_ERROR",
+            "error_message": f"HTTP {status}",
+            "http_status": status,
+            "is_retryable": status == 503,
+        }
+        for url, status in zip(urls, [403, 404, 503], strict=True)
+    ]
+    failures = [
+        record.data for record in caplog.records if getattr(record, "event", None) == "get_url_context.url_failed"
+    ]
+    assert sorted(data["http_status"] for data in failures) == [403, 404, 503]
+    assert all(set(data) == {"tool_name", "host", "error_type", "http_status"} for data in failures)
+    assert "private provider body" not in caplog.text
+    assert site.requests.count("www.postgresql.org/forbidden/") == 1
+    assert site.requests.count("www.postgresql.org/missing/") == 1
     assert site.requests.count("www.postgresql.org/busy/") == 2
 
 
