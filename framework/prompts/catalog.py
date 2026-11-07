@@ -404,14 +404,27 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
             or item.id in default_ids
         ):
             continue
-        insert_at = next(
-            (
-                position
-                for position, block_id in enumerate(default_ids)
-                if catalog_index[block_id] > catalog_index[item.id]
-            ),
-            len(default_ids),
-        )
+        if item.target_agents:
+            # Fixed defaults are intentionally not sorted by catalog position.
+            # Targeted additions follow every earlier entry without reordering them.
+            insert_at = max(
+                (
+                    position + 1
+                    for position, block_id in enumerate(default_ids)
+                    if catalog_index[block_id] < catalog_index[item.id]
+                ),
+                default=0,
+            )
+        else:
+            # Global static blocks retain their established neutral-composition anchors.
+            insert_at = next(
+                (
+                    position
+                    for position, block_id in enumerate(default_ids)
+                    if catalog_index[block_id] > catalog_index[item.id]
+                ),
+                len(default_ids),
+            )
         default_ids.insert(insert_at, item.id)
     return default_ids
 

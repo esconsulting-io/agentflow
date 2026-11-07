@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from framework.models.enums import ExecutionType
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
 from framework.prompts.catalog import (
     assign_prompt_block_slots,
     build_agent_prompt_block_catalog,
@@ -396,6 +396,33 @@ def test_prospective_agent_defaults_are_neutral_composition_plus_global_blocks(r
         "memory_guidance",
         "current_conversation",
     ]
+
+
+def test_default_prompt_block_ids_agent_scoped_block_order_between_fixed_defaults(monkeypatch) -> None:
+    monkeypatch.setitem(
+        prompt_block_registry._blocks,
+        "agentx_mid_order_role",
+        PromptBlockRegistration(
+            name="agentx_mid_order_role",
+            content="AgentX role content",
+            agents=["AgentX"],
+            configurable=True,
+            order=45,
+        ),
+    )
+    catalog = build_prompt_block_catalog(agent_name="AgentX", role=ExecutionType.SUB_AGENT)
+    other_catalog = build_prompt_block_catalog(agent_name="OtherAgent", role=ExecutionType.SUB_AGENT)
+    block_ids = default_prompt_block_ids(catalog, agent_name="AgentX")
+    other_ids = default_prompt_block_ids(other_catalog, agent_name="OtherAgent")
+
+    # The fixed sequence has execution_protocol (50) before communication (40)
+    # and data_provenance (21), so stopping at the first greater key is wrong.
+    assert block_ids.index("communication") < block_ids.index("agentx_mid_order_role")
+    assert block_ids.index("data_provenance") < block_ids.index("agentx_mid_order_role")
+    assert block_ids.index("agentx_mid_order_role") < block_ids.index("tool_guidance")
+    assert "agentx_mid_order_role" not in other_ids
+    assert [block_id for block_id in block_ids if block_id != "agentx_mid_order_role"] == other_ids
+    project_prompt_block_ids(catalog, block_ids)
 
 
 def test_current_conversation_is_a_default_for_every_code_agent() -> None:
