@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Lock
 
 from dotenv import load_dotenv
 
@@ -44,6 +46,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 TenantStorageReconciler = Callable[[str, Mapping[str, str]], bool]
+MAX_PARALLEL_TENANT_MIGRATIONS = 2
+_TENANT_STORAGE_RECONCILIATION_LOCK = Lock()
 
 
 def _strict_bool_env(name: str, env: Mapping[str, str], *, default: bool) -> bool:
@@ -102,7 +106,10 @@ def reconcile_tenant_storage(tenant: str, env: Mapping[str, str]) -> bool:
         )
 
     try:
-        asyncio.run(reconcile())
+        # boto3's shared default session is not safe to initialize concurrently.
+        # Keep this optional side effect serial while tenant DB work is parallel.
+        with _TENANT_STORAGE_RECONCILIATION_LOCK:
+            asyncio.run(reconcile())
     except Exception as exc:
         logger.error("Failed to reconcile S3 storage for tenant '%s': %s", tenant, exc, exc_info=True)
         return False
@@ -161,16 +168,22 @@ def run_all_tenant_migrations(
     tenants: Sequence[str],
     runner: Callable[[str], bool] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Run migrations across tenants and return (succeeded, failed)."""
+    """Run bounded tenant migrations and return input-ordered successes and failures."""
     run_tenant = runner or run_tenant_migration
     succeeded: list[str] = []
     failed: list[str] = []
 
-    for tenant in tenants:
-        if run_tenant(tenant):
-            succeeded.append(tenant)
-        else:
-            failed.append(tenant)
+    if not tenants:
+        return succeeded, failed
+
+    # Tenant databases are isolated, but they share the same PostgreSQL server.
+    # Limit concurrency to reduce wall time without opening one migration
+    # connection per tenant at once.
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_TENANT_MIGRATIONS, len(tenants))) as executor:
+        for offset in range(0, len(tenants), MAX_PARALLEL_TENANT_MIGRATIONS):
+            batch = tenants[offset : offset + MAX_PARALLEL_TENANT_MIGRATIONS]
+            for tenant, success in zip(batch, executor.map(run_tenant, batch), strict=True):
+                (succeeded if success else failed).append(tenant)
 
     return succeeded, failed
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import importlib.util
 from pathlib import Path
+from threading import Barrier, Event, Lock
 
 import pytest
 import yaml
@@ -266,6 +268,128 @@ def test_main_returns_non_zero_when_any_tenant_migration_fails(monkeypatch: pyte
     )
 
     assert migrate_tenants.main() == 1
+
+
+def test_run_all_tenant_migrations_returns_empty_results_for_no_tenants() -> None:
+    assert migrate_tenants.run_all_tenant_migrations([]) == ([], [])
+
+
+def test_run_all_tenant_migrations_bounds_parallel_work_and_preserves_result_order() -> None:
+    first_pair_started = Barrier(2)
+    release_first = Event()
+    active_lock = Lock()
+    active_count = 0
+    maximum_active = 0
+
+    def _runner(tenant: str) -> bool:
+        nonlocal active_count, maximum_active
+        with active_lock:
+            active_count += 1
+            maximum_active = max(maximum_active, active_count)
+        try:
+            if tenant == "tenant-a":
+                first_pair_started.wait(timeout=5)
+                assert release_first.wait(timeout=5)
+                return True
+            if tenant == "tenant-b":
+                first_pair_started.wait(timeout=5)
+                release_first.set()
+                return False
+            return True
+        finally:
+            with active_lock:
+                active_count -= 1
+
+    succeeded, failed = migrate_tenants.run_all_tenant_migrations(
+        ["tenant-a", "tenant-b", "tenant-c", "tenant-d", "tenant-e"],
+        runner=_runner,
+    )
+
+    assert maximum_active == migrate_tenants.MAX_PARALLEL_TENANT_MIGRATIONS == 2
+    assert succeeded == ["tenant-a", "tenant-c", "tenant-d", "tenant-e"]
+    assert failed == ["tenant-b"]
+
+
+def test_run_all_tenant_migrations_does_not_start_later_batch_after_runner_exception() -> None:
+    started: list[str] = []
+    started_lock = Lock()
+
+    def _runner(tenant: str) -> bool:
+        with started_lock:
+            started.append(tenant)
+        if tenant == "tenant-b":
+            raise RuntimeError("migration process could not start")
+        return True
+
+    with pytest.raises(RuntimeError, match="migration process could not start"):
+        migrate_tenants.run_all_tenant_migrations(
+            ["tenant-a", "tenant-b", "tenant-c"],
+            runner=_runner,
+        )
+
+    assert sorted(started) == ["tenant-a", "tenant-b"]
+
+
+def test_reconcile_tenant_storage_serializes_shared_s3_session_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    first_entered = Event()
+    second_waiting_for_lock = Event()
+    second_entered = Event()
+    release_first = Event()
+
+    class _ObservedLock:
+        def __init__(self) -> None:
+            self._lock = Lock()
+            self._attempt_lock = Lock()
+            self._attempts = 0
+
+        def __enter__(self) -> _ObservedLock:
+            with self._attempt_lock:
+                self._attempts += 1
+                if self._attempts == 2:
+                    second_waiting_for_lock.set()
+            self._lock.acquire()
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            self._lock.release()
+
+    class _Provisioner:
+        async def provision_s3_bucket(self, tenant: str, **_kwargs: object) -> tuple[str, bool]:
+            if tenant == "tenant-a":
+                first_entered.set()
+                assert release_first.wait(timeout=5)
+            else:
+                second_entered.set()
+            return f"bucket-{tenant}", False
+
+    from framework.database import tenant_provisioning
+
+    monkeypatch.setattr(tenant_provisioning, "TenantProvisioner", _Provisioner)
+    monkeypatch.setattr(migrate_tenants, "_TENANT_STORAGE_RECONCILIATION_LOCK", _ObservedLock())
+    env = {
+        "KB_CREATION_OPERATIONS_ENABLED": "true",
+        "KB_CREATION_RETENTION_DAYS": "7",
+        "ENVIRONMENT": "test",
+        "BUCKET_PREFIX": "test",
+        "AWS_REGION": "us-east-1",
+    }
+
+    def _reconcile_second() -> bool:
+        return migrate_tenants.reconcile_tenant_storage("tenant-b", env)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(migrate_tenants.reconcile_tenant_storage, "tenant-a", env)
+        assert first_entered.wait(timeout=5)
+        second = executor.submit(_reconcile_second)
+        assert second_waiting_for_lock.wait(timeout=5)
+        try:
+            assert not second_entered.is_set()
+        finally:
+            release_first.set()
+        assert first.result(timeout=5)
+        assert second.result(timeout=5)
+
+    assert second_entered.is_set()
 
 
 def test_main_rejects_invalid_creation_flag_before_any_migration(monkeypatch: pytest.MonkeyPatch) -> None:
