@@ -6,7 +6,9 @@ Provides endpoints for:
 - Updating and resetting settings, with tenant-admin authority for shared writes
 """
 
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -49,7 +51,11 @@ class SettingsUpdateRequest(BaseModel):
 
 @router.get("", response_model=SettingsResponse)
 async def get_settings(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    client_timezone: Annotated[
+        str | None,
+        Query(description="The caller's IANA timezone, recorded as personalization.detectedTimezone."),
+    ] = None,
 ) -> SettingsResponse:
     """
     Get effective settings for the authenticated user's tenant and ownership scope.
@@ -57,7 +63,14 @@ async def get_settings(
     Returns defaults plus user overrides, or shared tenant overrides when enabled by an extension.
     Requires authentication.
 
+    Clients load settings on login before any chat turn, so this is where the
+    caller's timezone is first recorded. ``client_timezone`` is optional and
+    advisory: an empty or non-IANA value is ignored rather than rejected, so a
+    bootstrap read never fails over it, and it is stored only when it differs
+    from what the user already has.
+
     Args:
+        client_timezone: Optional IANA timezone the client is running in
         current_user: Authenticated user from JWT token
 
     Returns:
@@ -66,6 +79,11 @@ async def get_settings(
     settings_service = await get_settings_service()
 
     settings = await settings_service.get_settings(user_id=current_user.user_id)
+    settings_service.capture_client_timezone(
+        current_user.user_id,
+        client_timezone=client_timezone,
+        user_settings=settings,
+    )
     return SettingsResponse(
         settings=settings,
         user_id=_settings_user_id(current_user),

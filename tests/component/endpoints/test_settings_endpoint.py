@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -67,11 +67,17 @@ def test_get_settings_returns_merged_settings(monkeypatch, shared):
     )
     mock_svc = AsyncMock()
     mock_svc.get_settings = AsyncMock(return_value=merged)
+    mock_svc.capture_client_timezone = MagicMock(return_value=None)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.get("/settings")
+        response = client.get("/settings", params={"client_timezone": "America/New_York"})
 
     assert response.status_code == 200
+    mock_svc.capture_client_timezone.assert_called_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        client_timezone="America/New_York",
+        user_settings=merged,
+    )
     body = response.json()
     assert body["settings"] == merged
     assert body["user_id"] == (None if shared else canonical_test_user_id("auth0|user_test"))
@@ -116,6 +122,7 @@ def test_get_settings_rejects_partial_internal_response_contract():
     client = TestClient(app, raise_server_exceptions=False)
     mock_svc = AsyncMock()
     mock_svc.get_settings = AsyncMock(return_value={"general": {"showReasoning": True}})
+    mock_svc.capture_client_timezone = MagicMock(return_value=None)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.get("/settings")
@@ -262,6 +269,7 @@ def test_update_settings_rejects_non_object_section_without_calling_service(sect
         {"general": {"streamingEnabled": 1}},
         {"general": {"titleRegenerationInterval": 0}},
         {"personalization": {"aboutUser": 42}},
+        {"personalization": {"detectedTimezone": "America/New_York"}},
         {"appearance": {"chatBackgroundCss": False}},
         {"capabilities": {"memoryEnabled": "true"}},
         {"model": {"selectedChatAgentId": ""}},

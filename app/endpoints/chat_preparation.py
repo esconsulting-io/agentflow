@@ -108,6 +108,7 @@ from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import admit_failed_turn_retry
 from framework.services.goal_service import GoalService
+from framework.services.settings_service import get_settings_service
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_naive
 from framework.vision import get_default_vision_model, supports_vision_model
@@ -2045,10 +2046,27 @@ async def _prepare_agent_chat_run(
         has_images=has_images,
     )
     step_start = time.perf_counter()
+    settings_service = await get_settings_service()
+    # Remember this turn's client timezone so the user's headless runs, SDK
+    # calls, and scheduled jobs — which send none — can resolve one.
+    if not is_evaluation:
+        settings_service.capture_client_timezone(
+            current_user.user_id,
+            client_timezone=request.client_timezone,
+            user_settings=user_settings,
+        )
     request_context = _build_request_context(
         current_user=current_user,
         user_settings=user_settings,
-        client_timezone=eval_environment_timezone(eval_environment) if is_evaluation else request.client_timezone,
+        user_timezone=(
+            eval_environment_timezone(eval_environment)
+            if is_evaluation
+            else await settings_service.resolve_user_timezone(
+                current_user.user_id,
+                client_timezone=request.client_timezone,
+                user_settings=user_settings,
+            )
+        ),
         user_profile=user_profile,
         prompt_configs=prompt_configs,
         session_context=request.session_context,

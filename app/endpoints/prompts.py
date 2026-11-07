@@ -144,6 +144,7 @@ from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
+from framework.services.settings_service import get_settings_service
 from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.skills import filter_skills_for_runtime, list_skills
@@ -1242,10 +1243,20 @@ async def _preview_system_prompt_for_agent(
             has_images=has_images,
         )
 
+        settings_service = await get_settings_service()
+        settings_service.capture_client_timezone(
+            current_user.user_id,
+            client_timezone=request.client_timezone,
+            user_settings=user_settings,
+        )
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
-            client_timezone=request.client_timezone,
+            user_timezone=await settings_service.resolve_user_timezone(
+                current_user.user_id,
+                client_timezone=request.client_timezone,
+                user_settings=user_settings,
+            ),
             user_profile=user_profile,
             prompt_configs=prompt_configs,
             session_context=request.session_context,

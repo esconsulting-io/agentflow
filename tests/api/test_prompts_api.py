@@ -849,7 +849,7 @@ def prompt_api_harness(monkeypatch):
         current_user: AuthenticatedPrincipal,
         agent_name: str | None = None,
         user_settings: dict[str, Any],
-        client_timezone: str | None,
+        user_timezone: str | None,
         user_profile: RequestUserProfile | None = None,
         prompt_configs: dict[str, Any] | None = None,
         session_context: dict[str, Any] | None = None,
@@ -858,7 +858,7 @@ def prompt_api_harness(monkeypatch):
             user_name=current_user.name,
             user_email=current_user.email,
             user_company=current_user.tenant_name,
-            user_timezone=client_timezone,
+            user_timezone=user_timezone,
         )
         personalization = extract_personalization(user_settings) if agent_name == MAIN_AGENT_NAME else None
         if personalization is not None:

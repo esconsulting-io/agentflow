@@ -499,7 +499,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
             ) is (account == "one")
             settings = merge_runtime_effective_settings({"capabilities": {"memoryEnabled": True}}, principal)
             assert settings["capabilities"]["memoryEnabled"] is (account != "one")
-            context = _build_request_context(current_user=principal, user_settings=settings, client_timezone=None)
+            context = _build_request_context(current_user=principal, user_settings=settings, user_timezone=None)
             assert context.budget_context == principal.runtime_budget_context
             assert context.budget_context.funder_subject.subject_id == tenant
             assert (

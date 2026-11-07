@@ -75,7 +75,7 @@ def _build_request_context(
     *,
     current_user,
     user_settings: dict[str, Any],
-    client_timezone: str | None,
+    user_timezone: str | None,
     user_profile: RequestUserProfile | None = None,
     prompt_configs: dict[str, Any] | None = None,
     session_context: dict[str, Any] | None = None,
@@ -84,7 +84,7 @@ def _build_request_context(
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_company=current_user.tenant_name,
-        user_timezone=client_timezone,
+        user_timezone=user_timezone,
         memory_enabled=user_settings["capabilities"]["memoryEnabled"],
         budget_context=current_user.runtime_budget_context,
     )

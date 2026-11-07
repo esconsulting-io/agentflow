@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Final
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_VOICE: Final[str] = "default"
 DEFAULT_STYLE: Final[str] = "default"
@@ -14,6 +15,13 @@ DEFAULT_VERBOSITY: Final[str] = "medium"
 # One canonical field list drives the default shape, normalization,
 # validation, and extraction below.
 _PERSONALIZATION_FIELDS: Final[tuple[str, ...]] = ("aboutUser", "nickname", "role", "location")
+
+# Server-detected personalization. The client sends the raw signal (a request's
+# ``client_timezone``); the server decides what is stored, so a settings PATCH
+# may not write these and the stored document carries them alongside the
+# writable fields above.
+DETECTED_TIMEZONE_FIELD: Final[str] = "detectedTimezone"
+_DETECTED_PERSONALIZATION_FIELDS: Final[tuple[str, ...]] = (DETECTED_TIMEZONE_FIELD,)
 
 DEFAULT_PERSONALIZATION: Final[dict[str, str]] = dict.fromkeys(_PERSONALIZATION_FIELDS, "")
 
@@ -94,6 +102,19 @@ def validate_verbosity(value: Any, *, field_name: str = "verbosity") -> str:
     return _validate_option(value, VERBOSITY_OPTIONS, field_name=field_name)
 
 
+def validate_timezone(value: Any, *, field_name: str = "detectedTimezone") -> str:
+    """Validate an IANA timezone name; ``""`` is the cleared value."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    if not value:
+        return value
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as e:
+        raise ValueError(f"{field_name} must be a valid IANA timezone name") from e
+    return value
+
+
 def normalize_personalization_update(personalization: Any) -> dict[str, Any]:
     """Normalize a partial personalization settings object."""
     if not isinstance(personalization, dict):
@@ -119,6 +140,13 @@ def validate_personalization_update(personalization: Any) -> dict[str, Any]:
     if not isinstance(personalization, dict):
         raise ValueError("settings.personalization must be an object")
 
+    detected_keys = set(personalization) & set(_DETECTED_PERSONALIZATION_FIELDS)
+    if detected_keys:
+        raise ValueError(
+            f"Read-only personalization setting(s): {', '.join(sorted(detected_keys))}. "
+            "These are detected from the client's own requests, not set through this API."
+        )
+
     unknown_keys = set(personalization) - set(DEFAULT_PERSONALIZATION)
     if unknown_keys:
         raise ValueError(
@@ -136,6 +164,25 @@ def validate_personalization_update(personalization: Any) -> dict[str, Any]:
             raise ValueError(f"settings.personalization.{field} must not have surrounding whitespace")
 
     return normalize_personalization_update(personalization)
+
+
+def validate_stored_personalization(personalization: Any) -> dict[str, Any]:
+    """Validate a persisted personalization section: writable fields + detected ones."""
+    if not isinstance(personalization, dict):
+        raise ValueError("settings.personalization must be an object")
+
+    writable = {key: value for key, value in personalization.items() if key not in _DETECTED_PERSONALIZATION_FIELDS}
+    validated = validate_personalization_update(writable)
+
+    for field in _DETECTED_PERSONALIZATION_FIELDS:
+        if field not in personalization:
+            continue
+        validated[field] = validate_timezone(
+            personalization[field],
+            field_name=f"settings.personalization.{field}",
+        )
+
+    return validated
 
 
 def extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:

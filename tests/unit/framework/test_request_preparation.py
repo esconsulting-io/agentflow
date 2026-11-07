@@ -1,9 +1,11 @@
 from dataclasses import FrozenInstanceError
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.agent import Agent
 from framework.budget.providers import tenant_budget_context
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -18,6 +20,7 @@ from framework.extensions import (
     register_request_user_profile_provider,
 )
 from framework.extensions.request_profiles import request_user_profile_provider_registry
+from framework.services.settings_service import SettingsService
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -67,7 +70,7 @@ async def test_fetch_user_profile_uses_registered_provider(
     context = _build_request_context(
         current_user=_user(),
         user_settings={"capabilities": {"memoryEnabled": True}},
-        client_timezone="America/New_York",
+        user_timezone="America/New_York",
         user_profile=expected,
     )
     assert (context.user_name, context.user_title, context.user_department, context.user_is_manager) == (
@@ -242,7 +245,7 @@ def test_request_context_inherits_authenticated_budget_context():
     context = _build_request_context(
         current_user=_user(runtime_budget_context=budget_context),
         user_settings={"capabilities": {"memoryEnabled": True}},
-        client_timezone="UTC",
+        user_timezone="UTC",
     )
 
     assert context.budget_context == budget_context
@@ -414,7 +417,7 @@ def test_empty_page_context_is_omitted(page):
     context = _build_request_context(
         current_user=_user(),
         user_settings={"capabilities": {"memoryEnabled": True}},
-        client_timezone="America/New_York",
+        user_timezone="America/New_York",
         session_context={"page": page},
     )
 
@@ -446,7 +449,7 @@ def test_browser_location_surfaced_and_whitelisted():
     context = _build_request_context(
         current_user=_user(),
         user_settings={"capabilities": {"memoryEnabled": True}},
-        client_timezone="America/New_York",
+        user_timezone="America/New_York",
         session_context={
             "browser_location": {
                 "latitude": 37.77,
@@ -473,7 +476,7 @@ def test_browser_location_absent_when_not_provided():
     context = _build_request_context(
         current_user=_user(),
         user_settings={"capabilities": {"memoryEnabled": True}},
-        client_timezone="America/New_York",
+        user_timezone="America/New_York",
         session_context={"page": {"page_id": "x"}},
     )
     assert context.browser_location is None
@@ -491,7 +494,7 @@ def test_build_request_context_extracts_personalization_profile_fields():
                 "location": "Remote (EU)",
             },
         },
-        client_timezone="America/New_York",
+        user_timezone="America/New_York",
         user_profile=RequestUserProfile(
             title="Account Executive",
             is_manager=True,
@@ -516,7 +519,7 @@ def test_build_request_context_keeps_authenticated_name_with_extension_profile_f
             runtime_budget_context=tenant_budget_context("tenant-a"),
         ),
         user_settings={"capabilities": {"memoryEnabled": True}},
-        client_timezone="America/New_York",
+        user_timezone="America/New_York",
         user_profile=RequestUserProfile(title="Core", department="Profile"),
     )
 
@@ -535,3 +538,41 @@ def test_runtime_context_serializes_identity_fields():
 
     assert payload["user_name"] == "Ada Lovelace"
     assert restored.user_name == "Ada Lovelace"
+
+
+@pytest.mark.asyncio
+async def test_timezone_less_request_resolves_the_stored_value_and_renders_it(monkeypatch):
+    """Headless runs, SDK calls, and scheduled jobs send no client timezone:
+    the core resolver supplies the stored one and <current_user> shows it."""
+    monkeypatch.setattr(
+        SettingsService,
+        "get_settings",
+        AsyncMock(
+            return_value=SettingsService._complete_settings({"personalization": {"detectedTimezone": "Europe/Berlin"}})
+        ),
+    )
+    context = _build_request_context(
+        current_user=_user(),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_timezone=await SettingsService().resolve_user_timezone("user-1", client_timezone=None),
+    )
+
+    assert context.user_timezone == "Europe/Berlin"
+
+    rendered = Agent(name="StoredTimezoneAgent")._build_system_messages(request_context=context)[0]["content"]
+    assert "Timezone: Europe/Berlin" in rendered
+
+
+def test_current_user_omits_the_timezone_line_when_nothing_is_known():
+    """No UTC default anywhere: an unknown timezone renders no Timezone line."""
+    context = _build_request_context(
+        current_user=_user(),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        user_timezone=None,
+    )
+
+    assert context.user_timezone is None
+
+    rendered = Agent(name="UnknownTimezoneAgent")._build_system_messages(request_context=context)[0]["content"]
+    assert "<current_user>" in rendered
+    assert "Timezone:" not in rendered

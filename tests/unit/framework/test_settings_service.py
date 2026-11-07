@@ -310,3 +310,132 @@ async def test_service_resolves_database_per_tenant_call(monkeypatch):
     assert tenant_b_settings["personalization"]["aboutUser"] == "tenant-b"
     assert tenant_a_database.get_calls == 1
     assert tenant_b_database.get_calls == 1
+
+
+async def _timezone_service(monkeypatch, stored: str = "") -> tuple[SettingsService, _StubDB]:
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **kwargs: kwargs)
+    override = {"personalization": {"detectedTimezone": stored}} if stored else None
+    return await _make_service(monkeypatch, override=override)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_client_timezone_is_stored_and_read_back(monkeypatch):
+    """A settings read carrying a client timezone records it, and the same
+    service call an extension makes reads it back."""
+    service, database = await _timezone_service(monkeypatch)
+
+    task = service.capture_client_timezone(
+        "user-1",
+        client_timezone="America/New_York",
+        user_settings=await service.get_settings("user-1"),
+    )
+
+    assert task is not None
+    await task
+    assert database.upserts == [("user-1", {"personalization": {"detectedTimezone": "America/New_York"}})]
+    current = await service.get_settings("user-1")
+    assert current["personalization"]["detectedTimezone"] == "America/New_York"
+    assert await service.resolve_user_timezone("user-1") == "America/New_York"
+
+
+@pytest.mark.asyncio
+async def test_resolve_user_timezone_prefers_the_request_over_the_stored_value(monkeypatch):
+    service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
+
+    assert await service.resolve_user_timezone("user-1", client_timezone="America/New_York") == "America/New_York"
+    # The request wins before any settings read.
+    assert database.get_calls == 0
+    assert await service.resolve_user_timezone("user-1") == "Europe/Berlin"
+
+
+@pytest.mark.asyncio
+async def test_resolve_user_timezone_is_none_when_nothing_is_known(monkeypatch):
+    service, _ = await _timezone_service(monkeypatch)
+
+    assert await service.resolve_user_timezone("user-1") is None
+    assert await service.resolve_user_timezone("user-1", client_timezone="   ") is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_user_timezone_uses_a_preloaded_document_without_a_second_read(monkeypatch):
+    service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
+    preloaded = await service.get_settings("user-1")
+
+    assert await service.resolve_user_timezone("user-1", user_settings=preloaded) == "Europe/Berlin"
+    assert database.get_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_unchanged_client_timezone_is_not_rewritten(monkeypatch):
+    service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
+
+    assert (
+        service.capture_client_timezone(
+            "user-1",
+            client_timezone="Europe/Berlin",
+            user_settings=await service.get_settings("user-1"),
+        )
+        is None
+    )
+    assert database.upserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_timezone",
+    [None, "", "   ", "Mars/Olympus_Mons", "not a timezone", "../../etc/passwd"],
+)
+async def test_empty_or_invalid_client_timezone_never_overwrites_the_stored_one(monkeypatch, client_timezone):
+    service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
+
+    assert (
+        service.capture_client_timezone(
+            "user-1",
+            client_timezone=client_timezone,
+            user_settings=await service.get_settings("user-1"),
+        )
+        is None
+    )
+    assert database.upserts == []
+    assert await service.resolve_user_timezone("user-1") == "Europe/Berlin"
+
+
+@pytest.mark.asyncio
+async def test_storing_a_detected_timezone_invalidates_the_user_prompt_block_cache(monkeypatch):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    invalidations: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        settings_service_module,
+        "invalidate_user_prompt_block_cache",
+        lambda **kwargs: invalidations.append(kwargs),
+    )
+    service, _ = await _make_service(monkeypatch)
+
+    task = service.capture_client_timezone(
+        "user-1",
+        client_timezone="America/New_York",
+        user_settings=await service.get_settings("user-1"),
+    )
+    assert task is not None
+    await task
+
+    assert invalidations == [{"tenant_id": "tenant-a", "user_id": "user-1"}]
+
+
+@pytest.mark.asyncio
+async def test_capture_reads_a_document_that_always_carries_the_detected_field(monkeypatch):
+    """A stored override with no personalization section still yields a complete
+    document, so capture's direct field access cannot fail a bootstrap read."""
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **kwargs: kwargs)
+    service, database = await _make_service(monkeypatch, override={"capabilities": {"memoryEnabled": True}})
+
+    settings = await service.get_settings("user-1")
+    assert settings["personalization"]["detectedTimezone"] == ""
+
+    task = service.capture_client_timezone("user-1", client_timezone="Europe/Berlin", user_settings=settings)
+    assert task is not None
+    await task
+
+    assert database.upserts == [("user-1", {"personalization": {"detectedTimezone": "Europe/Berlin"}})]

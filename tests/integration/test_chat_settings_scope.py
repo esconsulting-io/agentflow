@@ -151,11 +151,28 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
             async with tenant_context(schemas[1]):
                 assert await service.get_settings("alice") == DEFAULT_SETTINGS
 
+            capture = service.capture_client_timezone("alice", client_timezone="Europe/Berlin", user_settings=alice)
+            assert capture is not None
+            await capture
+            assert await service.resolve_user_timezone("alice") == "Europe/Berlin"
+            assert await service.resolve_user_timezone("bob") is None
+            async with tenant_context(schemas[1]):
+                assert await service.resolve_user_timezone("alice") is None
+            with pytest.raises(ValueError, match="Read-only personalization"):
+                SettingsPatch.model_validate({"personalization": {"detectedTimezone": "America/New_York"}})
+
             reset = await service.reset_settings("alice", is_tenant_admin=True)
-            assert reset == DEFAULT_SETTINGS
+            expected = service._complete_settings(
+                {"personalization": {"detectedTimezone": "Europe/Berlin"}} if shared else {}
+            )
+            assert reset == expected
             assert await service.get_settings("bob") == DEFAULT_SETTINGS
             stored = await databases[schemas[0]].get_user_settings("alice")
-            assert stored.settings == ({"personalization": {"aboutUser": "Private profile"}} if shared else {})
+            assert stored.settings == (
+                {"personalization": {"aboutUser": "Private profile", "detectedTimezone": "Europe/Berlin"}}
+                if shared
+                else {}
+            )
             assert invalidated == ([schemas[0]] * 3 if shared else [])
     finally:
         for tenant_engine in engines:
