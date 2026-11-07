@@ -56,7 +56,7 @@ async def test_artifact_response_is_the_complete_store_shape(monkeypatch: pytest
         id="art-1",
         conversation_id="conv-1",
         artifact_type="response_test",
-        content={"name": "Reviewed draft"},
+        content={"name": "Reviewed draft", "ratio": 1.0},
         state={"completed": True},
         created_by_part_id="part-created",
         updated_by_part_id="part-updated",
@@ -78,7 +78,8 @@ async def test_artifact_response_is_the_complete_store_shape(monkeypatch: pytest
         "id": "art-1",
         "conversation_id": "conv-1",
         "artifact_type": "response_test",
-        "content": {"name": "Reviewed draft"},
+        "content": {"name": "Reviewed draft", "ratio": 1.0},
+        "content_hash": "027dda189103f0944711b4a7d7c6c3c7acda1c7d0bcb56519d0cad3d015d3f38",
         "state": {"completed": True},
         "preview": {
             "title": "Reviewed draft",
@@ -89,3 +90,12 @@ async def test_artifact_response_is_the_complete_store_shape(monkeypatch: pytest
         "created_at": now.isoformat(),
         "updated_at": now.isoformat(),
     }
+
+    # The server fingerprints its saved JSON bytes; browser JSON.stringify would turn 1.0 into 1.
+    artifact.state = {"completed": False}
+    artifact.content = {"ratio": 1.0, "name": "Reviewed draft"}
+    state_only = await artifact_response.artifact_to_response(artifact)
+    assert state_only.content_hash == response.content_hash
+    artifact.content["ratio"] = 1
+    revised = await artifact_response.artifact_to_response(artifact)
+    assert revised.content_hash != response.content_hash

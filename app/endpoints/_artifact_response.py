@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from framework.artifacts.catalog import get_artifact
 from framework.artifacts.custom_renderer import is_generated_custom_artifact_type
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.preview import compute_artifact_preview
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
@@ -26,6 +27,7 @@ class ArtifactResponse(BaseModel):
     conversation_id: str
     artifact_type: str
     content: dict[str, Any]
+    content_hash: str
     state: dict[str, Any]
     preview: dict[str, Any] | None = None
     created_by_part_id: str | None = None
@@ -62,6 +64,7 @@ async def artifact_to_response(
         conversation_id=artifact.conversation_id,
         artifact_type=artifact.artifact_type,
         content=artifact.content,
+        content_hash=canonical_json_hash(artifact.content),
         state=artifact.state,
         preview=preview,
         created_by_part_id=artifact.created_by_part_id,
