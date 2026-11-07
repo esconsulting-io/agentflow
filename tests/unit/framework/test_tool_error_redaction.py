@@ -11,10 +11,13 @@ _TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
 
 def test_tool_error_info_redacts_message_and_context_secrets():
     secret = "sk-" + "testsecretvalue123456789"
+    pages = [
+        {"url": f"https://example.com/{index}", "error_message": "x" * 600, "is_retryable": False} for index in range(3)
+    ]
     error = ToolError(
         message=f"provider rejected {secret}",
         tool_name="sensitive_tool",
-        details={"api_key": secret},
+        details={"api_key": secret, "pages": pages, "provider": {"api_key": "short-private-key"}},
         inputs={"authorization": f"Bearer {secret}"},
     )
 
@@ -24,6 +27,14 @@ def test_tool_error_info_redacts_message_and_context_secrets():
     assert secret not in str(error_info.details)
     assert secret not in str(error_info.inputs)
     assert "[REDACTED]" in error_info.error_message
+    assert error_info.details["provider"] == {"api_key": "[REDACTED]"}
+    bounded_pages = error_info.details["pages"]
+    assert [{"url": page["url"], "is_retryable": page["is_retryable"]} for page in bounded_pages] == [
+        {"url": page["url"], "is_retryable": False} for page in pages
+    ]
+    for page in bounded_pages:
+        assert len(page["error_message"]) <= 500
+        assert _TRUNCATION_MARKER.search(page["error_message"]) is not None
 
 
 def test_redact_value_does_not_redact_llm_token_metrics():

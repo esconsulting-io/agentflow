@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from framework.security.redaction import redact_text
+from framework.security.redaction import redact_text, redact_value
 
 # Avoid importing framework modules at import time to prevent circular imports.
 # Only import ErrorInfo for type checking; import at runtime inside methods.
@@ -26,37 +26,8 @@ _TRUNCATE_LIMIT = 500
 
 
 def _truncate_for_error_context(data: dict[str, Any] | None, limit: int = _TRUNCATE_LIMIT) -> dict[str, Any] | None:
-    """Truncate large values in a dict to prevent context blowup in error messages.
-
-    Callers in ``framework/tools/tool.py`` already pre-redact ``details`` /
-    ``inputs`` via ``redact_value(args)`` before constructing the
-    ``ToolValidationError`` / ``ToolExecutionError`` — so secret-bearing
-    keys are already replaced with ``[REDACTED]`` by the time we land
-    here. This function's job is therefore to bound the size for the
-    error envelope (default 500 chars per value), not to re-run secret
-    redaction. Skipping the second ``redact_value`` pass also avoids the
-    nested-truncation-marker noise bugbot flagged when the inner pass's
-    ``max_string=4096`` and the outer's ``max_string=500`` disagreed on
-    the cutoff.
-    """
-    if not data:
-        return data
-    truncated = {}
-    for key, value in data.items():
-        if isinstance(value, str):
-            # ``redact_text`` is idempotent: its SENSITIVE_VALUE_PATTERNS
-            # pass has no effect on strings already redacted at the call
-            # site, and it gives us the truncation we want at this layer.
-            truncated[key] = redact_text(value, max_chars=limit)
-        elif isinstance(value, (list, dict)):
-            serialized = str(value)
-            if len(serialized) > limit:
-                truncated[key] = serialized[:limit] + f"... [truncated, {len(serialized)} chars total]"
-            else:
-                truncated[key] = value
-        else:
-            truncated[key] = value
-    return truncated
+    """Bound individual diagnostics without flattening structured recovery details."""
+    return redact_value(data, max_string=limit)
 
 
 # --- Standard Exception Classes ---
