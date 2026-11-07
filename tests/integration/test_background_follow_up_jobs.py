@@ -21,6 +21,7 @@ from app.endpoints.cancellation import router as cancellation_router
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agents.agent import Agent
 from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status, recover_stale_async_jobs
+from framework.budget.providers import tenant_budget_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
@@ -82,6 +83,8 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
                 "root_call_id": f"root_{suffix}",
                 runtime_field: runtime_payload,
             },
+            budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
+            model_policy_overlay=None,
         ),
     )
     async with db.async_session_factory() as session:
@@ -283,10 +286,13 @@ async def test_failed_handoff_rolls_back_job_and_retains_outbox_intent(completio
 
 async def deliver(completion, job):
     from framework.batch.processor import process_async_job
+    from framework.workers.batch_worker import _request_payload_from_job
+
+    metadata = job["metadata"]
 
     await process_async_job(
         job["id"],
-        request_payload=job["metadata"]["config"],
+        request_payload=_request_payload_from_job({"request_payload": metadata["config"]}, metadata),
         tenant_id=completion.tenant,
         user_id=completion.user_id,
     )

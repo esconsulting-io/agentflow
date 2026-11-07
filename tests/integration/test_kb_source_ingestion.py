@@ -175,7 +175,12 @@ async def test_retry_job_collision_rolls_back_source_generations(source_kb, proc
             job_id=job_id,
             user_id="source-ingestion-owner",
             items=[SourceIngestItem(source_version=versions[0]).model_dump(mode="json")],
-            metadata=JobMetadata(operation="kb_ingest", config={"kb_id": kb.id}, tenant_id=processing_tenant),
+            metadata=JobMetadata(
+                operation="kb_ingest",
+                config={"kb_id": kb.id},
+                tenant_id=processing_tenant,
+                budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
+            ),
         )
         await session.commit()
     monkeypatch.setattr("framework.knowledge.source_jobs.uuid4", lambda: UUID(job_id))

@@ -338,6 +338,7 @@ async def create_completed_sub_agent_source(
     producer/claim/terminal-seal behavior belongs to the actual outbox lifecycle flow.
     """
     from framework.batch import background_follow_up, job_store
+    from framework.budget.providers import tenant_budget_context
     from framework.database.migration_models import BatchJob, Conversation, ConversationPart
     from framework.execution.runtime_context import RuntimeContext
     from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
@@ -359,6 +360,8 @@ async def create_completed_sub_agent_source(
             "depth": 1,
             "request_context": RuntimeContext(background_task_id=source_id).to_payload(),
         },
+        budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
+        model_policy_overlay=None,
     )
     now = datetime.now(timezone.utc)
     part_time = as_utc_naive(now)

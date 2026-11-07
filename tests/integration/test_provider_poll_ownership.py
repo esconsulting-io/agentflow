@@ -31,6 +31,7 @@ from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
 from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
 from framework.identity.principal import PrincipalRef
 from framework.llm.litellm_service import ProviderChargePlan
@@ -164,6 +165,7 @@ async def _create_submitted_provider_job(job_id: str) -> None:
                 "operation": "sentiment",
                 "model": "openai/gpt-5.4-mini",
             },
+            budget_context=tenant_budget_context(tenant_id).model_dump(mode="json", by_alias=True),
         ),
     )
     processing = await mark_processing(job_id)

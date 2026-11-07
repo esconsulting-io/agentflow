@@ -153,6 +153,7 @@ async def test_artifact_action_follow_up_handler_rejects_missing_summary() -> No
 @pytest.mark.asyncio
 async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch) -> None:
     from framework.artifacts import follow_up
+    from framework.budget.providers import tenant_budget_context
 
     enqueue_follow_up = AsyncMock()
     validate_action_user = AsyncMock()
@@ -164,6 +165,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
         )
     )
+    budget_context = tenant_budget_context("tenant")
     await _artifact_action_follow_up(
         {
             "conversation_id": "conv_1",
@@ -177,6 +179,8 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             "summary": {"recipient": "sam@example.com"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
             "knowledge_base_scope": knowledge_base_scope.to_payload(),
+            "model_policy_overlay": None,
+            "budget_context": budget_context.model_dump(mode="json", by_alias=True),
         }
     )
 
@@ -197,12 +201,15 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
         knowledge_base_scope=knowledge_base_scope,
+        model_policy_overlay=None,
+        budget_context=budget_context,
     )
 
 
 @pytest.mark.asyncio
 async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypatch) -> None:
     from framework.artifacts import follow_up
+    from framework.budget.providers import tenant_budget_context
 
     enqueue_goal_progress = AsyncMock()
     validate_action_user = AsyncMock()
@@ -214,12 +221,15 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
             selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
         )
     )
+    budget_context = tenant_budget_context("tenant")
     await _goal_progress_after_artifact_action(
         {
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
             "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "knowledge_base_scope": knowledge_base_scope.to_payload(),
+            "model_policy_overlay": None,
+            "budget_context": budget_context.model_dump(mode="json", by_alias=True),
         }
     )
 
@@ -233,6 +243,8 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         knowledge_base_scope=knowledge_base_scope,
+        model_policy_overlay=None,
+        budget_context=budget_context,
     )
 
 

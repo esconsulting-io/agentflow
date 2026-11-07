@@ -1525,7 +1525,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             ).one()
         await evals_endpoint.process_evaluation_run_job(
             job_id=job.id,
-            request_payload=job.metadata["config"],
+            request_payload=_request_payload_from_job(dict(job._mapping), job.metadata),
             budget_context=job.metadata["budget_context"],
             tenant_id=processing_tenant,
             user_id=job.created_by_user_id,
@@ -1975,6 +1975,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
                         request_payload={
                             "run_id": run_id,
                             "principal": EvaluationRunService._principal_snapshot(principal),
+                            "model_policy_overlay": None,
                         },
                         budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
                         tenant_id=principal.tenant_name,
@@ -2129,7 +2130,11 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
         worker = asyncio.create_task(
             evals_endpoint.process_evaluation_run_job(
                 job_id=job_id,
-                request_payload={"run_id": run_id, "principal": EvaluationRunService._principal_snapshot(principal)},
+                request_payload={
+                    "run_id": run_id,
+                    "principal": EvaluationRunService._principal_snapshot(principal),
+                    "model_policy_overlay": None,
+                },
                 budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
                 tenant_id=principal.tenant_name,
                 user_id=principal.user_id,
@@ -2276,7 +2281,11 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         assert run is not None and run.active_job_id
         await evals_endpoint.process_evaluation_run_job(
             job_id=run.active_job_id,
-            request_payload={"run_id": run_id, "principal": EvaluationRunService._principal_snapshot(principal)},
+            request_payload={
+                "run_id": run_id,
+                "principal": EvaluationRunService._principal_snapshot(principal),
+                "model_policy_overlay": None,
+            },
             budget_context=context.model_dump(mode="json", by_alias=True),
             tenant_id=tenant,
             user_id=owner_user_id,
@@ -2712,7 +2721,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
             ).one()
         await evals_endpoint.process_evaluation_run_job(
             job_id=job.id,
-            request_payload=job.metadata["config"],
+            request_payload=_request_payload_from_job(dict(job._mapping), job.metadata),
             budget_context=job.metadata["budget_context"],
             tenant_id=processing_tenant,
             user_id=job.created_by_user_id,

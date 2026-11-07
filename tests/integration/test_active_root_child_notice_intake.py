@@ -80,7 +80,9 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
             )
         claim = await job_store.mark_processing(job_id)
         assert claim is not None
-        parsed_request = background_follow_up_jobs.BackgroundFollowUpPayload.model_validate(request)
+        parsed_request = background_follow_up_jobs.BackgroundFollowUpPayload.model_validate(
+            {key: value for key, value in request.items() if key not in {"model_policy_overlay", "budget_context"}}
+        )
         # Match the actual wake runner while the foreground's real lease stays held.
         with detached_root_turn(), job_store.job_claim_scope(claim):
             await background_follow_up_jobs._persist_completion_receipt(claim, parsed_request)

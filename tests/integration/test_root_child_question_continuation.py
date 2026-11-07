@@ -50,6 +50,8 @@ QUESTION = "Which fiscal year should the comparison use?"
 
 async def running_child(state: CompletionIntent) -> tuple[str, job_store.BatchJobOwnership, str]:
     """Admit a real child request under its parent, then retain its actual worker claim."""
+    from framework.budget.providers import tenant_budget_context
+
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
     call_id = f"question_child_{uuid.uuid4().hex}"
     job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
@@ -94,6 +96,8 @@ async def running_child(state: CompletionIntent) -> tuple[str, job_store.BatchJo
                         "depth": 1,
                         "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
                     },
+                    budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
+                    model_policy_overlay=None,
                 ),
             )
             if admitted is not None:

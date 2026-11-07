@@ -349,7 +349,9 @@ class TestDrainOutbox:
         """Fails if an intent persisted with message text and seq is lost, copies the text into its job,
         or runs its wake outside the conversation's durable partition."""
         from framework.batch.processor import process_async_job
+        from framework.budget.providers import tenant_budget_context
         from framework.services import child_message_wake_jobs, outbox_service
+        from framework.workers.batch_worker import _request_payload_from_job
 
         def _capture_post_commit(coro, **_kwargs):
             coro.close()
@@ -370,6 +372,8 @@ class TestDrainOutbox:
             "message": "Need a decision.",
             "wants_reply": True,
             "seq": seq,
+            "model_policy_overlay": None,
+            "budget_context": tenant_budget_context(os.environ["TENANT"]).model_dump(mode="json", by_alias=True),
         }
         message_part_id = f"child_message_{uuid4().hex}"
         try:
@@ -435,7 +439,10 @@ class TestDrainOutbox:
             monkeypatch.setattr(child_message_wake_jobs, "wake_parent_with_child_message", wake_parent)
             await process_async_job(
                 wake_job_id,
-                request_payload={"operation": row["metadata"]["operation"], **row["metadata"]["config"]},
+                request_payload=_request_payload_from_job(
+                    {"request_payload": {"operation": row["metadata"]["operation"], **row["metadata"]["config"]}},
+                    row["metadata"],
+                ),
                 tenant_id=os.environ["TENANT"],
                 user_id=payload["user_id"],
             )
