@@ -392,17 +392,34 @@ class TestSummarizeReport:
 
 class TestSummarizeMagazine:
     def test_full_content(self):
-        html = "<!DOCTYPE html><html><body>Executive sponsor sync and procurement path.</body></html>"
-        result = _summarize_magazine(
-            {
-                "title": "Renewal Room",
-                "html": html,
-            }
+        html = (
+            "<html><head><title>Private title</title><style>.secret{}</style></head><body>"
+            "<script>const data = '<h2>Script heading</h2>'; const markup = '<script>'; "
+            "const hidden = '<h2>False heading</h2>';</script>"
+            "<!-- <h2>Commented heading</h2> -->"
+            "<template><h2>Template heading</h2></template>"
+            "<noscript><h2>Noscript heading</h2></noscript>"
+            '<h1 title="a>b">Renewal outlook</h1><h2>Procurement path</h2>'
+            "<p>Executive sponsor sync.</p></body></html>"
         )
+        payload = artifact_result_delta_payload(
+            artifact_id="art_preview_test",
+            artifact_type="magazine",
+            conversation_id="conv_preview_test",
+            content={"title": "Renewal Room", "html": html},
+        )
+        result = payload["preview"]
 
         assert result["title"] == "Renewal Room"
-        assert result["subtitle"] == html[:80]
-        assert "Executive sponsor sync" in result["content_preview"]
+        assert result["subtitle"] == "2 sections · 7 words"
+        assert result["content_preview"] == "Renewal outlook\nProcurement path"
+        assert "<" not in result["content_preview"]
+        assert "Commented heading" not in result["content_preview"]
+        assert "Script heading" not in result["content_preview"]
+        assert "False heading" not in result["content_preview"]
+        assert "Template heading" not in result["content_preview"]
+        assert "Noscript heading" not in result["content_preview"]
+        assert "Private title" not in result["content_preview"]
 
     def test_empty_content(self):
         result = _summarize_magazine({})
@@ -424,7 +441,7 @@ class TestSummarizeHtmlCanvas:
 
         assert result["title"] == "Renewal Snapshot"
         assert result["subtitle"] == "Built from account notes."
-        assert "Executive sponsor sync" in result["content_preview"]
+        assert result["content_preview"] == "Executive sponsor sync"
 
     def test_empty_content(self):
         result = _summarize_html_canvas({})

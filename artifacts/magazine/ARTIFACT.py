@@ -3,6 +3,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from framework.artifacts import ProgressPhrase, StateAction, artifact
+from framework.artifacts.preview import html_outline
 
 
 class MagazineContent(BaseModel):
@@ -59,12 +60,10 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """
     html = content.get("html") or ""
     title = content.get("title") or "Magazine"
-    preview = ""
-    if isinstance(html, str):
-        preview = " ".join(html[:500].split())
+    preview, facts = html_outline(html)
 
     return {
         "title": title,
-        "subtitle": preview[:80] if preview else None,
-        "content_preview": preview[:200] if preview else "",
+        "subtitle": facts if preview else None,
+        "content_preview": preview,
     }

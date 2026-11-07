@@ -19,6 +19,33 @@ from __future__ import annotations
 
 from typing import Any
 
+from bs4 import BeautifulSoup, Comment
+
+_MAX_OUTLINE_HEADINGS = 12
+
+
+def html_outline(html: Any) -> tuple[str, str]:
+    """Return a bounded visible-text preview and facts for an HTML document."""
+    if not isinstance(html, str) or not html:
+        return "", ""
+
+    soup = BeautifulSoup(html, "html.parser")
+    for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
+        comment.extract()
+    for hidden in soup(["script", "style", "title", "template", "noscript"]):
+        hidden.decompose()
+
+    headings = [" ".join(heading.get_text(" ", strip=True).split()) for heading in soup.find_all(["h1", "h2", "h3"])]
+    headings = [heading for heading in headings if heading]
+    visible_text = " ".join(soup.get_text(" ", strip=True).split())
+    word_count = len(visible_text.split())
+    facts = f"{word_count} word{'s' if word_count != 1 else ''}"
+    if headings:
+        facts = f"{len(headings)} section{'s' if len(headings) != 1 else ''} · {facts}"
+        preview = "\n".join(heading[:120] for heading in headings[:_MAX_OUTLINE_HEADINGS])
+        return preview[:200], facts
+    return visible_text[:200], facts
+
 
 def validate_preview(name: str, preview: Any) -> dict[str, Any]:
     """Validate the shape a summarizer returned and echo it back.
@@ -80,4 +107,4 @@ def compute_artifact_preview(name: str, content: Any) -> dict[str, Any] | None:
     return validate_preview(name, raw)
 
 
-__all__ = ["compute_artifact_preview", "validate_preview"]
+__all__ = ["compute_artifact_preview", "html_outline", "validate_preview"]

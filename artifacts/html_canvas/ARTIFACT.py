@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES
 from framework.artifacts import StateAction, artifact
+from framework.artifacts.preview import html_outline
 
 
 class HtmlCanvasContent(BaseModel):
@@ -71,10 +72,9 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """
     title = str(content.get("title") or "HTML Canvas").strip() or "HTML Canvas"
     source_summary = content.get("source_summary")
-    html = content.get("html") or ""
-    preview = " ".join(html[:500].split()) if isinstance(html, str) else ""
+    preview, facts = html_outline(content.get("html"))
     return {
         "title": title,
-        "subtitle": source_summary if isinstance(source_summary, str) and source_summary.strip() else preview[:80],
-        "content_preview": preview[:200],
+        "subtitle": source_summary if isinstance(source_summary, str) and source_summary.strip() else facts,
+        "content_preview": preview,
     }
