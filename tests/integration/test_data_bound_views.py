@@ -21,7 +21,6 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
@@ -164,7 +163,6 @@ async def harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # n
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
     llm = ScriptedLLM()
     ServiceRegistry.register("llm_service", llm)
     try:

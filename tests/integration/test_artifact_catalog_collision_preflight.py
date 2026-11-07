@@ -9,7 +9,6 @@ from framework.artifacts.defaults import load_artifact_defaults
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.database.migration_models import ArtifactModel
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.tenant_discovery import build_admin_database_url
 from scripts.audit_artifact_catalog_collisions import audit_catalogs, audit_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -86,7 +85,10 @@ async def test_private_archived_collision_is_reported_without_catalog_writes():
         ]
         import asyncpg
 
-        connection = await asyncpg.connect(build_admin_database_url())
+        admin_url = provisioner._build_connection_url(
+            provisioner.admin_database, drivername="postgresql"
+        ).render_as_string(hide_password=False)
+        connection = await asyncpg.connect(admin_url)
         try:
             assert await connection.fetchval("SELECT count(*) FROM pg_database WHERE datname = $1", missing) == 0
         finally:

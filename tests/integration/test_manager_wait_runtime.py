@@ -20,6 +20,7 @@ import sqlalchemy as sa
 
 from framework.agents.tool_executor import _background_child_context
 from framework.batch import job_store
+from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
@@ -128,6 +129,8 @@ async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
                     job_store.JobMetadata(
                         operation="sub_agent_async",
                         tenant_id=state.tenant,
+                        budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
+                        model_policy_overlay=None,
                         config={
                             "operation": "sub_agent_async",
                             "mode": "non_blocking",
@@ -248,6 +251,9 @@ async def drive(tree: ManagerTree, until: Callable[[], Awaitable[bool]], *, work
             while not await until():
                 await worker.poll()
                 set_current_tenant(tree.state.tenant)
+                assert await job_status(tree.manager_job) != "failed", (
+                    "Manager execution failed before the expected state; see the captured worker diagnostic."
+                )
                 await asyncio.sleep(0.1)
     finally:
         if owned:

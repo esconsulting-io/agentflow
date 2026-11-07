@@ -49,7 +49,7 @@ from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_
 from framework.services.goal_turn_contract import goal_turn_is_declared
 from framework.utils import redis_pool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
-from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -82,15 +82,24 @@ async def _machine_principal() -> AuthenticatedPrincipal:
         subject="syncly-api-client@clients",
         kind="service",
     )
-    return authenticated_principal_fixture(
+    principal = authenticated_principal_fixture(
         identity=identity,
         credential_identity=identity,
         email="service-user",
-        tenant_name="syncly",
+        tenant_name=os.environ["TENANT"],
         name="syncly-api",
         auth0_client_id="syncly-api-client",
         token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE, MACHINE_EVAL_AGENTS_SCOPE],
     )
+    # The test app replaces authentication itself, so retain the context binding
+    # that the real auth dependency performs before execution reads its principal.
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=principal.tenant_name,
+        user_id=principal.user_id,
+        auth_principal=principal,
+    )
+    return principal
 
 
 def _build_goal_eval_app() -> FastAPI:

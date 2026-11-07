@@ -128,7 +128,12 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
     successor_id = sub_agent_async_job_id(conv.id, f"continue_{sha256(job_id.encode()).hexdigest()[:32]}")
     second_successor_id = None
     try:
-        await create_job(job_id, user_id, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant))
+        await create_job(
+            job_id,
+            user_id,
+            [],
+            JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant, model_policy_overlay=None),
+        )
         seq = await db.reserve_conversation_part_seq_block(conv.id, 4)
         for scope, text, offset in [(call_id, "Reached 5 of 6", 0), ("unrelated", "OTHER CHILD SECRET", 1)]:
             await insert_historical_conversation_parts(
@@ -345,7 +350,12 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         )
     )
     await create_job(
-        job_id, user_id, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=get_current_tenant())
+        job_id,
+        user_id,
+        [],
+        JobMetadata(
+            operation="sub_agent_async", config=config, tenant_id=get_current_tenant(), model_policy_overlay=None
+        ),
     )
     ownership = await mark_processing(job_id)
     assert ownership is not None
@@ -366,6 +376,8 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
                         tool_name="Counter",
                         root_call_id="parent",
                         config=config,
+                        model_policy_overlay=None,
+                        has_model_policy_overlay=True,
                     ),
                     message="Continue",
                     runtime=runtime,
@@ -413,7 +425,10 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 "request_context": RuntimeContext(background_task_id=task_id).to_payload(),
             }
             await create_job(
-                task_id, actor, [], JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant)
+                task_id,
+                actor,
+                [],
+                JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant, model_policy_overlay=None),
             )
             seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
             request_id = build_execution_part_id(conv.id, call_id)
@@ -451,7 +466,10 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 actor,
                 [],
                 JobMetadata(
-                    operation="sub_agent_async", config={**config, "tool_call_id": runnable_call}, tenant_id=tenant
+                    operation="sub_agent_async",
+                    config={**config, "tool_call_id": runnable_call},
+                    tenant_id=tenant,
+                    model_policy_overlay=None,
                 ),
             )
             # JSON numbers must not become apparently valid task coordinates through SQL text extraction.
@@ -465,6 +483,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                         operation="sub_agent_async",
                         config={**config, "tool_call_id": malformed_call, field: 123},
                         tenant_id=tenant,
+                        model_policy_overlay=None,
                     ),
                 )
             ownership = await mark_processing(task_id)

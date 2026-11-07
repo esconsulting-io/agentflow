@@ -44,11 +44,13 @@ async def _settle(job_id: str, status: str) -> None:
 async def nested_completion(state: CompletionIntent, *, manager: str, child: str) -> tuple[str, str, dict]:
     """A depth-2 child's persisted completion intent; returns (manager call, child job, payload)."""
     manager_call, manager_job = await background_child(
-        state, status="processing" if manager == "processing" else "queued"
+        state, status="processing" if manager == "processing" else "queued", follow_up_capable=True
     )
     if manager != "processing":
         await _settle(manager_job, manager)
-    child_call, child_job = await background_child(state, parent_call_id=manager_call, depth=2, status="queued")
+    child_call, child_job = await background_child(
+        state, parent_call_id=manager_call, depth=2, status="queued", follow_up_capable=True
+    )
     await _settle(child_job, child)
     if child == "completed":
         with bound_scope_partition(state.partition):

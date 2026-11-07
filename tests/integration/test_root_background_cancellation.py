@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import replace
 import json
 import uuid
 
@@ -26,6 +27,7 @@ from app.endpoints.cancellation import (
 from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
 from framework import cancellation
 from framework.batch import job_store
+from framework.budget.providers import tenant_budget_context
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
@@ -69,33 +71,38 @@ async def background_child(
     owner: str | None = None,
     status: str = "processing",
     depth: int = 1,
+    follow_up_capable: bool = False,
 ) -> tuple[str, str]:
     """Seed retained pre-protocol job/request business state for actual Stop handling.
 
     This is not a generated writer or claimed producer proof; modern producer
     admission and terminal seals are covered by the real outbox lifecycle flow.
+    Notice-routing scenarios opt into the explicit funding/model projection required
+    by today's follow-up consumer; Stop-only legacy rows retain their original metadata.
     """
     call_id = f"stop_child_{uuid.uuid4().hex}"
     job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
-    await job_store.create_job(
-        job_id,
-        owner or state.owner,
-        [],
-        job_store.JobMetadata(
-            operation="sub_agent_async",
-            tenant_id=state.tenant,
-            config={
-                "agent_id": state.agent_id,
-                "conversation_id": state.cid,
-                "tool_call_id": call_id,
-                "tool_name": state.child_name,
-                "parent_call_id": parent_call_id,
-                "root_call_id": root_call_id,
-                "depth": depth,
-                "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
-            },
-        ),
+    metadata = job_store.JobMetadata(
+        operation="sub_agent_async",
+        tenant_id=state.tenant,
+        config={
+            "agent_id": state.agent_id,
+            "conversation_id": state.cid,
+            "tool_call_id": call_id,
+            "tool_name": state.child_name,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+            "depth": depth,
+            "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
+        },
     )
+    if follow_up_capable:
+        metadata = replace(
+            metadata,
+            budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
+            model_policy_overlay=None,
+        )
+    await job_store.create_job(job_id, owner or state.owner, [], metadata)
     with bound_scope_partition(state.partition):
         seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
         await insert_historical_conversation_parts(
