@@ -3,7 +3,7 @@
 Each case runs a native tool through ``ToolExecutor``, persists its response to
 PostgreSQL, fits the live tool message for a model, and pages the stored value
 back through ``get_cached_result``. A controlled context window exercises
-the 25% token budget with small payloads, including all retrieval metadata.
+the 10% token budget with small payloads, including all retrieval metadata.
 
 Regressions guarded: JSON escaping and container/separator overhead pushing a
 fitted message or page past the budget, tool data that looks like a framework
@@ -57,7 +57,7 @@ BUDGET = 2_000
 
 @pytest.fixture(autouse=True)
 def _small_result_budget(monkeypatch):
-    monkeypatch.setattr("framework.tools.result_bounding.get_model_context_window", lambda _model: BUDGET * 4)
+    monkeypatch.setattr("framework.tools.result_bounding.get_model_context_window", lambda _model: BUDGET * 10)
 
 
 class _Executed:
@@ -525,6 +525,7 @@ async def test_large_result_under_a_small_window_is_counted_as_the_model_receive
         counted = await memory.count_history_tokens(
             await memory.fit_tool_messages_to_model([executed.live], model=MODEL), model=MODEL
         )
+        assert 0 < counted <= BUDGET
         [sent] = fit_tool_messages_to_model([executed.live], model=MODEL)
         expected = await memory.count_history_tokens([sent], model=MODEL)
         recovered = await _page_text(executed, "document")

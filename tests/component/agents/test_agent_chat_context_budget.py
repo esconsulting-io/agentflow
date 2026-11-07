@@ -239,11 +239,11 @@ def _install_checkpoint_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict
 @pytest.mark.parametrize(
     ("mode", "result_count", "expected_error"),
     [
-        ("automatic", 2, None),
-        ("outbound", 2, None),
-        ("recovery", 2, None),
-        ("outbound", 4, OutboundContextBudgetExceeded),
-        ("outbound", 5, HistoryBudgetExceeded),
+        ("automatic", 6, None),
+        ("outbound", 6, None),
+        ("recovery", 6, None),
+        ("outbound", 12, OutboundContextBudgetExceeded),
+        ("outbound", 15, HistoryBudgetExceeded),
     ],
 )
 async def test_parallel_tool_results_survive_compaction(
@@ -255,8 +255,8 @@ async def test_parallel_tool_results_survive_compaction(
 ) -> None:
     """A recoverable parallel tool turn must reach the next LLM request intact.
 
-    Two individually permitted 45k-token results exceed Haiku's 80k recent-tail
-    target. Four exceed the final request budget; five exceed the model window.
+    Six individually permitted 15k-token results exceed Haiku's 80k recent-tail
+    target. Twelve exceed the final request budget; fifteen exceed the model window.
     Neither terminal case may dispatch an over-budget request.
     """
     store = _install_checkpoint_store(monkeypatch)
@@ -275,12 +275,12 @@ async def test_parallel_tool_results_survive_compaction(
         {"id": call_id, "type": "function", "function": {"name": "lookup", "arguments": "{}"}} for call_id in call_ids
     ]
     results = [
-        {"role": "tool", "name": "lookup", "tool_call_id": call_id, "content": f"evidence-{index}" + " row" * 45_000}
+        {"role": "tool", "name": "lookup", "tool_call_id": call_id, "content": f"evidence-{index}" + " row" * 15_000}
         for index, call_id in enumerate(call_ids)
     ]
     for result in results:
         assert len(result["content"]) < STORED_RESULT_MAX_CHARS
-        assert 40_000 < await manager.count_history_tokens([result], model=model) < tool_result_budget_tokens(model)
+        assert 10_000 < await manager.count_history_tokens([result], model=model) < tool_result_budget_tokens(model)
     history = [
         {"role": "user", "content": "Earlier context" + " past" * 100_000},
         {"role": "assistant", "content": "I will remember that context."},

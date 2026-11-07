@@ -34,7 +34,7 @@ from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
 
-TOOL_RESULT_CONTEXT_FRACTION = 0.25
+TOOL_RESULT_CONTEXT_FRACTION = 0.10
 STORED_RESULT_MAX_CHARS = 400_000
 MAX_RESULT_DEPTH = 12
 MAX_MANIFEST_ENTRIES = 25
@@ -59,7 +59,7 @@ class ToolResultBudgetUnavailable(ValueError):
 
 
 def tool_result_budget_tokens(model: str) -> int:
-    """One result may use at most 25% of the receiving model's context."""
+    """One result may use at most 10% of the receiving model's context."""
     context_window = get_model_context_window(model)
     if context_window is None:
         raise ToolResultBudgetUnavailable(f"No context window registered for tool-result model {model!r}")

@@ -63,7 +63,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
   tool must register exactly one domain summarizer; retrieval/cache-read tools stay `cache="never"`.
 - **Tool result size**: tools return their natural output; never cap, chunk, or cache a result only to fit the
   context window. `framework/tools/result_bounding.py` fits every tool and sub-agent result (native, custom, MCP)
-  to the active model's budget (25% of its context window, measured with the existing local token estimator)
+  to the active model's budget (10% of its context window, measured with the existing local token estimator)
   right before each LLM request. History compaction and recent-tail sizing measure these same previews
   while retaining the original messages and saved tool results. A trimmed result becomes a `tool_result_truncated_preview` envelope listing each cut by path plus a `get_cached_result` retrieval
   id, and `get_cached_result(cache_id, path, offset/limit | start_char)` pages back the complete stored value for
