@@ -4716,6 +4716,13 @@ class LLMUsageEvent(Base):
         ),
         Index("llm_usage_events_admin_cursor_idx", "created_at", "id"),
         Index(
+            "llm_usage_events_conversation_contract_idx",
+            "conversation_id",
+            "accounting_contract_version",
+            postgresql_include=("total_cost_usd", "id"),
+            postgresql_where=sa.text("conversation_id IS NOT NULL"),
+        ),
+        Index(
             "llm_usage_events_subject_cursor_idx",
             "budget_subject_key",
             "created_at",

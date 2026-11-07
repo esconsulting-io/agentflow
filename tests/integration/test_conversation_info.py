@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from decimal import Decimal
+import importlib
 import json
 import os
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
@@ -12,6 +15,7 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.services.conversation_info_service import get_conversation_info
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS,
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
@@ -249,21 +253,167 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
                 },
             },
         )
+        await session.execute(
+            sa.text(
+                "INSERT INTO conversations (id, owner_user_id) "
+                "SELECT 'conv_info_unrelated_history_' || number, :owner "
+                "FROM generate_series(1, 1000) number"
+            ),
+            {"owner": owner_user_id},
+        )
+        history_columns = (
+            "tenant_name",
+            "user_id",
+            "principal_type",
+            "provider",
+            "model_name",
+            "input_tokens",
+            "output_tokens",
+            "input_cost_usd",
+            "output_cost_usd",
+            "cached_cost_usd",
+            "cache_write_cost_usd",
+            "total_cost_usd",
+            "pricing_version",
+            "pricing_basis",
+            "success",
+            "created_at",
+            *CANONICAL_USAGE_COLUMNS,
+        )
+        await session.execute(
+            sa.text(
+                f"""
+                INSERT INTO llm_usage_events (
+                    {", ".join(history_columns)}, usage_event_key, conversation_id, call_id
+                )
+                SELECT {", ".join("landed." + name for name in history_columns)},
+                    'usage_info_unrelated_' || number,
+                    'conv_info_unrelated_history_' || ((number - 1) % 1000 + 1),
+                    'call_info_unrelated_' || number
+                FROM llm_usage_events landed CROSS JOIN generate_series(1, 10000) number
+                WHERE landed.usage_event_key = 'usage_conversation_info_landed'
+                """
+            )
+        )
+        await session.execute(
+            sa.text(
+                """
+                INSERT INTO llm_usage_adjustments (
+                    adjustment_key, usage_event_id, amount_usd, currency,
+                    actor_id, reason, adjustment_digest
+                )
+                SELECT 'info-correction', id, 0.03, 'USD', :actor,
+                    'Synthetic conversation spend correction', repeat('a', 64)
+                FROM llm_usage_events WHERE usage_event_key = 'usage_conversation_info_landed'
+                """
+            ),
+            {"actor": owner_user_id},
+        )
+        await session.execute(sa.text("ANALYZE llm_usage_events"))
         await session.commit()
 
     try:
-        info = await get_conversation_info(conversation_id)
+        # Exercise restart after PostgreSQL retains a real failed concurrent build,
+        # then prove a valid retry reuses the index rather than rebuilding it.
+        async with db.engine.connect() as connection:
+
+            def migrate(sync):
+                context = MigrationContext.configure(sync, opts={"transaction_per_migration": True})
+                with context.begin_transaction(_per_migration=True), Operations.context(context):
+                    migration = importlib.import_module("migrations.versions.0319_conversation_usage_index")
+                    with context.autocommit_block():
+                        sync.execute(sa.text("DROP INDEX llm_usage_events_conversation_contract_idx"))
+                        sync.execute(
+                            sa.text(
+                                "CREATE INDEX CONCURRENTLY llm_usage_events_conversation_contract_idx "
+                                'ON llm_usage_events (conversation_id COLLATE "C", accounting_contract_version) '
+                                "INCLUDE (total_cost_usd, id) WHERE conversation_id IS NOT NULL"
+                            )
+                        )
+                    wrong_oid = sync.scalar(
+                        sa.text("SELECT 'llm_usage_events_conversation_contract_idx'::regclass::oid")
+                    )
+                    with pytest.raises(RuntimeError, match="unexpected definition"):
+                        migration.upgrade()
+                    assert (
+                        sync.scalar(sa.text("SELECT 'llm_usage_events_conversation_contract_idx'::regclass::oid"))
+                        == wrong_oid
+                    )
+                    with context.autocommit_block():
+                        sync.execute(sa.text("DROP INDEX CONCURRENTLY llm_usage_events_conversation_contract_idx"))
+                        with pytest.raises(sa.exc.IntegrityError):
+                            sync.execute(
+                                sa.text(
+                                    "CREATE UNIQUE INDEX CONCURRENTLY llm_usage_events_conversation_contract_idx "
+                                    "ON llm_usage_events (tenant_name)"
+                                )
+                            )
+                    assert migration._index_state()["usable"] is False
+                    migration.upgrade()
+                    oid = sync.scalar(sa.text("SELECT 'llm_usage_events_conversation_contract_idx'::regclass::oid"))
+                    migration.upgrade()
+                    assert (
+                        sync.scalar(sa.text("SELECT 'llm_usage_events_conversation_contract_idx'::regclass::oid"))
+                        == oid
+                    )
+
+            await connection.run_sync(migrate)
+
+        statements = []
+
+        def capture(_connection, _cursor, statement, parameters, _context, _executemany):
+            if "part_counts.message_count" in statement:
+                statements.append((statement, parameters))
+
+        sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            info = await get_conversation_info(conversation_id)
+        finally:
+            sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
 
         assert info is not None
         assert info.owner_user_id == owner_user_id
-        assert info.total_cost_usd == Decimal("3.541234567890123457")
+        assert info.total_cost_usd == Decimal("3.571234567890123457")
         assert info.message_count == 2
         assert info.tool_call_count == 1
         assert info.artifact_count == 1
         assert info.duration_seconds == 1122
+        assert len(statements) == 1
+        async with db.engine.connect() as connection:
+            statement, parameters = statements[0]
+            plan = (
+                await connection.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters)
+            ).scalar_one()
+        nodes = [plan[0]["Plan"]]
+        executed_nodes = []
+        ledger_nodes = []
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            if node["Actual Loops"]:
+                executed_nodes.append(node)
+            if node.get("Relation Name") == "llm_usage_events" and node["Actual Loops"]:
+                ledger_nodes.append(node)
+        print("CONVERSATION_INFO_INDEX_PLAN=" + json.dumps(plan, separators=(",", ":")))
+        assert any(node.get("Index Name") == "llm_usage_events_conversation_contract_idx" for node in executed_nodes), (
+            plan
+        )
+        assert (
+            sum(
+                (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+                for node in ledger_nodes
+            )
+            <= 4
+        )
     finally:
         async with db.async_session_factory() as session:
             await session.execute(sa.text("DELETE FROM persistence_outbox WHERE handler = 'record_llm_usage'"))
             await truncate_exact_usage_events(session)
             await session.execute(sa.text("DELETE FROM conversations WHERE id = :id"), {"id": conversation_id})
+            await session.execute(
+                sa.text(
+                    "DELETE FROM conversations WHERE id IN ("
+                    "SELECT 'conv_info_unrelated_history_' || number FROM generate_series(1, 1000) number)"
+                )
+            )
             await session.commit()
