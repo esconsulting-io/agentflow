@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any, Literal, get_args
 
 from framework.exceptions import ToolError
-from framework.security.redaction import redact_text
+from framework.security.redaction import redact_text, redact_value
 
 AgentChatErrorCategory = Literal[
     "access_denied",
@@ -573,3 +573,76 @@ def enrich_error_info(
     if isinstance(user_message, str) and user_message:
         merged["error_message"] = user_message
     return merged
+
+
+_MCP_CONNECTION_REQUIREMENTS = {
+    "MCP_AUTH_REQUIRED": ("missing_credential", True),
+    # Reauth can be retry-safe from the connect prompt or unsafe after an MCP tool's stale token.
+    "MCP_REAUTH_REQUIRED": ("reauth_required", None),
+}
+
+
+def _public_mcp_connection_details(error_type: object, details: object) -> dict[str, str | bool] | None:
+    """Expose only the current user-OAuth connection contract to SDK recovery clients."""
+    if type(error_type) is not str or type(details) is not dict:
+        return None
+    requirement = _MCP_CONNECTION_REQUIREMENTS.get(error_type)
+    if requirement is None:
+        return None
+    expected_reason, expected_resume_safe = requirement
+
+    reason = details.get("reason")
+    if type(reason) is not str:
+        return None
+    resume_safe = details.get("resume_safe")
+    if (
+        type(details.get("auth_type")) is not str
+        or details["auth_type"] != "oauth"
+        or type(details.get("credential_scope")) is not str
+        or details["credential_scope"] != "user"
+        or reason != expected_reason
+        or type(resume_safe) is not bool
+        or (expected_resume_safe is not None and resume_safe is not expected_resume_safe)
+    ):
+        return None
+
+    server_id = details.get("server_id")
+    server_name = details.get("server_name")
+    if type(server_id) is not str or not server_id or type(server_name) is not str or not server_name:
+        return None
+
+    return {
+        "auth_type": "oauth",
+        "credential_scope": "user",
+        "reason": reason,
+        "resume_safe": resume_safe,
+        "server_id": redact_text(server_id),
+        "server_name": redact_text(server_name),
+    }
+
+
+def project_public_error_content(content: Mapping[str, Any], *, request_id: str | None = None) -> dict[str, Any]:
+    """Share one bounded public error envelope between live events and saved history."""
+    category = content.get("error_category")
+    if not isinstance(category, str) or category not in AGENT_CHAT_ERROR_CATEGORIES or category == "internal_error":
+        content = enrich_error_info(content, request_id=request_id)
+    projected = redact_value(
+        {
+            key: content[key]
+            for key in ("error_id", "error_type", "error_message", "tool_name", *ERROR_CLASSIFICATION_KEYS)
+            if key in content
+        }
+    )
+    error_info = content.get("error_info")
+    if isinstance(error_info, Mapping) and content.get("error_source") == "tool":
+        diagnostics = {key: error_info[key] for key in ("tool_name", "details") if key in error_info}
+        if diagnostics:
+            # Give diagnostics their own depth budget, rather than losing page rows
+            # beneath the transport envelope's extra nesting.
+            projected["error_info"] = redact_value(diagnostics)
+    mcp_details = _public_mcp_connection_details(content.get("error_type"), content.get("details"))
+    if mcp_details is not None:
+        projected["details"] = mcp_details
+    if content.get("error_category") == "tool_failure":
+        projected["error_message"] = TOOL_FAILURE_USER_MESSAGE
+    return projected

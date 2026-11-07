@@ -40,8 +40,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import is_nonblocking_question_content
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
-from framework.security.redaction import redact_value
-from framework.services.agent_chat_error_classifier import classification_from_error_info
+from framework.services.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -76,13 +75,8 @@ def _execution_error_content(error_info: dict[str, Any], output_data: Any) -> di
         or not isinstance(output_data.get("error_message"), str)
         or error_info.get("error_type") not in (None, output_data["error_type"])
     ):
-        return redact_value(error_info)
-    content = classification_from_error_info(output_data)
-    for key in ("error_type", "error_message", "error_info", "details"):
-        if key in output_data:
-            content[key] = output_data[key]
-    content.update(error_info)
-    return redact_value(content)
+        return project_public_error_content(error_info)
+    return project_public_error_content({**output_data, **error_info})
 
 
 def _is_timeline_execution_request_part_type(part_type: str | None) -> bool:

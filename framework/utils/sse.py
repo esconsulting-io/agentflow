@@ -28,12 +28,7 @@ from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text
-from framework.services.agent_chat_error_classifier import (
-    AGENT_CHAT_ERROR_CATEGORIES,
-    ERROR_CLASSIFICATION_KEYS,
-    TOOL_FAILURE_USER_MESSAGE,
-    enrich_error_info,
-)
+from framework.services.agent_chat_error_classifier import enrich_error_info, project_public_error_content
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
@@ -132,50 +127,6 @@ _PRIMARY_CUSTOM_METRIC_COST_KEYS = {
 }
 _PRIMARY_CUSTOM_METRIC_OBJECT_KEYS = {"primary_pricing_basis"}
 _CANONICAL_COST_PATTERN = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?$")
-_MCP_CONNECTION_REQUIREMENTS = {
-    "MCP_AUTH_REQUIRED": ("missing_credential", True),
-    # Reauth can be retry-safe from the connect prompt or unsafe after an MCP tool's stale token.
-    "MCP_REAUTH_REQUIRED": ("reauth_required", None),
-}
-
-
-def _public_mcp_connection_details(error_type: object, details: object) -> dict[str, str | bool] | None:
-    """Expose only the current user-OAuth connection contract to SDK recovery clients."""
-    if type(error_type) is not str or type(details) is not dict:
-        return None
-    requirement = _MCP_CONNECTION_REQUIREMENTS.get(error_type)
-    if requirement is None:
-        return None
-    expected_reason, expected_resume_safe = requirement
-
-    reason = details.get("reason")
-    if type(reason) is not str:
-        return None
-    resume_safe = details.get("resume_safe")
-    if (
-        type(details.get("auth_type")) is not str
-        or details["auth_type"] != "oauth"
-        or type(details.get("credential_scope")) is not str
-        or details["credential_scope"] != "user"
-        or reason != expected_reason
-        or type(resume_safe) is not bool
-        or (expected_resume_safe is not None and resume_safe is not expected_resume_safe)
-    ):
-        return None
-
-    server_id = details.get("server_id")
-    server_name = details.get("server_name")
-    if type(server_id) is not str or not server_id or type(server_name) is not str or not server_name:
-        return None
-
-    return {
-        "auth_type": "oauth",
-        "credential_scope": "user",
-        "reason": reason,
-        "resume_safe": resume_safe,
-        "server_id": redact_text(server_id),
-        "server_name": redact_text(server_name),
-    }
 
 
 def event_to_public_dict(event: "Event") -> dict[str, Any]:
@@ -184,23 +135,10 @@ def event_to_public_dict(event: "Event") -> dict[str, Any]:
 
     event_data = event_to_base_dict(event)
     error_content = event_data.get("content") if event_data["type"] == "error" else None
-    category = error_content.get("error_category") if isinstance(error_content, dict) else None
     if isinstance(error_content, dict):
-        content = error_content
-        if not isinstance(category, str) or category not in AGENT_CHAT_ERROR_CATEGORIES or category == "internal_error":
-            content = enrich_error_info(error_content, request_id=event.root_call_id or event.call_id)
-        # Known classifications approve the public message, never nested diagnostics.
-        # The original event retains detailed feedback for the agent.
-        event_data["content"] = {
-            key: content[key]
-            for key in ("error_id", "error_type", "error_message", "tool_name", *ERROR_CLASSIFICATION_KEYS)
-            if key in content
-        }
-        mcp_details = _public_mcp_connection_details(content.get("error_type"), content.get("details"))
-        if mcp_details is not None:
-            event_data["content"]["details"] = mcp_details
-        if content.get("error_category") == "tool_failure":
-            event_data["content"]["error_message"] = TOOL_FAILURE_USER_MESSAGE
+        event_data["content"] = project_public_error_content(
+            error_content, request_id=event.root_call_id or event.call_id
+        )
     if event.metadata:
         md = event_data.get("metadata") or {}
         custom = event.content.get("custom_metrics", {}) if isinstance(event.content, dict) else {}

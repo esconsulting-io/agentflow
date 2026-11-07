@@ -27,7 +27,7 @@ from framework.models.executable import (
     ExecutionContext,
     ExecutionMetrics,
 )
-from framework.services.timeline_service import TimelineBuilder
+from framework.services.timeline_service import TimelineBuilder, _execution_error_content
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils import sse as sse_utils
@@ -73,7 +73,9 @@ def test_public_error_projection_keeps_diagnostics_private_for_agent_feedback(ca
     ],
 )
 def test_public_projection_preserves_classification_without_private_diagnostics(error_type, category):
-    message = "private tool database diagnostic" if category == "tool_failure" else "Please try again."
+    message = (
+        "private tool database diagnostic" if category == "tool_failure" else "Please try again. api_key=private-key"
+    )
     event = Event.error(call_id="provider_failure", error_type=error_type, error_message=message)
     event.content.update(
         error_category=category,
@@ -88,10 +90,27 @@ def test_public_projection_preserves_classification_without_private_diagnostics(
         internal_debug={"host": "private.internal"},
     )
 
-    assert event_to_public_dict(event)["content"] == {
+    pages = [
+        {
+            "url": f"https://example.com/{index}",
+            "error_type": "HTTP_ERROR",
+            "is_retryable": False,
+            "api_key": "private-key",
+        }
+        for index in range(3)
+    ]
+    if category == "tool_failure":
+        diagnostic = ToolError(message, tool_name="lookup", details={"pages": pages}, inputs={"private": "input"})
+        event.content["error_info"] = diagnostic.to_error_info().model_dump(exclude_none=True)
+        event.content["executable"] = {"class": "private.Implementation"}
+        event.content["trace"] = "private trace"
+    public = event_to_public_dict(event)["content"]
+    expected = {
         "error_type": error_type,
         "error_message": (
-            "The tool couldn't complete the request. Please try again." if category == "tool_failure" else message
+            "The tool couldn't complete the request. Please try again."
+            if category == "tool_failure"
+            else "Please try again. api_key=[REDACTED]"
         ),
         "error_category": category,
         "error_source": "provider" if category == "provider_rate_limit" else "tool",
@@ -101,6 +120,27 @@ def test_public_projection_preserves_classification_without_private_diagnostics(
         "retry_after_seconds": 30,
         "tool_name": "lookup",
     }
+    if category == "tool_failure":
+        expected["error_info"] = {
+            "tool_name": "lookup",
+            "details": {
+                "pages": [{**page, "api_key": "[REDACTED]"} for page in pages],
+            },
+        }
+        assert _execution_error_content({"error_message": message}, event.content) == expected
+        legacy = {**event.content, "error_info": {"tool_name": "lookup", "details": {"pages": "old truncated value"}}}
+        assert (
+            event_to_public_dict(Event(type=EventType.ERROR, call_id="legacy", content=legacy))["content"][
+                "error_info"
+            ]["details"]["pages"]
+            == "old truncated value"
+        )
+        assert (
+            _execution_error_content({"error_message": message}, legacy)["error_info"]["details"]["pages"]
+            == "old truncated value"
+        )
+    assert public == expected
+    assert _execution_error_content({"error_message": message}, event.content) == expected
     assert event.content["details"] == {"traceback": "private diagnostic"}
     assert event.content["inputs"] == {"query": "private tool input"}
     assert event.content["error_message"] == message
