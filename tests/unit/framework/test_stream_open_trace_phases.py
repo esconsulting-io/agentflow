@@ -291,11 +291,6 @@ async def test_responses_api_path_records_open_provider_stream_in_its_own_sectio
 
     with (
         patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service._prepare_provider_budget_attempt",
-            new=AsyncMock(return_value=None),
-        ),
-        patch("framework.llm.litellm_service._mark_provider_budget_attempt_started", new=AsyncMock()),
     ):
         mock_litellm.aresponses = AsyncMock(return_value=_fake_stream())
         mock_litellm.num_retries = 3
@@ -355,11 +350,6 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
 
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service._prepare_provider_budget_attempt",
-            new=AsyncMock(return_value=None),
-        ),
-        patch("framework.llm.litellm_service._mark_provider_budget_attempt_started", new=AsyncMock()),
     ):
         import litellm as _real_litellm
 

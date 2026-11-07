@@ -15,7 +15,11 @@ from app.endpoints._artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
     try_queue_goal_progress_after_artifact_action as _try_queue_goal_progress_after_artifact_action,
 )
-from app.endpoints._artifact_response import ArtifactResponse, artifact_to_response as _artifact_to_response
+from app.endpoints._artifact_response import (
+    ArtifactResponse,
+    artifact_to_response as _artifact_to_response,
+    artifacts_to_responses,
+)
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
@@ -278,7 +282,7 @@ async def list_artifacts(
         offset=offset,
     )
     return ArtifactListResponse(
-        artifacts=[_artifact_to_response(artifact) for artifact in artifacts],
+        artifacts=await artifacts_to_responses(artifacts),
         total=total,
         limit=limit,
         offset=offset,
@@ -350,7 +354,7 @@ async def get_artifact(
         current_user.user_id,
     )
 
-    return _artifact_to_response(artifact)
+    return await _artifact_to_response(artifact)
 
 
 @router.delete("/{artifact_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -444,7 +448,7 @@ async def update_artifact_state(
     )
 
     return ArtifactStateUpdateResponse(
-        **_artifact_to_response(artifact).model_dump(),
+        **(await _artifact_to_response(artifact)).model_dump(),
         resolved_review_marker_id=(
             review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
         ),
@@ -681,7 +685,7 @@ async def _apply_plan_ops(
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
-    return _artifact_to_response(updated)
+    return await _artifact_to_response(updated)
 
 
 @router.patch("/{artifact_id}/content", response_model=ArtifactResponse)
@@ -732,7 +736,7 @@ async def update_artifact_content(
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 
-    return _artifact_to_response(updated)
+    return await _artifact_to_response(updated)
 
 
 @router.get("/{artifact_id}/download")
@@ -826,7 +830,7 @@ async def get_conversation_artifacts(
         artifact for artifact in artifacts if not ArtifactService.is_internal_artifact_type(artifact.artifact_type)
     ]
 
-    return [_artifact_to_response(a) for a in artifacts]
+    return await artifacts_to_responses(artifacts)
 
 
 register_artifact_action_routes(router)

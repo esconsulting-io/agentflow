@@ -369,6 +369,8 @@ class ResponseChainManager:
         ``history_evicted``: eviction rewrote local history, but the provider still
         stores (and bills) the evicted payloads while the chain holds.
         """
+        if self._provider is None:
+            return
         self._record_chain_fallback(reason)
         self._clear_response_metrics()
         if not self._is_root:

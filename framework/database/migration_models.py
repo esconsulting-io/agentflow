@@ -555,6 +555,7 @@ class Conversation(Base):
     origin_id = Column(String(255), nullable=True)
     origin_metadata = Column(JSONB, nullable=True)
     scope_partition_key = Column(Text, nullable=True)
+    creation_scope = Column(JSONB(none_as_null=True), nullable=True)
     # Bumped only when a user-visible part (user message, final assistant text)
     # lands. Distinct from ``updated_at`` — which bumps on every part insert —
     # so the SPA's unread-dot comparison ignores tool/system/sub-agent churn.
@@ -629,6 +630,19 @@ class Conversation(Base):
         ),
         Index("idx_conversations_agent_id", "agent_id"),
         Index("idx_conversations_created_at", "created_at"),
+        Index(
+            "idx_conversations_cursor",
+            sa.text("updated_at DESC"),
+            sa.text("id DESC"),
+            postgresql_where=sa.text("is_active"),
+        ),
+        Index(
+            "idx_conversations_partition_cursor",
+            "scope_partition_key",
+            sa.text("updated_at DESC"),
+            sa.text("id DESC"),
+            postgresql_where=sa.text("is_active"),
+        ),
         Index(
             "conversation_topic_eligible_idx",
             "last_message_at",
@@ -1515,6 +1529,18 @@ class ConversationRun(Base):
         Index("idx_conversation_runs_user_status", "user_id", "status"),
         Index("idx_conversation_runs_updated_at", "updated_at"),
         Index(
+            "idx_conversation_runs_latest",
+            "conversation_id",
+            sa.text("started_at DESC"),
+            sa.text("id DESC"),
+            postgresql_include=["status"],
+        ),
+        Index(
+            "idx_conversation_runs_active_cursor",
+            "conversation_id",
+            postgresql_where=sa.text("status IN ('queued', 'running')"),
+        ),
+        Index(
             "uq_conversation_runs_root_call_id",
             "root_call_id",
             unique=True,
@@ -1774,6 +1800,18 @@ class ConversationPart(Base):
             "conversation_id",
             "seq",
             postgresql_where=sa.text("reflection_forced_final IS TRUE"),
+        ),
+        Index(
+            "idx_conversation_parts_cursor_feedback",
+            "conversation_id",
+            "feedback",
+            postgresql_where=sa.text(
+                "part_type = 'agent_text' AND replaced_at IS NULL AND parent_call_id IS NULL "
+                "AND (status IS NULL OR status <> 'pending_reflection') "
+                "AND NOT COALESCE(LOWER(TRIM(extra_metadata->>'ui_hidden')) IN ('true', '1', 'yes'), false) "
+                "AND NOT COALESCE(LOWER(TRIM(extra_metadata->>'hidden')) IN ('true', '1', 'yes'), false) "
+                "AND NOT COALESCE(LOWER(TRIM(extra_metadata->>'injected')) IN ('true', '1', 'yes'), false)"
+            ),
         ),
     )
 
@@ -3851,6 +3889,25 @@ class LLMRequestBlob(Base):
     content = Column(postgresql.BYTEA, nullable=False)
     byte_size = Column(Integer, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class PrincipalDisplayProfile(Base):
+    """Display-only observations, isolated by tenant and verified scope partition."""
+
+    __tablename__ = "principal_display_profiles"
+    tenant_name = Column(Text, primary_key=True)
+    principal_id = Column(Text, primary_key=True)
+    scope_partition_key = Column(Text, primary_key=True)
+    display_name = Column(Text, nullable=False)
+    source = Column(Text, nullable=False)
+    observed_at = Column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint(
+            "display_name = btrim(display_name) AND length(display_name) BETWEEN 1 AND 512",
+            name="principal_display_profiles_name",
+        ),
+        CheckConstraint("source IN ('verified_auth', 'historical_snapshot')", name="principal_display_profiles_source"),
+    )
 
 
 class RuntimeSessionGeneration(Base):

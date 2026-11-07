@@ -45,6 +45,36 @@ async def test_describes_exact_conversation_artifacts_in_marker_order():
     db.get_artifacts_by_ids.assert_awaited_once_with("conv_1", ["art_second", "art_first"])
 
 
+async def test_custom_descriptors_bulk_labels_only_for_untitled_types_preserving_order():
+    type_count = 2
+    rows = []
+    labels = {}
+    for index in range(type_count):
+        artifact_type = f"custom_artifact_{index:032x}"
+        labels[artifact_type] = f"Saved type {index}"
+        titled = _artifact(f"art_titled_{index}", artifact_type)
+        titled.content = {"name": "Alex Riviera", "title": f"Specific instance {index}"}
+        untitled = _artifact(f"art_untitled_{index}", artifact_type)
+        untitled.content = {"name": "Alex Riviera"}
+        rows.extend([titled, untitled])
+    db = AsyncMock()
+    db.get_artifacts_by_ids.return_value = rows
+    batch = AsyncMock(return_value=labels)
+    with (
+        patch("framework.services.artifact_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.services.artifact_service.get_artifact_labels", new=batch),
+    ):
+        result = await ArtifactService.presented_artifact_descriptors("conv_1", [row.id for row in rows])
+        assert [descriptor["title"] for descriptor in result] == [
+            title for index in range(type_count) for title in (f"Specific instance {index}", f"Saved type {index}")
+        ]
+        batch.assert_awaited_once_with(db, sorted(labels))
+        batch.reset_mock()
+        db.get_artifacts_by_ids.return_value = rows[::2]
+        await ArtifactService.presented_artifact_descriptors("conv_1", [row.id for row in rows[::2]])
+        batch.assert_not_awaited()
+
+
 async def test_omits_deleted_presented_artifact():
     db = AsyncMock()
     db.get_artifacts_by_ids = AsyncMock(return_value=[])

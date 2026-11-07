@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,7 +12,45 @@ from framework.database.base import ArtifactData
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
-def test_artifact_response_is_the_complete_store_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_custom_instance_title_is_returned_without_changing_form_fields() -> None:
+    title = "Alex Riviera Membership Freeze Form"
+    artifact = ArtifactData(
+        id="art_freeze",
+        conversation_id="conv_freeze",
+        artifact_type="custom_artifact_98705d6be83a40cb8ceafda448265210",
+        content={"name": "Alex Riviera", "title": title, "reason": "Vacation"},
+        state={},
+    )
+    response = await artifact_response.artifact_to_response(artifact)
+    assert response.preview == {"title": title}
+    assert response.content == artifact.content
+
+
+async def test_untitled_saved_instances_use_catalog_label_without_a_schema_migration(monkeypatch) -> None:
+    artifact_type = "custom_artifact_98705d6be83a40cb8ceafda448265210"
+    artifacts = [
+        ArtifactData(
+            id=f"art_freeze_{index}",
+            conversation_id="conv_freeze",
+            artifact_type=artifact_type,
+            content={"name": "Alex Riviera", "reason": "Vacation"},
+            state={},
+        )
+        for index in range(2)
+    ]
+    db = object()
+    monkeypatch.setattr(artifact_response, "get_database", AsyncMock(return_value=db))
+    lookup = AsyncMock(return_value=SimpleNamespace(label="Membership Freeze Form"))
+    monkeypatch.setattr(artifact_response, "get_artifact", lookup)
+
+    responses = await artifact_response.artifacts_to_responses(artifacts)
+
+    assert [response.preview for response in responses] == [{"title": "Membership Freeze Form"}] * 2
+    assert [response.content for response in responses] == [artifact.content for artifact in artifacts]
+    lookup.assert_awaited_once_with(db, artifact_type, include_unavailable=True, include_archived=True)
+
+
+async def test_artifact_response_is_the_complete_store_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime.now(timezone.utc)
     artifact = ArtifactData(
         id="art-1",
@@ -32,7 +72,7 @@ def test_artifact_response_is_the_complete_store_shape(monkeypatch: pytest.Monke
         },
     )
 
-    response = artifact_response.artifact_to_response(artifact)
+    response = await artifact_response.artifact_to_response(artifact)
 
     assert response.model_dump() == {
         "id": "art-1",

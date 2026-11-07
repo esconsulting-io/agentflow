@@ -123,6 +123,27 @@ class TestDatabaseBackedRegistryTenantIsolation:
                 assert "id-a" not in registry._cache.get("tenant_b", {})
 
     @pytest.mark.asyncio
+    async def test_managed_catalog_recovers_after_provisioning_without_runtime_writes(self, registry, monkeypatch):
+        from framework.agents.registry_errors import TenantRegistryUnavailable
+
+        db = AsyncMock()
+        db.list_agents.return_value = []
+        bootstrap = AsyncMock(side_effect=AssertionError("requests cannot write the managed catalog"))
+        monkeypatch.setattr("framework.agents.database_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("framework.agents.database_registry.get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
+
+        with pytest.raises(TenantRegistryUnavailable, match="Tenant catalog is missing active"):
+            await registry.ensure_tenant_ready()
+
+        db.list_agents.return_value = [SimpleNamespace(name="MainAgent", id="persisted-main")]
+        await asyncio.gather(registry.ensure_tenant_ready(), registry.ensure_tenant_ready())
+        assert registry._name_to_id_cache["tenant_a"] == {"MainAgent": "persisted-main"}
+        assert db.list_agents.await_count == 2
+        bootstrap.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_tenant_bootstrap_error_propagates(self, registry):
         """Fatal tenant bootstrap failures must not silently seed a registry cache."""
         from framework.agents.registry_errors import TenantRegistryUnavailable
@@ -427,6 +448,30 @@ class TestTenantToolState:
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
 
     @pytest.mark.asyncio
+    async def test_managed_catalog_loads_saved_tool_assignments_without_sync(self, tool_state, monkeypatch):
+        from framework.services.tool_service import ToolService
+
+        db = SimpleNamespace(async_session_factory=object())
+        sync = AsyncMock(side_effect=AssertionError("a cold tool read cannot write the managed catalog"))
+        assignments = AsyncMock(
+            return_value={
+                "agent-a": ActiveAgentToolAssignments(
+                    agent_id="agent-a", agent_name="MainAgent", tool_fingerprints=(("saved_tool", ""),)
+                )
+            }
+        )
+        monkeypatch.setattr("framework.registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr("framework.registry.get_active_agent_tool_assignments", assignments)
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", sync)
+        monkeypatch.setattr(ToolService, "list_tools", AsyncMock(return_value=[]))
+
+        await asyncio.gather(tool_state.ensure_loaded(), tool_state.ensure_loaded())
+        assert tool_state._tenant_active_assignments == {"saved_tool": {"MainAgent"}}
+        assignments.assert_awaited_once_with(db)
+        sync.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_ensure_loaded_skips_completed_decorator_sync(self, tool_state, monkeypatch):
         """Bootstrap convergence is not repeated when lazy loading follows it."""
         tool_state._system_tool_sync_complete = True
@@ -570,6 +615,20 @@ class TestGlobalToolRegistryTenantState:
         assert state_a is not state_b
         assert "tenant_a" in tool_registry._tenant_states
         assert "tenant_b" in tool_registry._tenant_states
+
+    @pytest.mark.asyncio
+    async def test_managed_catalog_only_allows_explicit_tool_sync(self, tool_registry, monkeypatch):
+        from framework.registry import TenantToolState
+
+        db = object()
+        sync = AsyncMock(return_value=2)
+        monkeypatch.setattr("framework.registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr(TenantToolState, "sync_system_tools_to_db", sync)
+
+        assert await tool_registry.ensure_system_tools_synced_to_db(db, raise_on_error=False) == 0
+        sync.assert_not_awaited()
+        assert await tool_registry.sync_system_tools_to_db(db) == 2
+        sync.assert_awaited_once_with(db, raise_on_error=True)
 
     def test_invalidate_tenant_state_scoped_vs_global(self, tool_registry):
         """invalidate_tenant_state() scoped to current tenant; global clears all."""

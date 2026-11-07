@@ -12,6 +12,8 @@ from alembic.script import ScriptDirectory
 import pytest
 import sqlalchemy as sa
 
+from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -19,6 +21,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 _CATALOG_HEAD = "0252_tenant_catalog_readiness"
 _MAIN_HEAD = "0260_prompt_block_owner_scope"
 _MERGE_HEAD = "0261_perf_catalog_merge"
+_UPSTREAM_HEAD = "0270_principal_display_profiles"
+_INTEGRATION_HEAD = "0319_conversation_usage_index"
+_COMBINED_HEAD = "0320_main_conversation_merge"
 
 
 @pytest.mark.parametrize(
@@ -31,6 +36,9 @@ _MERGE_HEAD = "0261_perf_catalog_merge"
         ("0262_agent_default_turns_25",),
         ("0263_agent_retrieval_mode",),
         ("0267_catalog_owner_activation",),
+        (_UPSTREAM_HEAD,),
+        (_INTEGRATION_HEAD,),
+        (_UPSTREAM_HEAD, _INTEGRATION_HEAD),
     ],
 )
 def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: tuple[str, ...]) -> None:
@@ -43,6 +51,22 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
     conversation_id, owner_id, tenant_config_id = uuid4().hex, uuid4(), uuid4()
     initial_catalog = None
     initial_activation = None
+    initial_profile = None
+    tenant_name = "migration-test"
+    profile_scope_path = [{"provider": "xplor", "scopeType": "account", "scopeId": "migration-account"}]
+    profile_scope_partition = canonical_scope_partition(tenant_name, profile_scope_path)
+    creation_scope = {
+        "version": 1,
+        "path": [
+            {
+                "provider": "auth0",
+                "scope_type": "organization",
+                "scope_id": f"org-{uuid4().hex}",
+                "display_name": "Migration Organization",
+            }
+        ],
+    }
+    profile_identity = canonical_test_user_id("migration-owner")
     try:
         with admin.connect() as connection:
             connection.exec_driver_sql(f'CREATE DATABASE "{name}"')
@@ -51,9 +75,19 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
             command.upgrade(config, revision)
         if installed:
             with engine.begin() as connection:
-                connection.execute(
-                    sa.text("INSERT INTO conversations(id,title) VALUES(:id,'Preserved')"), {"id": conversation_id}
-                )
+                if _UPSTREAM_HEAD in installed:
+                    connection.execute(
+                        sa.text(
+                            "INSERT INTO conversations(id,title,creation_scope) "
+                            "VALUES(:id,'Preserved',CAST(:creation_scope AS jsonb))"
+                        ),
+                        {"id": conversation_id, "creation_scope": json.dumps(creation_scope)},
+                    )
+                else:
+                    connection.execute(
+                        sa.text("INSERT INTO conversations(id,title) VALUES(:id,'Preserved')"),
+                        {"id": conversation_id},
+                    )
                 connection.execute(
                     sa.text(
                         "INSERT INTO conversation_root_turn_leases"
@@ -79,9 +113,25 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
                             "'existing-owner',now()+interval '1 hour')"
                         )
                     )
+                if _UPSTREAM_HEAD in installed:
+                    connection.execute(
+                        sa.text(
+                            "INSERT INTO principal_display_profiles"
+                            "(tenant_name,principal_id,scope_partition_key,display_name,source,observed_at) "
+                            "VALUES(:tenant,:principal,:partition,"
+                            "'Existing Name','verified_auth',now())"
+                        ),
+                        {
+                            "tenant": tenant_name,
+                            "principal": profile_identity,
+                            "partition": profile_scope_partition,
+                        },
+                    )
                 initial_lease = connection.execute(sa.text("SELECT * FROM conversation_root_turn_leases")).one()
                 if _CATALOG_HEAD in installed:
                     initial_catalog = connection.execute(sa.text("SELECT * FROM system_catalog_state")).one()
+                if _UPSTREAM_HEAD in installed:
+                    initial_profile = connection.execute(sa.text("SELECT * FROM principal_display_profiles")).one()
                 if "0267_catalog_owner_activation" in installed:
                     from tests.fixtures.catalog_ownership import drain_receipt
 
@@ -98,11 +148,14 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
         command.upgrade(config, "head")
         script = ScriptDirectory.from_config(config)
         heads = script.get_heads()
-        assert heads == ["0318_conversation_citation_handles"]
+        assert heads == [_COMBINED_HEAD]
         merge = script.get_revision(_MERGE_HEAD)
         assert merge is not None
         assert set(merge.down_revision) == {_CATALOG_HEAD, _MAIN_HEAD}
         assert _MERGE_HEAD in {revision.revision for revision in script.walk_revisions()}
+        combined = script.get_revision(_COMBINED_HEAD)
+        assert combined is not None
+        assert set(combined.down_revision) == {_UPSTREAM_HEAD, _INTEGRATION_HEAD}
         with engine.connect() as connection:
             activation = connection.execute(sa.text("SELECT * FROM catalog_ownership_activation")).one()
             if initial_activation is not None:
@@ -114,8 +167,18 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
                 connection.execute(sa.text("SELECT to_regclass('funder_enrollment_requests')")).scalar_one()
                 == "funder_enrollment_requests"
             )
-            assert "owner_scope" in {column["name"] for column in sa.inspect(connection).get_columns("prompt_blocks")}
-            assert "retrieval_mode" in {column["name"] for column in sa.inspect(connection).get_columns("agents")}
+            inspector = sa.inspect(connection)
+            tables = set(inspector.get_table_names())
+            assert "owner_scope" in {column["name"] for column in inspector.get_columns("prompt_blocks")}
+            assert "retrieval_mode" in {column["name"] for column in inspector.get_columns("agents")}
+            assert "creation_scope" in {column["name"] for column in inspector.get_columns("conversations")}
+            assert "principal_display_profiles" in tables
+            stored_scope = connection.execute(
+                sa.text("SELECT creation_scope FROM conversations WHERE id=:id"), {"id": conversation_id}
+            ).scalar_one_or_none()
+            assert stored_scope == (creation_scope if _UPSTREAM_HEAD in installed else None)
+            profiles = connection.execute(sa.text("SELECT * FROM principal_display_profiles")).all()
+            assert profiles == ([initial_profile] if initial_profile is not None else [])
             if installed:
                 assert connection.execute(sa.text("SELECT * FROM conversation_root_turn_leases")).one() == initial_lease
                 assert (

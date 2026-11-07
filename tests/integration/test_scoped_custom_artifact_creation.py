@@ -29,7 +29,7 @@ async def scoped_draft(processing_tenant):
     async def create(scope_type="hq"):
         root = ScopeRef(provider="external", scope_type="product", scope_id=uuid4().hex)
         leaf = ScopeRef(provider="external", scope_type=scope_type, scope_id=uuid4().hex)
-        path = (root, leaf)
+        path = (root,) if scope_type == "product" else (root, leaf)
         conversation_id, draft_id = uuid4().hex, str(uuid4())
         label = f"Scoped brief {draft_id}"
         async with db.async_session_factory() as session:
@@ -144,9 +144,10 @@ async def test_failed_scope_binding_rolls_back_catalog_draft_and_parent_exclusio
 
 
 @pytest.mark.parametrize("wrong_scope", [False, True], ids=["missing-selection", "sibling-selection"])
-async def test_scoped_draft_cannot_be_saved_as_global_or_in_another_scope(scoped_draft, wrong_scope):
+@pytest.mark.parametrize("scope_type", ["product", "hq"])
+async def test_scoped_draft_cannot_be_saved_as_global_or_in_another_scope(scoped_draft, wrong_scope, scope_type):
     db, create = scoped_draft
-    draft_id, _conversation_id, label, path = await create()
+    draft_id, _conversation_id, label, path = await create(scope_type)
     selected = (path[0], ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex)) if wrong_scope else ()
     expected = (
         "Artifact draft must be saved in its authoring scope."
@@ -309,6 +310,30 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
             binding_action="add",
             binding_document={"enabled": True},
         )
+    labels = {}
+    private_name = None
+    private_label = None
+    if kind == "artifact":
+        for index in range(3):
+            name = f"label_fallback_{uuid4().hex}"
+            await db.create_db_artifact(
+                name=name,
+                label=f"Global label {index}",
+                description="Fictional label probe",
+                body="Large renderer bodies must not be read for labels.",
+                available=True,
+                created_by_user_id=None,
+            )
+            labels[name] = f"Global label {index}"
+        async with db.async_session_factory() as session, session.begin():
+            private = await session.get(ArtifactModel, resource_id)
+            private_name = private.name
+            private_label = private.label
+            private.is_active = False
+            private.available = False
+            global_row = await session.scalar(select(ArtifactModel).where(ArtifactModel.name == next(iter(labels))))
+            global_row.is_active = False
+            global_row.available = False
     get = get_artifact if kind == "artifact" else get_skill
     for selected, expected_owner in [((*path[:1], sibling), None), (path, path[-1])]:
         set_auth_principal(
@@ -321,7 +346,37 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
                 ),
             )
         )
-        definition = await get(db, resource_id)
+        definition = (
+            await get(db, resource_id, include_unavailable=True, include_archived=True)
+            if kind == "artifact"
+            else await get(db, resource_id)
+        )
+        if kind == "artifact":
+            from framework.artifacts.catalog import get_artifact_labels
+
+            statements = []
+
+            def count_catalog_reads(_conn, _cursor, statement, _parameters, _context, _many, *, counted=statements):
+                if "from artifacts" in statement.lower():
+                    counted.append(statement)
+
+            event.listen(db.engine.sync_engine, "before_cursor_execute", count_catalog_reads)
+            try:
+                for names in ([next(iter(labels))], [*labels, private_name]):
+                    statements.clear()
+                    observed = await get_artifact_labels(db, names)
+                    expected = {name: label for name, label in labels.items() if name in names}
+                    if expected_owner is not None and private_name in names:
+                        expected[private_name] = private_label
+                    assert observed == expected
+                    assert (
+                        len(statements) == 2
+                    )  # One narrow label query and one owner-policy batch, independent of names.
+                    assert all(
+                        "mdx_source" not in statement and "example_data" not in statement for statement in statements
+                    )
+            finally:
+                event.remove(db.engine.sync_engine, "before_cursor_execute", count_catalog_reads)
         if expected_owner is None:
             assert definition is None
         else:

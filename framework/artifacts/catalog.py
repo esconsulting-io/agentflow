@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, is_generated_custom_artifact_type
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_ownership import catalog_owners
@@ -72,13 +73,21 @@ class Artifact:
 
 def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
     values = row._mapping
+    body = values["body"]
+    if (
+        is_generated_custom_artifact_type(values["name"])
+        and body
+        and values.get("mdx_source") is not None
+        and CUSTOM_ARTIFACT_TITLE_GUIDANCE not in body
+    ):
+        body = f"{body}\n\n{CUSTOM_ARTIFACT_TITLE_GUIDANCE}"
     return Artifact(
         id=str(values["id"]),
         name=values["name"],
         description=values["description"],
         label=values["label"],
         icon=values["icon"],
-        body=values["body"],
+        body=body,
         default_status=values["default_status"],
         in_progress_status=values["in_progress_status"],
         actions=dict(values["actions"]),
@@ -208,6 +217,32 @@ async def list_artifact_summaries(
         for row in rows
         if row["id"] in owners and can_read_catalog_owner(owners[row["id"]])
     ]
+
+
+async def get_artifact_labels(db, names: list[str]) -> dict[str, str]:
+    """Saved-instance fallback labels, including inactive/unavailable definitions visible in the current scope.
+
+    Read only label identities and resolve ownership in one batch; never fetch renderer source or examples.
+    """
+    if not names:
+        return {}
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text("""
+                SELECT DISTINCT ON (name) id::text AS id, name, label
+                FROM artifacts
+                WHERE name = ANY(CAST(:names AS text[]))
+                ORDER BY name, is_active DESC, updated_at DESC
+            """),
+            {"names": list(dict.fromkeys(names))},
+        )
+        rows = result.all()
+        owners = await catalog_owners(session, "artifact_type", [str(row._mapping["id"]) for row in rows])
+    return {
+        row._mapping["name"]: row._mapping["label"]
+        for row in rows
+        if str(row._mapping["id"]) in owners and can_read_catalog_owner(owners[str(row._mapping["id"])])
+    }
 
 
 async def get_artifact(

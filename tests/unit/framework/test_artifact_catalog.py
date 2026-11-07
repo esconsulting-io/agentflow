@@ -164,6 +164,21 @@ class TestDeriveStatus:
 
 
 class TestListArtifacts:
+    async def test_saved_custom_form_gets_instance_title_guidance_without_changing_its_schema(self) -> None:
+        row = _artifact_row(
+            artifact_id="id-membership",
+            name="custom_artifact_98705d6be83a40cb8ceafda448265210",
+            label="Membership Freeze Form",
+        )
+        row._mapping["mdx_source"] = '@surface freeze catalog=basic\n\n@root\n<Text id="member">{{/name}}</Text>'
+        row._mapping["example_data"] = {"name": "Alex Riviera"}
+        original_body = row._mapping["body"]
+        artifacts = await list_artifacts(db=_FakeDb(_FakeSession(_FakeResult(rows=[row]))), agent_id="agent-123")
+        assert artifacts[0].body.startswith(original_body)
+        assert "top-level `title` string" in artifacts[0].body
+        assert artifacts[0].example_data == {"name": "Alex Riviera"}
+        assert row._mapping["body"] == original_body
+
     @pytest.mark.asyncio
     async def test_with_agent_id_uses_agent_join_and_scope_intersection(self) -> None:
         session = _FakeSession(

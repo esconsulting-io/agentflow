@@ -41,9 +41,12 @@ Required first. Declares the surface identifier and the catalog to render agains
 
 ## Data
 
-The source carries no data. `example_data` (the second top-level field of the artifact body) is the single seed for
-every value the tree interpolates. Components reference flat keys with the `{{/key}}` syntax inside props, and the
-runtime supplies the same keys when the artifact is emitted:
+`example_data` (the second top-level field of the artifact body) is the authoritative seed/schema for changing
+runtime data. Components reference flat keys with `{{/key}}`; emitted instances supply the same payload keys.
+An optional `@data` JSON object between `@surface` and `@root` holds immutable definition constants, such as static
+choice options and code samples. Constants and payload keys must be disjoint: collisions fail validation and are
+never overlaid. Mutable input defaults, attachment references and interactive Map-detail markers belong in the
+persisted payload, not constants. Read-only static composition may reference constants directly.
 
 ```
 @root
@@ -57,7 +60,7 @@ runtime supplies the same keys when the artifact is emitted:
 the saved catalog row can rebuild a working example. Use multiple sample rows when they improve the preview.
 Generic arrays require at least one item to declare their schema; later rows must retain the first item's recursive
 keys and JSON types, including null. Later nested arrays may be empty when their item shape is already declared.
-Runtime row counts may differ. Timeline, Kanban, Calendar, Map, and Diagram use explicit component-owned data contracts instead.
+Runtime row counts may differ. Timeline, Kanban, Calendar, Map, Diagram and Table use explicit component-owned data contracts instead.
 Example data remains limited to 65,536 UTF-8 bytes and each component's existing row limits.
 
 ## `@root`
@@ -111,6 +114,10 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
   to an array of `{lat,lng,label?,id?}` objects (`lat` = latitude, `lng` = longitude, `label` = display text).
   Supply that array in `example_data` and in the runtime payload under the bound key. Do not nest `<Marker>` children or
   paste a full JSON array into the `markers` attribute.
+- `MetricTile` — label/value summary.
+- `Badge` — short status label with tone.
+- `Pill` — compact label with tone.
+- `Table` — columns and rows supplied through data references.
 - `Slot` — placeholder for ids referenced by parent but not yet emitted.
 - `Diagram` — supplied graph with automatic layout, local pan/zoom, and node details. Required `label` and `graph`; optional literal `direction="LR"|"TB"`. See Diagram contract below for the graph schema and complete connected example.
 
@@ -118,7 +125,7 @@ the renderer can address it. Nested tags become adjacency-list children (A2UI-st
 
 - `Grid` — responsive equal-width grid. `columns="1"|"2"|"3"|"4"` (default 2) is the maximum column count. It collapses to fewer columns based on its own available width. `gap="none"|"xs"|"sm"|"md"|"lg"` (default md).
 - `Metric` — shared metric tile. Required `label` and either `value` or `rows` with `aggregate` (see connected filters below); never invent precomputed fields when aggregating supplied rows. `format="text"|"number"|"currency"|"percent"` (default text). Numeric formats require actual finite numbers, not numeric strings. Currency format requires `currency="USD"` or another uppercase three-letter code. Percent values are ratios: 0.68 displays 68%. Null displays an em dash. `tone="neutral"|"positive"|"warning"|"critical"`.
-- `Table` — sortable, paginated data table (10 rows per page). Required `columns` is a literal quoted JSON array of `{key,label,format?,currency?}` objects; do not bind column definitions to runtime data. Required `rows` binds to an array of flat objects with scalar/null cell values. Each row needs a unique nonempty string `id`, or the literal field named by `row_key`. All declared column keys must exist in each row. Formats are text, number, currency, and percent, with the same numeric rules as Metric. `caption?`, `sortable="true"|"false"` (default true). `searchable="true"|"false"` (default false) enables the shared search field: case-insensitive substring matching across formatted visible cells, before pagination. Query changes return to page one; clearing restores all rows. Search is local display state, not a data mutation. Maximum 20 columns and 2000 rows. Example data can include multiple homogeneous rows; runtime can have zero or many rows.
+- `Table` — sortable, paginated data table (10 rows per page). Required `columns` is a literal quoted JSON array or a whole binding to an actual array of `{key,label,format?,currency?}` objects. Static columns may be immutable @data constants; bound JSON strings are invalid. Required `rows` binds to an array of flat objects with scalar/null cell values. Read-only rows need no invented identifier. If `id` (or the literal field named by `row_key`) is supplied, it must be a unique nonempty string. Rendering uses collision-free view-only source-position keys for rows without IDs, without mutating saved data. All declared column keys must exist in each row. Formats are text, number, currency, and percent, with the same numeric rules as Metric. `caption?`, `sortable="true"|"false"` (default true). `searchable="true"|"false"` (default false) enables the shared search field: case-insensitive substring matching across formatted visible cells, before pagination. Query changes return to page one; clearing restores all rows. Search is local display state, not a data mutation. Maximum 20 columns and 2000 rows. Example data can include multiple homogeneous rows; runtime can have zero or many rows.
 - `Link` — an enabled navigation link. Required `label`, `href`; href must be an HTTPS URL without embedded credentials or a same-origin absolute path such as `/agent/c`. Protocol-relative URLs, backslashes, whitespace, and script URLs are rejected. HTTPS links open separately; same-origin paths navigate in the app.
 - `Accordion` — a keyboard-accessible expandable section. Required `title`; child components are the disclosed body. `open="true"|"false"` sets the initial state (default false).
 
@@ -146,6 +153,75 @@ or rewrite the source data to fit a chart.
 ```
 
 Representative example data: `{"adoption":0.68,"contract":120000,"accounts":[{"id":"northstar","name":"Northstar Labs","adoption":0.68}],"methodology":"Synthetic QA data."}`.
+
+### Core component adapters
+
+| Tag | Core component | Allowed attributes in addition to `id` |
+| --- | --- | --- |
+| `Field` | `AFField` | `orientation`, `disabled`, `invalid` |
+| `TextInput` | `AFTextInput` | `bind`, `label`, `description`, `error`, `disabled`, `readOnly`, `placeholder`, `inputSize`, `type` |
+| `TextArea` | `AFTextArea` | `bind`, `label`, `description`, `error`, `disabled`, `readOnly`, `placeholder`, `inputSize`, `rows` |
+| `Dropdown` | `AFDropdown` | `bind`, `label`, `description`, `disabled`, `options`, `placeholder`, `size` |
+| `RadioGroup` | `AFRadio` | `label`, `description`, `disabled`, `size`, `bind`, `options`, `orientation` |
+| `SegmentedControl` | `AFSegmentedControl` | `bind`, `label`, `disabled`, `options`, `size`, `appearance` |
+| `Checkbox` | `AFCheckbox` | `label`, `description`, `disabled`, `size`, `bind` |
+| `Toggle` | `AFToggle` | `label`, `description`, `disabled`, `size`, `bind` |
+| `InlineState` | `AFInlineState` | `message`, `title`, `tone` |
+| `Empty` | `AFEmpty` | `title`, `description`, `loading`, `variant` |
+| `Banner` | `AFBanner` | `title`, `message`, `tone` |
+| `Tooltip` | `AFTooltip` | `content`, `placement` |
+| `Icon` | `AFIcon` | `name`, `label`, `decorative`, `size`, `tone` |
+| `CodeBlock` | `AFCodeBlock` | `code`, `language`, `title`, `wrap`, `showCopy`, `showLineNumbers` |
+
+Editable inputs require `bind` and `label`; single-choice inputs also require `options`.
+`InlineState` and `Banner` require `message`; `Tooltip` requires `content`; `Icon` requires `name`;
+`CodeBlock` requires `code`. Quoted boolean attributes use exactly `"true"` or `"false"`.
+Interpolated booleans must resolve to actual JSON booleans. Rows is a positive integer.
+Only the declared attributes are supported; never pass event handlers, HTML, or styling.
+
+Bindings use `bind="/key"` for one flat top-level key. Each key belongs to one input in the surface.
+Nested bindings must stay inside branches that render children; display leaves such as Text and Slot cannot
+contain bound controls.
+An Empty with bound descendants cannot be loading, because that hides its children.
+Provide an initial string in `example_data` and runtime payload for TextInput/TextArea/Dropdown/RadioGroup/
+SegmentedControl, or a boolean for Checkbox/Toggle. Input binding keys cannot be immutable `@data` constants.
+Missing or incorrectly typed defaults are invalid. There is no automatic numeric conversion.
+Choice options resolve to arrays of `{label: string, value: string, disabled?: boolean}`. Radio options may
+include `description: string`. Values are unique nonempty strings. `""` represents no selection; other selected
+values must match an option. Empty option lists are valid and disable the choice control.
+
+Keep static option arrays in `@data`; do not duplicate their keys in `example_data` or runtime content.
+Dynamic options instead belong in the payload, with representative examples declaring their row shape and a full
+runtime list. Multiple representative rows may be supplied when they improve the preview.
+Required paths are collected from component attributes, text, and bind declarations, never from data string contents.
+
+```text
+@surface membership catalog=basic
+@data
+{"durations":[{"label":"Vacation","value":"vacation"},{"label":"Medical","value":"medical"}],"timings":[{"label":"Immediately","value":"immediately"},{"label":"End of billing cycle","value":"end_of_cycle"}]}
+@root
+<Column id="root">
+  <Dropdown id="duration" label="Freeze duration" bind="/duration" options="{{/durations}}" />
+  <RadioGroup id="timing" label="Cancellation timing" bind="/timing" options="{{/timings}}" />
+  <Button id="confirm" label="Confirm freeze" action="confirm_freeze" submit="true" />
+</Column>
+```
+
+Pair this definition with `example_data={"duration":"vacation","timing":"end_of_cycle"}`. Those changing input
+values remain payload-owned; option constants remain definition-owned.
+
+Input edits stay local to the mounted surface. A submit button calls a host-supplied handler with the action name
+and a snapshot of all bound values; it does not create a server action or save values automatically. Without an
+explicit handler, submission is disabled. The host performs business validation and operations. Source changes and
+unmounting discard local edits. Document/presentation embeds are read-only. Existing buttons without `submit`
+retain their ordinary callback behavior. Button also supports a safe `href`, mutually exclusive with action/submit.
+
+Field composes supported child tags and propagates disabled/invalid state; controls keep their own labels.
+Empty composes an optional title/description and supported child tags. Other new display/input leaves reject
+children. Tooltip accepts content and either a text trigger or exactly one Button child. Icon requires a nonempty
+label unless decorative="true". Use component-supported tone/size enums, not invented aliases.
+CodeBlock displays code from a string attribute: put markup/template code in data and reference it through
+`code="{{/source_code}}"`. Resolved code is never re-interpolated or executed.
 
 Do not invent new component names. Do not embed HTML, CSS, JavaScript, imports, or styling.
 

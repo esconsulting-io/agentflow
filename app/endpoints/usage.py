@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -76,6 +78,7 @@ from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
+from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
@@ -110,6 +113,7 @@ _USAGE_METRICS_SHARED_GATE: bool = USAGE_METRICS_SHARED_GATE
 # The database object owns one tenant pool in this process. Weak keys release
 # the shared reporting gate when the tenant registry evicts that database instance.
 _usage_metric_query_gates: WeakKeyDictionary[DatabaseInterface, asyncio.Semaphore] = WeakKeyDictionary()
+_active_usage_metric_deadline: ContextVar[asyncio.Timeout | None] = ContextVar("usage_metric_deadline", default=None)
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
 _REPORTING_DEADLINE_SECONDS = 15
@@ -211,10 +215,43 @@ def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> 
     return sa.text(windows + "SELECT " + ", ".join(sections))
 
 
-async def _execute_usage_metric_query_batch(
-    db: DatabaseInterface,
-    specs: list[_UsageMetricQuerySpec],
-) -> dict[str, Any]:
+@asynccontextmanager
+async def _usage_metric_deadline() -> AsyncIterator[None]:
+    # A report owns one deadline across aggregation and principal enrichment.
+    # Standalone query batches (including latency stages) own their own budget.
+    if _active_usage_metric_deadline.get() is not None:
+        yield
+        return
+    try:
+        async with asyncio.timeout(_USAGE_METRICS_DEADLINE_SECONDS) as deadline:
+            token = _active_usage_metric_deadline.set(deadline)
+            try:
+                yield
+            finally:
+                _active_usage_metric_deadline.reset(token)
+    except TimeoutError as exc:
+        if not deadline.expired():
+            raise
+        logger.warning("Usage metrics read timed out", event="usage.metrics.timeout")
+        raise HTTPException(
+            status_code=504,
+            detail="Usage reporting is taking too long. Please retry.",
+            headers={"Retry-After": "30"},
+        ) from exc
+
+
+def _bounded_usage_metric_read(
+    read: Callable[_ReportingParams, Awaitable[_ReportingResult]],
+) -> Callable[_ReportingParams, Awaitable[_ReportingResult]]:
+    @wraps(read)
+    async def bounded(*args: _ReportingParams.args, **kwargs: _ReportingParams.kwargs) -> _ReportingResult:
+        async with _usage_metric_deadline():
+            return await read(*args, **kwargs)
+
+    return bounded
+
+
+def _usage_metric_query_gate(db: DatabaseInterface) -> asyncio.Semaphore:
     # A per-request gate lets R concurrent dashboards take 4R connections, and
     # is the default for unmanaged pools: behind a gate shared across requests a
     # fast report waits for every slow report ahead of it, without bound when no
@@ -224,14 +261,21 @@ async def _execute_usage_metric_query_batch(
     # shared per database: usage holds at most four leases and overlapping
     # reports wait on this semaphore instead of the bounded admission wait.
     # The shared gate is taken before any session is opened.
-    admission_leases = sessions_are_admission_leases(db)
-    if _USAGE_METRICS_SHARED_GATE or admission_leases:
+    if _USAGE_METRICS_SHARED_GATE or sessions_are_admission_leases(db):
         semaphore = _usage_metric_query_gates.get(db)
         if semaphore is None:
             semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
             _usage_metric_query_gates[db] = semaphore
-    else:
-        semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+        return semaphore
+    return asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+
+
+async def _execute_usage_metric_query_batch(
+    db: DatabaseInterface,
+    specs: list[_UsageMetricQuerySpec],
+) -> dict[str, Any]:
+    semaphore = _usage_metric_query_gate(db)
+    admission_leases = sessions_are_admission_leases(db)
 
     pending = iter(specs)
     if admission_leases:
@@ -265,19 +309,8 @@ async def _execute_usage_metric_query_batch(
         # waits in the same budget. Without one (the default) the batch waits
         # for its turn: every gate slot is released after one bounded bundle
         # and a worker never holds a slot while waiting for another.
-        async with asyncio.timeout(_USAGE_METRICS_DEADLINE_SECONDS) as deadline:
+        async with _usage_metric_deadline():
             return {name: rows for result in await asyncio.gather(*tasks) for name, rows in result.items()}
-    except TimeoutError as exc:
-        # Only the reporting deadline is "taking too long". A driver timeout
-        # raised by a query is a failure and keeps its pre-deadline handling.
-        if not deadline.expired():
-            raise
-        logger.warning("Usage metrics read timed out", event="usage.metrics.timeout")
-        raise HTTPException(
-            status_code=504,
-            detail="Usage reporting is taking too long. Please retry.",
-            headers={"Retry-After": "30"},
-        ) from exc
     finally:
         # Drain cleanup on failure, deadline, or caller cancellation before
         # returning; no query task may retain a session after its batch exits.
@@ -667,6 +700,7 @@ class UsageMetricsBySubAgent(BaseModel):
 class UsageMetricsByUser(BaseModel):
     user_id: str | None
     principal_type: str
+    principal: PrincipalDisplay | None = None
     requests: int = 0
     failed_requests: int = 0
     input_tokens: int = 0
@@ -2108,6 +2142,7 @@ async def get_usage_summary(
 
 
 @router.get("/metrics", response_model=UsageMetricsResponse)
+@_bounded_usage_metric_read
 async def get_usage_metrics(
     current_user: Annotated[AuthenticatedPrincipal, Depends(_resolve_scoped_budget_principal)],
     range_: Annotated[RangeLiteral, Query(alias="range", description="Time window: 7d|30d|90d|all")] = "7d",
@@ -2145,29 +2180,22 @@ async def get_usage_metrics(
         FROM usage_rows
         """
     )
-    active_users_sql = _usage_query(
+    conversation_activity_sql = _usage_query(
         """
-        SELECT COUNT(DISTINCT user_id) AS active_users
+        SELECT COUNT(DISTINCT user_id) AS active_users,
+               COUNT(*) FILTER (WHERE is_conversation) AS conversations
         FROM (
-            SELECT user_id
+            SELECT user_id, FALSE AS is_conversation
             FROM usage_rows
             WHERE user_id IS NOT NULL
               AND principal_type = 'human'
 
             UNION ALL
 
-            SELECT owner_user_id AS user_id
+            SELECT owner_user_id AS user_id, TRUE AS is_conversation
             FROM conversations
-            WHERE owner_user_id IS NOT NULL
-              AND created_at >= :history_since
-        ) active_user_rows
-        """
-    )
-    conversations_total_sql = sa.text(
-        """
-        SELECT COUNT(*) AS conversations
-        FROM conversations
-        WHERE created_at >= :history_since
+            WHERE created_at >= :history_since
+        ) activity_rows
         """
     )
     tool_totals_sql = sa.text(
@@ -2757,8 +2785,7 @@ async def get_usage_metrics(
             scope_usage_metrics_queries(
                 [
                     ("usage_totals", usage_totals_sql, params, "one"),
-                    ("active_users", active_users_sql, params, "one"),
-                    ("conversations_total", conversations_total_sql, params, "one"),
+                    ("conversation_activity", conversation_activity_sql, params, "one"),
                     ("tool_totals", tool_totals_sql, params, "one"),
                     ("latency_totals", latency_totals_sql, params, "one"),
                     ("feedback_totals", feedback_totals_sql, params, "one"),
@@ -2798,8 +2825,7 @@ async def get_usage_metrics(
         )
         raise HTTPException(status_code=500, detail="Failed to load usage metrics") from exc
     usage_totals_row = metric_rows["usage_totals"]
-    active_users_row = metric_rows["active_users"]
-    conversations_total_row = metric_rows["conversations_total"]
+    conversation_activity_row = metric_rows["conversation_activity"]
     tool_totals_row = metric_rows["tool_totals"]
     latency_totals_row = metric_rows["latency_totals"]
     feedback_totals_row = metric_rows["feedback_totals"]
@@ -2835,7 +2861,7 @@ async def get_usage_metrics(
     total_tokens = input_tokens + output_tokens
     embedding_requests = int(usage_totals_row["embedding_requests"])
     embedding_cost_usd = _money(usage_totals_row["embedding_cost_usd"])
-    active_users = int(active_users_row["active_users"])
+    active_users = int(conversation_activity_row["active_users"])
     tool_calls = int(tool_totals_row["tool_calls"])
     failed_tool_calls = int(tool_totals_row["failed_tool_calls"])
     successful_tool_calls = int(tool_totals_row["successful_tool_calls"])
@@ -2858,7 +2884,7 @@ async def get_usage_metrics(
         embedding_requests=embedding_requests,
         embedding_cost_usd=embedding_cost_usd,
         active_users=active_users,
-        conversations=int(conversations_total_row["conversations"]),
+        conversations=int(conversation_activity_row["conversations"]),
         tool_calls=tool_calls,
         failed_tool_calls=failed_tool_calls,
         tool_success_rate=_execution_success_rate(successful_tool_calls, failed_tool_calls),
@@ -3064,6 +3090,19 @@ async def get_usage_metrics(
             item.user_id or "",
         ),
     )[:top_limit]
+
+    principal_ids = [row.user_id for row in by_user if row.user_id is not None]
+    profiles: dict[str, PrincipalDisplay] = {}
+    if principal_ids:
+        async with _usage_metric_query_gate(db), db.async_session_factory() as profile_session:
+            profiles = await load_principal_displays(
+                profile_session,
+                tenant_name=tenant,
+                principal_ids=principal_ids,
+                partition_keys=None if entitlement.mode == "all" else entitlement.conversation_scope_partition_keys,
+            )
+    for item in by_user:
+        item.principal = profiles.get(item.user_id) if item.user_id is not None else None
 
     by_agent_index: dict[str, UsageMetricsByAgent] = {}
 

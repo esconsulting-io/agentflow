@@ -3,6 +3,8 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.extensions.request_profiles import (
     RequestUserProfile,
@@ -35,10 +37,12 @@ _BROWSER_LOCATION_PASSTHROUGH_FIELDS = frozenset(
 _BROWSER_LOCATION_SCALAR_TYPES = (str, int, float, bool)
 
 
-async def _load_user_settings(user_id: str) -> dict[str, Any]:
+async def _load_user_settings(user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:
     """Load the canonical merged user settings document."""
     settings_service = await get_settings_service()
-    return await settings_service.get_settings(user_id=user_id)
+    if session is None:
+        return await settings_service.get_settings(user_id=user_id)
+    return await settings_service.get_settings(user_id=user_id, session=session)
 
 
 def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:

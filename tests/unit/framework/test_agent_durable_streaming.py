@@ -2529,6 +2529,7 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     retire_artifacts.assert_not_awaited()
     assert "resp_attempt_1" not in persisted_response_ids
     for request in requests[1:]:
+        assert request["tool_choice"] == "none"
         assert "previous_response_id" not in request["response_metadata"]
         response_input = LiteLLMService._messages_to_responses_input(request["messages"], model="openai/gpt-5.4")
         assert not any(item.get("type") in {"function_call", "function_call_output"} for item in response_input)
@@ -2553,6 +2554,75 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
         assert errors[0].content["error_message"] == (
             "I couldn't create a valid result after trying to correct it. Please try again."
         )
+
+
+@pytest.mark.parametrize("repair_attempts", [0, 1])
+def test_released_turn_checkpoint_upgrade_preserves_completed_repairs(repair_attempts):
+    previous = _run_state_for_finish_reason()
+    previous.turn_state.turn = 1
+    previous.turn_state.generation_repair_attempts = repair_attempts
+    legacy = previous.capture_turn_budget_checkpoint()
+    legacy["version"] = 1
+    del legacy["generated_artifact_repair_pending"]
+    resumed = _run_state_for_finish_reason()
+    resumed.restore_turn_budget_checkpoint(legacy)
+    assert resumed.turn_state.turn == 1
+    assert resumed.turn_state.generation_repair_attempts == repair_attempts
+    assert resumed.capture_turn_budget_checkpoint() == {
+        **legacy,
+        "version": 2,
+        "generated_artifact_repair_pending": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_artifact_repair_after_checkpoint_resume_refuses_tool_calls_and_clears_continuation(monkeypatch):
+    agent = Agent(name="ArtifactRepairGuard")
+    previous = _run_state_for_finish_reason()
+    previous.turn_state.turn = 1
+    previous.turn_state.generation_repair_attempts = 1
+    previous.turn_state.generated_artifact_repair_pending = True
+    state = _run_state_for_finish_reason()
+    state.restore_turn_budget_checkpoint(previous.capture_turn_budget_checkpoint())
+    state.response_chain = SimpleNamespace(record=AsyncMock())
+    dispatched = []
+
+    async def provider_turn(_context, **kwargs):
+        assert kwargs["params"].tool_choice == "none"
+        yield (
+            None,
+            ChatTurnResult(
+                content="",
+                tool_calls=[{"id": "call_unrequested_edit", "function": {"name": "edit_file", "arguments": "{}"}}],
+                reasoning=None,
+                content_start_seq=None,
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def dispatch(**kwargs):
+        dispatched.extend(kwargs["turn_result"].tool_calls)
+        if False:
+            yield
+
+    monkeypatch.setattr(agent, "_process_chat_turn", provider_turn)
+    monkeypatch.setattr(agent, "_dispatch_tool_calls", dispatch)
+    context = ExecutionContext(call_id="repair_guard", root_call_id="repair_guard")
+    results = [
+        result
+        async for result in agent._run_turn(
+            context=context, run_state=state, conversation_part_ids_appended_as_continuations=set()
+        )
+    ]
+    assert dispatched == []
+    state.response_chain.record.assert_awaited_once_with({})
+    event, outcome = results[-1]
+    assert outcome == TurnOutcome.FAIL
+    assert event is not None and event.type == EventType.ERROR
+    assert event.content["error_type"] == "GeneratedContentValidationError"
+    assert event.content["error_message"] == (
+        "I couldn't create a valid result after trying to correct it. Please try again."
+    )
 
 
 @pytest.mark.asyncio

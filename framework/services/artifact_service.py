@@ -18,6 +18,7 @@ import sqlalchemy as sa
 
 from framework.artifacts import Artifact, get_artifact
 from framework.artifacts.assets import validate_a2mdx_assets
+from framework.artifacts.catalog import get_artifact_labels
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, current_artifact_authoring_scope
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
@@ -27,6 +28,7 @@ from framework.artifacts.context_writer import (
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     a2mdx_asset_references,
+    is_generated_custom_artifact_type,
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.defaults import (
@@ -889,6 +891,15 @@ class ArtifactService:
             artifact.id: artifact for artifact in await db.get_artifacts_by_ids(conversation_id, artifact_ids)
         }
         descriptors: list[dict[str, Any]] = []
+        untitled_custom_types = sorted(
+            {
+                artifact.artifact_type
+                for artifact in artifacts_by_id.values()
+                if is_generated_custom_artifact_type(artifact.artifact_type)
+                and not (isinstance(artifact.content.get("title"), str) and artifact.content["title"].strip())
+            }
+        )
+        custom_labels = await get_artifact_labels(db, untitled_custom_types) if untitled_custom_types else {}
         for artifact_id in artifact_ids:
             artifact = artifacts_by_id.get(artifact_id)
             if artifact is None:
@@ -904,6 +915,11 @@ class ArtifactService:
                 "artifact_type": artifact.artifact_type,
             }
             title = artifact_title(artifact.content)
+            if is_generated_custom_artifact_type(artifact.artifact_type):
+                title_value = artifact.content.get("title")
+                title = title_value if isinstance(title_value, str) and title_value.strip() else None
+                if title is None:
+                    title = custom_labels.get(artifact.artifact_type, "Custom Artifact")
             if title is not None:
                 descriptor["title"] = title
             descriptors.append(descriptor)

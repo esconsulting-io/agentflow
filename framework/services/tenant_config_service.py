@@ -61,12 +61,12 @@ logger = get_logger()
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 
 
-async def get_tenant_chat_settings() -> dict[str, Any]:
+async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> dict[str, Any]:
     """Read shared preferences without creating state or caching across workers."""
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         return (
-            await session.execute(
+            await scoped.execute(
                 sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID)"),
                 {"id": _SINGLETON_ID},
             )

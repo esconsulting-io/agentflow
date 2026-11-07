@@ -1350,6 +1350,30 @@ class ArtifactMiddleware:
             self._clear_pending_partial_tag_scan()
             self._advance_markdown_code_context(output)
 
+            if (
+                tag_type in self._known_artifact_types()
+                and not self._artifact_type_is_allowed(tag_type)
+                and any(
+                    attr.group(1) == "id" and ARTIFACT_ID_PATTERN.fullmatch(attr.group(3))
+                    for attr in _HTML_ATTR_PATTERN.finditer(tag_start)
+                )
+            ):
+                self.generation_feedback = (
+                    f"The requested {tag_type} artifact revision was not saved: this artifact type is not assigned "
+                    "to this agent. No artifact was read or changed. Do not emit another revision tag or claim "
+                    "that the update succeeded. Return an unsaved proposal in plain text to the parent; an agent "
+                    "assigned this artifact type must emit and save the complete revision itself. An existing "
+                    "artifact reference only presents saved content and does not apply your proposed changes."
+                )
+                logger.warning(
+                    "Rejected artifact revision outside the authoring catalog",
+                    event="artifact.generation.unavailable_revision",
+                    data={"artifact_type": tag_type, "conversation_id": self.conversation_id},
+                )
+                self.buffer = ""
+                self._reset_current_tag_state()
+                return prefix + output
+
             # Streaming artifact tags become visible immediately with an in-progress marker.
             if tag_type in self._known_artifact_types():
                 try:
@@ -1387,7 +1411,7 @@ class ArtifactMiddleware:
         if partial_open_with_attrs_match:
             partial_tag_type = partial_open_with_attrs_match.group(1)
             if (
-                partial_tag_type in self._buffered_tags()
+                partial_tag_type in self._partial_tag_candidates()
                 or partial_tag_type in {ARTIFACT_REF_TAG_NAME, ARTIFACT_MARKER_TAG_NAME}
             ) and (
                 partial_tag_type == ARTIFACT_MARKER_TAG_NAME
@@ -1633,7 +1657,7 @@ class ArtifactMiddleware:
         return self._partial_opener_text_is_viable(partial_tag)
 
     def _partial_tag_candidates(self) -> set[str]:
-        return self._buffered_tags() | {ARTIFACT_REF_TAG_NAME, ARTIFACT_MARKER_TAG_NAME}
+        return self._buffered_tags() | self._known_artifact_types() | {ARTIFACT_REF_TAG_NAME, ARTIFACT_MARKER_TAG_NAME}
 
     def _partial_opener_text_is_viable(self, text: str) -> bool:
         """Return True only while ``text`` can still become a buffered tag.

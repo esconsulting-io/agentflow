@@ -18,7 +18,11 @@ from typing import Any
 
 from sqlalchemy import text
 
-from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
+from config.settings import (
+    AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED,
+    AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
+    MAIN_AGENT_NAME,
+)
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.agents.identity import is_main_agent
@@ -32,6 +36,7 @@ from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.extensions.catalog_exposure import exposed_tool_name_count
 from framework.models.agent_models import AgentConfig
+from framework.observability.tracing import start_span
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_child_ids,
@@ -274,11 +279,9 @@ class DatabaseBackedRegistry:
         """
         Lazily initialize name-to-id mappings for the current tenant.
 
-        On first access for a tenant, runs the tenant bootstrap (idempotent
-        system data sync) then queries the DB to populate the name->id cache.
-
-        Concurrent first-requests for the same tenant are serialized by a
-        per-tenant lock so bootstrap_tenant() runs exactly once.
+        First access loads the name-to-ID cache from the database. Runtime
+        catalog sync, when enabled, runs before the load. Concurrent first
+        requests for the same tenant share the initialization lock.
         """
         tenant_key = self._tenant_key()
         self._enforce_bootstrap_retry_backoff(tenant_key)
@@ -298,7 +301,7 @@ class DatabaseBackedRegistry:
                 tenant_initialization=True,
             )
 
-            if tenant_key not in self._bootstrapped_tenants:
+            if AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED and tenant_key not in self._bootstrapped_tenants:
                 from framework.bootstrap.tenant_bootstrap import (
                     TenantBootstrapError,
                     bootstrap_tenant,
@@ -332,6 +335,12 @@ class DatabaseBackedRegistry:
 
             try:
                 agents = await db.list_agents(limit=None)
+                if not AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED and not any(is_main_agent(agent) for agent in agents):
+                    raise TenantRegistryUnavailable(
+                        f"Tenant catalog is missing active '{MAIN_AGENT_NAME}'. Run the managed catalog sync.",
+                        tenant_key=tenant_key,
+                        operation="load_agent_names",
+                    )
                 self._name_to_id_cache[tenant_key] = {}
                 for agent in agents:
                     self._cache_agent_name(tenant_key, agent)
@@ -347,7 +356,7 @@ class DatabaseBackedRegistry:
                 ) from exc
 
     async def ensure_tenant_ready(self) -> None:
-        """Run first-request tenant bootstrap and honor its deferred-retry backoff.
+        """Load the tenant registry, honoring any deferred runtime bootstrap.
 
         Metadata reads that bypass the registry call this before opening their
         own lease. Once the tenant is initialized it is an in-memory check.
@@ -624,7 +633,8 @@ class DatabaseBackedRegistry:
 
             if use_cache and self._cache_enabled:
                 tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
-            agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+            with start_span("agent.registry.build_runtime"):
+                agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
             if _cached_agent_id(agent) != agent_id:
                 raise AgentRegistryUnavailable(
                     "Agent registry built an agent with a mismatched id.",

@@ -62,7 +62,7 @@ Map supports literal basemap="overview"|"light"|"streets" (default overview); us
 
 For local text copying, use a self-closing Button with literal action="copy", a nonempty label and a string value
 (literal or binding). Copy preserves whitespace and Unicode, reports browser success/failure, and never submits a
-Form or invokes a tool. Alternatively, a Button can declare call="/published-operation/{artifact_id}", input="{{/request}}" (object), and result="{{/response}}" (saved data). Use only published operations; never invent endpoints or credentials. Agent calls use /artifacts/{artifact_id}/call-agent. A call button inside Form includes its validated inputs and replaces the implicit submit button. Buttons without an action or call are disabled display-only.
+Form or invokes a tool. Alternatively, a Button can declare call="/published-operation/{artifact_id}", input="{{/request}}" (object), and result="{{/response}}" (saved data). Use only published operations; never invent endpoints or credentials. Agent calls use /artifacts/{artifact_id}/call-agent. A call button inside Form includes its validated inputs and replaces the implicit submit button. Buttons without an action, call or href are disabled display-only.
 
 For ordered guided content, use Steps with direct Step children and a nonempty label/title. The shared navigator numbers
 titles and supplies Back/Next. Keep selection local; embedded forms submit explicitly. Do not nest Steps inside Tabs,
@@ -100,3 +100,18 @@ IDs as if they granted access. Reusable type examples must reference existing te
 If validation reports an unavailable or incompatible reference, correct that field using a real uploaded/generated
 file and retry. Do not present rejected content or claim a save before success. Browser codec/decode and transport
 failures can still occur; metadata validation does not transcode files or prove that stored bytes are decodable.
+
+Core input and display components are also supported: MetricTile, Badge, Pill, Field, TextInput, TextArea, Dropdown,
+RadioGroup, SegmentedControl, Checkbox, Toggle, InlineState, Empty, Banner, Tooltip, Icon and CodeBlock.
+Core controls use a unique flat `bind="/key"` and a label. Initial string/boolean values belong in example_data
+and runtime payload, never in immutable constants. Choice options are arrays of unique nonempty string values
+and labels, with optional boolean disabled; RadioGroup may include a description.
+Optional @data between @surface and @root holds immutable reusable constants only (for example static option lists
+and code samples). Constants and example_data/runtime keys must be disjoint; collisions are rejected, never overlaid.
+Every changing row, attachment reference and bound input value remains in the authoritative payload.
+Host-action Buttons may use action and submit="true" to send input values to an explicitly configured host handler;
+they do not create a backend action. Without a host handler they are disabled. href cannot combine with action,
+submit, call or value. Existing copy and published call buttons retain their own exact contracts.
+Field groups controls. Tooltip takes text or one Button child. Icon needs a label unless decorative="true".
+CodeBlock binds code as data, preserving literal markup and template braces. TextInput/TextArea and choices bind
+strings; Checkbox/Toggle bind booleans. Never hide bound controls inside leaves or a loading Empty container.

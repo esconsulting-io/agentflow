@@ -19,6 +19,7 @@ import re
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import (
+    AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
     AGENTFLOW_STRICT_DISCOVERY,
     LLM_STREAM_FIRST_CHUNK_TIMEOUT,
     MAIN_AGENT_NAME,
@@ -379,16 +380,17 @@ class Application:
                     logger.error("Database health check failed during pre-warming", exc_info=False)
                     return
 
-                from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+                if AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED:
+                    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
-                bootstrap_result = await bootstrap_tenant(tenant_db)
-                if bootstrap_result.deferred:
-                    self.registry._defer_tenant_bootstrap(tenant_name)
-                    self._record_tenant_unready(tenant_name, _TENANT_BOOTSTRAP_DEFERRED_REASON)
-                    logger.warning(f"Tenant bootstrap deferred for '{tenant_name}'; the next request will retry")
-                    return
-                self.registry._bootstrap_deferred_tenants.discard(tenant_name)
-                self.registry._bootstrapped_tenants.add(tenant_name)
+                    bootstrap_result = await bootstrap_tenant(tenant_db)
+                    if bootstrap_result.deferred:
+                        self.registry._defer_tenant_bootstrap(tenant_name)
+                        self._record_tenant_unready(tenant_name, _TENANT_BOOTSTRAP_DEFERRED_REASON)
+                        logger.warning(f"Tenant bootstrap deferred for '{tenant_name}'; the next request will retry")
+                        return
+                    self.registry._bootstrap_deferred_tenants.discard(tenant_name)
+                    self.registry._bootstrapped_tenants.add(tenant_name)
 
                 await self.registry.initialize()
                 agent_count = await self.registry.get_agent_count()

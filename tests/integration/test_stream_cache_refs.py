@@ -16,6 +16,7 @@ import pytest
 
 from framework.artifacts import artifact
 from framework.artifacts.defaults import get_artifact_default, register_default
+from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import set_tenant_context
@@ -133,7 +134,10 @@ async def test_view_ref_split_across_deltas_is_resolved_whole_and_never_leaked(c
     middleware = _middleware(conversation_id)
 
     assert await _stream(middleware, chunks) == "Here are the records:\n\n"
-    assert "cr_0123456789ab is not a cached result issued in this conversation" in _feedback(middleware)
+    feedback = _feedback(middleware)
+    assert "ref is not a dataset issued in this conversation" in feedback
+    assert '<table ref="cr_0123456789ab" />' in feedback
+    assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
 
 @pytest.mark.parametrize(
@@ -152,7 +156,10 @@ async def test_view_ref_is_held_across_real_token_boundaries(conversation_id, ta
     middleware = _middleware(conversation_id)
 
     assert await _stream(middleware, chunks) == "Trend:\n\n"
-    assert f"The <{tag}> tag could not be rendered" in _feedback(middleware)
+    feedback = _feedback(middleware)
+    assert "ref is not a dataset issued in this conversation" in feedback
+    assert f'<{tag} ref="cr_0123456789ab" />' in feedback
+    assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
 
 @pytest.mark.parametrize(
@@ -160,13 +167,23 @@ async def test_view_ref_is_held_across_real_token_boundaries(conversation_id, ta
     [["Trend", ":\n\n", "<s", "park", "line"], ["T", "rend", ":\n\n", "<", "spark", "line"]],
     ids=["sparkline_o200k", "sparkline_cl100k"],
 )
-async def test_sparkline_ref_expands_across_real_token_boundaries(conversation_id, chunks):
-    cache_id = await _cache(conversation_id, {"values": [10, 20]}, tool_name="any_cached_tool")
-    tokens = [*chunks, " ref", '="', cache_id[:6], cache_id[6:], '"', " />\n\n", "Done", "."]
+async def test_sparkline_json_saves_across_real_token_boundaries(conversation_id, chunks):
+    await bootstrap_tenant(await get_database())
+    tokens = [*chunks, ">", json.dumps({"values": [10, 20]}), "</sparkline>\n\n", "Done", "."]
+    middleware = _middleware(conversation_id)
+    result = await _stream(middleware, tokens)
 
-    result = await _stream(_middleware(conversation_id), tokens)
-
-    assert result == 'Trend:\n\n<sparkline>{"values": [10, 20]}</sparkline>\n\nDone.'
+    (saved,) = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    assert saved.artifact_type == "sparkline"
+    assert saved.content["values"] == [10, 20]
+    assert saved.state["stream_status"] == "complete"
+    (marker,) = list(iter_artifact_markers(result))
+    assert marker["artifact_id"] == saved.id
+    assert marker["artifact_type"] == "sparkline"
+    assert marker["renderable"] == "true"
+    assert result.startswith("Trend:\n\n") and result.endswith("\n\nDone.")
+    assert "<sparkline" not in result
+    assert middleware.generation_feedback is None
 
 
 async def test_extension_unbuffered_tag_ref_expands_when_split(conversation_id):

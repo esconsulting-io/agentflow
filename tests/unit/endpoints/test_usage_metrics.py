@@ -1,4 +1,6 @@
 import asyncio
+from collections import defaultdict
+from contextlib import suppress
 from datetime import datetime
 from types import SimpleNamespace
 from typing import cast
@@ -26,6 +28,7 @@ from app.endpoints.usage import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database import DatabaseInterface
+from framework.database.connection import set_current_tenant
 from framework.database.migration_models import ConversationPart
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services.execution_contract import (
@@ -48,6 +51,9 @@ class _FakeMetricRows:
     def all(self) -> object:
         return self.payload
 
+    def __iter__(self):
+        return iter(cast(list[dict[str, object]], self.payload))
+
 
 class _FakeMetricSession:
     def __init__(self, db: "_FakeMetricDb") -> None:
@@ -60,13 +66,15 @@ class _FakeMetricSession:
         self.db.sessions_closed += 1
 
     async def execute(self, _statement: sa.TextClause, params: dict[str, object]) -> _FakeMetricRows:
-        name = str(params.get("name", "blocked"))
+        name = "profiles" if "ids" in params else str(params.get("name", "blocked"))
         self.db.active += 1
         self.db.peak = max(self.db.peak, self.db.active)
         try:
             if failure := self.db.failures.get(name):
                 raise failure
-            if self.db.wait_for_release:
+            if name == "profiles":
+                self.db.profile_read_started.set()
+            if self.db.wait_for_release or name in self.db.blocked_queries:
                 if self.db.active == _USAGE_METRICS_QUERY_CONCURRENCY:
                     self.db.at_concurrency_limit.set()
                 await self.db.release_queries.wait()
@@ -84,12 +92,57 @@ class _FakeMetricDb:
         self.payloads: dict[str, object] = {}
         self.failures: dict[str, Exception] = {}
         self.wait_for_release = False
+        self.blocked_queries: set[str] = set()
+        self.profile_read_started = asyncio.Event()
         self.at_concurrency_limit = asyncio.Event()
         self.release_queries = asyncio.Event()
 
     def async_session_factory(self) -> _FakeMetricSession:
         self.sessions_opened += 1
         return _FakeMetricSession(self)
+
+
+def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, reports: int = 1) -> FastAPI:
+    principal = authenticated_principal_fixture(user_id="report-owner", tenant_name="tenant")
+    completed = 0
+    batches_finished = asyncio.Event()
+
+    async def named_database_results(database, specs):
+        nonlocal completed
+        tagged = []
+        for name, _statement, _params, mode in specs:
+            if mode == "one":
+                db.payloads[name] = defaultdict(int)
+            elif name == "usage_by_user":
+                db.payloads[name] = [defaultdict(int, user_id=principal.user_id, principal_type="human")]
+            else:
+                db.payloads[name] = []
+            tagged.append((name, sa.text("SELECT 1"), {"name": name}, mode))
+        result = await _execute_usage_metric_query_batch(database, tagged)
+        completed += 1
+        if completed == reports:
+            batches_finished.set()
+        await batches_finished.wait()
+        return result
+
+    async def allow_admin(_user: AuthenticatedPrincipal, *, detail: str) -> None:
+        pass
+
+    async def get_db() -> DatabaseInterface:
+        return cast(DatabaseInterface, db)
+
+    async def verified_principal():
+        set_current_tenant(principal.tenant_name)
+        return principal
+
+    db.payloads["profiles"] = []
+    monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
+    monkeypatch.setattr(usage_endpoint, "get_database", get_db)
+    monkeypatch.setattr(usage_endpoint, "_execute_usage_metric_query_batch", named_database_results)
+    app = FastAPI()
+    app.include_router(usage_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[usage_endpoint._resolve_scoped_budget_principal] = verified_principal
+    return app
 
 
 def test_failed_execution_call_case_counts_only_failed_status() -> None:
@@ -377,11 +430,13 @@ async def test_usage_metrics_busy_tenant_does_not_block_another_database() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["deadline", "cancel"])
+@pytest.mark.parametrize("stage", ["metric_queries", "principal_profiles"])
 async def test_usage_metrics_http_request_releases_sessions_when_stopped(
-    monkeypatch: pytest.MonkeyPatch, stop: str
+    monkeypatch: pytest.MonkeyPatch, stop: str, stage: str
 ) -> None:
     db = _FakeMetricDb()
-    db.wait_for_release = True
+    db.wait_for_release = stage == "metric_queries"
+    db.blocked_queries = {"profiles"}
     deadline = asyncio.timeout(None)
 
     def controlled_timeout(seconds: float | None) -> asyncio.Timeout:
@@ -393,25 +448,18 @@ async def test_usage_metrics_http_request_releases_sessions_when_stopped(
         monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", 15)
     monkeypatch.setattr(usage_endpoint, "asyncio", SimpleNamespace(**(vars(asyncio) | {"timeout": controlled_timeout})))
 
-    async def allow_admin(_user: AuthenticatedPrincipal, *, detail: str) -> None:
-        pass
-
-    async def get_db() -> DatabaseInterface:
-        return cast(DatabaseInterface, db)
-
-    monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
-    monkeypatch.setattr(usage_endpoint, "get_database", get_db)
-    app = FastAPI()
-    app.include_router(usage_endpoint.router, prefix="/api/v1")
-    app.dependency_overrides[usage_endpoint._resolve_scoped_budget_principal] = lambda: authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|admin"), email="admin@example.com", tenant_name="tenant"
-    )
+    app = _metric_http_app(monkeypatch, db)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        request = asyncio.create_task(client.get("/api/v1/admin/usage/metrics?range=30d"))
+        request = asyncio.create_task(client.get("/api/v1/admin/usage/metrics?range=all"))
         try:
-            await asyncio.wait_for(db.at_concurrency_limit.wait(), timeout=5)
+            started = db.at_concurrency_limit if stage == "metric_queries" else db.profile_read_started
+            await asyncio.wait_for(started.wait(), timeout=5)
             if stop == "deadline":
-                deadline.reschedule(0)
+                # A deadline incorrectly closed before enrichment must still
+                # finish the report, so the HTTP status exposes the failure.
+                with suppress(RuntimeError):
+                    deadline.reschedule(0)
+                db.release_queries.set()
                 response = await asyncio.wait_for(request, timeout=5)
                 assert response.status_code == 504
                 assert response.json() == {"detail": "Usage reporting is taking too long. Please retry."}
@@ -421,11 +469,43 @@ async def test_usage_metrics_http_request_releases_sessions_when_stopped(
                 with pytest.raises(asyncio.CancelledError):
                     await request
             assert db.active == 0
-            assert db.sessions_opened == db.sessions_closed == _USAGE_METRICS_QUERY_CONCURRENCY
+            assert db.sessions_opened == db.sessions_closed
+            if stage == "metric_queries":
+                assert db.sessions_opened == _USAGE_METRICS_QUERY_CONCURRENCY
         finally:
             request.cancel()
             db.release_queries.set()
             await asyncio.gather(request, return_exceptions=True)
+
+
+async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeMetricDb()
+    monkeypatch.setattr(usage_endpoint, "sessions_are_admission_leases", lambda _db: True)
+    app = _metric_http_app(monkeypatch, db)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert response.status_code == 200
+    assert db.profile_read_started.is_set()
+    assert db.sessions_opened == db.sessions_closed == 29
+
+
+async def test_usage_principal_reads_share_the_reporting_connection_limit(monkeypatch: pytest.MonkeyPatch):
+    db = _FakeMetricDb()
+    db.blocked_queries = {"profiles"}
+    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    app = _metric_http_app(monkeypatch, db, reports=8)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        requests = [asyncio.create_task(client.get("/api/v1/admin/usage/metrics?range=all")) for _ in range(8)]
+        try:
+            await asyncio.wait_for(db.at_concurrency_limit.wait(), timeout=5)
+            assert db.peak == _USAGE_METRICS_QUERY_CONCURRENCY
+        finally:
+            db.release_queries.set()
+            responses = await asyncio.gather(*requests)
+        assert all(response.status_code == 200 for response in responses)
+        assert db.active == 0
+        assert db.sessions_opened == db.sessions_closed
 
 
 @pytest.mark.asyncio

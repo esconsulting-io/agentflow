@@ -6,8 +6,10 @@ cancellation registry.
 """
 
 import asyncio
+import contextlib
 import fnmatch
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -25,7 +27,11 @@ from framework.cancellation import (
     register_call,
     wait_for_call_inactive,
 )
-from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_BLOCKED,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 
 pytestmark = [pytest.mark.core]
 
@@ -57,6 +63,7 @@ class _FakeRedis:
         self.values: dict[str, str] = {}
         self.scan_returns_bytes = False
         self.raise_on_setex = False
+        self.mget_calls: list[list[str]] = []
 
     async def setex(self, key: str, _ttl: int, value: str) -> None:
         if self.raise_on_setex:
@@ -66,8 +73,37 @@ class _FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
 
+    async def mget(self, keys: list[str]) -> list[str | None]:
+        self.mget_calls.append(keys)
+        return [self.values.get(key) for key in keys]
+
     async def delete(self, key: str) -> None:
         self.values.pop(key, None)
+
+    async def eval(self, script, _key_count, key, generation, *_args):
+        raw = self.values.get(key)
+        if raw is None or json.loads(raw)["generation"] != generation:
+            return 0
+        if "redis.call('DEL'" in script:
+            self.values.pop(key)
+        return 1
+
+    def pipeline(self, *, transaction):
+        assert transaction is False
+        redis = self
+
+        class Pipeline:
+            def __init__(self):
+                self.commands = []
+
+            def eval(self, *args):
+                self.commands.append(args)
+                return self
+
+            async def execute(self):
+                return [await redis.eval(*args) for args in self.commands]
+
+        return Pipeline()
 
     async def scan_iter(self, pattern: str):
         for key in list(self.values):
@@ -98,9 +134,19 @@ class TestCancellationCore:
         # surviving into test_cancel_all_calls). Flush both before and after.
         await _flush_distributed_cancel_keys()
         ACTIVE_CALLS.clear()
-        yield
-        ACTIVE_CALLS.clear()
-        await _flush_distributed_cancel_keys()
+        try:
+            yield
+        finally:
+            ACTIVE_CALLS.clear()
+            poller = cancellation_module._distributed_poll_task
+            if poller is not None:
+                poller.cancel()
+                try:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await poller
+                finally:
+                    cancellation_module._distributed_poll_task = None
+            await _flush_distributed_cancel_keys()
 
     @pytest.mark.asyncio
     async def test_register_and_deregister_call(self):
@@ -255,34 +301,121 @@ class TestCancellationCore:
         assert await get_active_calls(tenant="tenant-a", user_id="user-a") == ["remote-bytes"]
 
     @pytest.mark.asyncio
-    async def test_distributed_cancellation_poll_survives_transient_redis_error(self, monkeypatch):
-        attempts = 0
+    @pytest.mark.parametrize("call_count", [1, 10, 129])
+    async def test_worker_polls_remote_cancellations_in_bounded_batches_after_redis_error(
+        self, monkeypatch, call_count
+    ):
+        class RecoveringRedis(_FakeRedis):
+            async def mget(self, keys):
+                if not self.mget_calls:
+                    self.mget_calls.append(keys)
+                    raise RuntimeError("redis blip")
+                return await super().mget(keys)
 
-        async def _distributed_cancel_outcome(_call_id, _generation=None, **_owner):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise RuntimeError("redis blip")
-            return TERMINAL_OUTCOME_USER_STOPPED
+        redis = RecoveringRedis()
 
-        async def _fast_sleep(_seconds):
+        async def get_redis():
+            return redis
+
+        async def fast_sleep(_seconds):
             return None
 
-        monkeypatch.setattr(cancellation_module, "_distributed_cancel_outcome", _distributed_cancel_outcome)
-        monkeypatch.setattr(cancellation_module.asyncio, "sleep", _fast_sleep)
+        monkeypatch.setattr(cancellation_module, "_get_redis", get_redis)
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", fast_sleep)
+        tokens = []
+        for index in range(call_count):
+            call_id = f"remote-{index}"
+            token = await register_call(call_id, tenant="tenant-a", user_id="owner")
+            tokens.append(token)
+            generation = json.loads(redis.values[cancellation_module._active_key(call_id)])["generation"]
+            key = cancellation_module._cancel_key(call_id)
+            redis.values[key] = json.dumps(
+                {
+                    "tenant": "tenant-a",
+                    "user_id": "owner",
+                    "generation": generation,
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                }
+            )
 
-        token = asyncio.Event()
-        ACTIVE_CALLS["call-after-blip"] = cancellation_module._ActiveCall(
-            token=token,
-            registered_at=0,
-            tenant=None,
-            user_id=None,
-            generation="gen-blip",
+        poll_task = cancellation_module._distributed_poll_task
+        assert poll_task is not None
+        await poll_task
+
+        assert all(token.is_set() for token in tokens)
+        batch_sizes = [min(call_count, 128)] + ([1] if call_count == 129 else [])
+        assert [len(keys) for keys in redis.mget_calls] == [batch_sizes[0], *batch_sizes]
+
+    @pytest.mark.asyncio
+    async def test_batched_activity_leases_keep_stopped_producers_and_fail_closed_on_replacement_and_outage(
+        self, monkeypatch
+    ):
+        """One renewal RPC owns multiple calls, including Stop cleanup; delayed replies cannot extend authority."""
+        clock = SimpleNamespace(now=100.0)
+        attempts = []
+
+        class LeaseRedis(_FakeRedis):
+            def pipeline(self, *, transaction):
+                pipeline = super().pipeline(transaction=transaction)
+                execute = pipeline.execute
+
+                async def execute_with_faults():
+                    attempts.append((clock.now, [command[2] for command in pipeline.commands]))
+                    if len(attempts) >= 3:
+                        raise ConnectionError("renewal unavailable")
+                    if len(attempts) == 2:
+                        key = cancellation_module._active_key("lease-replaced")
+                        owner = json.loads(self.values[key])
+                        owner["generation"] = "replacement"
+                        self.values[key] = json.dumps(owner)
+                    results = await execute()
+                    clock.now += 5  # Dispatch, not completion, starts the renewed lease.
+                    return results
+
+                pipeline.execute = execute_with_faults
+                return pipeline
+
+        redis = LeaseRedis()
+
+        async def get_redis():
+            return redis
+
+        async def advance_poll(_seconds):
+            clock.now += 17 if clock.now == 190 else 20
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", get_redis)
+        monkeypatch.setattr(cancellation_module, "time", SimpleNamespace(monotonic=lambda: clock.now))
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", advance_poll)
+        ids = ["lease-stopped", "lease-replaced", "lease-outage"]
+        tokens = {}
+        try:
+            for call_id in ids:
+                tokens[call_id] = await register_call(
+                    call_id, tenant="tenant-a", user_id="owner", require_distributed=True
+                )
+            assert await cancel_call("lease-stopped", tenant="tenant-a", user_id="owner")
+            poller = cancellation_module._distributed_poll_task
+            assert poller is not None
+            await poller
+
+            # Both successful batches include the already-stopped producer;
+            # its activity lease cannot disappear just because Stop was signalled.
+            assert [when for when, _keys in attempts] == [120, 145, 170, 190]
+            assert [len(keys) for _when, keys in attempts] == [3, 3, 2, 2]
+            assert all(cancellation_module._active_key("lease-stopped") in keys for _when, keys in attempts)
+            assert all(call_id in ACTIVE_CALLS for call_id in ids)
+            assert tokens["lease-stopped"].is_set()
+            assert cancellation_module.cancelled_outcome(tokens["lease-stopped"]) == TERMINAL_OUTCOME_USER_STOPPED
+            for call_id in ["lease-replaced", "lease-outage"]:
+                assert tokens[call_id].is_set()
+                assert cancellation_module.cancelled_outcome(tokens[call_id]) == TERMINAL_OUTCOME_INCOMPLETE
+        finally:
+            for call_id in ids:
+                await deregister_call(call_id)
+        assert (
+            json.loads(redis.values[cancellation_module._active_key("lease-replaced")])["generation"] == "replacement"
         )
-        await cancellation_module._poll_distributed_cancel("call-after-blip", token, "gen-blip")
-
-        assert token.is_set()
-        assert attempts == 2
+        assert cancellation_module._cancel_key("lease-stopped") in redis.values
 
     @pytest.mark.asyncio
     async def test_remote_blocked_cancel_preserves_terminal_outcome_on_receiving_worker(self, monkeypatch):
@@ -315,8 +448,14 @@ class TestCancellationCore:
             tenant="tenant-a",
             user_id="user-a",
             generation="gen-a",
+            poll_distributed=True,
         )
-        await cancellation_module._poll_distributed_cancel("remote-blocked", token, "gen-a")
+
+        async def fast_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", fast_sleep)
+        await cancellation_module._poll_distributed_cancellations()
 
         assert token.is_set()
         assert OperationCancelled("remote-blocked").terminal_outcome == TERMINAL_OUTCOME_BLOCKED

@@ -75,7 +75,8 @@ def compute_artifact_preview(name: str, content: Any) -> dict[str, Any] | None:
     """Run the registered summarizer for ``name`` and return the
     validated preview dict.
 
-    Returns ``None`` when no summarizer is registered (unknown or tenant
+    Generated custom types project their explicit instance ``title`` directly.
+    Other types return ``None`` when no summarizer is registered (unknown or tenant
     type without a framework definition) or the summarizer returns falsy —
     callers should fall back to a default chip label in that case. Caller
     is expected to pass the artifact's current ``content`` dict; ``state``
@@ -91,9 +92,14 @@ def compute_artifact_preview(name: str, content: Any) -> dict[str, Any] | None:
     callers catch these and degrade to a no-preview response with a loud
     warning log carrying the artifact id.
     """
+    from framework.artifacts.custom_renderer import is_generated_custom_artifact_type
     from framework.artifacts.summarizers import get_summarizer, is_registered
 
     if not is_registered(name):
+        if is_generated_custom_artifact_type(name) and isinstance(content, dict):
+            title = content.get("title")
+            if isinstance(title, str) and title.strip():
+                return {"title": title}
         return None
     if not isinstance(content, dict):
         raise TypeError(

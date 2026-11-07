@@ -19,10 +19,19 @@ from fastapi.testclient import TestClient
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import budget, conversations, execution, execution_principal, scope_selection
+from app.endpoints import (
+    budget,
+    conversation_read_scope,
+    conversations,
+    execution,
+    execution_principal,
+    scope_selection,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, set_auth_principal
+from framework.conversation_pages import ConversationPage
 from framework.database.base import ConversationData
+from framework.database.connection import set_current_tenant
 from framework.execution import runtime_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services import access_control_service, conversation_service
@@ -41,6 +50,8 @@ _NORTH_LOOP = ScopeRef(provider="xplor", scope_type="account", scope_id="mt-nort
 
 def _path(leaf: ScopeRef) -> ScopePath:
     hq = ScopeOption(ref=_HQ, display_name="Xplor Studios HQ")
+    if leaf == _HQ:
+        return ScopePath(segments=(hq,))
     return ScopePath(segments=(hq, ScopeOption(ref=leaf, display_name=leaf.scope_id, parent_ref=_HQ)))
 
 
@@ -77,18 +88,27 @@ class _PartitionedConversationStore:
         self.rows: dict[str, ConversationData] = {}
 
     @staticmethod
-    def _visible(row: ConversationData, scope_partition_key: str | None) -> bool:
-        return scope_partition_key is None or row.scope_partition_key == scope_partition_key
+    def _visible(
+        row: ConversationData, scope_partition_key: str | None, scope_partition_keys: tuple[str, ...] | None = None
+    ) -> bool:
+        return (scope_partition_key is None or row.scope_partition_key == scope_partition_key) and (
+            scope_partition_keys is None or row.scope_partition_key in scope_partition_keys
+        )
 
     async def create_conversation(self, conversation: ConversationData) -> ConversationData:
         self.rows[conversation.id] = conversation
         return conversation
 
     async def get_conversation(
-        self, conversation_id: str, *, user_id: str | None = None, scope_partition_key: str | None = None
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+        scope_partition_key: str | None = None,
+        scope_partition_keys: tuple[str, ...] | None = None,
     ) -> ConversationData | None:
         row = self.rows.get(conversation_id)
-        if row is None or not self._visible(row, scope_partition_key):
+        if row is None or not self._visible(row, scope_partition_key, scope_partition_keys):
             return None
         if user_id is not None and row.owner_user_id != user_id:
             return None
@@ -116,7 +136,8 @@ class _PartitionedConversationStore:
         return [
             row
             for row in self.rows.values()
-            if self._visible(row, kwargs.get("scope_partition_key")) and row.owner_user_id == kwargs.get("user_id")
+            if self._visible(row, kwargs.get("scope_partition_key"), kwargs.get("scope_partition_keys"))
+            and row.owner_user_id == kwargs.get("user_id")
         ]
 
     async def list_conversations(self, **kwargs: Any) -> list[ConversationData]:
@@ -124,6 +145,14 @@ class _PartitionedConversationStore:
 
     async def count_conversations(self, **kwargs: Any) -> int:
         return len(self._listed(kwargs))
+
+    async def list_conversation_page(self, *, filters, partition_keys, limit, after, session):
+        rows = [
+            row
+            for row in self.rows.values()
+            if self._visible(row, None, partition_keys) and row.owner_user_id == filters.user_id
+        ]
+        return ConversationPage(rows[:limit], len(rows) > limit)
 
 
 @pytest.fixture
@@ -133,7 +162,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationS
     monkeypatch.setattr(conversations, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
-    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock())
+    monkeypatch.setattr(conversations, "get_active_agent_catalog_entry", AsyncMock())
     monkeypatch.setattr(conversations.ConversationService, "get_attention_status", AsyncMock(return_value=None))
 
     # Provider verification and admin checks are outside this test; the fake
@@ -147,6 +176,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationS
         return leaf.provider, _path(leaf)
 
     monkeypatch.setattr(scope_selection, "resolve_verified_scope_selection", _resolve)
+    monkeypatch.setattr(conversation_read_scope, "resolve_verified_scope_selection", _resolve)
     monkeypatch.setattr(scope_selection, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=_admin().runtime_budget_context))
 
@@ -174,6 +204,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     async def _authenticated() -> AuthenticatedPrincipal:
         # Mirrors the middleware: authentication rebinds the unscoped principal.
         set_auth_principal(admin)
+        set_current_tenant(_TENANT)
         return admin
 
     async def _authenticated_call(*_args: Any, **_kwargs: Any) -> AuthenticatedPrincipal:
@@ -259,3 +290,29 @@ async def test_conversation_apis_stay_unpartitioned_while_activation_is_off(
 
     assert response.status_code == 200, response.text
     assert store.rows[response.json()["conversation"]["id"]].scope_partition_key is None
+
+
+async def test_hq_personal_chat_remains_readable_in_its_own_partition(
+    store: _PartitionedConversationStore, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(conversation_read_scope.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "xplor")
+    monkeypatch.setattr(
+        conversation_read_scope.plugin_registry,
+        "get_scope_directory_provider",
+        lambda _: SimpleNamespace(list_scope_options=AsyncMock(return_value=[_path(_EAST_RIVER).segments[-1]])),
+    )
+    created = client.post(
+        "/conversations", headers=_headers(_HQ), json={"agent_id": _AGENT_ID, "origin_type": "embedded_chat"}
+    )
+    assert created.status_code == 200, created.text
+    id = created.json()["conversation"]["id"]
+    assert store.rows[id].scope_partition_key == _partition(_HQ)
+
+    page = client.get("/conversations", headers=_headers(_HQ))
+    assert page.status_code == 200, page.text
+    assert [row["id"] for row in page.json()["conversations"]] == [id]
+    metadata = client.get(f"/conversations/{id}", headers=_headers(_HQ))
+    assert metadata.status_code == 200, metadata.text
+    assert metadata.json()["id"] == id

@@ -60,7 +60,7 @@ FIXTURE_RESPONSES: dict[str, Any] = {
     "/api/v1/knowledge-bases": [],
     "/api/v1/attachments": {"attachments": []},
     "/api/v1/agents": [{"id": AGENT_ID, "name": "MainAgent"}],
-    "/api/v1/conversations": {"conversations": []},
+    "/api/v1/conversations": {"conversations": [], "next_cursor": None, "has_more": False},
     f"/api/v1/agent/{AGENT_ID}/subagents": [],
     "/api/v1/integrations": {"integrations": []},
     "/api/v1/mcp/catalog": {"items": []},

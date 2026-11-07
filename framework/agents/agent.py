@@ -5617,6 +5617,10 @@ class Agent(PromptMixin, Executable):
                 # Forced tool_choice applies only to the first LLM call in a run;
                 # later tool/result iterations must be free to finish with text.
                 run_state.params = dataclasses.replace(run_state.params, tool_choice=None)
+            if ts.generated_artifact_repair_pending:
+                # Correct the rejected artifact directly. An unrelated tool call
+                # cannot repair emitted XML and may introduce an approval detour.
+                turn_params = dataclasses.replace(turn_params, tool_choice="none")
             # Rejected final candidates must not survive a crash as visible
             # checkpoints. Persist only after response-format and blocking
             # guardrail checks approve the candidate.
@@ -5832,6 +5836,13 @@ class Agent(PromptMixin, Executable):
             ts.empty_response_retries = 0
             ts.turn_stream_retries = 0
 
+        if ts.generated_artifact_repair_pending and turn_result.tool_calls and turn_result.generation_feedback is None:
+            # A provider that ignores tool_choice must never dispatch new actions
+            # or retain an unfulfilled provider continuation during private repair.
+            await run_state.response_chain.record({})
+            yield _generated_content_validation_error_event(context), TurnOutcome.FAIL
+            return
+
         if turn_result.generation_feedback is not None:
             if turn_completion_phase is not None:
                 end = turn_completion_phase.end_event(context)
@@ -5855,6 +5866,7 @@ class Agent(PromptMixin, Executable):
                     return
                 yield _generated_content_validation_error_event(context), TurnOutcome.FAIL
                 return
+            ts.generated_artifact_repair_pending = True
             context.conversation_history.append(
                 _active_turn_system_message(
                     "The previous generated artifact failed validation. Correct it using the "
@@ -5894,6 +5906,7 @@ class Agent(PromptMixin, Executable):
             return
 
         if turn_result.content:
+            ts.generated_artifact_repair_pending = False
             assessment = None
             turn_completion_end = None
             if turn_completion_phase is not None:

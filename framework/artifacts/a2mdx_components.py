@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_bindings import match_binding, replace_bindings
+from framework.artifacts.a2mdx_contract import COMPONENT_CONTRACT
 from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.attachments.policy import validate_attachment_file_id
 from framework.tools.datasets import ISO_4217_CODES
@@ -295,7 +296,7 @@ def _scalar(value: JsonValue, format_name: str, name: str) -> None:
         _number(value, name)
 
 
-def _table_column_contracts(raw_columns: str) -> list[tuple[str, str]]:
+def _table_column_contracts(raw_columns: JsonValue) -> list[tuple[str, str]]:
     columns = _array(raw_columns, "Table.columns")
     if not columns or len(columns) > 20:
         raise ValueError("Table.columns must contain between 1 and 20 columns")
@@ -324,8 +325,8 @@ def _validate_table_rows(rows: list[JsonValue], contracts: list[tuple[str, str]]
             raise ValueError("Table rows must be objects")
         for key, value in row.items():
             _scalar(value, "text", f"Table row {key}")
-        if row_key is not None:
-            identity = _string(row.get(row_key), f"Table row {row_key}")
+        if row_key is not None and row_key in row:
+            identity = _string(row[row_key], f"Table row {row_key}")
             if identity in ids:
                 raise ValueError("Table row identities must be unique")
             ids.add(identity)
@@ -343,9 +344,14 @@ def _validate_table_flags(attributes: dict[str, str]) -> None:
 
 
 def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
-    if "{{" in attributes["columns"] or "{{" in attributes.get("row_key", "id"):
-        raise ValueError("Table columns and row_key must be literal presentation metadata")
-    contracts = _table_column_contracts(attributes["columns"])
+    if "{{" in attributes.get("row_key", "id"):
+        raise ValueError("Table row_key must be literal presentation metadata")
+    columns = _array(
+        resolve_component_value(attributes["columns"], data),
+        "Table.columns",
+        data_binding=match_binding(attributes["columns"]) is not None,
+    )
+    contracts = _table_column_contracts(columns)
     rows = _array(resolve_component_value(attributes["rows"], data), "Table.rows")
     if len(rows) > CHART_ROW_LIMIT:
         raise ValueError(f"Table.rows cannot contain more than {CHART_ROW_LIMIT} rows")
@@ -1057,6 +1063,25 @@ def _validate_attachment_binding(name: str, binding: str, data: dict[str, JsonVa
     validate_attachment_file_id(_string(value["file_id"], f"{name}.file.file_id"))
 
 
+def _validate_link_href(value: JsonValue, name: str) -> None:
+    href = _string(value, f"{name}.href")
+    if "\\" in href or re.search(r"[\x00-\x20]", href):
+        raise ValueError(f"{name}.href cannot contain whitespace, control characters, or backslashes")
+    parsed = urlsplit(href)
+    _port = parsed.port
+    if not (
+        (href.startswith("/") and not href.startswith("//"))
+        or (
+            re.match(r"https://", href, re.IGNORECASE)
+            and parsed.scheme == "https"
+            and parsed.hostname
+            and not parsed.username
+            and not parsed.password
+        )
+    ):
+        raise ValueError(f"{name}.href must be HTTPS or a same-origin absolute path")
+
+
 def validate_component_values(
     name: str,
     attributes: dict[str, str],
@@ -1072,6 +1097,8 @@ def validate_component_values(
     ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``).
     """
     allowed = _ATTRIBUTES.get(name)
+    if name == "Button":
+        allowed = _ATTRIBUTES[name] | COMPONENT_CONTRACT[name]["attributes"].keys()
     if allowed is None:
         return
     rows = attributes.get("rows")
@@ -1126,8 +1153,12 @@ def validate_component_values(
             _string(resolve_component_value(attributes["label"], data), "Button.label")
         if attributes.get("variant", "secondary") not in {"primary", "secondary", "ghost"}:
             raise ValueError("Button.variant must be primary, secondary, or ghost")
+        if "href" in attributes:
+            if {"call", "action", "value", "submit"} & attributes.keys():
+                raise ValueError("Button.href cannot combine with action, submit, call or value")
+            _validate_link_href(resolve_component_value(attributes["href"], data), "Button")
         if "call" in attributes:
-            if "action" in attributes or "value" in attributes:
+            if {"action", "value", "href", "submit"} & attributes.keys():
                 raise ValueError("Button.call cannot be combined with action or value")
             _string(resolve_component_value(attributes.get("label", ""), data), "Button.label")
             if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9/_-]*/\{artifact_id\}(?:/[A-Za-z0-9_-]+)*", attributes["call"]):
@@ -1139,12 +1170,16 @@ def validate_component_values(
             if not match_binding(attributes.get("result", "")):
                 raise ValueError("Button.result must bind artifact data")
         elif "action" in attributes:
-            if attributes["action"] != "copy":
-                raise ValueError("Button.action must be copy")
-            if "label" not in attributes:
-                raise ValueError("Button.label is required for action=copy")
-            if "value" not in attributes or not isinstance(resolve_component_value(attributes["value"], data), str):
-                raise ValueError("Button.value must be a string")
+            action = _string(resolve_component_value(attributes["action"], data), "Button.action")
+            if action == "copy":
+                if "submit" in attributes:
+                    raise ValueError("Button copy cannot submit a host action")
+                if "label" not in attributes:
+                    raise ValueError("Button.label is required for action=copy")
+                if "value" not in attributes or not isinstance(resolve_component_value(attributes["value"], data), str):
+                    raise ValueError("Button.value must be a string")
+            elif "value" in attributes:
+                raise ValueError("Button.value requires action=copy")
         elif "value" in attributes:
             raise ValueError("Button.value requires action=copy")
         if "call" not in attributes and any(key in attributes for key in ("input", "result")):
@@ -1195,22 +1230,7 @@ def validate_component_values(
         _validate_table(attributes, data)
     elif name == "Link":
         _string(resolve_component_value(attributes["label"], data), "Link.label")
-        href = _string(resolve_component_value(attributes["href"], data), "Link.href")
-        if "\\" in href or re.search(r"[\x00-\x20]", href):
-            raise ValueError("Link.href cannot contain whitespace, control characters, or backslashes")
-        parsed = urlsplit(href)
-        _port = parsed.port
-        if not (
-            (href.startswith("/") and not href.startswith("//"))
-            or (
-                re.match(r"https://", href, re.IGNORECASE)
-                and parsed.scheme == "https"
-                and parsed.hostname
-                and not parsed.username
-                and not parsed.password
-            )
-        ):
-            raise ValueError("Link.href must be HTTPS or a same-origin absolute path")
+        _validate_link_href(resolve_component_value(attributes["href"], data), "Link")
     elif name == "Accordion":
         _string(resolve_component_value(attributes["title"], data), "Accordion.title")
         if attributes.get("open", "false") not in {"true", "false"}:

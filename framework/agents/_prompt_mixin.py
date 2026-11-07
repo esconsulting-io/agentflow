@@ -104,6 +104,7 @@ def _joined_offset(parts: list[str], count: int) -> int:
 
 _SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 _ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
+_LIVE_USER_MEMORY_TIMEOUT_SECONDS = 0.5
 
 
 async def _build_prompt_blocks_for_request(
@@ -509,25 +510,24 @@ class PromptMixin:
     ) -> list[dict[str, Any]] | None:
         """Refresh live core memory immediately before a model invocation.
 
-        The initial request preparation and the active tool loop can be
-        separated by a memory mutation. Re-render only this no-cache block and
-        rebuild the system message when its content changed, leaving historical
-        prompts untouched.
+        Read this live block at dispatch so the model sees committed memory
+        mutations. Rebuild the system message when its content changes.
         """
         if request_context is None or system_messages is None or not self._should_refresh_user_memory(request_context):
             return system_messages
 
         rendered: dict[str, str] | None
         try:
-            rendered = await _build_prompt_blocks_for_request(
-                self.name,
-                names=["user_memory"],
-                metadata_overrides=request_context.prompt_block_overrides,
-                eval_environment=request_context.eval_environment,
-                is_evaluation=request_context.origin_type == "experiment",
-                raise_on_error=True,
-                memory_policy=request_context.memory_policy,
-            )
+            async with asyncio.timeout(_LIVE_USER_MEMORY_TIMEOUT_SECONDS):
+                rendered = await _build_prompt_blocks_for_request(
+                    self.name,
+                    names=["user_memory"],
+                    metadata_overrides=request_context.prompt_block_overrides,
+                    eval_environment=request_context.eval_environment,
+                    is_evaluation=request_context.origin_type == "experiment",
+                    raise_on_error=True,
+                    memory_policy=request_context.memory_policy,
+                )
         except PromptBlockEmpty:
             rendered = {}
         except Exception as exc:  # noqa: BLE001 - optional memory fails closed without breaking the model call

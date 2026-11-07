@@ -733,11 +733,6 @@ def admitted_budget_context(monkeypatch):
         "framework.llm.litellm_service",
         "framework.knowledge.embedders.litellm_embedder",
     ):
-        monkeypatch.setattr(
-            f"{module}.prepare_provider_budget_attempt_with_reservation",
-            _admit_without_reservation,
-            raising=False,
-        )
         monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
         monkeypatch.setattr(f"{module}.require_provider_execution_accounting", lambda **_kwargs: None)
 

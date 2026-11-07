@@ -141,7 +141,7 @@ def _unpartitioned_conversation(monkeypatch):
     monkeypatch.setattr(
         processor_module.ConversationService,
         "get_conversation",
-        AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None)),
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None, creation_scope=None)),
     )
 
 
@@ -363,7 +363,9 @@ async def test_process_async_job_dispatches_goal_progress_payload():
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.batch.processor.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch("framework.batch.processor.set_full_context"),
         patch("framework.batch.processor.clear_context"),
@@ -447,7 +449,9 @@ async def test_process_async_job_dispatches_goal_timer_wake():
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.batch.processor.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None, creation_scope=None)
+            ),
         ),
         patch("framework.batch.processor.set_full_context"),
         patch("framework.batch.processor.clear_context"),
@@ -1385,9 +1389,24 @@ async def test_process_async_job_rejects_missing_background_auth_mode_before_con
 
 @pytest.mark.asyncio
 async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_partition():
-    from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
+    from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
+    from framework.execution.runtime_partition import (
+        current_personal_scope_partition,
+        current_runtime_creation_scope,
+        current_runtime_scope_partition,
+    )
+    from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 
-    partition = "scope:v1:sha256:" + "c" * 64
+    scope = ConversationCreationScope(
+        path=[
+            ConversationScopeSegment(
+                provider="directory", scope_type="account", scope_id="account-a", display_name="Original account"
+            )
+        ]
+    )
+    partition = canonical_scope_partition(
+        "tenant_a", [{"provider": "directory", "scopeType": "account", "scopeId": "account-a"}]
+    )
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
     payload = {
@@ -1406,13 +1425,16 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
     observed: list[tuple[str | None, str | None]] = []
 
     async def _observe_partition(**_kwargs) -> None:
+        assert current_runtime_creation_scope("tenant_a", partition) == scope
         observed.append((current_runtime_scope_partition(), current_personal_scope_partition()))
 
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.batch.processor.ConversationService.get_conversation",
-            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=partition)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=partition, creation_scope=scope)
+            ),
         ) as get_conversation,
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
         patch("framework.batch.processor.process_tool_job", new=AsyncMock(side_effect=_observe_partition)),

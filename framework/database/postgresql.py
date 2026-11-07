@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import json
 from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
@@ -32,6 +32,7 @@ from framework.artifacts.specs import normalize_artifact_state
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
+from framework.database._conversation_pages_mixin import _ConversationPagesMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin, _fence_root_turn
 from framework.database._conversation_search_mixin import _ConversationSearchMixin
 from framework.database._conversation_timeline_mixin import _ConversationTimelineMixin
@@ -45,6 +46,7 @@ from framework.database._postgresql_helpers import (
 )
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
+from framework.database.asyncpg_dialect import pooled_asyncpg_url
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -234,6 +236,7 @@ class PostgreSQLDatabase(
     _AgentCatalogMixin,
     _ContentCatalogMixin,
     _ConversationPartsMixin,
+    _ConversationPagesMixin,
     _ConversationSearchMixin,
     _ConversationTimelineMixin,
     _GrantsMixin,
@@ -262,7 +265,9 @@ class PostgreSQLDatabase(
         engine: AsyncEngine | None = None
         try:
             engine = create_async_engine(
-                with_pgbouncer_dialect_args(self.config.connection_string, self.config.pgbouncer_mode),
+                pooled_asyncpg_url(
+                    with_pgbouncer_dialect_args(self.config.connection_string, self.config.pgbouncer_mode)
+                ),
                 pool_size=self.config.pool_size,
                 max_overflow=self.config.max_overflow,
                 pool_timeout=self.config.pool_timeout,
@@ -494,6 +499,7 @@ class PostgreSQLDatabase(
         viewer_user_id: str | None = None,
         scope_partition_key: str | None = None,
         conversation_id: str | None = None,
+        scope_partition_keys: tuple[str, ...] | None = None,
     ) -> list[Any]:
         """Shared filters for list/count conversation queries.
 
@@ -511,6 +517,8 @@ class PostgreSQLDatabase(
             filters.append(Conversation.owner_user_id.is_distinct_from(EVALUATION_SERVICE_IDENTITY.user_id))
         if scope_partition_key is not None:
             filters.append(Conversation.scope_partition_key == scope_partition_key)
+        if scope_partition_keys is not None:
+            filters.append(Conversation.scope_partition_key.in_(scope_partition_keys))
         included_origin_types = validate_conversation_origin_type_filter(origin_type)
         excluded_origin_types = validate_conversation_origin_type_filter(
             exclude_origin_type,
@@ -658,6 +666,9 @@ class PostgreSQLDatabase(
                     origin_id=conversation.origin_id,
                     origin_metadata=conversation.origin_metadata,
                     scope_partition_key=conversation.scope_partition_key,
+                    creation_scope=conversation.creation_scope.model_dump(mode="json")
+                    if conversation.creation_scope is not None
+                    else None,
                     created_at=conversation.created_at,
                     updated_at=conversation.updated_at,
                     is_active=conversation.is_active,
@@ -739,6 +750,18 @@ class PostgreSQLDatabase(
                             updated_at=ref.updated_at or now,
                         )
                     )
+                from framework.context.tool_context import get_auth_principal
+                from framework.identity.display import authenticated_profile_observation, record_profiles
+
+                principal = get_auth_principal()
+                if principal is not None and principal.user_id == conversation.owner_user_id:
+                    observation = authenticated_profile_observation(
+                        principal,
+                        partition_key=conversation.scope_partition_key,
+                        observed_at=datetime.now(timezone.utc),
+                    )
+                    if observation is not None:
+                        await record_profiles(session, [observation])
                 await session.commit()
                 return self._conversation_to_data(db_conversation)
 
@@ -752,6 +775,7 @@ class PostgreSQLDatabase(
         user_id: str | None = None,
         *,
         scope_partition_key: str | None = None,
+        scope_partition_keys: tuple[str, ...] | None = None,
     ) -> ConversationData | None:
         """Get a conversation by ID."""
         try:
@@ -762,13 +786,18 @@ class PostgreSQLDatabase(
                 conversation_scope_partition = typing_cast(Any, db_conversation).scope_partition_key
                 if scope_partition_key is not None and conversation_scope_partition != scope_partition_key:
                     return None
-                has_busy = await self._conversation_has_active_agent_run(
-                    session,
-                    conversation_id,
-                )
+                if scope_partition_keys is not None and conversation_scope_partition not in scope_partition_keys:
+                    return None
+                summary = (await self._conversation_page_summaries(session, [conversation_id])).get(conversation_id)
+                if summary is None:
+                    return None
+                latest_status, positive, negative, has_busy = summary
                 return self._conversation_to_data(
                     db_conversation,
                     has_active_generation=has_busy,
+                    latest_run_status=latest_status,
+                    has_positive_feedback=positive,
+                    has_negative_feedback=negative,
                     last_read_at=(
                         await self._conversation_read_states(session, [conversation_id], user_id=user_id)
                     ).get(conversation_id),
@@ -1016,6 +1045,7 @@ class PostgreSQLDatabase(
                     origin_type=AGENT_LAB_ORIGIN_TYPE,
                     origin_id=child_origin_id,
                     scope_partition_key=parent.scope_partition_key,
+                    creation_scope=parent.creation_scope,
                     created_at=now,
                     updated_at=now,
                     is_active=True,
@@ -1523,6 +1553,7 @@ class PostgreSQLDatabase(
         created_from: date | None = None,
         created_before: date | None = None,
         scope_partition_key: str | None = None,
+        scope_partition_keys: tuple[str, ...] | None = None,
         session: AsyncSession | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
@@ -1549,6 +1580,7 @@ class PostgreSQLDatabase(
                         unread=unread,
                         viewer_user_id=viewer_user_id,
                         scope_partition_key=scope_partition_key,
+                        scope_partition_keys=scope_partition_keys,
                     )
                 )
 
@@ -1587,6 +1619,7 @@ class PostgreSQLDatabase(
         created_from: date | None = None,
         created_before: date | None = None,
         scope_partition_key: str | None = None,
+        scope_partition_keys: tuple[str, ...] | None = None,
         session: AsyncSession | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
@@ -1616,6 +1649,7 @@ class PostgreSQLDatabase(
                             unread=unread,
                             viewer_user_id=viewer_user_id,
                             scope_partition_key=scope_partition_key,
+                            scope_partition_keys=scope_partition_keys,
                         )
                     )
                 )
@@ -4991,12 +5025,12 @@ class PostgreSQLDatabase(
     # Mention type catalog CRUD (mention_types table).
     # ==========================================================================
 
-    async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
+    async def get_user_settings(self, user_id: str, *, session: AsyncSession | None = None) -> UserSettingsData | None:
         """Get user settings by Auth0 user ID."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(UserSettings).where(UserSettings.user_id == user_id)
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 db_settings = result.scalar_one_or_none()
                 return self._user_settings_to_data(db_settings) if db_settings else None
         except SQLAlchemyError as e:
@@ -5698,6 +5732,7 @@ class PostgreSQLDatabase(
         access_level: str | None = None,
         has_positive_feedback: bool = False,
         has_negative_feedback: bool = False,
+        latest_run_status: str | None = None,
     ) -> ConversationData:
         return ConversationData(
             id=db_conversation.id,
@@ -5709,6 +5744,7 @@ class PostgreSQLDatabase(
             origin_id=db_conversation.origin_id,
             origin_metadata=db_conversation.origin_metadata,
             scope_partition_key=getattr(db_conversation, "scope_partition_key", None),
+            creation_scope=db_conversation.creation_scope,
             last_read_at=last_read_at,
             last_message_at=db_conversation.last_message_at,
             created_at=db_conversation.created_at,
@@ -5724,6 +5760,7 @@ class PostgreSQLDatabase(
             access_level=access_level,
             has_positive_feedback=has_positive_feedback,
             has_negative_feedback=has_negative_feedback,
+            latest_run_status=latest_run_status,
         )
 
     @staticmethod

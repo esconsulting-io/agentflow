@@ -14,6 +14,7 @@ from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
     CUSTOM_ARTIFACT_DRAFT_TYPE,
+    CUSTOM_ARTIFACT_TITLE_GUIDANCE,
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftState,
@@ -64,7 +65,7 @@ def build_custom_artifact_mdx_teaching_prompt(
     import json
 
     validate_custom_artifact_runtime_data(example_data, example_data, mdx_source=mdx_source)
-    example = dict(example_data)
+    example = {"title": label, **example_data}
     # Compact independently so one component constraint does not retain unrelated large datasets.
     for key, value in example_data.items():
         if not isinstance(value, list) or len(value) < 2:
@@ -108,6 +109,19 @@ description/location. Timed start/end require valid ISO timestamps with seconds 
 timezone offset, at most millisecond precision. all_day=true requires YYYY-MM-DD civil dates with exclusive end.
 End must be after start. Maximum 200 events. Optional fields may differ across events; timed and all-day records
 may share one array. Do not invent or add other event fields. Root keys and unrelated data retain their example shape.
+"""
+    if table_keys := contracts.get("Table"):
+        row_contract += f"""
+Table row contract overrides representative row shapes for root data keys: {json.dumps(sorted(table_keys))}.
+Rows are read-only flat objects of scalar/null values; every declared column key must exist. Rows do not require
+an invented id. If the declared row-key field is supplied, it must be a unique nonempty string. Column formats own
+the cell types and units. Preserve natural supplied data; do not inject row identifiers or fabricate cells.
+"""
+    if column_keys := contracts.get("Table.columns"):
+        row_contract += f"""
+Table column contract overrides representative metadata shapes for root keys: {json.dumps(sorted(column_keys))}.
+Supply an actual array of 1–20 objects, each with unique nonempty key and nonempty label, optional format and currency.
+Allowed formats are text, number, currency and percent; no other fields. JSON strings are not bound column arrays.
 """
     if timeline_keys := contracts.get("Timeline"):
         row_contract += f"""
@@ -189,7 +203,8 @@ inside string values. On a new artifact, omit the id attribute so the server ass
 the exact server-issued artifact id from the conversation. Always close the outer tag with `</{name}>`.
 
 Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys
-outside any explicit row contracts below. Use only information supported by the conversation and available context.
+outside the instance title and explicit row contracts below. Use only information supported by the conversation
+and available context.
 If a required value is unavailable, do not
 emit the artifact; explain what is missing instead of inventing a value.
 {row_contract}
@@ -207,6 +222,7 @@ If that tool is unavailable, emit
 Use the exact existing artifact ID and preserve every field the user did not ask to change.
 A self-closing `<artifact ref="art_existing_id" />` only presents saved content; it does not save a revision.
 
+{CUSTOM_ARTIFACT_TITLE_GUIDANCE}
 """
 
 
@@ -286,7 +302,10 @@ async def finalize_custom_artifact_draft(
         except ArtifactContentValidationError as exc:
             raise CustomArtifactDraftInvalidError(exc.feedback) from exc
 
-        if creation_scope_path:
+        # Keep the full selection above for draft-partition verification. Only
+        # definitions below the tenant root need private catalog ownership.
+        catalog_scope_path = creation_scope_path if len(creation_scope_path) > 1 else ()
+        if catalog_scope_path:
             await require_catalog_owner_writes(session)
 
         catalog_id = uuid.uuid4()
@@ -318,14 +337,14 @@ async def finalize_custom_artifact_draft(
                 mdx_source=definition.mdx.source,
                 example_data=dict(definition.example_data),
                 created_by_user_id=user_id,
-                owner_scope=creation_scope_path[-1].model_dump() if creation_scope_path else None,
+                owner_scope=catalog_scope_path[-1].model_dump() if catalog_scope_path else None,
                 available=True,
                 is_active=True,
             )
         )
 
-        if creation_scope_path:
-            root, leaf = creation_scope_path[0], creation_scope_path[-1]
+        if catalog_scope_path:
+            root, leaf = catalog_scope_path[0], catalog_scope_path[-1]
             creation = {
                 "scoped_creation": True,
                 "scoped_creation_scope_type": leaf.scope_type,

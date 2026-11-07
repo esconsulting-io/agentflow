@@ -4,12 +4,14 @@ from datetime import datetime
 import inspect
 from uuid import uuid4
 
+from fastapi import Request
 from fastapi.params import Param
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import delete, event, text
 
 from app.endpoints import conversations
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
@@ -30,6 +32,8 @@ def endpoint_kwargs(call, **overrides):
         for name, value in inspect.signature(call).parameters.items()
         if value.default is not inspect.Parameter.empty
     }
+    if "request" in inspect.signature(call).parameters:
+        values["request"] = Request({"type": "http", "headers": [], "query_string": b""})
     return values | overrides
 
 
@@ -84,7 +88,7 @@ async def test_sidebar_reads_preserve_visibility_and_use_one_lease(processing_te
         raise AssertionError("Sidebar read hydrated an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    monkeypatch.setattr(conversations, "get_agent_by_id", forbidden)
+    monkeypatch.setattr(DatabaseBackedRegistry, "get_agent_by_id", forbidden)
     engine = db.engine.sync_engine
     statements, leases = [], []
 
@@ -100,12 +104,14 @@ async def test_sidebar_reads_preserve_visibility_and_use_one_lease(processing_te
         response = await conversations.list_all_conversations(
             **endpoint_kwargs(conversations.list_all_conversations, current_user=principal, agent_id=agent_id, limit=50)
         )
-        assert response.total == size and len(response.conversations) == size
-        assert len(statements) == 8 and len(leases) == 1
+        assert len(response.conversations) == size and response.has_more is False
+        assert response.next_cursor is None
+        assert len(statements) == 6 and len(leases) == 1
         assert all(sql.lstrip().upper().startswith("SELECT") for sql in statements)
         assert engine.pool.checkedout() == 0
         for item in response.conversations:
-            assert item.message_count == 2
+            assert item.message_count is None
+            assert item.latest_run_status == ("running" if item.id == ids[0] else "completed")
             assert item.feedback_summary == {"positive": True, "negative": False}
             assert item.access_level == "owner"
             assert item.has_active_generation == (item.id == ids[0])
@@ -123,7 +129,7 @@ async def test_sidebar_reads_preserve_visibility_and_use_one_lease(processing_te
         response = await conversations.list_all_conversations(
             **endpoint_kwargs(conversations.list_all_conversations, current_user=principal, agent_id=agent_id)
         )
-        assert response.total == size - 1 and ids[0] not in {item.id for item in response.conversations}
+        assert len(response.conversations) == size - 1 and ids[0] not in {item.id for item in response.conversations}
     finally:
         event.remove(engine, "before_cursor_execute", query)
         event.remove(engine, "checkout", checkout)
@@ -241,50 +247,6 @@ async def test_search_feedback_work_does_not_grow_with_unreviewed_history(proces
     assert engine.pool.checkedout() == 0
 
 
-async def test_sidebar_list_and_total_share_a_snapshot(processing_tenant, monkeypatch):
-    db = await get_database()
-    principal = authenticated_principal_fixture(user_id="snapshot-reader", tenant_name=get_current_tenant())
-    id = str(uuid4())
-    original = conversations.ConversationService.list_conversations
-
-    async def intervening_writer(**kwargs):
-        result = await original(**kwargs)
-        async with db.async_session_factory() as writer:
-            writer.add(
-                Conversation(
-                    id=id,
-                    title="Concurrent",
-                    owner_user_id=principal.user_id,
-                    origin_type="user_chat",
-                    extra_metadata={},
-                )
-            )
-            await writer.flush()
-            writer.add(
-                ConversationGrant(
-                    id=str(uuid4()),
-                    conversation_id=id,
-                    grantee_type="user",
-                    grantee_id=principal.user_id,
-                    access_level="owner",
-                    grant_source="owner",
-                )
-            )
-            await writer.commit()
-        return result
-
-    monkeypatch.setattr(conversations.ConversationService, "list_conversations", intervening_writer)
-    first = await conversations.list_all_conversations(
-        **endpoint_kwargs(conversations.list_all_conversations, current_user=principal)
-    )
-    assert first.total == 0 and first.conversations == []
-    monkeypatch.setattr(conversations.ConversationService, "list_conversations", original)
-    second = await conversations.list_all_conversations(
-        **endpoint_kwargs(conversations.list_all_conversations, current_user=principal)
-    )
-    assert second.total == 1 and [item.id for item in second.conversations] == [id]
-
-
 async def _seed_filter_agent(db):
     agent_id = str(uuid4())
     async with db.async_session_factory() as session:
@@ -325,20 +287,6 @@ def _commit_a_conversation_after_the_list_read(monkeypatch, db, principal, agent
         return result
 
     monkeypatch.setattr(conversations.ConversationService, "list_conversations", intervening_writer)
-
-
-async def test_agent_filtered_sidebar_list_and_total_share_a_snapshot(processing_tenant, monkeypatch):
-    """Agent-filtered reads keep a consistent snapshot without catalog-revision admission."""
-    db = await get_database()
-    principal = authenticated_principal_fixture(user_id=f"snapshot-{uuid4()}", tenant_name=get_current_tenant())
-    agent_id = await _seed_filter_agent(db)
-    _commit_a_conversation_after_the_list_read(monkeypatch, db, principal, agent_id)
-
-    response = await conversations.list_all_conversations(
-        **endpoint_kwargs(conversations.list_all_conversations, current_user=principal, agent_id=agent_id)
-    )
-
-    assert (response.total, len(response.conversations)) == (0, 0)
 
 
 @pytest.mark.parametrize("agent_filtered", [True, False])
@@ -391,8 +339,8 @@ async def test_agent_filter_reports_an_unreadable_agent_row_as_registry_unavaila
         ):
             with pytest.raises(AgentRegistryUnavailable):
                 await call(**endpoint_kwargs(call, current_user=principal, agent_id=agent_id, **extra))
-        assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:
-            await session.execute(text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
+            await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.commit()
+    assert db.engine.sync_engine.pool.checkedout() == 0

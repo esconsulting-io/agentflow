@@ -83,6 +83,91 @@ async def test_inactive_scoped_creation_has_zero_side_effects(scoped_draft, kind
     assert await _snapshot(db) == before
 
 
+@pytest.mark.parametrize("route", ["skills", "artifact-types", "draft"])
+async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
+    scoped_draft, processing_tenant, monkeypatch, route
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.endpoints import artifact_types, catalog_scope, skills
+    from app.middleware.auth0_middleware import get_current_user
+    from framework.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
+    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    db, create = scoped_draft
+    draft_id, _conversation, _label, path = await create("product")
+    scope_path = ScopePath(segments=tuple(ScopeOption(ref=ref, display_name=ref.scope_type) for ref in path))
+
+    async def selection(*_args, **_kwargs):
+        return "external", scope_path
+
+    monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", selection)
+    principal = authenticated_principal_fixture(
+        user_id="scoped-author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
+    app = FastAPI()
+    app.include_router(skills.router)
+    app.include_router(artifact_types.router)
+    app.dependency_overrides[get_current_user] = lambda: principal
+    if route == "draft":
+        resource_id = await finalize_custom_artifact_draft(draft_id, user_id="scoped-author", creation_scope_path=path)
+    else:
+        body = {"name": f"tenant-{uuid4().hex}", "description": "Tenant summary", "body": "Use tenant facts."}
+        if route == "skills":
+            body["files"] = {"notes.md": "Tenant support file"}
+        else:
+            body.update(name=f"tenant_{uuid4().hex}", label="Tenant brief")
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/" + route, json=body)
+            assert response.status_code == 200, response.text
+            resource_id = response.json()["id"]
+            detail = await client.get(f"/{route}/{resource_id}")
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["editable"] is True
+            assert detail.json()["owner_scope"] is None
+            scope_path = ScopePath(
+                segments=(
+                    *scope_path.segments,
+                    ScopeOption(
+                        ref=ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex),
+                        display_name="Child HQ",
+                    ),
+                )
+            )
+            inherited = await client.get(f"/{route}/{resource_id}")
+            assert inherited.status_code == 200, inherited.text
+            assert inherited.json()["editable"] is False
+    async with db.async_session_factory() as session:
+        row = await session.get(SkillModel if route == "skills" else ArtifactModel, resource_id)
+        assert row.owner_scope is None
+        assert row.created_by_user_id == ("scoped-author" if route == "draft" else principal.user_id)
+        assert (
+            await session.execute(
+                text("SELECT count(*) FROM scoped_resource_bindings WHERE resource_id=:id"),
+                {"id": str(resource_id)},
+            )
+        ).scalar_one() == 0
+        assert (
+            await session.execute(text("SELECT state FROM catalog_ownership_activation WHERE id=1"))
+        ).scalar_one() == "inactive"
+        if route == "draft":
+            draft = await session.get(ArtifactInstance, draft_id)
+            assert draft.state["saved_artifact_id"] == str(resource_id)
+            assert (
+                await finalize_custom_artifact_draft(draft_id, user_id="scoped-author", creation_scope_path=path)
+                == resource_id
+            )
+        elif route == "skills":
+            assert (
+                await session.execute(
+                    text("SELECT content FROM skill_files WHERE skill_id=CAST(:id AS uuid) AND path='notes.md'"),
+                    {"id": str(resource_id)},
+                )
+            ).scalar_one() == "Tenant support file"
+
+
 async def test_operator_dry_run_and_activation_are_explicit_and_atomic(processing_tenant, monkeypatch, tmp_path):
     from scripts import activate_catalog_ownership as operator
 

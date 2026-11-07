@@ -12,8 +12,9 @@ Tool state is split into two layers:
 
 Decorators (@tool) are the source of truth for system tool definitions. The
 consumer-owned bundled agent manifest is the source of initial assignments.
-On first tenant access, TenantToolState syncs tool metadata and seed-owned
-defaults to the DB. Persisted ``agent_tools`` rows are the runtime assignment
+On first tenant access, TenantToolState loads assignments and syncs tool
+metadata and defaults when runtime catalog sync is enabled.
+Persisted ``agent_tools`` rows are the runtime assignment
 authority; user-owned rows are never rewritten by later convergence.
 """
 
@@ -25,6 +26,7 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.database.connection import get_current_tenant
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.definition import GuardrailDefinition
@@ -156,7 +158,10 @@ class TenantToolState:
                 return
 
             if not self._system_tool_sync_complete:
-                await self.ensure_system_tools_synced(db, raise_on_error=True)
+                if AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED:
+                    await self.ensure_system_tools_synced(db, raise_on_error=True)
+                else:
+                    await self._load_tool_assignments_from_db(db)
             try:
                 assignment_count = self.active_tool_assignment_count()
                 logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
@@ -749,7 +754,9 @@ class GlobalToolRegistry:
             await state._load_tool_assignments_from_db(db)
 
     async def ensure_system_tools_synced_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
-        """Converge system tools once for the current tenant state."""
+        """Converge system tools on a runtime read when runtime sync is enabled."""
+        if not AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED:
+            return 0
         tenant_key = get_current_tenant() or "_default"
 
         with self._tenant_lock:

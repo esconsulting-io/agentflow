@@ -365,6 +365,7 @@ async def _build_prompt_block_sources_for_agent(
     db_prompt_blocks: list[dict[str, Any]] | None = None,
     eval_environment: str | None = None,
     is_evaluation: bool = False,
+    exclude_names: tuple[str, ...] = (),
 ) -> tuple[Any, list[dict[str, Any]]]:
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
@@ -387,6 +388,7 @@ async def _build_prompt_block_sources_for_agent(
             "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
             "role": agent.role,
             "owner_agent_id": getattr(agent, "_db_agent_id", None),
+            "exclude_names": exclude_names,
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
@@ -1928,6 +1930,11 @@ async def _prepare_agent_chat_run(
             db_prompt_blocks=loaded_db_prompt_blocks,
             eval_environment=eval_environment,
             is_evaluation=is_evaluation,
+            # An explicit Bedrock chat can load memory once, at dispatch. Keep
+            # the initial snapshot for paths that can resume a provider chain.
+            exclude_names=("user_memory",)
+            if gather_label == "chat" and request.model and request.model.startswith("bedrock/")
+            else (),
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())

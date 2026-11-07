@@ -149,6 +149,7 @@ from framework.database.base import (
     compare_variant_group,
     conversation_access_satisfies,
 )
+from framework.database.connection import get_async_session
 from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import FrameworkError
@@ -158,6 +159,7 @@ from framework.execution.request_preparation import (
     _load_user_settings,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     constrain_runtime_memory_policy,
@@ -168,6 +170,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
+from framework.identity.display import authenticated_profile_observation, record_profiles
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.llm.model_registry import (
     ReasoningNotSupportedError,
@@ -374,10 +377,28 @@ async def _init_authenticated_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind request context and load settings required by a real chat turn."""
     _bind_authenticated_request_context(current_user, credentials)
-    user_settings, (agent, is_tenant_admin) = await asyncio.gather(
-        _timed_request_dependency("auth_user_settings", _load_user_settings(current_user.user_id), timings_ms),
-        _load_authenticated_agent(current_user, agent_id, timings_ms),
-    )
+    profile = None
+    if current_user.name and current_user.token_use != "runtime_session":
+        profile = authenticated_profile_observation(
+            current_user,
+            partition_key=current_runtime_scope_partition(),
+            observed_at=datetime.now(timezone.utc),
+        )
+    if profile is None:
+        user_settings, (agent, is_tenant_admin) = await asyncio.gather(
+            _timed_request_dependency("auth_user_settings", _load_user_settings(current_user.user_id), timings_ms),
+            _load_authenticated_agent(current_user, agent_id, timings_ms),
+        )
+    else:
+        # Resolve agent access before opening the write transaction. Do not hold a
+        # tenant connection while authorization may itself wait for a connection.
+        agent, is_tenant_admin = await _load_authenticated_agent(current_user, agent_id, timings_ms)
+        async with get_async_session() as session:
+            user_settings = await _timed_request_dependency(
+                "auth_user_settings", _load_user_settings(current_user.user_id, session=session), timings_ms
+            )
+            await record_profiles(session, [profile])
+            await session.commit()
     set_is_tenant_admin(is_tenant_admin)
     return user_settings, await agent.with_runtime_tool_catalog()
 

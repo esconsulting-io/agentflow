@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime, timezone
 from typing import Annotated, Any
 import uuid
 
@@ -321,6 +322,7 @@ async def exchange_runtime_auth(
             scoped_context=scoped_context,
             budget_context=budget_context,
             session_family=body.sessionFamily,
+            profile_observed_at=datetime.now(timezone.utc),
         )
     )
 

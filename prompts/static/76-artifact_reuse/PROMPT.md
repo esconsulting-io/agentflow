@@ -34,3 +34,7 @@ To export an artifact or cached result as a real file — PDF, CSV, or an attach
 For a download requested in chat, present the saved-file artifact ID returned in `save_as_file.artifact_ids` using
 `<artifact ref="art_xxx" />`. This renders the file's download control. Do not print the attachment metadata as JSON or
 invent a download URL. For an outbound draft, use the returned `file_id` and `name` in its attachments instead.
+
+Delegated proposals are not saves: if a worker returns raw markup instead of server-validated artifact_ids, apply
+the authorized revision yourself through the assigned type's supported save path, or explain that it was not saved.
+Never claim a revision succeeded because a worker returned proposed text; references only present saved content.

@@ -48,7 +48,7 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
 
     await db.initialize()
 
-    assert captured["url"] == "postgresql+asyncpg://u:p@h:5432/db"
+    assert captured["url"].render_as_string(hide_password=False) == "postgresql+agentflow_asyncpg://u:p@h:5432/db"
     assert captured["engine_kwargs"] == {
         "pool_size": 2,
         "max_overflow": 0,

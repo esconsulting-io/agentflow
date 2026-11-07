@@ -248,15 +248,35 @@ class TestMiddlewareBasics:
         assert result == markdown
 
     @pytest.mark.asyncio
-    async def test_disallowed_artifact_tag_is_removed_without_creating(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "attribute",
+        [
+            "",
+            ' id="art_existing_123"',
+            " id='art_existing_123'",
+            ' title="Draft" id="art_existing_123"',
+            ' data-id="art_existing_123"',
+            " title=\"Example id='art_existing_123'\"",
+            "literal_revision",
+        ],
+    )
+    async def test_disallowed_artifact_tag_is_removed_without_creating(self, monkeypatch, attribute):
         _register_test_artifact("restricted_artifact", supports_streaming=False)
         try:
 
-            async def fail_create_artifact(**_kwargs):
+            async def fail_create_artifact(*_args, **_kwargs):
                 raise AssertionError("create_artifact should not be called for disallowed artifacts")
 
             monkeypatch.setattr(
                 "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                fail_create_artifact,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+                fail_create_artifact,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
                 fail_create_artifact,
             )
             middleware = ArtifactMiddleware(
@@ -265,10 +285,27 @@ class TestMiddlewareBasics:
                 allowed_artifact_types=frozenset({"allowed_artifact"}),
             )
 
-            xml = "<restricted_artifact><title>Secret</title></restricted_artifact>"
-            result = await middleware.process_chunk(f"Before {xml} after")
-
-            assert result == f"Before {UNASSIGNED_ARTIFACT_NOTE.format(label='restricted artifact')} after"
+            literal = attribute == "literal_revision"
+            actual_attribute = ' id="art_existing_123"' if literal else attribute
+            xml = f"<restricted_artifact{actual_attribute}><title>Secret</title></restricted_artifact>"
+            if literal:
+                xml = f"```xml\n{xml}\n```"
+            chunks = [await middleware.process_chunk(character) for character in xml]
+            chunks.append(await middleware.flush())
+            result = "".join(chunks)
+            if literal:
+                assert result == xml
+                assert middleware.generation_feedback is None
+            elif attribute.startswith((" id=", ' title="Draft" id=')):
+                assert result == ""
+                assert middleware.generation_feedback is not None
+                assert "not saved" in middleware.generation_feedback
+                assert "not assigned" in middleware.generation_feedback
+                assert "parent" in middleware.generation_feedback
+                assert "Secret" not in middleware.generation_feedback
+            else:
+                assert result == UNASSIGNED_ARTIFACT_NOTE.format(label="restricted artifact")
+                assert middleware.generation_feedback is None
             assert middleware.in_tag is False
             assert middleware.streamed_artifact_ids == []
         finally:

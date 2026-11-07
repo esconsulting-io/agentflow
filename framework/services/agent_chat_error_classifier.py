@@ -62,6 +62,9 @@ ERROR_CLASSIFICATION_KEYS = (
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
+GENERATED_CONTENT_FAILURE_USER_MESSAGE = (
+    "I couldn't create a valid result after trying to correct it. Please try again."
+)
 # A pricing refusal happens before dispatch: nothing was sent, nothing charged.
 _MODEL_PRICING_USER_MESSAGES = {
     "ModelPricingMissingError": (
