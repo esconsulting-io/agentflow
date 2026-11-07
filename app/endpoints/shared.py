@@ -1029,23 +1029,32 @@ class ModelChatConfigurationChangeRequest(BaseModel):
 
     @property
     def resolved_from_reasoning(self) -> ReasoningConfig:
-        return self.from_reasoning or ReasoningConfig.from_legacy(self.from_reasoning_effort)
+        if self.from_reasoning is not None:
+            return self.from_reasoning
+        if self.from_reasoning_effort is not None:
+            return ReasoningConfig.from_legacy(self.from_reasoning_effort)
+        return ReasoningConfig(mode="omitted")
 
     @property
     def resolved_to_reasoning(self) -> ReasoningConfig:
-        return self.to_reasoning or ReasoningConfig.from_legacy(self.to_reasoning_effort)
+        if self.to_reasoning is not None:
+            return self.to_reasoning
+        if self.to_reasoning_effort is not None:
+            return ReasoningConfig.from_legacy(self.to_reasoning_effort)
+        return ReasoningConfig(mode="omitted")
 
     @model_validator(mode="after")
     def validate_changed_configuration(self) -> "ModelChatConfigurationChangeRequest":
-        canonical = self.from_reasoning is not None and self.to_reasoning is not None
-        legacy = self.from_reasoning_effort is not None and self.to_reasoning_effort is not None
-        if canonical and legacy:
+        canonical_fields = (self.from_reasoning, self.to_reasoning)
+        legacy_fields = (self.from_reasoning_effort, self.to_reasoning_effort)
+        canonical_supplied = bool({"from_reasoning", "to_reasoning"} & self.model_fields_set)
+        legacy_supplied = bool({"from_reasoning_effort", "to_reasoning_effort"} & self.model_fields_set)
+        canonical = all(value is not None for value in canonical_fields)
+        legacy = all(value is not None for value in legacy_fields)
+        if canonical_supplied and legacy_supplied:
             raise ValueError("reasoning and legacy reasoning_effort change targets cannot both be supplied")
-        if canonical == legacy:
-            raise ValueError(
-                "model chat configuration change requires both from/to reasoning targets "
-                "(either the reasoning pair or the legacy reasoning_effort pair)"
-            )
+        if (canonical_supplied and not canonical) or (legacy_supplied and not legacy):
+            raise ValueError("model chat configuration change requires a complete from/to reasoning pair")
         if self.from_id == self.to_id and self.resolved_from_reasoning == self.resolved_to_reasoning:
             raise ValueError("model chat configuration change must change model or reasoning effort")
         return self

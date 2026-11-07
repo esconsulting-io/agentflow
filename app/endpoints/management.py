@@ -77,6 +77,7 @@ from framework.integrations.availability import (
 )
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.llm.model_registry import (
+    ReasoningNotSupportedError,
     apply_llm_config_update,
     background_reasoning_for_model,
     require_tenant_owned_system_agent_llm_config_update,
@@ -1350,6 +1351,8 @@ async def _apply_agent_config_updates(
             if "guardrail_ids" in resource_fields
             else None
         )
+    except ReasoningNotSupportedError:
+        raise
     except (InvalidToolAssignmentsError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1406,6 +1409,8 @@ async def _apply_agent_config_updates(
             )
         except RequiredToolError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ReasoningNotSupportedError:
+            raise
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if updated_agent is None:

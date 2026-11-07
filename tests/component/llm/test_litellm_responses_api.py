@@ -3423,7 +3423,10 @@ class TestCreateResponse:
                 pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert call_kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
+            expected_reasoning = {"effort": "low"}
+            if model.startswith("openai/"):
+                expected_reasoning["summary"] = "auto"
+            assert call_kwargs["reasoning"] == expected_reasoning
             assert "reasoning_effort" not in call_kwargs
 
     @pytest.mark.asyncio

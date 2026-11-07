@@ -59,6 +59,7 @@ from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     ImageGenerationModelId,
     JsonSchemaModelId,
+    ReasoningNotSupportedError,
     build_llm_config,
     validate_llm_config_update,
 )
@@ -1031,6 +1032,8 @@ async def update_sub_agent(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except InvalidToolAssignmentsError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
+    except ReasoningNotSupportedError:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
 

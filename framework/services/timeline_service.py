@@ -58,6 +58,7 @@ from framework.services.system_events import (
     system_event_timeline_position,
 )
 from framework.tools.progress import get_live_stream_content_type
+from framework.tools.tool import _bounded_tool_result_to_jsonable
 
 logger = get_logger()
 
@@ -136,18 +137,19 @@ _TRANSCRIPT_DISPLAY_BY_PART_TYPE = {
 
 
 def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -> Any:
-    """Use cached summary for timeline display when available.
+    """Use cached summary or a bounded live-result preview for timeline display.
 
     Tools registered in the summarizer registry produce a compact summary
     stored in extra_metadata.cached_tool_result. Use that instead of the
-    full output_data to keep the timeline API response small.
+    full output_data to keep the timeline API response small. Bound uncached
+    output as its live event was; the stored row remains unchanged.
     """
     cached = extra_metadata.get(CACHED_TOOL_RESULT_KEY)
     if not cached or not isinstance(cached, dict):
-        return output_data
+        return _bounded_tool_result_to_jsonable(output_data, retain_full_result=False)
     summary = cached.get("summary")
     if not summary or not isinstance(summary, dict):
-        return output_data
+        return _bounded_tool_result_to_jsonable(output_data, retain_full_result=False)
     cache_id = cached.get("cache_id")
     return {**summary, **({"cache_id": cache_id} if cache_id else {})}
 

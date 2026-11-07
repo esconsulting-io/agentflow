@@ -99,6 +99,7 @@ from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
+from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS, classify_agent_chat_error
 from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
@@ -178,6 +179,26 @@ _LLM_CHAT_SOURCE_UNSPECIFIED = "unspecified"
 _LLM_CHAT_COMPLETED_METRIC = "llm.chat.completed"
 _LLM_CHAT_DURATION_METRIC = "llm.chat.duration_ms"
 _LLM_CHAT_HANDLER_DURATION_METRIC = "llm.chat.handler_total_ms"
+
+
+def _classified_llm_http_detail(
+    error: BaseException,
+    default_message: str,
+    *,
+    model: str | None = None,
+) -> dict[str, Any]:
+    classification = classify_agent_chat_error(
+        error_type=type(error).__name__,
+        error_message=str(error),
+        exc=error,
+        model=model,
+    )
+    user_message = classification.pop("user_message", None)
+    return {
+        "message": user_message if isinstance(user_message, str) and user_message else default_message,
+        "error_type": type(error).__name__,
+        **classification,
+    }
 
 
 @internal_router.post("/config/validate", response_model=GenerationConfigValidationResponse)
@@ -568,7 +589,7 @@ async def llm_chat(
             )
             raise HTTPException(
                 status_code=500,
-                detail={"message": "LLM chat request failed", "agent_id": agent_id},
+                detail=_classified_llm_http_detail(e, "LLM chat request failed", model=model) | {"agent_id": agent_id},
             ) from e
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -660,7 +681,8 @@ async def llm_chat(
             )
             raise HTTPException(
                 status_code=500,
-                detail={"message": "LLM chat stream setup failed", "agent_id": agent_id},
+                detail=_classified_llm_http_detail(e, "LLM chat stream setup failed", model=model)
+                | {"agent_id": agent_id},
             ) from e
 
         async def normalized_stream():
@@ -711,13 +733,25 @@ async def llm_chat(
                         )
 
             except _LLM_ENDPOINT_ERRORS as e:
-                yield Event.error(
-                    call_id=call_id,
+                classification = classify_agent_chat_error(
+                    error_type=type(e).__name__,
                     error_message=str(e),
+                    exc=e,
+                    request_id=call_id,
+                    model=model,
+                )
+                user_message = classification.pop("user_message", None)
+                error_event = Event.error(
+                    call_id=call_id,
+                    error_message=user_message if isinstance(user_message, str) and user_message else str(e),
                     error_type=type(e).__name__,
                     metadata=metadata,
                     seq=ctx.next_seq(),
                 )
+                cast(dict[str, Any], error_event.content).update(
+                    {key: classification[key] for key in ERROR_CLASSIFICATION_KEYS if key in classification}
+                )
+                yield error_event
                 return
 
             finally:
@@ -860,7 +894,8 @@ async def llm_recommend(
         )
         raise HTTPException(
             status_code=500,
-            detail={"message": "LLM recommendation request failed", "agent_id": agent_id},
+            detail=_classified_llm_http_detail(e, "LLM recommendation request failed", model=model)
+            | {"agent_id": agent_id},
         ) from e
 
     if not result.choices:
@@ -956,7 +991,8 @@ Rules:
         )
         raise HTTPException(
             status_code=500,
-            detail={"message": "LLM autocomplete request failed", "agent_id": agent_id},
+            detail=_classified_llm_http_detail(e, "LLM autocomplete request failed", model=model)
+            | {"agent_id": agent_id},
         ) from e
     llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -1264,12 +1300,12 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         and policy.is_model_enabled(option.id)
     }
     visible_helper_models = {
-        helper: model if model is None or model in catalog_model_ids else None
+        helper: model if model is None or model in invocable_chat_model_ids else None
         for helper, model in helper_models.items()
     }
     visible_default_reflection_model = (
         policy.default_reflection_model
-        if policy.default_reflection_model and policy.default_reflection_model in catalog_model_ids
+        if policy.default_reflection_model and policy.default_reflection_model in invocable_chat_model_ids
         else None
     )
     # The judge an agent actually runs when it leaves ``reflection_model`` unset,
@@ -1281,7 +1317,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         resolved_reflection_model = resolve_reflection_model_from_policy(policy, None)
     except TenantModelPolicyError:
         resolved_reflection_model = None
-    if resolved_reflection_model not in catalog_model_ids:
+    if resolved_reflection_model not in invocable_chat_model_ids:
         resolved_reflection_model = None
     configuration_responses = [_configuration_response(config, tenant_id=tenant_id) for config in llm_configs]
     return LLMConfigListResponse(
@@ -1529,7 +1565,10 @@ async def _byo_model_options_for_bedrock_payload(
     service = get_tenant_llm_service()
     discovered = await service.discover_bedrock_models_from_payload(payload)
     credential_model_ids = {model.id for model in discovered if supports_tools(model.id)}
-    return [_model_option_from_id(model_id) for model_id in sorted(credential_model_ids)]
+    return [
+        _model_option_from_id(model_id, provider_access=ProviderModelAccess(accessible=True))
+        for model_id in sorted(credential_model_ids)
+    ]
 
 
 def _sanitize_provider_error(error: Exception) -> str:

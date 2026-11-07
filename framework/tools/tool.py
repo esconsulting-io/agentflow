@@ -262,9 +262,10 @@ def _definitely_within_cap(value: Any) -> bool:
     return False
 
 
-def _bounded_tool_result_to_jsonable(value: Any) -> Any:
+def _bounded_tool_result_to_jsonable(value: Any, *, retain_full_result: bool = True) -> Any:
+    """Build a public size-limited value, optionally carrying the original for executor persistence."""
     if isinstance(value, _ClientBoundedToolResult):
-        return value
+        return value if retain_full_result else dict(value)
     if _definitely_within_cap(value):
         return tool_result_to_jsonable(value)
     jsonable = tool_result_to_jsonable(value)
@@ -280,6 +281,8 @@ def _bounded_tool_result_to_jsonable(value: Any) -> Any:
         "preview": encoded[:MAX_TOOL_EVENT_CONTENT_CHARS],
         "omitted_chars": len(encoded) - MAX_TOOL_EVENT_CONTENT_CHARS,
     }
+    if not retain_full_result:
+        return preview_payload
     return _ClientBoundedToolResult(preview_payload, jsonable)
 
 

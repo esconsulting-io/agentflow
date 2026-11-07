@@ -605,7 +605,8 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
         "framework.llm.provider_model_access.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
-                model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
+                model_id: llm.ProviderModelAccess(accessible=model_id != static_model)
+                for model_id in kwargs["model_ids"]
             }
         ),
     )
@@ -622,10 +623,10 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
     assert body["enabled_models"] == llm.sort_model_ids_for_display(
         {current_model, static_model, removed_model, image_model}
     )
-    assert body["available_chat_models"] == llm.sort_model_ids_for_display({current_model, static_model})
-    assert set(body["helper_models"].values()) == {static_model}
-    assert body["default_reflection_model"] == static_model
-    assert body["resolved_reflection_model"] == static_model
+    assert body["available_chat_models"] == [current_model]
+    assert set(body["helper_models"].values()) == {None}
+    assert body["default_reflection_model"] is None
+    assert body["resolved_reflection_model"] is None
 
 
 def test_configuration_response_does_not_claim_missing_tenant_key():
@@ -1878,6 +1879,7 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     assert bedrock_model["provider"] == "bedrock"
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
     assert bedrock_model["supports_vision"] is True
+    assert bedrock_model["provider_accessible"] is True
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
     assert any(
         model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" for model in body["agentflow_catalog_models"]
@@ -1992,6 +1994,7 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
     )
     assert bedrock_model["provider"] == "bedrock"
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
+    assert bedrock_model["provider_accessible"] is True
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
     payload = tenant_service.discover_bedrock_models_from_payload.await_args.args[0]
     assert payload.auth_mode == "aws_credentials"

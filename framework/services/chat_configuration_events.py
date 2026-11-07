@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from framework.llm.model_registry import _REASONING_BUDGET_LABEL_PREFIX
+from framework.llm.model_registry import _REASONING_BUDGET_LABEL_PREFIX, ReasoningConfig, reasoning_config_label
 from framework.services.system_events import SystemEventKind, write_system_event
 
 # Keyed by ``reasoning_config_label``: every reasoning intent a chat turn can
@@ -47,11 +47,13 @@ async def write_model_chat_configuration_change_event(
     to_model_id: str,
     from_model_display: str,
     to_model_display: str,
-    from_reasoning_effort: str,
-    to_reasoning_effort: str,
+    from_reasoning: ReasoningConfig,
+    to_reasoning: ReasoningConfig,
     model_provider: str | None = None,
 ) -> None:
     """Persist one exact model/reasoning transition as a timeline-only event."""
+    from_reasoning_effort = reasoning_config_label(from_reasoning)
+    to_reasoning_effort = reasoning_config_label(to_reasoning)
     if from_model_id == to_model_id and from_reasoning_effort == to_reasoning_effort:
         raise ValueError("model configuration event must change model or reasoning effort")
 
@@ -76,6 +78,8 @@ async def write_model_chat_configuration_change_event(
         "chat_change_reasoning_effort_to": to_reasoning_effort,
         "chat_change_reasoning_effort_from_display": _reasoning_effort_display_name(from_reasoning_effort),
         "chat_change_reasoning_effort_to_display": _reasoning_effort_display_name(to_reasoning_effort),
+        "chat_change_reasoning_config_from": from_reasoning.model_dump(mode="json"),
+        "chat_change_reasoning_config_to": to_reasoning.model_dump(mode="json"),
     }
     if model_provider:
         metadata["chat_change_model_provider"] = model_provider

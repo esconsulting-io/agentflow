@@ -11,6 +11,7 @@ usage context without normalization or a hot-path existence lookup.
 
 from __future__ import annotations
 
+import json
 import types
 from typing import Any
 from unittest.mock import Mock
@@ -396,7 +397,19 @@ async def test_llm_failures_include_agent_id_in_error_detail(
         response = await client.post(path, json={**payload, "agent_id": AGENT_ID})
 
     assert response.status_code == 500
-    assert response.json()["detail"] == {"message": message, "agent_id": AGENT_ID}
+    model = "gpt-test" if path == "/llm/autocomplete" else "openai/gpt-5.4"
+    expected_detail = {
+        "message": "We couldn't complete your request. Please try again.",
+        "error_type": "TimeoutError",
+        "error_source": "agentflow",
+        "error_category": "internal_error",
+        "retryable": True,
+        "model": model,
+        "agent_id": AGENT_ID,
+    }
+    if "/" in model:
+        expected_detail["provider"] = "openai"
+    assert response.json()["detail"] == expected_detail
     assert len(failing_llm_service.calls) == 1
     assert _resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
     assert warnings == [
@@ -429,7 +442,16 @@ async def test_streaming_setup_failure_logs_before_sse_generator(
         )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == {"message": "LLM chat stream setup failed", "agent_id": AGENT_ID}
+    assert response.json()["detail"] == {
+        "message": "We couldn't complete your request. Please try again.",
+        "error_type": "TimeoutError",
+        "error_source": "agentflow",
+        "error_category": "internal_error",
+        "retryable": True,
+        "model": "openai/gpt-5.4",
+        "provider": "openai",
+        "agent_id": AGENT_ID,
+    }
     assert len(failing_llm_service.calls) == 1
     assert failing_llm_service.calls[0]["stream"] is True
     assert _resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
@@ -439,6 +461,39 @@ async def test_streaming_setup_failure_logs_before_sse_generator(
             {"agent_id": AGENT_ID, "error": "provider timed out", "error_type": "TimeoutError"},
         )
     ]
+
+
+async def test_streaming_provider_failure_emits_public_classification(llm_service: _RecordingLLMService):
+    async def _failing_stream():
+        yield types.SimpleNamespace(
+            choices=[types.SimpleNamespace(delta=types.SimpleNamespace(content="partial"), finish_reason=None)]
+        )
+        raise TimeoutError("provider timed out")
+
+    llm_service._stream_chunks = _failing_stream
+    async with (
+        _client() as client,
+        client.stream(
+            "POST",
+            "/llm/chat",
+            json={"messages": [{"role": "user", "content": "hi"}], "stream": True, "agent_id": AGENT_ID},
+        ) as response,
+    ):
+        body = (await response.aread()).decode()
+
+    assert response.status_code == 200
+    events = [json.loads(line.removeprefix("data: ")) for line in body.splitlines() if line.startswith("data: ")]
+    error_event = next(event for event in events if event["type"] == "error")
+    assert error_event["content"] == {
+        "error_type": "TimeoutError",
+        "error_message": "We couldn't complete your request. Please try again.",
+        "error_source": "agentflow",
+        "error_category": "internal_error",
+        "retryable": True,
+        "model": "openai/gpt-5.4",
+        "provider": "openai",
+        "request_id": error_event["call_id"],
+    }
 
 
 @pytest.mark.parametrize(

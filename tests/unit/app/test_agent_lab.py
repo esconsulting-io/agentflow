@@ -56,6 +56,7 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.migration_models import Conversation
+from framework.llm.model_registry import ReasoningConfig, ReasoningNotSupportedError
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabProposal
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_lab_conversations import (
@@ -3193,3 +3194,78 @@ async def test_list_agent_lab_sessions_keeps_deleted_candidate_with_zero_tool_co
     assert response.sessions[0].candidates[0].tool_count == 0
     assert response.sessions[0].candidates[0].is_available is False
     assert response.sessions[0].read_only is True
+
+
+def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
+    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+
+    monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_agent_lab_available_resource_ids",
+        AsyncMock(return_value=(set(), set())),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.ToolService.list_tools_by_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
+    )
+    resolve_model = AsyncMock(return_value=SimpleNamespace(model=model))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.resolve_tenant_model",
+        resolve_model,
+    )
+    return resolve_model
+
+
+@pytest.mark.asyncio
+async def test_update_candidate_overrides_validates_reasoning_and_preserves_typed_error(monkeypatch):
+    now = datetime.utcnow()
+    conversation = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            candidates=[
+                {
+                    "id": "agent-main",
+                    "kind": "agent",
+                    "agent_id": "agent-main",
+                    "name": "MainAgent",
+                    "display_name": "Main Agent",
+                }
+            ],
+        ),
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    database = SimpleNamespace(
+        get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "xai/grok-4-1-fast-non-reasoning"}))
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_agent_lab_session",
+        AsyncMock(return_value=conversation),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    _stub_agent_lab_override_validation(monkeypatch, "xai/grok-4-1-fast-non-reasoning")
+    update_conversation = AsyncMock(return_value=conversation)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
+    monkeypatch.setattr("app.endpoints.agent_lab._session_messages", AsyncMock(return_value=([], False)))
+
+    with pytest.raises(ReasoningNotSupportedError, match="cannot prove support for explicit reasoning controls"):
+        await update_agent_lab_candidate_overrides(
+            AgentLabUpdateCandidateOverridesRequest(
+                runtime_overrides=AgentRuntimeOverrides(
+                    reasoning=ReasoningConfig(mode="effort", effort="low"),
+                )
+            ),
+            _http_request(),
+            "conv_lab",
+            "agent-main",
+            SimpleNamespace(user_id="auth0|user", tenant_name="tenant-1"),
+        )
+
+    update_conversation.assert_not_awaited()

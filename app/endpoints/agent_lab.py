@@ -45,6 +45,7 @@ from framework.execution.scoped_runtime import capture_runtime_model_policy_over
 from framework.llm.model_registry import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,
+    ReasoningNotSupportedError,
     build_llm_config,
     get_model_spec,
     supported_reasoning_efforts_payload,
@@ -1703,7 +1704,20 @@ async def _resolve_agent_lab_effective_config(
         LLMGenerationConfig.model_validate(
             {key: value for key, value in merged_llm_config.items() if key != "response_format"}
         )
+    except ReasoningNotSupportedError:
+        raise
     except ValueError as exc:
+        if isinstance(exc, ValidationError):
+            reasoning_error = next(
+                (
+                    error.get("ctx", {}).get("error")
+                    for error in exc.errors(include_url=False)
+                    if isinstance(error.get("ctx", {}).get("error"), ReasoningNotSupportedError)
+                ),
+                None,
+            )
+            if reasoning_error is not None:
+                raise reasoning_error from exc
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(

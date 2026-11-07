@@ -15,6 +15,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import chat_configuration_events, execution as execution_module
+from framework.llm.model_registry import ReasoningConfig
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -41,13 +42,37 @@ def test_model_change_without_reasoning_controls_is_accepted() -> None:
                 "kind": "model",
                 "from_id": NO_REASONING_FROM,
                 "to_id": NO_REASONING_TO,
-                "from_reasoning": {"mode": "omitted"},
-                "to_reasoning": {"mode": "omitted"},
             }
         ],
     )
 
     _validate(request)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"from_reasoning_effort": "low"},
+        {"to_reasoning_effort": "low"},
+        {"from_reasoning_effort": None},
+        {"from_reasoning": {"mode": "effort", "effort": "low"}, "to_reasoning_effort": "low"},
+    ],
+)
+def test_model_change_rejects_partial_or_mixed_reasoning_pairs(change: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="reasoning"):
+        execution_module.BaseAgentRequest(
+            message="Continue",
+            message_id="msg-1",
+            model=NO_REASONING_TO,
+            chat_configuration_changes=[
+                {
+                    "kind": "model",
+                    "from_id": NO_REASONING_FROM,
+                    "to_id": NO_REASONING_TO,
+                    **change,
+                }
+            ],
+        )
 
 
 def test_model_change_claiming_an_unapplied_effort_is_rejected() -> None:
@@ -97,7 +122,7 @@ def test_model_change_without_a_model_target_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_omitted_reasoning_transition_persists_as_provider_default(monkeypatch) -> None:
+async def test_model_only_transition_persists_structured_omitted_intent(monkeypatch) -> None:
     write_event = AsyncMock()
     monkeypatch.setattr(
         chat_configuration_events,
@@ -113,8 +138,6 @@ async def test_omitted_reasoning_transition_persists_as_provider_default(monkeyp
                 "kind": "model",
                 "from_id": NO_REASONING_FROM,
                 "to_id": NO_REASONING_TO,
-                "from_reasoning": {"mode": "omitted"},
-                "to_reasoning": {"mode": "omitted"},
             }
         ],
     )
@@ -132,5 +155,5 @@ async def test_omitted_reasoning_transition_persists_as_provider_default(monkeyp
     recorded = write_event.await_args.kwargs
     assert recorded["from_model_id"] == NO_REASONING_FROM
     assert recorded["to_model_id"] == NO_REASONING_TO
-    assert recorded["from_reasoning_effort"] == "default"
-    assert recorded["to_reasoning_effort"] == "default"
+    assert recorded["from_reasoning"] == ReasoningConfig(mode="omitted")
+    assert recorded["to_reasoning"] == ReasoningConfig(mode="omitted")

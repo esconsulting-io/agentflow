@@ -75,7 +75,7 @@ def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig:
         return request.reasoning
     if request.reasoning_effort is not None:
         return ReasoningConfig.from_legacy(request.reasoning_effort)
-    return ReasoningConfig()
+    return ReasoningConfig(mode="omitted")
 
 
 def _invalid_chat_configuration_change(message: str) -> HTTPException:
@@ -250,8 +250,8 @@ async def persist_applied_chat_configuration_changes_best_effort(
             from_model_display=from_spec.name if from_spec else from_model,
             to_model_display=to_spec.name if to_spec else to_model,
             model_provider=model_provider,
-            from_reasoning_effort=reasoning_config_label(model_change.resolved_from_reasoning),
-            to_reasoning_effort=reasoning_config_label(applied_reasoning),
+            from_reasoning=model_change.resolved_from_reasoning,
+            to_reasoning=applied_reasoning,
         )
     except Exception as exc:  # noqa: BLE001 - timeline provenance must not break the chat turn
         _log_configuration_event_write_failure(conversation_id, message_id, "model", exc)

@@ -10494,7 +10494,11 @@ class LiteLLMService:
                 ):
                     effective_effort = "none"
                     reasoning_disabled_reason = "low_reasoning_tight_output_budget"
-                params["reasoning"] = {"effort": effective_effort, "summary": effective_summary}
+                reasoning_params = {"effort": effective_effort}
+                # xAI's Responses API uses reasoning summaries as output data, not a request control.
+                if extract_provider(target_model) != "xai":
+                    reasoning_params["summary"] = effective_summary
+                params["reasoning"] = reasoning_params
             if conversion_span is not None:
                 conversion_span["result"] = {
                     "message_count": len(normalized_messages),
