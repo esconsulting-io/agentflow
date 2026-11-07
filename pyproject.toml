@@ -104,6 +104,7 @@ Source = "https://github.com/esconsulting-io/agentflow"
 [project.scripts]
 agentflow-serve = "framework.cli:serve"
 agentflow-migrate-tenants = "scripts.migrate_tenants:main"
+agentflow-audit-artifact-collisions = "scripts.audit_artifact_catalog_collisions:main"
 
 [tool.uv]
 default-groups = ["dev"]
