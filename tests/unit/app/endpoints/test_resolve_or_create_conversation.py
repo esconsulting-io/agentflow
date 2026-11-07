@@ -17,6 +17,7 @@ import pytest
 
 from app.endpoints import chat_configuration_events, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.llm.model_registry import ReasoningConfig
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_CANDIDATES_KEY,
@@ -380,8 +381,8 @@ async def test_persist_applied_chat_configuration_changes_validates_model_target
         from_model_display="GPT-5.4",
         to_model_display="GPT-5.5 Thinking",
         model_provider="openai",
-        from_reasoning_effort="low",
-        to_reasoning_effort="low",
+        from_reasoning=ReasoningConfig(mode="effort", effort="low"),
+        to_reasoning=ReasoningConfig(mode="effort", effort="low"),
     )
 
 
@@ -426,8 +427,8 @@ async def test_persist_applied_chat_configuration_changes_coalesces_model_and_re
         from_model_display="GPT-5.4",
         to_model_display="GPT-5.5 Thinking",
         model_provider="openai",
-        from_reasoning_effort="low",
-        to_reasoning_effort="high",
+        from_reasoning=ReasoningConfig(mode="effort", effort="low"),
+        to_reasoning=ReasoningConfig(mode="effort", effort="high"),
     )
 
 
@@ -472,8 +473,8 @@ async def test_persist_applied_chat_configuration_changes_records_reasoning_effo
         from_model_display="GPT-5.5 Thinking",
         to_model_display="GPT-5.5 Thinking",
         model_provider="openai",
-        from_reasoning_effort="low",
-        to_reasoning_effort="xhigh",
+        from_reasoning=ReasoningConfig(mode="effort", effort="low"),
+        to_reasoning=ReasoningConfig(mode="effort", effort="xhigh"),
     )
 
 
@@ -518,8 +519,8 @@ async def test_persist_applied_chat_configuration_changes_records_requested_mode
         from_model_display="GPT-5.4",
         to_model_display="GPT-5.5 Thinking",
         model_provider="openai",
-        from_reasoning_effort="low",
-        to_reasoning_effort="low",
+        from_reasoning=ReasoningConfig(mode="effort", effort="low"),
+        to_reasoning=ReasoningConfig(mode="effort", effort="low"),
     )
 
 
@@ -851,7 +852,7 @@ def test_validate_applied_chat_configuration_changes_rejects_a_canonical_target_
 
 
 @pytest.mark.asyncio
-async def test_persist_records_a_budget_mode_change_with_a_canonical_label(monkeypatch):
+async def test_persist_records_a_budget_mode_change_with_structured_intent(monkeypatch):
     write_event = AsyncMock()
     monkeypatch.setattr(
         chat_configuration_events,
@@ -883,9 +884,10 @@ async def test_persist_records_a_budget_mode_change_with_a_canonical_label(monke
         persist_model=True,
     )
 
+    write_event.assert_awaited_once()
     recorded = write_event.await_args.kwargs
-    assert recorded["from_reasoning_effort"] == "low"
-    assert recorded["to_reasoning_effort"] == "budget:3000"
+    assert recorded["from_reasoning"] == ReasoningConfig(mode="effort", effort="low")
+    assert recorded["to_reasoning"] == ReasoningConfig(mode="budget", reasoning_budget_tokens=3000)
 
 
 def test_validate_applied_chat_configuration_changes_rejects_missing_previous_root_agent():
