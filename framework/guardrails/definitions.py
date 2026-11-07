@@ -151,7 +151,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         default_replacement_message="The response could not satisfy the configured maximum length.",
         cadence="every_turn",
         assigned_by_default=False,
-        default_config={"max_characters": 2000},
+        default_config={"max_characters": 10000},
         config_schema={
             "type": "object",
             "properties": {

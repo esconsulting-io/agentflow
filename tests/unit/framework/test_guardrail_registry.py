@@ -82,7 +82,7 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert maximum_length.evaluator_type == "deterministic"
     assert maximum_length.default_policy is None
     assert maximum_length.default_model is None
-    assert maximum_length.default_config == {"max_characters": 2000}
+    assert maximum_length.default_config == {"max_characters": 10000}
     assert maximum_length.config_schema == {
         "type": "object",
         "properties": {
