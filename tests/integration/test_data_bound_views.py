@@ -1111,13 +1111,20 @@ async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(har
 
 
 async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness):
+    from framework.skills import get_skill
+
     conversation_id = await harness.new_conversation()
+    response = await harness.client.get("/api/v1/skills")
+    assert response.status_code == 200, response.text
+    (rich_ui,) = [skill for skill in response.json() if skill["name"] == "rich-ui"]
+    assert rich_ui["default_for_new_agent"] is True
+    persisted_skill = await get_skill(await get_database(), rich_ui["id"])
+    assert persisted_skill is not None and persisted_skill.name == rich_ui["name"]
     loaded: list[str] = []
 
     def load(messages):
         system = str(messages[0]["content"])
-        print(f"MAINAGENT_SYSTEM_PROMPT_TOKENS={len(tiktoken.get_encoding('o200k_base').encode(system))}")
-        assert "<name>rich-ui</name>" in system
+        assert f"<name>{persisted_skill.name}</name>" in system
         return None, tool_call("load_skill", {"skill_name": "rich-ui"})
 
     def answer(messages):
@@ -1125,12 +1132,9 @@ async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness)
         return "Ready to chart.", None
 
     await harness.turn(conversation_id, "Make me a stacked bar chart.", load, answer)
-    assert "# Rich UI: advanced options" in loaded[0]
-
-    response = await harness.client.get("/api/v1/skills")
-    assert response.status_code == 200, response.text
-    (rich_ui,) = [skill for skill in response.json() if skill["name"] == "rich-ui"]
-    assert rich_ui["default_for_new_agent"] is True
+    # Assert catalog-to-runtime identity and the complete stored body, not editorial skill headings.
+    assert len(loaded) == 1
+    assert json.loads(loaded[0]) == persisted_skill.body
 
 
 # ---------------------------------------------------------------------------

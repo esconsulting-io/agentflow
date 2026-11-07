@@ -59,7 +59,10 @@ class _RepeatingCallIdLLM(MockLLMService):
         self.call_id = call_id
 
     def _get_intelligent_response(self, messages, tools):
-        if messages[-1].get("role") == "tool":
+        latest_user_index = max(
+            (index for index, message in enumerate(messages) if message.get("role") == "user"), default=-1
+        )
+        if any(message.get("role") == "tool" for message in messages[latest_user_index + 1 :]):
             return "It is 3.", None
         return None, [
             SimpleNamespace(
@@ -111,7 +114,9 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
     expected = []
     for conversation_id, timeline in zip(conversation_ids, timelines, strict=True):
         parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
-        (answer,) = [part for part in parts if part.part_type == "agent_text"]
+        answers = [part for part in parts if part.part_type == "agent_text"]
+        assert answers
+        answer = max(answers, key=lambda part: part.seq)
         # The scripted LLM bypasses usage recording, so record the turn's one LLM call the way the provider path does.
         # The judge's trace hangs the conversation's parts off that call.
         async with db.async_session_factory() as session, session.begin():

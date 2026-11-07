@@ -1,8 +1,8 @@
 """A real sub-agent's report reaches the user only when the root agent presents it (#1750 privacy).
 
 The root agent and its sub-agent run their production turn loops on a bootstrapped tenant; only the model
-provider is scripted. While the root agent holds the sub-agent's result, the report is a draft: the user's
-artifact reads and the conversation stream snapshot carry only the draft placeholder. The root's presentation
+provider is scripted. While the root agent holds the sub-agent's result, the report is a draft: user-facing
+artifact reads, listings, and the conversation stream snapshot do not expose it. The root's presentation
 publishes it.
 """
 
@@ -96,7 +96,7 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
     assert presented not in observed["listed"]
     assert _SECRET not in observed["snapshot"]
     assert presented not in observed["snapshot"]
-    assert '"type": "artifact_draft"' in observed["snapshot"]
+    assert '"type": "artifact_draft"' not in observed["snapshot"]
 
     async with tenant_context(harness.tenant):
         published = await ArtifactService.get_artifact(presented)

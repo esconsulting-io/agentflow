@@ -29,6 +29,7 @@ from app.endpoints.shared import (
     SESSION_CONTEXT_MAX_STRING_CHARS,
     AgentConfigUpdate,
     BaseAgentRequest,
+    ModelChatConfigurationChangeRequest,
     ReflectionCapabilityRequest,
     SubAgentCallRequest,
     SystemPromptPreviewRequest,
@@ -839,22 +840,24 @@ class TestModelOverrideValidation:
                 ],
             )
 
-        # Neither reasoning-target shape supplied.
-        with pytest.raises(ValidationError, match="requires both from/to reasoning targets"):
-            BaseAgentRequest(
-                message="Test",
-                message_id="msg-456",
-                chat_configuration_changes=[
-                    {
-                        "kind": "model",
-                        "from_id": "openai/gpt-5.4",
-                        "to_id": "openai/gpt-5.5",
-                    },
-                ],
-            )
+        request_without_explicit_reasoning = BaseAgentRequest(
+            message="Test",
+            message_id="msg-456",
+            chat_configuration_changes=[
+                {
+                    "kind": "model",
+                    "from_id": "openai/gpt-5.4",
+                    "to_id": "openai/gpt-5.5",
+                },
+            ],
+        )
+        change = (request_without_explicit_reasoning.chat_configuration_changes or [])[0]
+        assert isinstance(change, ModelChatConfigurationChangeRequest)
+        assert change.resolved_from_reasoning.mode == "omitted"
+        assert change.resolved_to_reasoning.mode == "omitted"
 
         # Half of a shape is not a shape.
-        with pytest.raises(ValidationError, match="requires both from/to reasoning targets"):
+        with pytest.raises(ValidationError, match="complete from/to reasoning pair"):
             BaseAgentRequest(
                 message="Test",
                 message_id="msg-456",
