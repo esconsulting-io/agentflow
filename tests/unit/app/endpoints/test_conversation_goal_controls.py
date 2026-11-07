@@ -4,12 +4,13 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import cancellation, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalActionRequest
+from framework.budget.providers import tenant_budget_context
 from framework.goals.feature_policy import GoalFeatureDisabledError
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
@@ -84,10 +85,15 @@ async def test_replacement_requires_confirmed_cancellation_settlement(
 
 
 def _user() -> AuthenticatedPrincipal:
-    return authenticated_principal_fixture(
+    principal = authenticated_principal_fixture(
         user_id=USER_ID,
         tenant_name="syncly",
     )
+    return principal.model_copy(update={"runtime_budget_context": tenant_budget_context("syncly")})
+
+
+def _http_request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
 
 
 def _snapshot(status: str = "waiting", *, version: int = 3) -> GoalSnapshot:
@@ -194,12 +200,36 @@ async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.
     monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", AsyncMock(return_value=overview))
 
     result = await conversations.check_conversation_goal_now(
+        _http_request(),
         conversation_id=CONVERSATION_ID,
         current_user=_user(),
     )
 
     assert result is overview
-    enqueue.assert_awaited_once_with(snapshot=snapshot, user_id=_user().user_id)
+    enqueue.assert_awaited_once_with(
+        snapshot=snapshot,
+        user_id=_user().user_id,
+        model_policy_overlay=None,
+        budget_context=tenant_budget_context("syncly"),
+    )
+
+
+async def test_check_now_fails_closed_without_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    _allow_endpoint(monkeypatch)
+    monkeypatch.setattr(conversations.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=_snapshot()))
+    enqueue = AsyncMock()
+    monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
+
+    with pytest.raises(HTTPException) as error:
+        await conversations.check_conversation_goal_now(
+            _http_request(),
+            conversation_id=CONVERSATION_ID,
+            current_user=_user().model_copy(update={"runtime_budget_context": None}),
+        )
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "Goal budget context is unavailable."
+    enqueue.assert_not_awaited()
 
 
 async def test_check_now_rejects_paused_goal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,6 +244,7 @@ async def test_check_now_rejects_paused_goal(monkeypatch: pytest.MonkeyPatch) ->
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations.check_conversation_goal_now(
+            _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
         )
@@ -235,6 +266,7 @@ async def test_check_now_rejects_blocked_goal(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations.check_conversation_goal_now(
+            _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
         )
@@ -265,6 +297,7 @@ async def test_check_now_rejects_hidden_run_in_flight(monkeypatch: pytest.Monkey
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations.check_conversation_goal_now(
+            _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
         )
@@ -289,6 +322,7 @@ async def test_check_now_rejects_duplicate_job(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations.check_conversation_goal_now(
+            _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
         )
@@ -315,6 +349,7 @@ async def test_goal_control_requires_editor_access(monkeypatch: pytest.MonkeyPat
             )
         else:
             await conversations.check_conversation_goal_now(
+                _http_request(),
                 conversation_id=CONVERSATION_ID,
                 current_user=_user(),
             )
@@ -340,6 +375,7 @@ async def test_goal_control_requires_enabled_feature(monkeypatch: pytest.MonkeyP
             )
         else:
             await conversations.check_conversation_goal_now(
+                _http_request(),
                 conversation_id=CONVERSATION_ID,
                 current_user=_user(),
             )

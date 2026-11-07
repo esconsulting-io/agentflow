@@ -8,6 +8,8 @@ from typing import Any
 from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
 from framework.evals.context import active_eval_environment
+from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 
@@ -55,9 +57,11 @@ async def enqueue_goal_progress_follow_up(
         operation=GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         config=request_payload,
         tenant_id=get_current_tenant(),
+        budget_context=capture_current_runtime_budget_context_payload(),
         idempotency_key=(
             f"{GOAL_PROGRESS_FOLLOW_UP_OPERATION}:{snapshot.goal.id}:{snapshot.goal.version}:{reason_key}"
         ),
+        model_policy_overlay=capture_current_runtime_model_policy_overlay(),
     )
     await create_job(job_id, run_user_id, [], metadata)
     logger.info(

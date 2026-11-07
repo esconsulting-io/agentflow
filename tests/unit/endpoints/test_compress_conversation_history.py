@@ -2,7 +2,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
@@ -13,6 +13,10 @@ from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+def _request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
 
 
 @pytest.fixture(autouse=True)
@@ -172,7 +176,8 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     async def _resolve_tenant_model(tenant_id, model, **kwargs):  # noqa: ANN001
         assert tenant_id == "test-tenant"
         assert model == "openai/gpt-5.4"
-        assert kwargs == {"allow_fallback": True}
+        assert kwargs["allow_fallback"] is True
+        assert kwargs["principal"] is not None
         return SimpleNamespace(model="openai/gpt-5.4-mini")
 
     release_summary = asyncio.Event()
@@ -249,6 +254,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     )
 
     stream = await exec_mod.compress_conversation_history(
+        _request(),
         id="MainAgent",
         conversation_id="conv-manual",
         current_user=current_user,
@@ -320,6 +326,7 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
 
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.compress_conversation_history(
+            _request(),
             id="MainAgent",
             conversation_id="conv-manual",
             current_user=current_user,
@@ -361,6 +368,7 @@ async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_cr
 
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.compress_conversation_history(
+            _request(),
             id="MainAgent",
             conversation_id="lane-history",
             current_user=current_user,
@@ -417,6 +425,7 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
     )
 
     stream = await exec_mod.compress_conversation_history(
+        _request(),
         id="MainAgent",
         conversation_id="conv-manual",
         current_user=current_user,
@@ -469,7 +478,8 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     async def _resolve_tenant_model(tenant_id, model, **kwargs):  # noqa: ANN001
         assert tenant_id == "test-tenant"
         assert model == "openai/gpt-5.4"
-        assert kwargs == {"allow_fallback": True}
+        assert kwargs["allow_fallback"] is True
+        assert kwargs["principal"] is not None
         return SimpleNamespace(model=model)
 
     async def _get_checkpoint(_conversation_id: str):
@@ -508,6 +518,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     )
 
     stream = await exec_mod.compress_conversation_history(
+        _request(),
         id="MainAgent",
         conversation_id="conv-manual",
         current_user=current_user,
@@ -576,6 +587,7 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
 
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.compress_conversation_history(
+            _request(),
             id="MainAgent",
             conversation_id="conv-manual",
             current_user=current_user,

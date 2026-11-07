@@ -4,7 +4,7 @@ import asyncio
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 import uuid
 
 import pytest
@@ -171,7 +171,16 @@ async def test_worker_retains_same_basename_sources_and_removes_owned_downloads(
         "source_type": "file",
         "vector_db_type": "pgvector",
     }
-    operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
+    operation = SimpleNamespace(
+        id=uuid.UUID(operation_id),
+        target_kb_id=target_kb_id,
+        settings=settings,
+        runtime_context={
+            "budget_context": tenant_budget_context("tenant-1").model_dump(
+                mode="json", by_alias=True, exclude_none=True
+            )
+        },
+    )
     source_bytes = b"enterprise readiness"
     manifests = [
         SimpleNamespace(
@@ -451,7 +460,16 @@ async def test_worker_description_failure_does_not_fail_operation(monkeypatch, t
 
 async def test_stale_worker_does_not_compensate_replaced_attempt(monkeypatch) -> None:
     operation_id = str(uuid.uuid4())
-    operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=uuid.uuid4(), settings={})
+    operation = SimpleNamespace(
+        id=uuid.UUID(operation_id),
+        target_kb_id=uuid.uuid4(),
+        settings={},
+        runtime_context={
+            "budget_context": tenant_budget_context("tenant-1").model_dump(
+                mode="json", by_alias=True, exclude_none=True
+            )
+        },
+    )
     fail_operation = AsyncMock(side_effect=creation.CreationConflictError("Creation worker lease was replaced"))
     compensate_operation = AsyncMock()
     tenant_contexts: list[str] = []
@@ -680,3 +698,50 @@ async def test_heartbeat_wrapper_cancels_child_work_when_worker_is_cancelled(mon
     with pytest.raises(asyncio.CancelledError):
         await task
     assert work_cancelled.is_set()
+
+
+async def test_legacy_worker_fails_before_rebuild_without_budget_context(monkeypatch, tmp_path) -> None:
+    operation_id = str(uuid.uuid4())
+    source = tmp_path / "legacy.txt"
+    source.write_text("legacy queued source")
+    operation = SimpleNamespace(
+        runtime_context={},
+        settings={"source_type": "url", "description": ""},
+        target_kb_id=uuid.uuid4(),
+        owner_protocol_version=1,
+        owner_provider="xplor",
+        owner_scope_type="hq",
+        owner_scope_id="hq-1",
+    )
+    manifest = SimpleNamespace(
+        object_key=str(source),
+        checksum_sha256=creation.hashlib.sha256(source.read_bytes()).hexdigest(),
+        source_definition={},
+        media_type="text/plain",
+    )
+    ownership = make_batch_job_ownership("job-legacy")
+    monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant: None)
+    monkeypatch.setattr(creation, "strict_knowledge_base_creation_enabled", lambda: False)
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(creation, "get_operation", AsyncMock(return_value={"status": "processing"}))
+    monkeypatch.setattr(
+        creation,
+        "lease_operation",
+        AsyncMock(return_value=({"attempt": {"id": str(uuid.uuid4())}}, operation.settings)),
+    )
+    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
+    fail_operation = AsyncMock()
+    compensate_operation = AsyncMock()
+    monkeypatch.setattr(creation, "fail_operation", fail_operation)
+    monkeypatch.setattr(creation, "compensate_operation", compensate_operation)
+    create_kb = MagicMock(side_effect=AssertionError("legacy job reached KB creation"))
+    monkeypatch.setattr(creation_runtime, "create_kb_instance", create_kb)
+
+    await creation.process_kb_creation_job(job_id="job-legacy", operation_id=operation_id, tenant_id="tenant-1")
+
+    create_kb.assert_not_called()
+    fail_operation.assert_awaited_once()
+    compensate_operation.assert_awaited_once()
+    job_store.mark_failed.assert_awaited_once()

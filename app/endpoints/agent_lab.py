@@ -41,13 +41,13 @@ from framework.database.base import (
     ConversationRunStatus,
 )
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.llm.model_registry import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,
     build_llm_config,
     get_model_spec,
     supported_reasoning_efforts_payload,
-    supports_top_p,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
@@ -1586,8 +1586,10 @@ async def _resolve_agent_lab_effective_config(
     db: Any,
     agent_id: str,
     tenant_id: str,
+    principal: AuthenticatedPrincipal,
     runtime_defaults: dict[str, Any] | None = None,
     context: AgentLabResolutionContext | None = None,
+    allow_model_fallback: bool = False,
 ) -> AgentLabEffectiveConfig:
     """Validate one recommendation against the current agent and tenant policy."""
     try:
@@ -1667,7 +1669,8 @@ async def _resolve_agent_lab_effective_config(
         resolved_model = await resolve_tenant_model(
             tenant_id,
             requested_model,
-            allow_fallback=False,
+            principal=principal,
+            allow_fallback=allow_model_fallback,
             require_tools=require_tools,
             require_json_object=require_json_object,
             require_json_schema=require_json_schema,
@@ -1694,6 +1697,7 @@ async def _resolve_agent_lab_effective_config(
             if key in LLM_CONFIG_KEYS
         },
     }
+    merged_llm_config["model"] = resolved_model.model
     try:
         build_llm_config(merged_llm_config, field_name="Agent Lab runtime settings")
         LLMGenerationConfig.model_validate(
@@ -1795,6 +1799,7 @@ async def generate_agent_lab_recommendations(
         )
         conversation = await _update_agent_lab_auto(conversation, auto, expected_auto=previous_auto)
     execution_principal = await get_execution_principal(http_request, current_user)
+    current_user = execution_principal
     funding = execution_principal.runtime_budget_context
     if funding is None:
         raise HTTPException(409, "Recommendation generation requires the caller's trusted budget context")
@@ -1840,6 +1845,7 @@ async def generate_agent_lab_recommendations(
             user_id=current_user.user_id,
             tenant_id=tenant_id,
             budget_context=funding,
+            model_policy_overlay=capture_runtime_model_policy_overlay(current_user),
         )
     except Exception:
         if updated is not None:
@@ -1977,10 +1983,12 @@ async def reject_agent_lab_recommendation(
     response_model=AgentLabSession,
 )
 async def approve_agent_lab_recommendation(
+    http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     proposal_id: str = Path(..., description="Agent Lab proposal ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
+    current_user = await get_execution_principal(http_request, current_user)
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     payload = _agent_lab_payload(conversation)
@@ -2011,6 +2019,7 @@ async def approve_agent_lab_recommendation(
         db=db,
         agent_id=source_seed.source_agent_id,
         tenant_id=getattr(current_user, "tenant_name", ""),
+        principal=current_user,
         runtime_defaults=payload.get("evaluation_source", {}).get("runtime_overrides"),
     )
     runtime_overrides = AgentRuntimeOverrides.model_validate(effective_config.runtime_overrides)
@@ -2101,6 +2110,7 @@ async def promote_agent_lab_response(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabPromotedAgent:
     await bind_knowledge_base_scope_authority(http_request, current_user)
+    current_user = await get_execution_principal(http_request, current_user)
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
@@ -2226,6 +2236,7 @@ async def _create_improved_agent(
             db=db,
             agent_id=source_agent_id,
             tenant_id=getattr(current_user, "tenant_name", ""),
+            principal=current_user,
             runtime_defaults=runtime_defaults,
         )
     assignments = await get_active_agent_tool_assignments(db, [source_agent_id])
@@ -2828,10 +2839,12 @@ async def get_agent_lab_session(
 )
 async def update_agent_lab_candidate_overrides(
     request: AgentLabUpdateCandidateOverridesRequest,
+    http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
+    current_user = await get_execution_principal(http_request, current_user)
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     payload = _agent_lab_payload(conversation)
@@ -2839,38 +2852,21 @@ async def update_agent_lab_candidate_overrides(
     matched_candidate = False
     for candidate in _stored_candidates(conversation, payload=payload):
         if candidate.id == candidate_id:
-            if request.runtime_overrides is not None and request.runtime_overrides.top_p is not None:
-                requested_model = request.runtime_overrides.model
-                if requested_model is None:
-                    db = await get_database()
-                    agent = await db.get_agent(candidate.agent_id)
-                    if agent is None:
-                        raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND,
-                            detail=f"Agent Lab candidate agent '{candidate.agent_id}' no longer exists",
-                        )
-                    configured_model = agent.llm_config.get("model")
-                    if not isinstance(configured_model, str):
-                        raise HTTPException(
-                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                            detail=f"Agent Lab candidate '{candidate_id}' has no configured model",
-                        )
-                    requested_model = configured_model
-                try:
-                    resolved_model = await resolve_tenant_model(
-                        getattr(current_user, "tenant_name", None),
-                        requested_model,
-                        allow_fallback=request.runtime_overrides.model is None,
-                    )
-                except TenantModelPolicyError as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=str(exc),
-                    ) from exc
-                if not supports_top_p(resolved_model.model):
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=f"Model '{resolved_model.model}' does not support Top P overrides",
+            runtime_overrides = request.runtime_overrides
+            if runtime_overrides is not None:
+                llm_override_values = {
+                    key: value
+                    for key, value in runtime_overrides.model_dump(exclude_none=True).items()
+                    if key in LLM_CONFIG_KEYS
+                }
+                if llm_override_values:
+                    await _resolve_agent_lab_effective_config(
+                        AgentLabEffectiveConfig(runtime_overrides=llm_override_values),
+                        db=await get_database(),
+                        agent_id=candidate.agent_id,
+                        tenant_id=current_user.tenant_name,
+                        principal=current_user,
+                        allow_model_fallback=runtime_overrides.model is None,
                     )
             candidate = candidate.model_copy(update={"runtime_overrides": request.runtime_overrides})
             matched_candidate = True

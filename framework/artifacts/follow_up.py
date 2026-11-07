@@ -13,7 +13,9 @@ import json
 from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job
+from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
@@ -106,6 +108,8 @@ async def enqueue_artifact_action_follow_up_job(
     summary: dict[str, Any],
     seed_part_id: str,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
 ) -> str:
     """Durably enqueue the long-running root-agent follow-up for an artifact action."""
     tenant_id = get_current_tenant()
@@ -136,6 +140,8 @@ async def enqueue_artifact_action_follow_up_job(
             operation=ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
             tenant_id=tenant_id,
             config=config,
+            budget_context=budget_context.model_dump(mode="json", by_alias=True),
+            model_policy_overlay=model_policy_overlay,
         ),
     )
     return job_id
@@ -147,6 +153,8 @@ async def enqueue_goal_progress_after_artifact_action_job(
     user_id: str,
     artifact_action_part_id: str,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
 ) -> str:
     """Durably enqueue goal progress after a persisted artifact action."""
     tenant_id = get_current_tenant()
@@ -169,6 +177,8 @@ async def enqueue_goal_progress_after_artifact_action_job(
             operation=GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
             tenant_id=tenant_id,
             config=config,
+            budget_context=budget_context.model_dump(mode="json", by_alias=True),
+            model_policy_overlay=model_policy_overlay,
         ),
     )
     return job_id

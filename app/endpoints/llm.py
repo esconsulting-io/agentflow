@@ -9,7 +9,7 @@ import time
 from typing import Annotated, Any, Literal, TypeAlias, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
 from fastapi.responses import JSONResponse
 import litellm
 from pydantic import (
@@ -24,6 +24,7 @@ from pydantic import (
 )
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
+from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
@@ -78,8 +79,8 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
     supported_reasoning_efforts_payload,
     supports_tools,
-    supports_top_p,
     supports_vision,
+    validate_top_p_value,
 )
 from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL, RERANK_MODEL_NAMES, SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
@@ -105,6 +106,7 @@ from framework.services.bedrock_llm import (
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
+    BedrockModelDiscoveryError,
     validate_bedrock_auth_mode,
     validate_bedrock_region,
     validate_bedrock_secret_value,
@@ -451,6 +453,7 @@ def _extract_finish_reason(chunk: Any) -> str | None:
 @router.post("/chat")
 async def llm_chat(
     request: LLMChatRequest,
+    http_request: Request,
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
         scopes=[MACHINE_AGENT_CHAT_SCOPE],
@@ -463,6 +466,7 @@ async def llm_chat(
         required_scope=MACHINE_AGENT_CHAT_SCOPE,
         detail="Machine token is missing required scope for LLM chat execution.",
     )
+    current_user = await get_execution_principal(http_request, current_user)
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
 
@@ -480,6 +484,7 @@ async def llm_chat(
         resolved = await get_tenant_llm_service().resolve_helper_model(
             tenant_id,
             request.helper,
+            principal=current_user,
         )
         if resolved is None:
             return JSONResponse(content={"content": None, "model": None, "usage": None})
@@ -489,15 +494,16 @@ async def llm_chat(
             tenant_id=tenant_id,
             model=model,
             requested_model=request.model,
+            principal=current_user,
         )
     if resolved is not None:
         model = resolved.model
 
-    if request.top_p is not None and not supports_top_p(model):
-        raise HTTPException(
-            status_code=422,
-            detail=f"Model '{model}' does not support Top P overrides",
-        )
+    if request.top_p is not None:
+        try:
+            validate_top_p_value(model, request.top_p, field_name="request")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     try:
         llm_service = ServiceRegistry.get("llm_service")
@@ -764,7 +770,12 @@ class LLMRecommendRequest(BaseModel):
 
 
 @router.post("/recommend")
-async def llm_recommend(request: LLMRecommendRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
+async def llm_recommend(
+    request: LLMRecommendRequest,
+    http_request: Request,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    current_user = await get_execution_principal(http_request, current_user)
     agent_id = _request_agent_id_or_422(request.agent_id)
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
@@ -773,6 +784,7 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
         tenant_id=current_user.tenant_name,
         model=DEFAULT_AGENT_LLM_MODEL,
         requested_model=None,
+        principal=current_user,
     )
     temperature = request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
@@ -879,9 +891,12 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
 
 @router.post("/autocomplete", response_model=AutocompleteResponse)
 async def autocomplete_prompt(
-    request: AutocompleteRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)
+    request: AutocompleteRequest,
+    http_request: Request,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Generate a short inline completion when an autocomplete model is available."""
+    current_user = await get_execution_principal(http_request, current_user)
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
 
@@ -907,6 +922,7 @@ Rules:
     resolved = await get_tenant_llm_service().resolve_helper_model(
         current_user.tenant_name,
         AgentFlowLLMHelper.AUTOCOMPLETE,
+        principal=current_user,
     )
     if resolved is None:
         return AutocompleteResponse(completion="", model=None)
@@ -1649,10 +1665,12 @@ async def _resolve_request_model(
     tenant_id: str,
     model: str,
     requested_model: str | None,
+    principal: AuthenticatedPrincipal,
 ) -> str:
     resolved = await get_tenant_llm_service().resolve_model(
         tenant_id,
         model,
+        principal=principal,
         allow_fallback=requested_model is None,
     )
     return resolved.model
@@ -1939,6 +1957,8 @@ async def get_llm_model_options(
             refresh_bedrock=refresh,
             category=category,
         )
+    except BedrockModelDiscoveryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return LLMModelOptionsResponse(
@@ -1961,6 +1981,8 @@ async def discover_llm_model_options(
     try:
         payload = _bedrock_payload_from_request(request)
         credential_options = await _byo_model_options_for_bedrock_payload(payload)
+    except BedrockModelDiscoveryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return LLMModelOptionsResponse(
@@ -1989,6 +2011,8 @@ async def test_api_key(
             api_key = (request.api_key or "").strip()
             if not api_key:
                 return {"valid": False, "error": "API key cannot be empty."}
+    except BedrockModelDiscoveryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except ValueError:
         return {"valid": False, "error": "Provider credentials are invalid."}
     test_models, model_error = _model_test_plan(

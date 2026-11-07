@@ -11,6 +11,10 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
+from framework.execution.model_policy_snapshot import (
+    RuntimeModelPolicyOverlay,
+    combine_runtime_model_policy_overlays,
+)
 from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.tenant_llm_service import TenantModelPolicy
@@ -44,15 +48,6 @@ class ScopedRuntimeResources:
     knowledge_bases: list[str] | None = None
     skills: list[str] | None = None
     artifacts: list[str] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class RuntimeModelPolicyOverlay:
-    """Request-scoped model availability detached from the authenticated principal."""
-
-    allowed_models: frozenset[str] | None = None
-    disabled_providers: frozenset[str] | None = None
-    disabled_models: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,58 +176,133 @@ def _migrate_legacy_scoped_show_reasoning(effective_config: dict[str, Any]) -> d
 def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: Any) -> TenantModelPolicy:
     """Overlay runtime-scoped model availability onto the tenant policy.
 
-    The admin side may persist effective scoped config with either snake_case or
-    camelCase availability fields. Treat those scoped fields as the final
-    effective availability when present; otherwise keep the tenant policy.
+    The admin side may persist scoped config with either snake_case or camelCase
+    availability fields. These fields are an additional restriction; they never
+    widen the tenant policy.
     """
-    overlay = runtime_model_policy_overlay(principal)
+    overlay = combine_runtime_model_policy_overlays(
+        runtime_model_policy_overlay(principal),
+    )
     return apply_runtime_model_policy_overlay(policy, overlay) if overlay is not None else policy
+
+
+def capture_runtime_model_policy_overlay(
+    principal: Any,
+    inherited: RuntimeModelPolicyOverlay | None = None,
+) -> RuntimeModelPolicyOverlay | None:
+    """Capture authenticated restrictions plus any trusted parent-job snapshot."""
+    return combine_runtime_model_policy_overlays(
+        inherited,
+        runtime_model_policy_overlay(principal),
+    )
+
+
+def capture_current_runtime_model_policy_overlay() -> RuntimeModelPolicyOverlay | None:
+    """Capture the authenticated request policy plus any inherited queued-job policy."""
+    from framework.context.tool_context import get_auth_principal
+
+    return capture_runtime_model_policy_overlay(get_auth_principal())
 
 
 def runtime_model_policy_overlay(principal: Any) -> RuntimeModelPolicyOverlay | None:
     """Snapshot request-scoped model availability without retaining principal credentials."""
+    from framework.context.tool_context import get_auth_principal
+
+    active_principal = get_auth_principal()
+    if principal is None:
+        principal = active_principal
+    projection = combine_runtime_model_policy_overlays(
+        RuntimeModelPolicyOverlay.from_payload(getattr(principal, "runtime_model_policy_overlay", None)),
+        RuntimeModelPolicyOverlay.from_payload(
+            getattr(active_principal, "runtime_model_policy_overlay", None)
+            if active_principal is not principal
+            else None
+        ),
+    )
     if not has_runtime_scope_context(principal):
-        return None
+        return projection
 
     effective_config = getattr(principal, "runtime_effective_config", None)
     if not isinstance(effective_config, dict) or not effective_config:
-        return None
+        return projection
 
     model_access = _model_access_document(effective_config)
     if not model_access:
-        return None
+        return projection
 
-    disabled_providers = _string_set_field(model_access, "disabled_providers", "disabledProviders")
-    disabled_models = _string_set_field(model_access, "disabled_models", "disabledModels")
-    allowed_models = _string_set_field(model_access, "allowed_models", "allowedModels")
+    disabled_providers = _strict_model_policy_set(model_access, "disabled_providers", "disabledProviders")
+    disabled_models = _strict_model_policy_set(model_access, "disabled_models", "disabledModels")
+    allowed_models = _strict_model_policy_set(model_access, "allowed_models", "allowedModels")
     if disabled_providers is None and disabled_models is None and allowed_models is None:
-        return None
+        return projection
 
-    return RuntimeModelPolicyOverlay(
+    scoped_overlay = RuntimeModelPolicyOverlay(
         allowed_models=frozenset(allowed_models) if allowed_models is not None else None,
         disabled_providers=frozenset(disabled_providers) if disabled_providers is not None else None,
         disabled_models=frozenset(disabled_models) if disabled_models is not None else None,
     )
+    return combine_runtime_model_policy_overlays(projection, scoped_overlay)
+
+
+def _strict_model_policy_set(document: dict[str, Any], snake_key: str, camel_key: str) -> set[str] | None:
+    present = [key for key in (snake_key, camel_key) if key in document]
+    if len(present) > 1:
+        raise ValueError(f"runtime model policy cannot define both {snake_key} and {camel_key}")
+    if not present:
+        return None
+    key = present[0]
+    value = document[key]
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"runtime model policy {key} must be a list of strings or null")
+    members: set[str] = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item or item != item.strip():
+            raise ValueError(f"runtime model policy {key}[{index}] must be a non-empty unpadded string")
+        if item in members:
+            raise ValueError(f"runtime model policy {key} cannot contain duplicates")
+        members.add(item)
+    return members
 
 
 def apply_runtime_model_policy_overlay(
     policy: TenantModelPolicy,
     overlay: RuntimeModelPolicyOverlay,
 ) -> TenantModelPolicy:
-    """Apply a previously authenticated runtime model-policy snapshot."""
+    """Apply a previously authenticated runtime model-policy restriction."""
+
+    allowed_models = policy.allowed_models
+    enabled_models = policy.enabled_models
+    runtime_allowed_models = policy.runtime_allowed_models
+    if overlay.allowed_models is not None:
+        allowed_models &= overlay.allowed_models
+        enabled_models &= overlay.allowed_models
+        runtime_allowed_models = (
+            overlay.allowed_models
+            if runtime_allowed_models is None
+            else runtime_allowed_models & overlay.allowed_models
+        )
 
     return TenantModelPolicy(
         mode=policy.mode,
         configured_providers=policy.configured_providers,
-        allowed_models=overlay.allowed_models if overlay.allowed_models is not None else policy.allowed_models,
-        enabled_models=policy.enabled_models,
+        allowed_models=allowed_models,
+        enabled_models=enabled_models,
         disabled_providers=(
-            overlay.disabled_providers if overlay.disabled_providers is not None else policy.disabled_providers
+            policy.disabled_providers | overlay.disabled_providers
+            if overlay.disabled_providers is not None
+            else policy.disabled_providers
         ),
-        disabled_models=overlay.disabled_models if overlay.disabled_models is not None else policy.disabled_models,
+        disabled_models=(
+            policy.disabled_models | overlay.disabled_models
+            if overlay.disabled_models is not None
+            else policy.disabled_models
+        ),
         enabled_embedding_models=policy.enabled_embedding_models,
         default_reflection_model=policy.default_reflection_model,
         default_image_generation_model=policy.default_image_generation_model,
+        runtime_allowed_models=runtime_allowed_models,
     )
 
 
@@ -574,15 +644,19 @@ def _settings_document(effective_config: dict[str, Any]) -> dict[str, Any]:
 
 def _model_access_document(effective_config: dict[str, Any]) -> dict[str, Any]:
     for key in _MODEL_ACCESS_KEYS:
-        value = effective_config.get(key)
-        if isinstance(value, dict):
+        if key in effective_config:
+            value = effective_config[key]
+            if not isinstance(value, dict):
+                raise ValueError(f"runtime model policy {key} must be an object")
             return copy.deepcopy(value)
 
     settings = effective_config.get(_SETTINGS_KEY)
     if isinstance(settings, dict):
         for key in _MODEL_ACCESS_KEYS:
-            value = settings.get(key)
-            if isinstance(value, dict):
+            if key in settings:
+                value = settings[key]
+                if not isinstance(value, dict):
+                    raise ValueError(f"runtime model policy settings.{key} must be an object")
                 return copy.deepcopy(value)
 
     return copy.deepcopy(effective_config)

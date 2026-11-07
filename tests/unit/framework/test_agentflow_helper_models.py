@@ -31,13 +31,11 @@ def _policy(*models: str) -> TenantModelPolicy:
     )
 
 
-def _client() -> AsyncClient:
+def _client(principal=None) -> AsyncClient:
     app = FastAPI()
     app.include_router(llm_endpoint.router)
-    principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|helper-models"),
-        email="helper-models@example.com",
-        tenant_name="tenant-a",
+    principal = principal or authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|helper-models"), email="helper-models@example.com", tenant_name="tenant-a"
     )
     app.dependency_overrides[get_current_user] = lambda: principal
     app.dependency_overrides[get_current_principal] = lambda: principal
@@ -186,18 +184,23 @@ async def test_disabled_helper_skips_the_provider(
     helper: AgentFlowLLMHelper,
     expected: dict[str, object],
 ) -> None:
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|helper-models"),
+        email="helper-models@example.com",
+        tenant_name="tenant-a",
+    )
     tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None))
     monkeypatch.setattr(llm_endpoint, "get_tenant_llm_service", lambda: tenant_service)
     service_lookup = AsyncMock(side_effect=AssertionError("LLM service must not be used"))
     monkeypatch.setattr(llm_endpoint.ServiceRegistry, "get", service_lookup)
 
-    async with _client() as client:
+    async with _client(principal) as client:
         response = await client.post(path, json=payload)
 
     assert response.status_code == 200
     assert response.json() == expected
     service_lookup.assert_not_called()
-    tenant_service.resolve_helper_model.assert_awaited_once_with("tenant-a", helper)
+    tenant_service.resolve_helper_model.assert_awaited_once_with("tenant-a", helper, principal=principal)
 
 
 async def test_welcome_intro_uses_the_admin_assigned_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,6 +256,9 @@ async def _generate_title_with_helper(
     model: str,
     content: str = "Spring yoga promotion ideas",
 ) -> tuple[str | None, ReasoningConfig]:
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    principal = authenticated_principal_fixture(user_id="title-owner", tenant_name="tenant-a")
     tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model=model)))
     monkeypatch.setattr(
         "framework.services.tenant_llm_service.get_tenant_llm_service",
@@ -263,6 +269,7 @@ async def _generate_title_with_helper(
     service = ConversationTitleService(llm_service=llm_service)
     monkeypatch.setattr(service, "_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(service, "get_title", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.services.conversation_title_service.get_auth_principal", lambda: principal)
     monkeypatch.setattr(
         "framework.services.conversation_title_store.write_generated_title", AsyncMock(return_value=True)
     )
@@ -270,6 +277,9 @@ async def _generate_title_with_helper(
     title = await service.generate_title(
         "Can you help me put together three ideas for a spring membership promotion at our downtown yoga studio?",
         "conv-1",
+    )
+    tenant_service.resolve_helper_model.assert_awaited_once_with(
+        "tenant-a", AgentFlowLLMHelper.CONVERSATION_TITLE, principal=principal
     )
     return title, llm_service.create_chat_completion.await_args.kwargs["reasoning"]
 

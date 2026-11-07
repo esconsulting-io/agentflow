@@ -198,7 +198,9 @@ from framework.llm.model_registry import (
     map_text_verbosity_for_model,
     normalize_temperature_for_model,
     resolve_reasoning,
+    supports_top_p,
     validate_model_response_format,
+    validate_top_p_value,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import to_responses_text_format
@@ -7892,6 +7894,7 @@ class LiteLLMService:
                 resolved_model = await resolve_tenant_model(
                     tenant_id,
                     target_model,
+                    principal=get_auth_principal(),
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
                     require_tools=bool(tools),
@@ -7905,6 +7908,8 @@ class LiteLLMService:
                         "model_remapped": resolved_model.model != requested_model,
                     }
         target_model = resolved_model.model
+        if top_p is not None and supports_top_p(target_model):
+            validate_top_p_value(target_model, top_p, field_name="request")
         # Retained for caller compatibility; reasoning defaults are no longer
         # selected from execution position.
         _ = execution_role
@@ -10132,6 +10137,7 @@ class LiteLLMService:
                     resolved_model = await resolve_tenant_model(
                         tenant_id,
                         target_model,
+                        principal=get_auth_principal(),
                         allow_fallback=allow_model_policy_fallback,
                         require_vision=require_vision_model,
                         require_tools=bool(tools),
@@ -10145,6 +10151,8 @@ class LiteLLMService:
                             "model_remapped": resolved_model.model != requested_model,
                         }
             target_model = resolved_model.model
+            if top_p is not None and supports_top_p(target_model):
+                validate_top_p_value(target_model, top_p, field_name="request")
             if reasoning is not None and reasoning_effort is not None:
                 raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
             reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)

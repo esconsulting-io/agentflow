@@ -137,7 +137,8 @@ def test_direct_validation_keeps_the_tested_configuration_and_judge_without_modi
     before = deepcopy(comparison.snapshot)
     monkeypatch.setattr(direct, "get_execution_principal", AsyncMock(return_value=comparison.principal))
     monkeypatch.setattr(direct.evals, "_require_evaluation_budget_enforcement", lambda: None)
-    monkeypatch.setattr(direct.evals, "_require_runnable_evaluation_models", AsyncMock())
+    runnable = AsyncMock()
+    monkeypatch.setattr(direct.evals, "_require_runnable_evaluation_models", runnable)
     create = AsyncMock(return_value="new-validation")
     monkeypatch.setattr(direct.EvaluationRunService, "create_run", create)
     monkeypatch.setattr(
@@ -179,6 +180,12 @@ def test_direct_validation_keeps_the_tested_configuration_and_judge_without_modi
         "source_candidate_position": 1,
         "purpose": "validation",
     }
+    runnable.assert_awaited_once_with(
+        comparison.principal.tenant_name,
+        principal=comparison.principal,
+        candidate_model_ids=["openai/gpt-5.4-nano"],
+        judge_model_ids=["openai/gpt-5.4-mini"],
+    )
     assert comparison.snapshot == before
 
 

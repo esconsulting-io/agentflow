@@ -53,6 +53,7 @@ async def respond_to_question(
                 request_id=question_id,
                 responder=current_user.user_id,
                 answers=response_data.answers,
+                principal=current_user,
             )
     except QuestionPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to respond to this question") from None

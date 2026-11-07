@@ -881,6 +881,7 @@ def test_runtime_scoped_config_applies_model_policy_availability() -> None:
         "platform",
         frozenset(),
         frozenset(),
+        enabled_models=frozenset({"openai/gpt-5.4-mini", "xai/grok-4.3"}),
         disabled_providers=frozenset({"google"}),
         disabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
     )
@@ -888,9 +889,10 @@ def test_runtime_scoped_config_applies_model_policy_availability() -> None:
     merged = merge_runtime_effective_model_policy(policy, principal)
 
     assert merged.mode == "platform"
-    assert merged.allowed_models == frozenset({"openai/gpt-5.4-mini"})
-    assert merged.disabled_providers == frozenset({"xai"})
-    assert merged.disabled_models == frozenset({"openai/gpt-5.4"})
+    assert merged.allowed_models == frozenset()
+    assert merged.enabled_models == frozenset({"openai/gpt-5.4-mini"})
+    assert merged.disabled_providers == frozenset({"google", "xai"})
+    assert merged.disabled_models == frozenset({"anthropic/claude-haiku-4-5-20251001", "openai/gpt-5.4"})
 
 
 def test_runtime_model_policy_overlay_can_be_snapshotted_without_the_principal() -> None:
@@ -898,7 +900,10 @@ def test_runtime_model_policy_overlay_can_be_snapshotted_without_the_principal()
         scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "product-1"}],
         effective_config={
             "modelAccess": {
-                "allowedModels": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
+                "allowedModels": [
+                    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                    "bedrock/not-allowed-by-tenant",
+                ],
                 "disabledProviders": ["openai"],
             },
         },
@@ -906,21 +911,91 @@ def test_runtime_model_policy_overlay_can_be_snapshotted_without_the_principal()
     base_policy = TenantModelPolicy(
         "byo",
         frozenset({"bedrock"}),
-        frozenset({"bedrock/anthropic.claude-sonnet-4-20250514-v1:0"}),
+        frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+            }
+        ),
+        enabled_models=frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+            }
+        ),
+        disabled_models=frozenset({"bedrock/anthropic.claude-sonnet-4-20250514-v1:0"}),
     )
 
     overlay = runtime_model_policy_overlay(principal)
 
     assert overlay == RuntimeModelPolicyOverlay(
-        allowed_models=frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+        allowed_models=frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/not-allowed-by-tenant",
+            }
+        ),
         disabled_providers=frozenset({"openai"}),
     )
     assert apply_runtime_model_policy_overlay(base_policy, overlay) == TenantModelPolicy(
         "byo",
         frozenset({"bedrock"}),
         frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+        enabled_models=frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+        disabled_models=frozenset({"bedrock/anthropic.claude-sonnet-4-20250514-v1:0"}),
+        disabled_providers=frozenset({"openai"}),
+        runtime_allowed_models=frozenset(
+            {
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+                "bedrock/not-allowed-by-tenant",
+            }
+        ),
+    )
+
+
+def test_runtime_model_policy_snapshot_rejects_malformed_restriction_values() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "product-1"}],
+        effective_config={"modelAccess": {"disabledProviders": ["openai", 7]}},
+    )
+
+    with pytest.raises(ValueError, match=r"disabledProviders\[1\] must be a non-empty unpadded string"):
+        runtime_model_policy_overlay(principal)
+
+
+def test_runtime_allowed_models_intersect_across_overlay_and_tenant_policy() -> None:
+    base_policy = TenantModelPolicy(
+        "platform",
+        frozenset(),
+        frozenset(),
+        enabled_models=frozenset({"openai/gpt-5.4-mini", "openai/gpt-5.4"}),
+        disabled_providers=frozenset({"google"}),
+        disabled_models=frozenset({"openai/gpt-5.4"}),
+    )
+    overlay = RuntimeModelPolicyOverlay(
+        allowed_models=frozenset({"openai/gpt-5.4-mini", "xai/grok-4.3"}),
         disabled_providers=frozenset({"openai"}),
     )
+
+    merged = apply_runtime_model_policy_overlay(base_policy, overlay)
+
+    assert merged.is_model_enabled("openai/gpt-5.4-mini") is False
+    assert merged.is_model_enabled("openai/gpt-5.4") is False
+    assert merged.is_model_enabled("xai/grok-4.3") is False
+    assert merged.disabled_providers == frozenset({"google", "openai"})
+
+    byo_policy = TenantModelPolicy(
+        "byo",
+        frozenset({"bedrock"}),
+        frozenset({"bedrock/anthropic.claude-sonnet-4-20250514-v1:0"}),
+    )
+    byo_overlay = RuntimeModelPolicyOverlay(
+        allowed_models=frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+    )
+    merged_byo = apply_runtime_model_policy_overlay(byo_policy, byo_overlay)
+
+    assert merged_byo.allowed_models == frozenset()
+    assert merged_byo.is_model_enabled("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0") is False
 
 
 def test_runtime_scoped_resources_fall_back_to_effective_config_resources() -> None:

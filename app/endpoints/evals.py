@@ -87,6 +87,10 @@ from framework.evals.question_sets import (
 )
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
 from framework.evals.tool_behavior import EvaluationToolMock
+from framework.execution.model_policy_snapshot import (
+    require_runtime_model_policy_overlay,
+    runtime_model_policy_overlay_scope,
+)
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentError,
@@ -1134,6 +1138,7 @@ async def _evaluation_judge_config(requested: EvaluationJudgeCreateRequest | Non
 async def _require_runnable_evaluation_models(
     tenant_id: str,
     *,
+    principal: AuthenticatedPrincipal,
     candidate_model_ids: Iterable[str],
     judge_model_ids: Iterable[str],
 ) -> None:
@@ -1154,6 +1159,7 @@ async def _require_runnable_evaluation_models(
                 allow_fallback=False,
                 require_json_schema=judge,
                 effective_policy=policy,
+                principal=principal,
             )
         except TenantModelPolicyError as exc:
             return str(exc)
@@ -1189,10 +1195,13 @@ def _rejudge_config(run: Any, request: EvaluationRejudgeRequest) -> EvaluationMo
     return EvaluationModelConfig(model_id=request.judge.model_id, reasoning=request.judge.reasoning)
 
 
-async def _require_runnable_candidate_reruns(tenant_id: str, run: Any, sources: list[Any]) -> None:
+async def _require_runnable_candidate_reruns(
+    tenant_id: str, run: Any, sources: list[Any], *, principal: AuthenticatedPrincipal
+) -> None:
     """Check the models a rerun uses: each source candidate's and the run's judge."""
     await _require_runnable_evaluation_models(
         tenant_id,
+        principal=principal,
         # Legacy agent-based attempts carry no model override to check.
         candidate_model_ids=[source.model_id for source in sources if source.model_id is not None],
         judge_model_ids=[run.judge_model_id],
@@ -1837,6 +1846,7 @@ async def process_evaluation_run_job(
     """Execute persisted eval work under the existing batch-job lease."""
     if not AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED:
         raise RuntimeError(_EVALUATION_BUDGET_REQUIRED)
+    model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="evaluation run job")
     config = request_payload
     run_id = config.get("run_id")
 
@@ -1910,7 +1920,8 @@ async def process_evaluation_run_job(
             return await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership)
 
         await set_request_tool_context(current_user=principal, credentials=None)
-        cancelled = await run_with_processing_lease(process_pending_work(), ownership)
+        with runtime_model_policy_overlay_scope(model_policy_overlay):
+            cancelled = await run_with_processing_lease(process_pending_work(), ownership)
         if not cancelled and not await mark_completed(ownership):
             raise BatchJobClaimLost(f"Evaluation worker lost ownership before completing batch job {job_id!r}")
     except asyncio.CancelledError:
@@ -2172,6 +2183,7 @@ async def create_evaluation_run(
     judge_agent_id, judge = await _evaluation_judge_config(request.judge)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
+        principal=current_user,
         candidate_model_ids=[candidate.model_id for candidate in request.candidates],
         judge_model_ids=[judge.model_id],
     )
@@ -2221,7 +2233,10 @@ async def preflight_evaluation_run(
     current_user = await get_execution_principal(http_request, current_user)
     _judge_agent_id, judge = await _evaluation_judge_config(request.judge)
     await _require_runnable_evaluation_models(
-        current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[judge.model_id]
+        current_user.tenant_name,
+        principal=current_user,
+        candidate_model_ids=[],
+        judge_model_ids=[judge.model_id],
     )
     try:
         snapshot_questions = await _run_again_questions(request)
@@ -2354,7 +2369,7 @@ async def rerun_failed_evaluation_attempts(
     current_user = await get_execution_principal(http_request, current_user)
 
     async def admit(sources: list[Any]) -> None:
-        await _require_runnable_candidate_reruns(current_user.tenant_name, run, sources)
+        await _require_runnable_candidate_reruns(current_user.tenant_name, run, sources, principal=current_user)
         _require_bulk_action_headroom(
             await _bulk_action_preflight(
                 run, current_user, kind="rerun_failed", count=len(sources), judge=run_judge(run)
@@ -2414,7 +2429,10 @@ async def rejudge_evaluation_attempts(
 
     async def admit(targets: list[Any]) -> None:
         await _require_runnable_evaluation_models(
-            current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[judge.model_id]
+            current_user.tenant_name,
+            principal=current_user,
+            candidate_model_ids=[],
+            judge_model_ids=[judge.model_id],
         )
         _require_bulk_action_headroom(
             await _bulk_action_preflight(run, current_user, kind="rejudge", count=len(targets), judge=judge)
@@ -2457,7 +2475,7 @@ async def rerun_evaluation_candidate_attempt(
     )
     if source is None:
         raise HTTPException(status_code=404, detail=f"Evaluation candidate attempt '{attempt_id}' was not found")
-    await _require_runnable_candidate_reruns(current_user.tenant_name, run, [source])
+    await _require_runnable_candidate_reruns(current_user.tenant_name, run, [source], principal=current_user)
     try:
         await EvaluationRunService.rerun_candidate_attempt(
             run_id=run_id,
@@ -2490,6 +2508,7 @@ async def rerun_evaluation_question(
         current_user.tenant_name,
         run,
         [attempt for attempt in question.candidate_attempts if attempt.attempt_number == 1],
+        principal=current_user,
     )
     try:
         await EvaluationRunService.rerun_question(
@@ -2531,7 +2550,10 @@ async def rerun_evaluation_judge_attempt(
     if judge is None:
         raise HTTPException(status_code=404, detail=f"Evaluation judge attempt '{judge_attempt_id}' was not found")
     await _require_runnable_evaluation_models(
-        current_user.tenant_name, candidate_model_ids=[], judge_model_ids=[run.judge_model_id]
+        current_user.tenant_name,
+        principal=current_user,
+        candidate_model_ids=[],
+        judge_model_ids=[run.judge_model_id],
     )
     try:
         await EvaluationRunService.rerun_judge_attempt(

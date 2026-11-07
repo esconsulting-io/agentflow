@@ -29,6 +29,11 @@ from framework.batch.job_store import (
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
 from framework.database.connection import get_async_session, get_database, resolved_tenant_name
+from framework.execution.model_policy_snapshot import (
+    require_runtime_model_policy_overlay,
+    runtime_model_policy_overlay_scope,
+)
+from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_root_turn_service import fence_current_root_turn
@@ -112,6 +117,11 @@ async def enqueue_background_follow_up_job(
     if metadata["tenant_id"] != tenant_id or config["conversation_id"] != completion.conversation_id:
         raise ValueError("Background completion does not match the child job tenant/conversation")
     operation = metadata["operation"]
+    model_policy_overlay = require_runtime_model_policy_overlay(
+        metadata,
+        owner="background completion source job",
+    )
+    budget_context = require_runtime_budget_context(metadata, owner="background completion source job")
     if operation == "tool_async":
         snapshot = ToolRuntimeSnapshot.from_payload(config["tool_runtime"])
     elif operation == "sub_agent_async":
@@ -141,12 +151,23 @@ async def enqueue_background_follow_up_job(
         user_id=None,
         items=[{}],
         metadata=JobMetadata(
-            operation=BACKGROUND_FOLLOW_UP_OPERATION, tenant_id=tenant_id, idempotency_key=identity, config=request
+            operation=BACKGROUND_FOLLOW_UP_OPERATION,
+            tenant_id=tenant_id,
+            idempotency_key=identity,
+            config=request,
+            budget_context=budget_context.model_dump(mode="json", by_alias=True),
+            model_policy_overlay=model_policy_overlay,
         ),
     )
     if existing is not None:
-        return job_id, existing["metadata"]["config"]
-    return job_id, request
+        request = existing["metadata"]["config"]
+    dispatch_payload = dict(request)
+    serialized_overlay = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
+    if "model_policy_overlay" in dispatch_payload and dispatch_payload["model_policy_overlay"] != serialized_overlay:
+        raise ValueError("Background follow-up config model_policy_overlay conflicts with job metadata")
+    dispatch_payload["model_policy_overlay"] = serialized_overlay
+    dispatch_payload["budget_context"] = budget_context.model_dump(mode="json", by_alias=True)
+    return job_id, dispatch_payload
 
 
 async def _completion_source_in_session(session: AsyncSession, request: BackgroundFollowUpPayload) -> sa.Row[Any]:
@@ -381,7 +402,12 @@ async def process_background_follow_up_job(
     user_id = require_non_empty_str(request_payload.get("user_id"), "user_id")
 
     async def work(ownership: BatchJobOwnership) -> str:
-        request = BackgroundFollowUpPayload.model_validate(request_payload)
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="background follow-up job")
+        budget_context = require_runtime_budget_context(request_payload, owner="background follow-up job")
+        payload = dict(request_payload)
+        payload.pop("model_policy_overlay")
+        payload.pop("budget_context")
+        request = BackgroundFollowUpPayload.model_validate(payload)
         if (
             request.child_job_id != request.completion.job_id
             or request.conversation_id != request.completion.conversation_id
@@ -392,9 +418,14 @@ async def process_background_follow_up_job(
             tenant_id=tenant_id,
             user_id=request.user_id,
             agent_id=request.agent_id,
-            auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=request.user_id),
+            auth_principal=build_internal_proxy_principal(
+                tenant_id=tenant_id,
+                user_id=request.user_id,
+                runtime_budget_context=budget_context,
+            ),
         )
-        return await deliver_background_completion(ownership, request, tenant_id=tenant_id)
+        with runtime_model_policy_overlay_scope(overlay):
+            return await deliver_background_completion(ownership, request, tenant_id=tenant_id)
 
     try:
         await run_internal_wake_job(

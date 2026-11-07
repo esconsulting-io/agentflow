@@ -13,10 +13,41 @@ from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
 from framework.budget.context import budget_context_scope, get_current_budget_context
 from framework.budget.providers import tenant_budget_context
+from framework.context.tool_context import get_auth_principal
+from framework.identity.principal import canonical_principal_id
 from framework.llm.task_executor import OperationConfig
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+
+_process_batch_job = process_batch_job
+_BATCH_USER_ID = canonical_principal_id(
+    provider="auth0",
+    issuer="https://tenant.auth0.test",
+    subject="user_123",
+    kind="human",
+)
+
+
+async def _process_unrestricted_batch_job(*args, **kwargs):
+    """Represent a newly queued job whose authenticated scope is unrestricted."""
+    if len(args) > 1:
+        args = (
+            args[0],
+            {
+                "model_policy_overlay": None,
+                "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+                **args[1],
+            },
+            *args[2:],
+        )
+    else:
+        kwargs["request_payload"] = {
+            "model_policy_overlay": None,
+            "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+            **kwargs["request_payload"],
+        }
+    return await _process_batch_job(*args, **kwargs)
 
 
 def _kb_job_status(job_id: str) -> dict:
@@ -198,6 +229,7 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
         usage_event_keys: list[str | None],
     ) -> list[dict]:
         assert tenant_id == "tenant_a"
+        assert get_auth_principal().runtime_budget_context == tenant_budget_context("tenant_a")
         assert max_concurrent == 1
         assert not cancellation_token.is_set()
         expected_offset = 0 if config.items[0].payload["content"] == "item 0" else 100
@@ -228,7 +260,7 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
     ):
-        await process_batch_job("job_123", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job("job_123", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID)
 
     assert save_results.await_count == 2
     first_chunk = save_results.await_args_list[0].args[1]
@@ -253,7 +285,12 @@ async def test_process_batch_job_terminalizes_claim_when_call_registration_fails
         patch("framework.batch.processor.mark_failed", new=mark_failed),
         pytest.raises(RuntimeError, match="registry down"),
     ):
-        await process_batch_job("job_register_failure", {"operation": "run", "items": []}, "tenant_a")
+        await _process_unrestricted_batch_job(
+            "job_register_failure",
+            {"operation": "run", "items": []},
+            tenant_id="tenant_a",
+            user_id=_BATCH_USER_ID,
+        )
 
     mark_failed.assert_awaited_once_with(ownership, "registry down")
 
@@ -284,7 +321,9 @@ async def test_process_batch_job_claim_loss_emits_no_failure_projection():
         patch("framework.batch.processor.mark_failed", new=mark_failed),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
     ):
-        await process_batch_job("job_claim_lost", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job(
+            "job_claim_lost", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
+        )
 
     mark_failed.assert_not_awaited()
     deliver_webhook.assert_not_awaited()
@@ -330,7 +369,7 @@ async def test_process_batch_job_skips_completed_webhook_when_mark_completed_ret
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "failed"})),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
     ):
-        await process_batch_job("job_skip", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job("job_skip", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID)
 
     deliver_webhook.assert_not_awaited()
 
@@ -357,7 +396,9 @@ async def test_process_batch_job_skips_completed_webhook_when_job_already_cancel
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "cancelled"})),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
     ):
-        await process_batch_job("job_cancel", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job(
+            "job_cancel", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
+        )
 
     deliver_webhook.assert_not_awaited()
 
@@ -396,7 +437,7 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
         patch("framework.batch.processor.mark_failed", new=mark_failed_mock),
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
     ):
-        await process_batch_job("job_hang", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job("job_hang", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID)
 
     mark_failed_mock.assert_awaited_once()
     args, _ = mark_failed_mock.await_args
@@ -444,7 +485,9 @@ async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
     ):
-        await process_batch_job("job_hang_webhook", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job(
+            "job_hang_webhook", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
+        )
 
     deliver_webhook.assert_awaited_once()
     kwargs = deliver_webhook.await_args.kwargs
@@ -481,11 +524,11 @@ async def test_process_batch_job_timeout_webhook_uses_hydrated_worker_payload(mo
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
     ):
-        await process_batch_job(
+        await _process_unrestricted_batch_job(
             "job_hang_webhook_worker_payload",
             request_payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_BATCH_USER_ID,
         )
 
     deliver_webhook.assert_awaited_once()
@@ -538,7 +581,9 @@ async def test_process_batch_job_resumes_only_pending_items_from_checkpoint():
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
     ):
-        await process_batch_job("job_resume", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job(
+            "job_resume", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
+        )
 
     assert seen_contents == ["pending one", "pending two"]
     saved_records = save_results.await_args.args[1]
@@ -578,7 +623,9 @@ async def test_process_batch_job_fails_incomplete_chunk_without_false_completion
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
     ):
-        await process_batch_job("job_incomplete", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job(
+            "job_incomplete", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
+        )
 
     save_results.assert_not_awaited()
     mark_completed.assert_not_awaited()
@@ -605,7 +652,9 @@ async def test_process_batch_job_fails_when_item_checkpoints_are_missing():
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()) as deliver_webhook,
     ):
-        await process_batch_job("job_missing_items", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job(
+            "job_missing_items", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
+        )
 
     execute_operation.assert_not_awaited()
     save_results.assert_not_awaited()
@@ -635,7 +684,9 @@ async def test_process_batch_job_fails_recovered_all_failed_item_checkpoints():
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()) as deliver_webhook,
     ):
-        await process_batch_job("job_all_failed", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+        await _process_unrestricted_batch_job(
+            "job_all_failed", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
+        )
 
     execute_operation.assert_not_awaited()
     save_results.assert_not_awaited()

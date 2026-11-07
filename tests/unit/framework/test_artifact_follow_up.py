@@ -18,6 +18,7 @@ from framework.artifacts.follow_up import (
     trigger_artifact_action_follow_up,
     trigger_goal_progress_after_artifact_action,
 )
+from framework.budget.providers import tenant_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
@@ -137,6 +138,8 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
             knowledge_base_scope=_kb_scope(),
+            model_policy_overlay=None,
+            budget_context=tenant_budget_context("tenant_1"),
         )
 
     create_job_mock.assert_awaited_once()
@@ -146,6 +149,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
     assert items == []
     assert metadata.operation == ARTIFACT_ACTION_FOLLOW_UP_OPERATION
     assert metadata.tenant_id == "tenant_1"
+    assert metadata.budget_context == tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True)
     assert metadata.config == {
         "conversation_id": "conv_123",
         "artifact_id": "art_123",
@@ -171,6 +175,8 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
             user_id="auth0|user_1",
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             knowledge_base_scope=_kb_scope(),
+            model_policy_overlay=None,
+            budget_context=tenant_budget_context("tenant_1"),
         )
 
     create_job_mock.assert_awaited_once()
@@ -180,6 +186,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     assert items == []
     assert metadata.operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
     assert metadata.tenant_id == "tenant_1"
+    assert metadata.budget_context == tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True)
     assert metadata.config == {
         "conversation_id": "conv_123",
         "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
@@ -207,6 +214,8 @@ async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
+            model_policy_overlay=None,
+            budget_context=tenant_budget_context("tenant_1"),
         )
 
     logger_error_mock.assert_called_once()

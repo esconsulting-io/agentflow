@@ -16,6 +16,7 @@ from framework.batch.processor import (
     process_artifact_goal_follow_up_job,
     process_async_job,
 )
+from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
 from framework.database.connection import set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -25,6 +26,19 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+
+_process_async_job = process_async_job
+
+
+async def _process_unrestricted_async_job(*args, **kwargs):
+    """Represent a newly queued job whose authenticated scope is unrestricted."""
+    kwargs["request_payload"] = {
+        "model_policy_overlay": None,
+        "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+        **kwargs["request_payload"],
+    }
+    return await _process_async_job(*args, **kwargs)
+
 
 _USER_123 = PrincipalRef(
     provider="auth0", issuer="https://tenant.auth0.test", subject="auth0|user_123", kind="human"
@@ -184,6 +198,8 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
         "summary": {"recipient": "sam@example.com"},
         "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+        "model_policy_overlay": None,
+        "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
     }
 
     with (
@@ -243,6 +259,8 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
                 "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
                 "conversation_id": "conv_1",
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "model_policy_overlay": None,
+                "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
             },
             tenant_id="tenant_a",
             user_id=_USER_123,
@@ -277,6 +295,8 @@ async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_con
                 "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
                 "conversation_id": "conv_1",
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "model_policy_overlay": None,
+                "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
             },
             tenant_id="tenant_a",
             user_id=None,
@@ -315,7 +335,7 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
         patch("framework.batch.processor.clear_context"),
         patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_tool_registry",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -352,7 +372,7 @@ async def test_process_async_job_dispatches_goal_progress_payload():
             new=AsyncMock(),
         ) as process_goal_progress_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_goal_progress_1",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -392,7 +412,7 @@ async def test_process_async_job_dispatches_goal_turn_review_with_agent_attribut
             new=AsyncMock(),
         ) as process_review_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_goal_review_1",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -436,7 +456,7 @@ async def test_process_async_job_dispatches_goal_timer_wake():
             new=AsyncMock(),
         ) as process_goal_timer,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_system_recheck_1",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -481,7 +501,7 @@ async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
         patch("framework.batch.processor.clear_context"),
         patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_tool_assignment_snapshot",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -533,7 +553,7 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
         patch("framework.batch.processor.clear_context"),
         patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_tool_registry_fallback",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -662,7 +682,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
             new=AsyncMock(return_value=None),
         ) as process_tool_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_tool_1",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -733,7 +753,7 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
         patch("framework.batch.processor.clear_context"),
         patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_empty_tool_args",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -782,7 +802,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
             new=AsyncMock(return_value=None),
         ) as process_tool_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_tool_approval",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -823,7 +843,7 @@ async def test_process_async_job_rejects_tool_async_support_drift():
         patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
         pytest.raises(ValueError, match="no longer supports async execution"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_tool_drift",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -860,7 +880,7 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
         patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
         pytest.raises(ValueError, match="auth policy drifted"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_tool_auth_drift",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1036,7 +1056,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
             new=AsyncMock(return_value=None),
         ) as process_sub_agent_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_sub_1",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1124,7 +1144,7 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match="raw_args is required"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_empty_sub_args",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1161,7 +1181,7 @@ async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match="skip_initial_pending_injection_check must be a boolean"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_bad_sub_agent_bool",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1198,7 +1218,7 @@ async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match="persist_trace_phases must be a boolean"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_bad_persist_trace_bool",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1236,7 +1256,7 @@ async def test_process_async_job_rejects_sub_agent_without_delegated_depth():
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match="depth"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_bad_sub_agent_depth",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1274,7 +1294,7 @@ async def test_process_async_job_rejects_whitespace_wrapped_ids(field_name, fiel
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match=error),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_bad_id",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1302,7 +1322,7 @@ async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
         patch("framework.batch.processor.set_full_context") as set_full_context_mock,
         patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_cancelled",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1329,7 +1349,7 @@ async def test_process_async_job_rejects_missing_background_auth_mode():
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
         pytest.raises(ValueError, match="background_auth_mode='internal_proxy'"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_missing_auth_mode",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1353,7 +1373,7 @@ async def test_process_async_job_rejects_missing_background_auth_mode_before_con
         patch("framework.batch.processor.ConversationService.get_conversation", new=AsyncMock()) as get_conversation,
         pytest.raises(ValueError, match="background_auth_mode='internal_proxy'"),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_missing_auth_mode",
             request_payload=payload,
             tenant_id="tenant_a",
@@ -1397,7 +1417,7 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
         patch("framework.batch.processor.process_tool_job", new=AsyncMock(side_effect=_observe_partition)),
     ):
-        await process_async_job(
+        await _process_unrestricted_async_job(
             job_id="job_scoped_tool",
             request_payload=payload,
             tenant_id="tenant_a",

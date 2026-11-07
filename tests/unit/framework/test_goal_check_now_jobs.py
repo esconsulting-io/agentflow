@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.budget.providers import tenant_budget_context
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_check_now_jobs
 from framework.services.conversation_service import ConversationService
@@ -48,13 +49,20 @@ async def test_enqueue_goal_check_now_persists_minimal_reassessment_contract(mon
     monkeypatch.setattr(goal_check_now_jobs, "ensure_goal_background_run_slot", guard)
     monkeypatch.setattr(goal_check_now_jobs, "get_current_tenant", lambda: TENANT_ID)
 
-    job_id = await enqueue_goal_check_now(snapshot=_snapshot(), user_id=GOAL_OWNER_ID)
+    budget_context = tenant_budget_context(TENANT_ID)
+    job_id = await enqueue_goal_check_now(
+        snapshot=_snapshot(),
+        user_id=GOAL_OWNER_ID,
+        model_policy_overlay=None,
+        budget_context=budget_context,
+    )
 
     assert job_id == f"goal_check_now_{GOAL_ID}_3"
     guard.assert_awaited_once()
     _, _, items, metadata = create_job.await_args.args
     assert items == []
     assert metadata.operation == GOAL_CHECK_NOW_OPERATION
+    assert metadata.budget_context == budget_context.model_dump(mode="json", by_alias=True)
     assert metadata.idempotency_key == f"goal_check_now:{GOAL_ID}:3"
     assert metadata.config == {
         "background_auth_mode": "internal_proxy",
@@ -74,7 +82,12 @@ async def test_enqueue_goal_check_now_rejects_existing_running_job(monkeypatch: 
     monkeypatch.setattr(goal_check_now_jobs, "get_current_tenant", lambda: TENANT_ID)
 
     with pytest.raises(GoalCheckNowAlreadyQueuedError):
-        await enqueue_goal_check_now(snapshot=_snapshot(), user_id=GOAL_OWNER_ID)
+        await enqueue_goal_check_now(
+            snapshot=_snapshot(),
+            user_id=GOAL_OWNER_ID,
+            model_policy_overlay=None,
+            budget_context=tenant_budget_context(TENANT_ID),
+        )
 
 
 async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
@@ -100,6 +113,8 @@ async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
             "metadata": {
                 "operation": GOAL_CHECK_NOW_OPERATION,
                 "tenant_id": TENANT_ID,
+                "model_policy_overlay": None,
+                "budget_context": tenant_budget_context(TENANT_ID).model_dump(mode="json", by_alias=True),
                 "config": {
                     "background_auth_mode": "internal_proxy",
                     "conversation_id": CONVERSATION_ID,

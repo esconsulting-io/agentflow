@@ -8,7 +8,9 @@ from framework.batch.job_store import (
     create_job,
     reset_failed_job_to_queued,
 )
+from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
@@ -31,7 +33,13 @@ def goal_check_now_job_id(goal_id: str, version: int) -> str:
     return f"goal_check_now_{goal_id}_{version}"
 
 
-async def enqueue_goal_check_now(*, snapshot: GoalSnapshot, user_id: str) -> str:
+async def enqueue_goal_check_now(
+    *,
+    snapshot: GoalSnapshot,
+    user_id: str,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
+) -> str:
     goal = snapshot.goal
     root_call_id = goal_progress_follow_up_call_id(
         goal.id,
@@ -54,7 +62,9 @@ async def enqueue_goal_check_now(*, snapshot: GoalSnapshot, user_id: str) -> str
         operation=GOAL_CHECK_NOW_OPERATION,
         config=request_payload,
         tenant_id=get_current_tenant(),
+        budget_context=budget_context.model_dump(mode="json", by_alias=True),
         idempotency_key=f"{GOAL_CHECK_NOW_OPERATION}:{goal.id}:{goal.version}",
+        model_policy_overlay=model_policy_overlay,
     )
     existing = await create_job(job_id, user_id, [], metadata)
     if existing is not None:

@@ -13,6 +13,8 @@ from framework.batch.job_store import (
     reset_failed_job_to_queued_in_session,
 )
 from framework.database.connection import get_current_tenant
+from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_service import GoalContinuationRequestRecord
 
@@ -53,7 +55,9 @@ async def enqueue_goal_continuation_follow_up(
         operation=GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
         config=request_payload,
         tenant_id=get_current_tenant(),
+        budget_context=capture_current_runtime_budget_context_payload(),
         idempotency_key=f"{GOAL_CONTINUATION_FOLLOW_UP_OPERATION}:{record.continuation_id}:{record.idempotency_key}",
+        model_policy_overlay=capture_current_runtime_model_policy_overlay(),
     )
     if session is not None:
         existing = await create_job_in_session(

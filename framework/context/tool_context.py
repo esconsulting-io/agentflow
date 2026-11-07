@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Literal
 
+from framework.budget.context import BudgetContext
 from framework.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
@@ -703,14 +704,11 @@ def _validate_auth_principal_context(
 
 
 def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef):
-    """Budget context for work that outlives the request that prompted it.
+    """Tenant-only fallback for internal work with no originating budget snapshot.
 
-    Background work carries no scope path - whatever scope the originating
-    request selected is gone - so it is charged to the tenant. Per-user and
-    per-team guardrails are switched off rather than left advertised without an
-    identity to satisfy them: a worker is not a person's interactive spend, and
-    a context claiming those guardrails apply while carrying no identity fails
-    closed on every provider attempt.
+    Work that cannot preserve its originating runtime budget is charged to the
+    tenant. Per-user and per-team guardrails are switched off rather than left
+    advertised without an identity to satisfy them.
 
     This mirrors what a scope provider returns for a null scope path, and it is
     computed rather than resolved so that building a principal stays
@@ -728,7 +726,9 @@ def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef
     return context.model_copy(update={"actor_subject": actor_subject, "enabled_guardrail_kinds": ()})
 
 
-def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> AuthenticatedPrincipal:
+def build_internal_proxy_principal(
+    *, tenant_id: str, user_id: str, runtime_budget_context: BudgetContext | None = None
+) -> AuthenticatedPrincipal:
     """Build the principal used by background workers acting through internal proxy auth."""
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
     validated_user_id = _validate_required_context_value(user_id, "user_id")
@@ -748,7 +748,11 @@ def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> Authentic
         tenant_name=validated_tenant_id,
         token_scopes=("agentflow:background_async",),
         token_use="internal_proxy",
-        runtime_budget_context=_background_budget_context(validated_tenant_id, actor_identity=actor_identity),
+        runtime_budget_context=(
+            runtime_budget_context
+            if runtime_budget_context is not None
+            else _background_budget_context(validated_tenant_id, actor_identity=actor_identity)
+        ),
     )
 
 

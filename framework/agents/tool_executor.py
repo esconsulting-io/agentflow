@@ -2635,6 +2635,10 @@ class ToolExecutor:
         if operation == "sub_agent_async" and batch.mcp_use_user_credential:
             config_payload["mcp_use_user_credential"] = True
         config_payload["background_auth_mode"] = background_auth_mode
+        from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+        from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+
+        model_policy_overlay = capture_runtime_model_policy_overlay(get_auth_principal())
         if operation == "sub_agent_async":
             from framework.execution.admitted_runtime_identity import capture_admitted_runtime_identity
 
@@ -2645,6 +2649,8 @@ class ToolExecutor:
             operation=operation,
             config=config_payload,
             tenant_id=get_tenant_id(),
+            budget_context=capture_current_runtime_budget_context_payload(),
+            model_policy_overlay=model_policy_overlay,
         )
         # ``create_job`` is an upsert: if a job for this ``tool_call_id`` already
         # exists (e.g. a racing duplicate dispatch), it is returned instead of

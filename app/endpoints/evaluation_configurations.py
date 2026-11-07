@@ -163,6 +163,7 @@ async def validate_evaluation_configuration(
         raise HTTPException(422, "Choose different question sets for this check")
     await evals._require_runnable_evaluation_models(
         current_user.tenant_name,
+        principal=current_user,
         candidate_model_ids=[attempt.model_id],
         judge_model_ids=[source.judge_model_id],
     )

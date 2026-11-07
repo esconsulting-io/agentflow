@@ -76,6 +76,7 @@ async def test_recommendation_failure_publishes_safe_provider_error(monkeypatch)
             "session_id": "lab-session",
             "attempt_id": "attempt-1",
             "evidence_part_id": "evidence-1",
+            "model_policy_overlay": None,
         },
         tenant_id="tenant-1",
     )
@@ -155,7 +156,12 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     before = get_current_budget_context()
     await jobs.process_agent_lab_recommendation_job(
         job_id="job-1",
-        request_payload={"session_id": "lab-session", "attempt_id": "attempt-1", "evidence_part_id": "evidence-1"},
+        request_payload={
+            "session_id": "lab-session",
+            "attempt_id": "attempt-1",
+            "evidence_part_id": "evidence-1",
+            "model_policy_overlay": None,
+        },
         tenant_id="tenant-1",
         budget_context=funding.model_dump(mode="json", by_alias=True) if with_funding else None,
     )
@@ -182,5 +188,7 @@ async def test_recommendation_queue_persists_the_verified_budget_snapshot(monkey
         user_id="owner",
         tenant_id="tenant-1",
         budget_context=funding,
+        model_policy_overlay=None,
     )
     assert create.await_args.args[3].budget_context == funding.model_dump(mode="json", by_alias=True)
+    assert create.await_args.args[3].model_policy_overlay is None

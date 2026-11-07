@@ -260,7 +260,7 @@ class _RecordingLLMService:
 @pytest.fixture
 def _title_helper_enabled(monkeypatch):
     class _TenantService:
-        async def resolve_helper_model(self, _tenant_id, _helper):
+        async def resolve_helper_model(self, _tenant_id, _helper, *, principal=None):
             return types.SimpleNamespace(model="openai/gpt-5.4-mini")
 
     set_tenant_context("tenant-a")

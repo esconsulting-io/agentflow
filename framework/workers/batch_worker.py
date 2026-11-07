@@ -87,9 +87,25 @@ def batch_worker_poll_interval_seconds() -> float:
 def _request_payload_from_job(job: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
     request_payload = job.get("request_payload")
     if isinstance(request_payload, dict):
-        return dict(request_payload)
-    config = metadata.get("config") if isinstance(metadata, dict) else None
-    return dict(config) if isinstance(config, dict) else {}
+        payload = dict(request_payload)
+    else:
+        config = metadata.get("config") if isinstance(metadata, dict) else None
+        payload = dict(config) if isinstance(config, dict) else {}
+    if isinstance(metadata, dict) and "model_policy_overlay" in metadata:
+        if "model_policy_overlay" in payload and payload["model_policy_overlay"] != metadata["model_policy_overlay"]:
+            raise ValueError("Job config model_policy_overlay conflicts with job metadata")
+        payload["model_policy_overlay"] = metadata["model_policy_overlay"]
+    else:
+        payload.pop("model_policy_overlay", None)
+    operation = metadata.get("operation") if isinstance(metadata, dict) else None
+    budget_context_operations = {"evaluation_run", "agent_lab_recommendation", "kb_ingest", "kb_refresh", "kb_reindex"}
+    if isinstance(metadata, dict) and "budget_context" in metadata and operation not in budget_context_operations:
+        if "budget_context" in payload and payload["budget_context"] != metadata["budget_context"]:
+            raise ValueError("Job config budget_context conflicts with job metadata")
+        payload["budget_context"] = metadata["budget_context"]
+    else:
+        payload.pop("budget_context", None)
+    return payload
 
 
 class BatchJobWorker(PollingWorker):
@@ -514,6 +530,7 @@ class BatchJobWorker(PollingWorker):
                         job_id=job_id,
                         request_payload=request_payload,
                         tenant_id=self.tenant,
+                        budget_context=(metadata.get("budget_context") if isinstance(metadata, dict) else None),
                     ),
                 )
                 if dispatched:

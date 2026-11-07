@@ -3076,7 +3076,7 @@ async def _prewarm_agent_cache_impl(
     # Warm the configured agent model used by the first turn.
     requested_model = agent.config.llm_config["model"]
     tenant_id = get_tenant_id()
-    resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
+    resolved = await resolve_tenant_model(tenant_id, requested_model, principal=current_user, allow_fallback=True)
     target_model = resolved.model
     provider = extract_provider(target_model, default=None)
     if provider not in {"anthropic", "openai"}:

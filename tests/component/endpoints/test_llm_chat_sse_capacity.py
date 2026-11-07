@@ -6,7 +6,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import llm
@@ -19,6 +19,10 @@ pytestmark = [pytest.mark.core, pytest.mark.unit]
 
 def _request(*, stream: bool) -> llm.LLMChatRequest:
     return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=stream)
+
+
+def _http_request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/llm/chat", "headers": []})
 
 
 def _user() -> AuthenticatedPrincipal:
@@ -69,7 +73,7 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
         patch.object(llm, "try_acquire_sse_slot", new=_acquire),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
-        response = await llm.llm_chat(_request(stream=True), current_user=_user())
+        response = await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
 
     assert response.headers["X-Handler-Prep-ms"]
     assert events == ["acquire", "provider", "create"]
@@ -86,7 +90,7 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(HTTPException) as exc_info,
     ):
-        await llm.llm_chat(_request(stream=True), current_user=_user())
+        await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "Server at streaming capacity"
@@ -103,7 +107,7 @@ async def test_llm_chat_non_streaming_preserves_user_budget_exception():
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         pytest.raises(UserBudgetExceeded) as exc_info,
     ):
-        await llm.llm_chat(_request(stream=False), current_user=_user())
+        await llm.llm_chat(_request(stream=False), _http_request(), current_user=_user())
 
     assert exc_info.value.user_id == canonical_test_user_id("auth0|u1")
 
@@ -120,7 +124,7 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(UserBudgetExceeded) as exc_info,
     ):
-        await llm.llm_chat(_request(stream=True), current_user=_user())
+        await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
 
     assert exc_info.value.user_id == canonical_test_user_id("auth0|u1")
     lease.release.assert_called_once_with()
@@ -159,7 +163,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
         patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
-        await llm.llm_chat(_request(stream=True), current_user=_user())
+        await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
 
     assert captured_stream is not None
     iterator = captured_stream.__aiter__()
@@ -191,6 +195,6 @@ async def test_llm_chat_forwards_request_messages_without_identity_injection():
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
     ):
-        await llm.llm_chat(_request(stream=False), current_user=current_user)
+        await llm.llm_chat(_request(stream=False), _http_request(), current_user=current_user)
 
     assert captured_messages == [{"role": "user", "content": "hello"}]

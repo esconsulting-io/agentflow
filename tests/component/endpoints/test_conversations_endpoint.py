@@ -4509,6 +4509,8 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
         snapshot=snapshot,
         user_id=canonical_test_user_id("auth0|user_test"),
         agent_id="agent_1",
+        model_policy_overlay=None,
+        budget_context=tenant_budget_context("syncly"),
     )
     assert any(
         call.kwargs.get("description") == "generate conversation title" for call in fire_and_forget_mock.call_args_list

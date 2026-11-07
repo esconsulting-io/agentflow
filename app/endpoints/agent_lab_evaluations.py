@@ -257,6 +257,7 @@ async def evaluate_lab_configurations(
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required to evaluate Lab configurations"
     )
+    principal = await get_execution_principal(http_request, current_user)
     conversation = await lab._require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await lab._require_writable_agent_lab_session(conversation)
     payload = lab._agent_lab_payload(conversation)
@@ -293,6 +294,7 @@ async def evaluate_lab_configurations(
                 tenant_id=current_user.tenant_name,
                 runtime_defaults=source.runtime_overrides,
                 context=resolution_context,
+                principal=principal,
             )
             response = response.model_copy(update={"effective_config": resolved})
         try:
@@ -336,10 +338,10 @@ async def evaluate_lab_configurations(
     )
     await evals._require_runnable_evaluation_models(
         current_user.tenant_name,
+        principal=principal,
         candidate_model_ids=[m.model_id for m in models],
         judge_model_ids=[judge_config.model_id],
     )
-    principal = await get_execution_principal(http_request, current_user)
     link = EvaluationLabRunLink(
         run_id=source.run_id,
         attempt_id=source.attempt_id,

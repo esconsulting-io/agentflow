@@ -46,6 +46,7 @@ from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict, ArtifactData
 from framework.database.connection import get_database
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
+from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
@@ -583,9 +584,12 @@ async def record_artifact_action(
     await _set_request_tool_context(current_user=current_user, credentials=credentials)
     await bind_knowledge_base_scope_authority(http_request, current_user)
     knowledge_base_scope = get_knowledge_base_scope()
+    model_policy_overlay = runtime_model_policy_overlay(current_user)
     follow_up_part_id = None
     outbox_intent = None
     if triggers_follow_up:
+        if current_user.runtime_budget_context is None:
+            raise HTTPException(status_code=503, detail="Budget context is unavailable for artifact follow-up.")
         follow_up_part_id = artifact_action_follow_up_part_id(
             artifact_id=artifact.id, action_name=body.action_name, event_id=body.event_id
         )
@@ -603,6 +607,10 @@ async def record_artifact_action(
         }
         if knowledge_base_scope is not None:
             follow_up_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+        follow_up_payload["model_policy_overlay"] = (
+            model_policy_overlay.to_payload() if model_policy_overlay is not None else None
+        )
+        follow_up_payload["budget_context"] = current_user.runtime_budget_context.model_dump(mode="json", by_alias=True)
         outbox_intent = (HANDLER_ARTIFACT_ACTION_FOLLOW_UP, follow_up_payload)
     try:
         part_id, is_new_action = await write_artifact_action_part(
@@ -636,6 +644,8 @@ async def record_artifact_action(
             artifact_action_part_id=part_id,
             source="event_action",
             knowledge_base_scope=knowledge_base_scope,
+            model_policy_overlay=model_policy_overlay,
+            budget_context=current_user.runtime_budget_context,
         )
     return ArtifactActionResponse(
         ok=True,

@@ -25,6 +25,7 @@ from framework.services.agent_lab_resource_reads import (
 )
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.tool_service import ToolService
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -161,6 +162,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
             db=db,
             agent_id=agent_id,
             tenant_id=processing_tenant,
+            principal=authenticated_principal_fixture(user_id="agent-lab-resource-user", tenant_name=processing_tenant),
         )
         assert accepted.selected_tools == complete_tools
         with pytest.raises(HTTPException) as incomplete:
@@ -171,6 +173,9 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                 db=db,
                 agent_id=agent_id,
                 tenant_id=processing_tenant,
+                principal=authenticated_principal_fixture(
+                    user_id="agent-lab-resource-user", tenant_name=processing_tenant
+                ),
             )
         assert incomplete.value.status_code == 422
         assert incomplete.value.detail == "Run tool scope excludes required tool dependencies: load_artifact_spec"
@@ -188,6 +193,9 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                         db=db,
                         agent_id=agent_id,
                         tenant_id=processing_tenant,
+                        principal=authenticated_principal_fixture(
+                            user_id="agent-lab-resource-user", tenant_name=processing_tenant
+                        ),
                     )
                 assert rejected.value.status_code == 422
                 assert rejected.value.detail == f"Recommendation references unknown {label}: {[value]}"
@@ -197,6 +205,9 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                 db=db,
                 agent_id=agent_id,
                 tenant_id=processing_tenant,
+                principal=authenticated_principal_fixture(
+                    user_id="agent-lab-resource-user", tenant_name=processing_tenant
+                ),
             )
         assert duplicate.value.status_code == 422
         assert duplicate.value.detail == "Recommendation contains duplicate skills assignments"

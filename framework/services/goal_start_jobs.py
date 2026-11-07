@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job
+from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.logging.enhanced_logger import get_logger
 
 GOAL_START_FOLLOW_UP_OPERATION = "goal_start_follow_up"
@@ -23,6 +25,8 @@ async def enqueue_goal_start_follow_up(
     conversation_run_id: str,
     root_call_id: str,
     user_id: str,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
 ) -> str:
     job_id = goal_start_follow_up_job_id(goal_id)
     request_payload: dict[str, Any] = {
@@ -36,7 +40,9 @@ async def enqueue_goal_start_follow_up(
         operation=GOAL_START_FOLLOW_UP_OPERATION,
         config=request_payload,
         tenant_id=get_current_tenant(),
+        budget_context=budget_context.model_dump(mode="json", by_alias=True),
         idempotency_key=f"{GOAL_START_FOLLOW_UP_OPERATION}:{goal_id}",
+        model_policy_overlay=model_policy_overlay,
     )
     await create_job(job_id, user_id, [], metadata)
     logger.info(

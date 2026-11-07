@@ -11,6 +11,7 @@ import pytest
 from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS, GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS
 from framework.batch import processor
 from framework.batch.job_store import RetryProcessingOutcome
+from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import build_internal_proxy_principal, clear_context
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
@@ -69,6 +70,8 @@ def _artifact_progress_payload() -> dict[str, str]:
         "operation": "goal_progress_after_artifact_action",
         "conversation_id": "conv_1",
         "artifact_action_part_id": "ctx_action_art_1_sent",
+        "model_policy_overlay": None,
+        "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
     }
 
 
@@ -106,6 +109,8 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
             "summary": {"choice": "A"},
             "seed_part_id": "seed-1",
             "knowledge_base_scope": projection.to_payload(),
+            "model_policy_overlay": None,
+            "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
         },
         tenant_id="tenant_1",
         user_id=canonical_test_user_id("auth0|user_1"),
@@ -139,6 +144,7 @@ async def test_artifact_progress_job_restores_persisted_kb_authority(
         request_payload={
             **_artifact_progress_payload(),
             "knowledge_base_scope": projection.to_payload(),
+            "model_policy_overlay": None,
         },
         tenant_id="tenant_1",
         user_id=canonical_test_user_id("auth0|user_1"),

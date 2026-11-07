@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from framework.budget.context import BudgetContext
 from framework.database.base import ConversationRunData
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_value
@@ -66,6 +68,8 @@ async def create_and_enqueue_goal_start_follow_up(
     snapshot: GoalSnapshot,
     user_id: str,
     agent_id: str,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
 ) -> ConversationRunData:
     """Create the hidden start run and enqueue the worker job that consumes it."""
     from framework.services.goal_start_jobs import enqueue_goal_start_follow_up
@@ -81,6 +85,8 @@ async def create_and_enqueue_goal_start_follow_up(
         conversation_run_id=run.id,
         root_call_id=run.root_call_id,
         user_id=user_id,
+        model_policy_overlay=model_policy_overlay,
+        budget_context=budget_context,
     )
     return run
 

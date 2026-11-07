@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException
+import pytest
+import sqlalchemy.exc as sa_exc
+
+from app.endpoints import batch_helpers
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.batch.models import CompletionRequest
+from framework.budget.providers import tenant_budget_context
+from framework.identity.principal import PrincipalRef
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+
+
+@pytest.mark.parametrize("concurrent_insert", [False, True])
+async def test_idempotent_batch_reuse_rejects_different_budget_context(monkeypatch, concurrent_insert: bool) -> None:
+    current_context = tenant_budget_context("selected-funder")
+    original_context = tenant_budget_context("original-funder")
+    existing = {
+        "id": "batch-original",
+        "status": "queued",
+        "total_items": 1,
+        "metadata": {
+            "budget_context": original_context.model_dump(mode="json", by_alias=True),
+            "model_policy_overlay": None,
+        },
+    }
+    lookup = AsyncMock(side_effect=[None, existing] if concurrent_insert else [existing])
+    monkeypatch.setattr(batch_helpers, "find_job_by_idempotency_key", lookup)
+    if concurrent_insert:
+        monkeypatch.setattr(
+            batch_helpers,
+            "create_job",
+            AsyncMock(side_effect=sa_exc.IntegrityError("INSERT", {}, RuntimeError("duplicate key"))),
+        )
+    principal = AuthenticatedPrincipal(
+        identity=PrincipalRef(provider="test", issuer="test://issuer", subject="user-1", kind="human"),
+        tenant_name="tenant-1",
+        runtime_budget_context=current_context,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await batch_helpers.submit_async_operation(
+            CompletionRequest(items=[{"content": "classify this"}]),
+            principal,
+            idempotency_key="stable-request",
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "An existing batch job was created under a different runtime budget context."
+    assert lookup.await_count == (2 if concurrent_insert else 1)

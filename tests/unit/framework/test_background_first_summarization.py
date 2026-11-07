@@ -7,7 +7,10 @@ remains the default unless a caller explicitly opts into the rollout.
 """
 
 import asyncio
+from contextlib import contextmanager
+import time
 import types
+import uuid
 
 import pytest
 
@@ -19,6 +22,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.root_memory_checkpoint import install_root_checkpoint_boundary
 
 pytestmark = pytest.mark.unit
 
@@ -112,6 +116,25 @@ def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
     return store
 
 
+@contextmanager
+def _bound_test_root(conversation_id: str, root_call_id: str):
+    from framework.services.conversation_root_turn_service import (
+        RootTurnAuthority,
+        RootTurnLease,
+        bind_root_turn,
+    )
+
+    lease = RootTurnLease(
+        authority=RootTurnAuthority(conversation_id, uuid.uuid4(), 1, "test-attempt", "test-tenant"),
+        valid_until=time.monotonic() + 60,
+        run_id=f"run-{conversation_id}",
+        root_call_id=root_call_id,
+    )
+    with bind_root_turn(lease):
+        yield
+    lease.released = True
+
+
 def _install_fire_and_forget_probe(monkeypatch, scheduled: list[str]) -> None:
     def _probe(coro, *, description: str, on_error=None):  # noqa: ANN001
         scheduled.append(description)
@@ -158,17 +181,20 @@ async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001
 async def test_cold_start_background_returns_notice_without_blocking(monkeypatch):
     """When opt-in flag is set, cold-start summarization is deferred."""
     store = _install_checkpoint_store(monkeypatch)
+    install_root_checkpoint_boundary(monkeypatch, store)
     scheduled: list[str] = []
     _install_fire_and_forget_probe(monkeypatch, scheduled)
     manager, llm = _build_manager()
 
     history = _long_history()
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_cold_bg",
-        summarize_even_if_under_limit=True,
-        allow_background_cold_start=True,
-    )
+    with _bound_test_root("conv_cold_bg", "root-conv-cold-bg"):
+        pruned = await manager.manage_conversation_history(
+            _stamp_seqs(history),
+            conversation_id="conv_cold_bg",
+            summarize_even_if_under_limit=True,
+            allow_background_cold_start=True,
+            root_call_id="root-conv-cold-bg",
+        )
 
     # The synchronous call does NOT summarize — no LLM prompt yet.
     assert llm.prompts == []
@@ -264,6 +290,7 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
     from framework.context.tool_context import clear_context, set_agent_id, set_agent_name
 
     store = _install_checkpoint_store(monkeypatch)
+    install_root_checkpoint_boundary(monkeypatch, store)
     manager, llm = _build_manager()
     history = _long_history()
 
@@ -271,12 +298,14 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
     set_agent_id(agent_id)
     set_agent_name("RecordsTable")
     try:
-        await manager.manage_conversation_history(
-            _stamp_seqs(history),
-            conversation_id="conv_bg_attribution",
-            summarize_even_if_under_limit=True,
-            allow_background_cold_start=True,
-        )
+        with _bound_test_root("conv_bg_attribution", "root-bg-attribution"):
+            await manager.manage_conversation_history(
+                _stamp_seqs(history),
+                conversation_id="conv_bg_attribution",
+                summarize_even_if_under_limit=True,
+                allow_background_cold_start=True,
+                root_call_id="root-bg-attribution",
+            )
     finally:
         # Request teardown: agent contextvars are gone before the
         # background task's LLM call runs.
@@ -303,6 +332,7 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
 @pytest.mark.asyncio
 async def test_background_summarize_completion_is_logged(monkeypatch):
     store = _install_checkpoint_store(monkeypatch)
+    install_root_checkpoint_boundary(monkeypatch, store)
     manager, llm = _build_manager()
     logs: list[tuple[str, dict[str, object] | None]] = []
 
@@ -312,14 +342,15 @@ async def test_background_summarize_completion_is_logged(monkeypatch):
     monkeypatch.setattr("framework.agents.conversation_memory.logger.info", _info)
 
     history = _long_history()
-    await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_bg_observable",
-        summarize_even_if_under_limit=True,
-        allow_background_cold_start=True,
-        root_call_id="root_bg_observable",
-        trigger_reason="context_usage_threshold",
-    )
+    with _bound_test_root("conv_bg_observable", "root_bg_observable"):
+        await manager.manage_conversation_history(
+            _stamp_seqs(history),
+            conversation_id="conv_bg_observable",
+            summarize_even_if_under_limit=True,
+            allow_background_cold_start=True,
+            root_call_id="root_bg_observable",
+            trigger_reason="context_usage_threshold",
+        )
 
     completed: dict[str, object] | None = None
     checkpoint: dict[str, object] | None = None
@@ -367,16 +398,13 @@ async def test_background_summarize_completion_is_logged(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_background_summarize_schedule_callback_success_is_logged(monkeypatch):
-    _install_checkpoint_store(monkeypatch)
+async def test_background_summarize_callback_runs_and_checkpoint_persists(monkeypatch):
+    store = _install_checkpoint_store(monkeypatch)
+    install_root_checkpoint_boundary(monkeypatch, store)
     manager, _llm = _build_manager()
     scheduled: list[str] = []
     tasks: list[asyncio.Task[None]] = []
-    infos: list[tuple[str, dict[str, object] | None]] = []
     callback_calls: list[bool] = []
-
-    def _info(message: str, data: dict[str, object] | None = None) -> None:
-        infos.append((message, data))
 
     def _probe(coro, *, description: str, on_error=None):  # noqa: ANN001
         assert on_error is None
@@ -385,45 +413,41 @@ async def test_background_summarize_schedule_callback_success_is_logged(monkeypa
         tasks.append(task)
         return task
 
-    async def _resolve_summary(**kwargs):  # noqa: ANN003, ARG001
+    async def _resolve_summary(**kwargs):  # noqa: ANN003
+        kwargs["material_sink"]["messages"] = [{SEQ_KEY: 4}]
         return "summary text"
 
     def _callback() -> None:
         callback_calls.append(True)
 
     monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _probe)
-    monkeypatch.setattr("framework.agents.conversation_memory.logger.info", _info)
     monkeypatch.setattr(manager, "_resolve_summary_text", _resolve_summary)
 
-    manager._schedule_background_summarization(
-        old_msgs=_long_history(),
-        conversation_seqs=[1, 2, 3, 4, 5, 6],
-        conversation_seq_is_real=[True, True, True, True, True, True],
-        target_covered_count=4,
-        target_covered_seq=4,
-        existing_checkpoint=None,
-        conversation_id="conv_bg_callback_ok",
-        trigger_reason="context_usage_threshold",
-        on_scheduled=_callback,
-    )
+    with _bound_test_root("conv_bg_callback_ok", "root-callback-ok"):
+        await manager._schedule_background_summarization(
+            old_msgs=_stamp_seqs(_long_history())[:5],
+            conversation_seqs=[1, 2, 3, 4, 5, 6],
+            conversation_seq_is_real=[True, True, True, True, True, True],
+            target_covered_count=4,
+            target_covered_seq=4,
+            existing_checkpoint=None,
+            conversation_id="conv_bg_callback_ok",
+            root_call_id="root-callback-ok",
+            trigger_reason="context_usage_threshold",
+            on_scheduled=_callback,
+        )
 
     await asyncio.gather(*tasks)
 
     assert scheduled == ["background conversation summarization"]
     assert callback_calls == [True]
-    callback_infos = [
-        data for message, data in infos if message == "Background summarization schedule callback completed"
-    ]
-    assert len(callback_infos) == 1
-    info_data = callback_infos[0]
-    assert info_data is not None
-    assert info_data["conversation_id"] == "conv_bg_callback_ok"
-    assert info_data["trigger_reason"] == "context_usage_threshold"
+    assert store["conv_bg_callback_ok"]["summary_text"] == "summary text"
 
 
 @pytest.mark.asyncio
 async def test_background_summarize_schedule_callback_errors_are_logged(monkeypatch):
-    _install_checkpoint_store(monkeypatch)
+    store = _install_checkpoint_store(monkeypatch)
+    install_root_checkpoint_boundary(monkeypatch, store)
     manager, _llm = _build_manager()
     scheduled: list[str] = []
     tasks: list[asyncio.Task[None]] = []
@@ -439,7 +463,8 @@ async def test_background_summarize_schedule_callback_errors_are_logged(monkeypa
         tasks.append(task)
         return task
 
-    async def _resolve_summary(**kwargs):  # noqa: ANN003, ARG001
+    async def _resolve_summary(**kwargs):  # noqa: ANN003
+        kwargs["material_sink"]["messages"] = [{SEQ_KEY: 4}]
         return "summary text"
 
     def _bad_callback() -> None:
@@ -449,21 +474,24 @@ async def test_background_summarize_schedule_callback_errors_are_logged(monkeypa
     monkeypatch.setattr("framework.agents.conversation_memory.logger.warning", _warning)
     monkeypatch.setattr(manager, "_resolve_summary_text", _resolve_summary)
 
-    manager._schedule_background_summarization(
-        old_msgs=_long_history(),
-        conversation_seqs=[1, 2, 3, 4, 5, 6],
-        conversation_seq_is_real=[True, True, True, True, True, True],
-        target_covered_count=4,
-        target_covered_seq=4,
-        existing_checkpoint=None,
-        conversation_id="conv_bg_callback_crash",
-        trigger_reason="context_usage_threshold",
-        on_scheduled=_bad_callback,
-    )
+    with _bound_test_root("conv_bg_callback_crash", "root-callback-crash"):
+        await manager._schedule_background_summarization(
+            old_msgs=_stamp_seqs(_long_history())[:5],
+            conversation_seqs=[1, 2, 3, 4, 5, 6],
+            conversation_seq_is_real=[True, True, True, True, True, True],
+            target_covered_count=4,
+            target_covered_seq=4,
+            existing_checkpoint=None,
+            conversation_id="conv_bg_callback_crash",
+            root_call_id="root-callback-crash",
+            trigger_reason="context_usage_threshold",
+            on_scheduled=_bad_callback,
+        )
 
     await asyncio.gather(*tasks)
 
     assert scheduled == ["background conversation summarization"]
+    assert store["conv_bg_callback_crash"]["summary_text"] == "summary text"
     callback_warnings = [
         data for message, data in warnings if message == "Background summarization schedule callback failed"
     ]
@@ -478,6 +506,7 @@ async def test_background_summarize_schedule_callback_errors_are_logged(monkeypa
 
 @pytest.mark.asyncio
 async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
+    _install_checkpoint_store(monkeypatch)
     manager, _llm = _build_manager()
     scheduled: list[str] = []
     tasks: list[asyncio.Task[None]] = []
@@ -500,7 +529,7 @@ async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
     monkeypatch.setattr("framework.agents.conversation_memory.logger.warning", _warning)
     monkeypatch.setattr(manager, "_resolve_summary_text", _boom)
 
-    manager._schedule_background_summarization(
+    await manager._schedule_background_summarization(
         old_msgs=_long_history(),
         conversation_seqs=[1, 2, 3, 4, 5, 6],
         conversation_seq_is_real=[True, True, True, True, True, True],
@@ -508,6 +537,7 @@ async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
         target_covered_seq=4,
         existing_checkpoint=None,
         conversation_id="conv_bg_crash",
+        checkpoint_scope_key="unit-scope",
         trigger_reason="context_usage_threshold",
     )
 
@@ -529,6 +559,7 @@ async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_background_summarize_cancelled_errors_propagate(monkeypatch):
+    _install_checkpoint_store(monkeypatch)
     manager, _llm = _build_manager()
     scheduled: list[str] = []
     tasks: list[asyncio.Task[None]] = []
@@ -551,7 +582,7 @@ async def test_background_summarize_cancelled_errors_propagate(monkeypatch):
     monkeypatch.setattr("framework.agents.conversation_memory.logger.warning", _warning)
     monkeypatch.setattr(manager, "_resolve_summary_text", _cancel)
 
-    manager._schedule_background_summarization(
+    await manager._schedule_background_summarization(
         old_msgs=_long_history(),
         conversation_seqs=[1, 2, 3, 4, 5, 6],
         conversation_seq_is_real=[True, True, True, True, True, True],
@@ -559,6 +590,7 @@ async def test_background_summarize_cancelled_errors_propagate(monkeypatch):
         target_covered_seq=4,
         existing_checkpoint=None,
         conversation_id="conv_bg_cancel",
+        checkpoint_scope_key="unit-scope",
     )
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -573,17 +605,20 @@ async def test_background_summarize_cancelled_errors_propagate(monkeypatch):
 async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatch):
     """After the background task lands, the next call reuses the checkpoint."""
     store = _install_checkpoint_store(monkeypatch)
+    install_root_checkpoint_boundary(monkeypatch, store)
     manager, llm = _build_manager()
 
     history = _long_history()
 
     # First call: returns immediately, schedules background task
-    await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_second_turn",
-        summarize_even_if_under_limit=True,
-        allow_background_cold_start=True,
-    )
+    with _bound_test_root("conv_second_turn", "root-second-turn"):
+        await manager.manage_conversation_history(
+            _stamp_seqs(history),
+            conversation_id="conv_second_turn",
+            summarize_even_if_under_limit=True,
+            allow_background_cold_start=True,
+            root_call_id="root-second-turn",
+        )
 
     # Wait for background
     for _ in range(20):
@@ -594,12 +629,14 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
     assert len(llm.prompts) == 1
 
     # Second call with the same history: should hit the checkpoint fast path
-    pruned = await manager.manage_conversation_history(
-        _stamp_seqs(history),
-        conversation_id="conv_second_turn",
-        summarize_even_if_under_limit=True,
-        allow_background_cold_start=True,
-    )
+    with _bound_test_root("conv_second_turn", "root-second-turn"):
+        pruned = await manager.manage_conversation_history(
+            _stamp_seqs(history),
+            conversation_id="conv_second_turn",
+            summarize_even_if_under_limit=True,
+            allow_background_cold_start=True,
+            root_call_id="root-second-turn",
+        )
     # No new summarization prompt
     assert len(llm.prompts) == 1
     # The checkpoint's existing summary is prepended as a system event.

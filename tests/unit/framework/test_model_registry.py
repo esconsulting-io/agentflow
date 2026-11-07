@@ -475,6 +475,35 @@ def test_llm_config_mutations_reject_unsupported_top_p_in_existing_and_new_confi
     ) == {"model": "openai/gpt-5.5"}
 
 
+def test_top_p_value_obeys_effective_model_range() -> None:
+    model_id = "openrouter/test/restricted-top-p"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                name="Restricted Top P",
+                context_window=128000,
+                provider="openrouter",
+                supported_sampling_params=frozenset({"top_p"}),
+                top_p_min=0.99,
+                top_p_max=1.0,
+                top_p_max_inclusive=False,
+                released_at="2026-09-01",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="test:restricted-top-p",
+    )
+    try:
+        assert build_llm_config({"model": model_id, "top_p": 0.99})["top_p"] == 0.99
+        with pytest.raises(ValueError, match="outside the supported range"):
+            build_llm_config({"model": model_id, "top_p": 0.8})
+        with pytest.raises(ValueError, match="outside the supported range"):
+            LLMGenerationConfig(model=model_id, top_p=1.0)
+    finally:
+        clear_spec_overrides()
+
+
 def test_patching_reasoning_drops_a_stored_legacy_reasoning_effort() -> None:
     """A config persisted before ``reasoning`` existed must stay patchable.
 

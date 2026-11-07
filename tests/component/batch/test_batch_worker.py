@@ -10,6 +10,9 @@ from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.job_store import SubmittedProviderJobClaim
 from framework.batch.provider_batches import ProviderBatchError
+from framework.budget.providers import tenant_budget_context
+from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -21,6 +24,7 @@ from framework.workers.batch_worker import (
     BatchJobWorker,
     SingleBatchJobWorker,
     _build_arg_parser,
+    _request_payload_from_job,
     batch_worker_poll_interval_seconds,
 )
 from tests.fixtures.batch_jobs import make_provider_poll_ownership
@@ -43,6 +47,38 @@ def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
 
     assert args.poll_interval == CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
     assert args.poll_interval == 10.0
+
+
+def test_batch_worker_ignores_config_only_model_projection_so_legacy_job_fails_closed() -> None:
+    request_payload = _request_payload_from_job(
+        {"request_payload": {"operation": "goal_continuation_follow_up", "model_policy_overlay": None}},
+        {"operation": "goal_continuation_follow_up"},
+    )
+
+    assert "model_policy_overlay" not in request_payload
+    with pytest.raises(ValueError, match="missing model_policy_overlay"):
+        require_runtime_model_policy_overlay(request_payload, owner="legacy test job")
+    with pytest.raises(ValueError, match="missing budget_context"):
+        require_runtime_budget_context(request_payload, owner="legacy test job")
+
+
+def test_batch_worker_forwards_only_the_persisted_budget_snapshot() -> None:
+    budget_context = tenant_budget_context("original-funder")
+    payload = _request_payload_from_job(
+        {"request_payload": {"operation": "goal_check_now"}},
+        {
+            "operation": "goal_check_now",
+            "budget_context": budget_context.model_dump(mode="json", by_alias=True),
+        },
+    )
+
+    assert require_runtime_budget_context(payload, owner="test job") == budget_context
+
+    with pytest.raises(ValueError, match="conflicts with job metadata"):
+        _request_payload_from_job(
+            {"request_payload": {"budget_context": {"provider": "forged"}}},
+            {"budget_context": budget_context.model_dump(mode="json", by_alias=True)},
+        )
 
 
 @pytest.mark.asyncio
@@ -142,6 +178,44 @@ async def test_batch_worker_does_not_strand_agent_lab_job_after_catalog_attempt(
         await worker._process_job(job)
 
     dispatch_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_passes_agent_lab_funding_and_policy_projection():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "job_agent_lab_recommendation",
+        "claim_generation": 0,
+        "metadata": {
+            "operation": "agent_lab_recommendation",
+            "budget_context": {"provider": "tenant", "tenant_id": "tenant_a"},
+            "model_policy_overlay": {
+                "allowed_models": ["openai/gpt-5.4-mini"],
+                "disabled_providers": [],
+                "disabled_models": [],
+            },
+            "config": {"session_id": "lab-session", "attempt_id": "attempt-1"},
+        },
+    }
+
+    with (
+        patch("framework.workers.batch_worker.is_model_catalog_ready", return_value=True),
+        patch("framework.services.agent_lab_recommendation_jobs.process_agent_lab_recommendation_job") as process,
+        patch.object(worker, "_dispatch_background_job", return_value=True) as dispatch,
+    ):
+        await worker._process_job(job)
+        await dispatch.call_args.kwargs["awaitable_factory"]()
+
+    process.assert_awaited_once_with(
+        job_id="job_agent_lab_recommendation",
+        request_payload={
+            "session_id": "lab-session",
+            "attempt_id": "attempt-1",
+            "model_policy_overlay": job["metadata"]["model_policy_overlay"],
+        },
+        tenant_id="tenant_a",
+        budget_context=job["metadata"]["budget_context"],
+    )
 
 
 @pytest.mark.asyncio

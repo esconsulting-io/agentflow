@@ -11,6 +11,7 @@ import pytest
 
 from config import settings as config_settings
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
 from framework.llm.model_catalog import CatalogSnapshot, get_model_catalog_service
 from framework.llm.model_registry import (
@@ -78,6 +79,21 @@ def _byo_policy(
         enabled_embedding_models=frozenset(
             SUPPORTED_EMBEDDING_MODEL_IDS if enabled_embedding_models is None else enabled_embedding_models
         ),
+    )
+
+
+def _runtime_model_principal(allowed_models: list[str]) -> AuthenticatedPrincipal:
+    return AuthenticatedPrincipal(
+        identity=PrincipalRef(
+            kind="human",
+            provider="test",
+            issuer="https://identity.example",
+            subject="model-policy-user",
+        ),
+        tenant_name="tenant-a",
+        runtime_provider="runtime-test",
+        runtime_scope_path=({"scope_id": "restricted-scope"},),
+        runtime_effective_config={"modelAccess": {"allowedModels": allowed_models}},
     )
 
 
@@ -299,6 +315,46 @@ async def test_resolve_model_blocks_disallowed_explicit_model() -> None:
             "openai/gpt-5.4",
             allow_fallback=False,
         )
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_applies_authenticated_runtime_model_restrictions() -> None:
+    allowed_for_tenant = "anthropic/claude-haiku-4-5-20251001"
+    restricted_for_principal = "openai/gpt-5.4"
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=_byo_policy(allowed={allowed_for_tenant, restricted_for_principal})
+    )
+
+    with pytest.raises(TenantModelPolicyError, match="disabled in tenant"):
+        await service.resolve_model(
+            "tenant-a",
+            restricted_for_principal,
+            principal=_runtime_model_principal([allowed_for_tenant]),
+            allow_fallback=False,
+        )
+
+    service.get_model_policy.assert_awaited_once_with("tenant-a")
+
+
+@pytest.mark.asyncio
+async def test_resolve_helper_model_applies_authenticated_runtime_model_restrictions() -> None:
+    helper = AgentFlowLLMHelper.AUTOCOMPLETE
+    configured_model = "openai/gpt-5.4"
+    service = TenantLLMService()
+    service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(_byo_policy(allowed={configured_model}), {helper.value: configured_model})
+    )
+    service._require_provider_model_entitlement = AsyncMock()
+
+    resolved = await service.resolve_helper_model(
+        "tenant-a",
+        helper,
+        principal=_runtime_model_principal(["anthropic/claude-haiku-4-5-20251001"]),
+    )
+
+    assert resolved is None
+    service._require_provider_model_entitlement.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1150,6 +1206,34 @@ async def test_validate_explicit_embedding_model_requires_byo_provider_access() 
 
     with pytest.raises(TenantModelPolicyError, match="requires a configured bedrock provider"):
         await service.validate_explicit_embedding_model("tenant-a", "bedrock/amazon.titan-embed-text-v2:0")
+
+
+@pytest.mark.asyncio
+async def test_no_tenant_model_resolution_still_enforces_queued_runtime_scope() -> None:
+    from framework.context.tool_context import get_auth_principal, service_principal_context
+    from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay, runtime_model_policy_overlay_scope
+    from framework.execution.scoped_runtime import has_runtime_scope_context
+
+    service = TenantLLMService()
+    allowed_model = "openai/gpt-5.4-mini"
+    with service_principal_context("tenant-a"):
+        original_principal = get_auth_principal()
+        with runtime_model_policy_overlay_scope(RuntimeModelPolicyOverlay(allowed_models=frozenset({allowed_model}))):
+            principal = get_auth_principal()
+            assert principal is not None
+            assert principal.runtime_provider is None
+            assert principal.runtime_scope_path == ()
+            assert not has_runtime_scope_context(principal)
+            resolved = await service._resolve_policy_model(None, allowed_model, allow_fallback=False)
+
+            assert resolved.model == allowed_model
+            with pytest.raises(TenantModelPolicyError, match="excluded by the active runtime scope"):
+                await service._resolve_policy_model(
+                    None,
+                    "openai/gpt-5.4",
+                    principal=original_principal,
+                    allow_fallback=False,
+                )
 
 
 @pytest.mark.asyncio

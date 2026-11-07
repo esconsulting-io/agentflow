@@ -1946,7 +1946,7 @@ def build_llm_config(
     merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
     _validate_llm_config_values(merged, field_name, check_response_format_model=check_response_format_model)
     if merged.get("top_p") is not None and isinstance(merged.get("model"), str):
-        validate_top_p_capability(merged["model"], field_name=field_name)
+        validate_top_p_value(merged["model"], merged["top_p"], field_name=field_name)
     return merged
 
 
@@ -1967,7 +1967,7 @@ def validate_llm_config_update(
         field_name,
     )
     if update.get("top_p") is not None and "model" in update:
-        validate_top_p_capability(update.get("model"), field_name=field_name)
+        validate_top_p_value(update["model"], update["top_p"], field_name=field_name)
     return update
 
 
@@ -2106,6 +2106,15 @@ def validate_top_p_capability(model: str | None, *, field_name: str = "llm_confi
     """Reject a newly authored Top P override without proven model support."""
     if not isinstance(model, str) or not supports_top_p(model):
         raise ValueError(f"{field_name}.model {model!r} does not support Top P overrides")
+
+
+def validate_top_p_value(model: str, value: float, *, field_name: str = "llm_config") -> None:
+    """Reject a Top P value outside the effective model's published range."""
+    validate_top_p_capability(model, field_name=field_name)
+    _validate_optional_float_range({"top_p": value}, "top_p", field_name, minimum=0.0, maximum=1.0)
+    spec = get_model_spec(model)
+    if spec is None or not spec.accepts_top_p(float(value)):
+        raise ValueError(f"{field_name}.top_p={value!r} is outside the supported range for model '{model}'")
 
 
 def get_model_context_window(model: str) -> int | None:
@@ -2259,6 +2268,8 @@ class LLMGenerationConfig(BaseModel):
                 f"llm_config.model '{self.model}' does not support sampling parameters: "
                 f"{', '.join(unsupported_sampling)}"
             )
+        if self.top_p is not None:
+            validate_top_p_value(self.model, self.top_p)
         effective_effort = reasoning_config.effort
         thinking_enabled = effective_effort is not None and spec.thinking_mechanism is not None
         if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:

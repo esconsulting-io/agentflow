@@ -582,6 +582,8 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
         enqueue_artifact_action_follow_up_job,
     )
+    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
@@ -616,6 +618,8 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         summary=summary,
         seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
         knowledge_base_scope=knowledge_base_scope,
+        model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="artifact-action follow-up outbox"),
+        budget_context=require_runtime_budget_context(payload, owner="artifact-action follow-up outbox"),
     )
 
 
@@ -625,6 +629,8 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
         enqueue_goal_progress_after_artifact_action_job,
     )
+    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
@@ -648,16 +654,22 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
         knowledge_base_scope=knowledge_base_scope,
+        model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="goal-progress follow-up outbox"),
+        budget_context=require_runtime_budget_context(payload, owner="goal-progress follow-up outbox"),
     )
 
 
 async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
+    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
     from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
 
     await enqueue_question_answer_follow_up_job(
         conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
         user_id=require_non_empty_str(payload.get("user_id"), "user_id"),
         request_id=require_non_empty_str(payload.get("request_id"), "request_id"),
+        model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="question-answer follow-up outbox"),
+        budget_context=require_runtime_budget_context(payload, owner="question-answer follow-up outbox"),
     )
 
 
@@ -683,6 +695,8 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
 
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
+    from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+    from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
     from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
     from framework.services.child_message_wake_jobs import (
         CHILD_MESSAGE_WAKE_OPERATION,
@@ -693,6 +707,8 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
 
     tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    model_policy_overlay = require_runtime_model_policy_overlay(payload, owner="child-message wake outbox")
+    budget_context = require_runtime_budget_context(payload, owner="child-message wake outbox")
     # The saved message part is the wake's only content source; intents persisted before
     # part ids carry its (child call, seq) instead.
     request = child_message_wake_request(
@@ -701,8 +717,20 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         message_part_id=await resolve_child_message_part_id(payload),
         knowledge_base_scope=payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY),
     )
-    wake_job_id = await enqueue_child_message_wake_job(session, tenant_id=tenant_id, user_id=user_id, request=request)
-    request_payload = {"operation": CHILD_MESSAGE_WAKE_OPERATION, **request}
+    wake_job_id = await enqueue_child_message_wake_job(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        request=request,
+        model_policy_overlay=model_policy_overlay,
+        budget_context=budget_context,
+    )
+    request_payload = {
+        "operation": CHILD_MESSAGE_WAKE_OPERATION,
+        **request,
+        "model_policy_overlay": (model_policy_overlay.to_payload() if model_policy_overlay is not None else None),
+        "budget_context": budget_context.model_dump(mode="json", by_alias=True),
+    }
 
     async def _dispatch() -> None:
         from framework.batch.processor import process_async_job

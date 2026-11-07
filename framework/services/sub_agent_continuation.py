@@ -9,6 +9,7 @@ from framework.batch.job_store import JobMetadata, create_job_in_session, sub_ag
 from framework.context.tool_context import get_tool_approval_policy
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
+from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
@@ -61,6 +62,8 @@ async def continue_sub_agent(
     """
     db = await get_database()
     config = job.config
+    if not job.has_model_policy_overlay:
+        raise ValueError("Cannot continue a legacy sub-agent job without its model-policy projection")
     conversation_id = job.conversation_id
     previous_call_id = job.tool_call_id
     previous_task_id = job.task_id
@@ -113,7 +116,11 @@ async def continue_sub_agent(
             user_id=runtime.identity.user_id,
             items=[{"tool_call_id": call_id, "tool_name": config["tool_name"], "input": tool_args}],
             metadata=JobMetadata(
-                operation="sub_agent_async", config=resumed_config, tenant_id=runtime.identity.tenant_id
+                operation="sub_agent_async",
+                config=resumed_config,
+                tenant_id=runtime.identity.tenant_id,
+                budget_context=capture_current_runtime_budget_context_payload(),
+                model_policy_overlay=job.model_policy_overlay,
             ),
         )
         if existing is not None:

@@ -7,6 +7,8 @@ from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
+from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.logging.enhanced_logger import get_logger
 
 GOAL_TURN_REVIEW_OPERATION = "goal_turn_review"
@@ -41,7 +43,9 @@ async def enqueue_goal_turn_review(
         operation=GOAL_TURN_REVIEW_OPERATION,
         config=request_payload,
         tenant_id=get_current_tenant(),
+        budget_context=capture_current_runtime_budget_context_payload(),
         idempotency_key=f"{GOAL_TURN_REVIEW_OPERATION}:{goal_id}:{root_call_id}",
+        model_policy_overlay=capture_current_runtime_model_policy_overlay(),
     )
     await create_job(job_id, user_id, [], metadata)
     logger.info(

@@ -2,21 +2,34 @@
 
 from __future__ import annotations
 
+from typing import Any
 import uuid
 
 from fastapi import HTTPException
 import sqlalchemy.exc as sa_exc
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.batch.job_store import JobMetadata, create_job, find_job_by_idempotency_key
+from framework.batch.job_store import JobMetadata, create_job, find_job_by_idempotency_key, parse_metadata_dict
 from framework.batch.models import CompletionRequest, OperationJobResponse
 from framework.batch.provider_batches import (
     ProviderBatchError,
     is_provider_batch_request,
     validate_provider_batch_request,
 )
+from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 
 MAX_RESULTS_LIMIT = 10_000
+_MISSING_BUDGET_CONTEXT = object()
+
+
+def _require_idempotent_budget_context(
+    existing_metadata: dict[str, Any], expected_budget_context: dict[str, Any]
+) -> None:
+    if existing_metadata.get("budget_context", _MISSING_BUDGET_CONTEXT) != expected_budget_context:
+        raise HTTPException(
+            status_code=409,
+            detail="An existing batch job was created under a different runtime budget context.",
+        )
 
 
 async def submit_async_operation(
@@ -30,9 +43,11 @@ async def submit_async_operation(
     user_id = current_user.user_id
     if current_user.runtime_budget_context is None:
         raise HTTPException(status_code=503, detail="Budget context is unavailable for batch execution.")
+    model_policy_overlay = capture_runtime_model_policy_overlay(current_user)
+    expected_overlay = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
     if is_provider_batch_request(request):
         try:
-            await validate_provider_batch_request(request, tenant)
+            await validate_provider_batch_request(request, tenant, principal=current_user)
         except (ProviderBatchError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     if idempotency_key:
@@ -42,6 +57,16 @@ async def submit_async_operation(
             idempotency_key=idempotency_key,
         )
         if existing:
+            existing_metadata = parse_metadata_dict(existing.get("metadata")) or {}
+            if existing_metadata.get("model_policy_overlay", object()) != expected_overlay:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An existing batch job was created under a different runtime model policy.",
+                )
+            _require_idempotent_budget_context(
+                existing_metadata,
+                current_user.runtime_budget_context.model_dump(mode="json", by_alias=True),
+            )
             return OperationJobResponse(
                 id=existing["id"],
                 status=existing["status"],
@@ -58,6 +83,7 @@ async def submit_async_operation(
         retry_of_job_id=retry_of_job_id,
         retry_item_indexes=retry_item_indexes,
         budget_context=current_user.runtime_budget_context.model_dump(mode="json", by_alias=True),
+        model_policy_overlay=model_policy_overlay,
     )
 
     try:
@@ -67,7 +93,7 @@ async def submit_async_operation(
             items=items_serialized,
             metadata=metadata,
         )
-    except sa_exc.IntegrityError:
+    except sa_exc.IntegrityError as exc:
         if idempotency_key:
             existing = await find_job_by_idempotency_key(
                 user_id=user_id,
@@ -75,6 +101,19 @@ async def submit_async_operation(
                 idempotency_key=idempotency_key,
             )
             if existing:
+                existing_metadata = parse_metadata_dict(existing.get("metadata")) or {}
+                if existing_metadata.get("model_policy_overlay", object()) != expected_overlay:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="An existing batch job was created under a different runtime model policy.",
+                    ) from exc
+                try:
+                    _require_idempotent_budget_context(
+                        existing_metadata,
+                        current_user.runtime_budget_context.model_dump(mode="json", by_alias=True),
+                    )
+                except HTTPException as conflict:
+                    raise conflict from exc
                 return OperationJobResponse(
                     id=existing["id"],
                     status=existing["status"],

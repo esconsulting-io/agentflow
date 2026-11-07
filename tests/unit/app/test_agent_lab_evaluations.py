@@ -427,6 +427,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     }
     runnable.assert_awaited_once_with(
         "lab-tenant",
+        principal=principal,
         candidate_model_ids=["openai/gpt-5.4-mini"] * len(selected),
         judge_model_ids=[snapshot.judge_model_id],
     )

@@ -9,6 +9,7 @@ from starlette.requests import Request
 
 from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
 from framework.artifacts import follow_up
+from framework.budget.providers import tenant_budget_context
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import ScopeRef
@@ -133,6 +134,8 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_sent",
         knowledge_base_scope=projection,
+        model_policy_overlay=None,
+        budget_context=tenant_budget_context("tenant_1"),
     )
 
     enqueue_outbox.assert_awaited_once_with(
@@ -142,6 +145,8 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
             "user_id": "auth0|user_1",
             "artifact_action_part_id": "ctx_action_art_1_sent",
             "knowledge_base_scope": projection.to_payload(),
+            "model_policy_overlay": None,
+            "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
         },
     )
 
@@ -150,7 +155,7 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artifact = SimpleNamespace(id="art_1", artifact_type="choice_card", conversation_id="conv_1")
-    current_user = SimpleNamespace(user_id="auth0|user_1")
+    current_user = SimpleNamespace(user_id="auth0|user_1", runtime_budget_context=tenant_budget_context("tenant_1"))
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
             selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
@@ -203,6 +208,8 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
             "summary": {"choice": "A"},
             "seed_part_id": "msg_art_art_1_choice_selected_evt_1",
             "knowledge_base_scope": projection.to_payload(),
+            "model_policy_overlay": None,
+            "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
         },
     )
 
@@ -259,7 +266,7 @@ async def test_prepared_artifact_state_context_is_not_re_resolved_after_commit(
     await action_helpers.queue_goal_progress_for_artifact_state_actions(
         conversation_id="conv_1",
         action_events=({"part_id": "ctx_action_art_1_sent"},),
-        current_user=SimpleNamespace(user_id="auth0|user_1"),
+        current_user=SimpleNamespace(user_id="auth0|user_1", runtime_budget_context=tenant_budget_context("tenant_1")),
         credentials=None,
         source="state_patch",
         context_already_prepared=True,

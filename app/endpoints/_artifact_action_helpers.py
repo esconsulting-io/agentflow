@@ -14,8 +14,11 @@ from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.context_writer import build_artifact_action_event_payload
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
+from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
@@ -75,6 +78,8 @@ async def queue_goal_progress_after_artifact_action(
     user_id: str,
     artifact_action_part_id: str,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
 ) -> None:
     """Durably queue goal continuation for one persisted artifact action event."""
     payload: dict[str, Any] = {
@@ -84,6 +89,8 @@ async def queue_goal_progress_after_artifact_action(
     }
     if knowledge_base_scope is not None:
         payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+    payload["model_policy_overlay"] = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
+    payload["budget_context"] = budget_context.model_dump(mode="json", by_alias=True)
     await enqueue_outbox(
         HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
         payload,
@@ -97,12 +104,16 @@ async def try_queue_goal_progress_after_artifact_action(
     artifact_action_part_id: str,
     source: str,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
 ) -> None:
     """Keep a committed artifact action successful when its follow-up enqueue fails."""
     try:
         queue_kwargs: dict[str, Any] = {}
         if knowledge_base_scope is not None:
             queue_kwargs["knowledge_base_scope"] = knowledge_base_scope
+        queue_kwargs["model_policy_overlay"] = model_policy_overlay
+        queue_kwargs["budget_context"] = budget_context
         await queue_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
             user_id=user_id,
@@ -138,6 +149,10 @@ async def queue_goal_progress_for_artifact_state_actions(
         return
 
     knowledge_base_scope = get_knowledge_base_scope()
+    model_policy_overlay = runtime_model_policy_overlay(current_user)
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
+        raise ValueError("Artifact goal progress requires the caller's trusted budget context")
     if not context_already_prepared:
         try:
             await set_request_tool_context(current_user=current_user, credentials=credentials)
@@ -157,6 +172,8 @@ async def queue_goal_progress_for_artifact_state_actions(
         queue_kwargs: dict[str, Any] = {}
         if knowledge_base_scope is not None:
             queue_kwargs["knowledge_base_scope"] = knowledge_base_scope
+        queue_kwargs["model_policy_overlay"] = model_policy_overlay
+        queue_kwargs["budget_context"] = budget_context
         await try_queue_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
             user_id=current_user.user_id,

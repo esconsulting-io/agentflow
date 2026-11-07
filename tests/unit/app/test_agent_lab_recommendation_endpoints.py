@@ -16,6 +16,11 @@ from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabFeedback
 from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from framework.services.agent_lab_resource_reads import AgentLabResourceCatalog
+from tests.fixtures.principals import authenticated_principal_fixture
+
+
+def _test_principal():
+    return authenticated_principal_fixture(user_id="agent-lab-policy-user", tenant_name="tenant-1")
 
 
 def _session_with_seed() -> ConversationData:
@@ -633,11 +638,17 @@ async def test_top_p_recommendation_override_rejects_models_without_support(monk
         async def get_artifacts(self, _agent_id):
             return []
 
+    principal = _test_principal()
+
     async def resolve_model(*args, **kwargs):
+        assert kwargs["principal"] is principal
         return SimpleNamespace(model="openai/gpt-5.4")
 
+    def reject_runtime_config(*_args, **_kwargs):
+        raise ValueError("Agent Lab runtime settings does not support Top P for this model")
+
     monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
-    monkeypatch.setattr(agent_lab, "supports_top_p", lambda _model: False)
+    monkeypatch.setattr(agent_lab, "build_llm_config", reject_runtime_config)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
 
@@ -647,6 +658,7 @@ async def test_top_p_recommendation_override_rejects_models_without_support(monk
             db=FakeDb(),
             agent_id="agent-1",
             tenant_id="tenant-1",
+            principal=principal,
         )
 
 
@@ -690,7 +702,10 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         async def get_artifacts(self, _agent_id):
             return []
 
+    principal = _test_principal()
+
     async def resolve_model(*args, **kwargs):
+        assert kwargs["principal"] is principal
         assert kwargs["allow_fallback"] is False
         assert kwargs["require_json_object"] is (format_type == "json_object")
         assert kwargs["require_json_schema"] is (format_type == "json_schema")
@@ -707,6 +722,7 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         db=FakeDb(),
         agent_id="agent-1",
         tenant_id="tenant-1",
+        principal=principal,
         runtime_defaults={
             "model": "openai/gpt-5.4-mini",
             "temperature": 1.0,
@@ -765,6 +781,7 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
             db=FakeDb(),
             agent_id="agent-1",
             tenant_id="tenant-1",
+            principal=_test_principal(),
         )
 
 
@@ -822,6 +839,7 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
         db=FakeDb(),
         agent_id="agent-1",
         tenant_id="tenant-1",
+        principal=_test_principal(),
     )
 
     assert resolved.prompt_blocks == [

@@ -318,7 +318,9 @@ async def update_knowledge_base(
     updated_fields: list[str] = []
     if "reranker_model" in sent and body.reranker_model is not None:
         try:
-            await resolve_tenant_model(current_user.tenant_name, body.reranker_model, allow_fallback=False)
+            await resolve_tenant_model(
+                current_user.tenant_name, body.reranker_model, principal=current_user, allow_fallback=False
+            )
         except TenantModelPolicyError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if "image_text" in sent and (
@@ -329,7 +331,11 @@ async def update_knowledge_base(
     if "image_text" in sent and body.image_text is not None:
         try:
             await resolve_tenant_model(
-                current_user.tenant_name, body.image_text.model, allow_fallback=False, require_vision=True
+                current_user.tenant_name,
+                body.image_text.model,
+                principal=current_user,
+                allow_fallback=False,
+                require_vision=True,
             )
         except TenantModelPolicyError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

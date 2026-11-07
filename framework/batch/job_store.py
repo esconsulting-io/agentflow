@@ -35,6 +35,7 @@ from framework.batch.subtree_cancellation import (
     schedule_subtree_cancellation,
 )
 from framework.database.connection import get_database
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.execution_contract import (
@@ -94,6 +95,13 @@ def _sql_string_set(values: Iterable[str]) -> str:
 _ASYNC_JOB_OPERATIONS_SQL = _sql_string_set(ASYNC_JOB_OPERATIONS)
 
 
+class _UnsetModelPolicyOverlay:
+    __slots__ = ()
+
+
+_UNSET_MODEL_POLICY_OVERLAY = _UnsetModelPolicyOverlay()
+
+
 def _chunked(items: list[Any], size: int) -> Iterable[list[Any]]:
     for index in range(0, len(items), size):
         yield items[index : index + size]
@@ -110,6 +118,10 @@ class JobMetadata:
     retry_of_job_id: str | None = None
     retry_item_indexes: list[int] | None = None
     budget_context: dict[str, Any] | None = None
+    model_policy_overlay: RuntimeModelPolicyOverlay | None | _UnsetModelPolicyOverlay = field(
+        default=_UNSET_MODEL_POLICY_OVERLAY,
+        repr=False,
+    )
 
     def to_json(self) -> str:
         payload = {
@@ -118,6 +130,14 @@ class JobMetadata:
             "tenant_id": self.tenant_id,
             "idempotency_key": self.idempotency_key,
         }
+        if not isinstance(self.model_policy_overlay, _UnsetModelPolicyOverlay):
+            if self.model_policy_overlay is not None and not isinstance(
+                self.model_policy_overlay, RuntimeModelPolicyOverlay
+            ):
+                raise TypeError("model_policy_overlay must be RuntimeModelPolicyOverlay or None")
+            payload["model_policy_overlay"] = (
+                self.model_policy_overlay.to_payload() if self.model_policy_overlay is not None else None
+            )
         if self.retry_of_job_id is not None:
             payload["retry_of_job_id"] = self.retry_of_job_id
         if self.retry_item_indexes is not None:
@@ -602,7 +622,26 @@ async def create_job_in_session(
             {"job_id": job_id},
         )
         row = existing.first()
-        return dict(row._mapping) if row else None
+        if row is None:
+            return None
+        existing_job = dict(row._mapping)
+        existing_metadata: Any = existing_job.get("metadata")
+        if "model_policy_overlay" in metadata_payload or "budget_context" in metadata_payload:
+            if isinstance(existing_metadata, str):
+                existing_metadata = json.loads(existing_metadata)
+            if not isinstance(existing_metadata, dict):
+                raise ValueError("Existing queued job metadata must be a JSON object")
+        if "model_policy_overlay" in metadata_payload and (
+            existing_metadata.get("model_policy_overlay", _UNSET_MODEL_POLICY_OVERLAY)
+            != metadata_payload["model_policy_overlay"]
+        ):
+            raise ValueError("An existing queued job has a different model_policy_overlay and cannot be reused safely")
+        if "budget_context" in metadata_payload and (
+            "budget_context" not in existing_metadata
+            or existing_metadata["budget_context"] != metadata_payload["budget_context"]
+        ):
+            raise ValueError("An existing queued job has a different budget_context and cannot be reused safely")
+        return existing_job
 
     item_insert = sa.text(
         """
@@ -1938,9 +1977,8 @@ async def cancel_processing_sub_agent(job_id: str, user_id: str) -> tuple[str, b
         config = metadata["config"]
         conversation_id = config["conversation_id"]
         call_id = config["tool_call_id"]
-        if (
-            metadata.get("tenant_id") != resolved_tenant_name()
-            or job_id != sub_agent_async_job_id(conversation_id, call_id)
+        if metadata.get("tenant_id") != resolved_tenant_name() or job_id != sub_agent_async_job_id(
+            conversation_id, call_id
         ):
             raise ValueError("Background task does not match its tenant-scoped sub-agent request")
 
@@ -1967,8 +2005,7 @@ async def cancel_processing_sub_agent(job_id: str, user_id: str) -> tuple[str, b
         if (
             request["conversation_id"] != conversation_id
             or request["call_id"] != call_id
-            or request["root_call_id"]
-            != (call_id if config.get("root_call_id") is None else config["root_call_id"])
+            or request["root_call_id"] != (call_id if config.get("root_call_id") is None else config["root_call_id"])
             or request["parent_call_id"] != config.get("parent_call_id")
             or request["tool_name"] != config["tool_name"]
             or request["part_type"] != "sub_agent_request"
@@ -1983,9 +2020,7 @@ async def cancel_processing_sub_agent(job_id: str, user_id: str) -> tuple[str, b
 
     if subtree_stop is not None:
         subtree_job_id, request_payload, tenant_id, subtree_user_id = subtree_stop
-        schedule_subtree_cancellation(
-            subtree_job_id, request_payload, tenant_id=tenant_id, user_id=subtree_user_id
-        )
+        schedule_subtree_cancellation(subtree_job_id, request_payload, tenant_id=tenant_id, user_id=subtree_user_id)
     return "cancelled", status == "processing"
 
 

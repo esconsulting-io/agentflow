@@ -17,6 +17,11 @@ from framework.batch.job_store import (
 )
 from framework.budget.context import BudgetContext, budget_context_scope
 from framework.context.tool_context import service_principal_context
+from framework.execution.model_policy_snapshot import (
+    RuntimeModelPolicyOverlay,
+    require_runtime_model_policy_overlay,
+    runtime_model_policy_overlay_scope,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
@@ -67,6 +72,7 @@ async def enqueue_agent_lab_recommendation(
     user_id: str,
     tenant_id: str,
     budget_context: BudgetContext,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
 ) -> str:
     job_id = recommendation_job_id(attempt_id)
     await create_job(
@@ -84,6 +90,7 @@ async def enqueue_agent_lab_recommendation(
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
             tenant_id=tenant_id,
             idempotency_key=f"{RECOMMENDATION_OPERATION}:{attempt_id}",
+            model_policy_overlay=model_policy_overlay,
             config={
                 "session_id": session_id,
                 "attempt_id": attempt_id,
@@ -147,7 +154,12 @@ async def process_agent_lab_recommendation_job(
         from framework.services.agent_lab_recommendations import recommend_agent_lab_configurations
 
         funding = BudgetContext.model_validate(budget_context)
-        with service_principal_context(tenant_id), budget_context_scope(funding):
+        overlay = require_runtime_model_policy_overlay(request_payload, owner="Agent Lab recommendation job")
+        with (
+            service_principal_context(tenant_id),
+            budget_context_scope(funding),
+            runtime_model_policy_overlay_scope(overlay),
+        ):
             result: AgentLabRecommendationResult = await asyncio.wait_for(
                 run_with_processing_lease(
                     recommend_agent_lab_configurations(snapshot, tenant_id=tenant_id),

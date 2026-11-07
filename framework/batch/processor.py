@@ -118,6 +118,11 @@ from framework.database.connection import (
 from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.delegation_events import DelegationParked, DelegationResumeUnavailable, delegation_resume_scope
+from framework.execution.model_policy_snapshot import (
+    require_runtime_model_policy_overlay,
+    runtime_model_policy_overlay_scope,
+)
+from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
@@ -626,6 +631,7 @@ async def _record_provider_batch_usage_event(
             usage_source = "provider_terminal_results"
     requested_model = request_model(request)
     served_model = model
+    budget_context = await _provider_batch_job_budget_context(job_id=job_id, tenant_id=tenant_id)
     if provider_cost is not None:
         execution_charge = ExecutionCharge(
             source="provider_receipt",
@@ -716,7 +722,13 @@ async def _record_provider_batch_usage_event(
         )
 
     usage_principal = (
-        build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
+        build_internal_proxy_principal(
+            tenant_id=tenant_id,
+            user_id=owner_user_id,
+            runtime_budget_context=budget_context,
+        )
+        if owner_user_id
+        else None
     )
     principal_token = current_auth_principal.set(usage_principal)
     try:
@@ -1106,7 +1118,9 @@ def _completion_request_with_fallback_item(
     """
     if current is not None:
         return current
-    payload = dict(request_payload)
+    payload = {
+        key: value for key, value in request_payload.items() if key not in {"model_policy_overlay", "budget_context"}
+    }
     payload.setdefault("items", [{"content": ""}])
     return CompletionRequest.model_validate(payload)
 
@@ -1169,6 +1183,10 @@ async def process_batch_job(
         return
     batch_call_id = f"batch_{job_id}"
     try:
+        model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="batch completion job")
+        budget_context = require_runtime_budget_context(request_payload, owner="batch completion job")
+        resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
+        resolved_user_id = require_non_empty_str(user_id, "user_id")
         cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
     except Exception as exc:
         await mark_failed(ownership, str(exc))
@@ -1204,23 +1222,41 @@ async def process_batch_job(
                 raise OperationCancelled("batch")
             payload = dict(request_payload)
             payload["items"] = [item.data for item in pending_items]
-            request = CompletionRequest.model_validate(payload)
+            request = _completion_request_with_fallback_item(None, payload)
             webhook_request = request
             config = request.to_config()
             item_chunk = [
                 (pending_item.index, config_item)
                 for pending_item, config_item in zip(pending_items, config.items, strict=True)
             ]
-            results = await asyncio.wait_for(
-                execute_operation(
-                    config,
-                    tenant_id=tenant_id,
-                    max_concurrent=max_concurrent,
-                    cancellation_token=cancellation_token,
-                    usage_event_keys=[f"batch_usage_{job_id}_{pending_item.index}" for pending_item in pending_items],
-                ),
-                timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
+            batch_principal = build_internal_proxy_principal(
+                tenant_id=resolved_tenant_id,
+                user_id=resolved_user_id,
+                runtime_budget_context=budget_context,
             )
+            principal_token = current_auth_principal.set(batch_principal)
+            try:
+                with (
+                    budget_context_scope(budget_context),
+                    runtime_model_policy_overlay_scope(
+                        model_policy_overlay,
+                        principal=batch_principal,
+                    ),
+                ):
+                    results = await asyncio.wait_for(
+                        execute_operation(
+                            config,
+                            tenant_id=resolved_tenant_id,
+                            max_concurrent=max_concurrent,
+                            cancellation_token=cancellation_token,
+                            usage_event_keys=[
+                                f"batch_usage_{job_id}_{pending_item.index}" for pending_item in pending_items
+                            ],
+                        ),
+                        timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
+                    )
+            finally:
+                current_auth_principal.reset(principal_token)
             chunk_formatted = _format_checkpoint_results(job_id=job_id, item_chunk=item_chunk, results=results)
             total_items += len(chunk_formatted)
             successful_items += sum(1 for record in chunk_formatted if record["success"])
@@ -1351,7 +1387,11 @@ async def _admit_provider_batch_attempt(
     work_items, _response_format = build_provider_batch_work_items(request)
     budget_context = await _provider_batch_job_budget_context(job_id=ownership.job_id, tenant_id=tenant_id)
     principal_token = current_auth_principal.set(
-        build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id)
+        build_internal_proxy_principal(
+            tenant_id=tenant_id,
+            user_id=owner_user_id,
+            runtime_budget_context=budget_context,
+        )
     )
     try:
         with budget_context_scope(budget_context):
@@ -1428,6 +1468,8 @@ async def process_provider_batch_submission(
     submission_started = False
     submission: ProviderBatchSubmission | None = None
     try:
+        model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="provider batch job")
+        budget_context = require_runtime_budget_context(request_payload, owner="provider batch job")
         owner_user_id = require_non_empty_str(user_id, "user_id")
         pending_items = await get_pending_items(job_id)
         if not pending_items:
@@ -1437,7 +1479,23 @@ async def process_provider_batch_submission(
         payload["items"] = [item.data for item in pending_items]
         request = _completion_request_with_fallback_item(None, payload)
         requested_model = request_model(request)
-        request = await resolved_provider_batch_request(request, tenant_id)
+        batch_principal = build_internal_proxy_principal(
+            tenant_id=tenant_id,
+            user_id=owner_user_id,
+            runtime_budget_context=budget_context,
+        )
+        principal_token = current_auth_principal.set(batch_principal)
+        try:
+            with (
+                budget_context_scope(budget_context),
+                runtime_model_policy_overlay_scope(
+                    model_policy_overlay,
+                    principal=batch_principal,
+                ),
+            ):
+                request = await resolved_provider_batch_request(request, tenant_id)
+        finally:
+            current_auth_principal.reset(principal_token)
         model = request_model(request)
         provider = validate_provider_batch_model(model)
         credentials = await resolve_tenant_litellm_credentials(tenant_id, model)
@@ -1483,11 +1541,12 @@ async def process_provider_batch_submission(
             )
             return
         submission_started = True
-        submission = await submit_provider_batch(
-            job_id=job_id,
-            request=request,
-            credential_params=credential_params,
-        )
+        with runtime_model_policy_overlay_scope(model_policy_overlay, principal=batch_principal):
+            submission = await submit_provider_batch(
+                job_id=job_id,
+                request=request,
+                credential_params=credential_params,
+            )
         submitted = await mark_provider_batch_submitted(ownership, submission.provider_metadata)
         if not submitted:
             current = await get_status(job_id)
@@ -1933,6 +1992,11 @@ async def process_async_job(
 
     resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
     resolved_user_id = require_non_empty_str(user_id, "user_id")
+    budget_context = (
+        None
+        if operation == SUBTREE_CANCELLATION_OPERATION
+        else require_runtime_budget_context(request_payload, owner=f"{operation} job")
+    )
     set_full_context(
         bearer_token=None,
         tenant_id=resolved_tenant_id,
@@ -1941,6 +2005,7 @@ async def process_async_job(
         auth_principal=build_internal_proxy_principal(
             tenant_id=resolved_tenant_id,
             user_id=resolved_user_id,
+            runtime_budget_context=budget_context,
         ),
     )
     partition_binding = contextlib.ExitStack()
@@ -1952,24 +2017,28 @@ async def process_async_job(
         if conversation is not None:
             partition_binding.enter_context(bound_scope_partition(conversation.scope_partition_key))
         if operation == "goal_check_now":
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal check-now job")
             expected_goal_version = request_payload.get("goal_version")
             if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
                 raise ValueError("goal_version must be a positive integer")
             if expected_goal_version <= 0:
                 raise ValueError("goal_version must be a positive integer")
-            await process_goal_check_now_job(
-                job_id=job_id,
-                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                expected_goal_version=expected_goal_version,
-            )
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_goal_check_now_job(
+                    job_id=job_id,
+                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                    expected_goal_version=expected_goal_version,
+                )
             return
         if operation == CHILD_MESSAGE_WAKE_OPERATION:
-            await process_child_message_wake_job(
-                job_id=job_id,
-                request_payload=request_payload,
-                tenant_id=resolved_tenant_id,
-                user_id=resolved_user_id,
-            )
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="child-message wake job")
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_child_message_wake_job(
+                    job_id=job_id,
+                    request_payload=request_payload,
+                    tenant_id=resolved_tenant_id,
+                    user_id=resolved_user_id,
+                )
             return
         if operation == SUBTREE_CANCELLATION_OPERATION:
             await process_subtree_cancellation_job(
@@ -1980,14 +2049,17 @@ async def process_async_job(
             )
             return
         if operation == "goal_continuation_follow_up":
-            await process_goal_continuation_follow_up_job(
-                job_id=job_id,
-                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
-                idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
-                user_id=resolved_user_id,
-            )
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal continuation job")
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_goal_continuation_follow_up_job(
+                    job_id=job_id,
+                    continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
+                    idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
+                    user_id=resolved_user_id,
+                )
             return
         if operation == GOAL_PROGRESS_FOLLOW_UP_OPERATION:
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal progress job")
             goal_version = request_payload.get("goal_version")
             if isinstance(goal_version, bool) or not isinstance(goal_version, int) or goal_version <= 0:
                 raise ValueError("goal_version must be a positive integer")
@@ -2008,56 +2080,63 @@ async def process_async_job(
                 if parsed_wake_reason not in PROGRESS_WAKE_REASONS:
                     raise ValueError(f"Goal progress job cannot dispatch {parsed_wake_reason.value}")
                 wake_reason = parsed_wake_reason.value
-            await process_goal_progress_follow_up_job(
-                job_id=job_id,
-                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                goal_version=goal_version,
-                reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
-                user_id=resolved_user_id,
-                eval_environment=eval_environment,
-                wake_reason=wake_reason,
-                wake_payload=wake_payload,
-            )
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_goal_progress_follow_up_job(
+                    job_id=job_id,
+                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                    goal_version=goal_version,
+                    reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
+                    user_id=resolved_user_id,
+                    eval_environment=eval_environment,
+                    wake_reason=wake_reason,
+                    wake_payload=wake_payload,
+                )
             return
         if operation == "goal_start_follow_up":
-            await process_goal_start_follow_up_job(
-                job_id=job_id,
-                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                conversation_run_id=require_non_empty_str(
-                    request_payload.get("conversation_run_id"),
-                    "conversation_run_id",
-                ),
-                root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
-                user_id=resolved_user_id,
-            )
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal start job")
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_goal_start_follow_up_job(
+                    job_id=job_id,
+                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                    conversation_run_id=require_non_empty_str(
+                        request_payload.get("conversation_run_id"),
+                        "conversation_run_id",
+                    ),
+                    root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
+                    user_id=resolved_user_id,
+                )
             return
         if operation == "goal_timer":
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal timer job")
             wake_payload = request_payload.get("wake_payload")
             if not isinstance(wake_payload, dict):
                 raise ValueError("wake_payload must be a JSON object")
-            await process_goal_timer_job(
-                job_id=job_id,
-                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
-                branch_id=require_non_empty_str(request_payload.get("branch_id"), "branch_id"),
-                wake_reason=require_non_empty_str(request_payload.get("wake_reason"), "wake_reason"),
-                wake_payload=wake_payload,
-            )
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_goal_timer_job(
+                    job_id=job_id,
+                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                    continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
+                    branch_id=require_non_empty_str(request_payload.get("branch_id"), "branch_id"),
+                    wake_reason=require_non_empty_str(request_payload.get("wake_reason"), "wake_reason"),
+                    wake_payload=wake_payload,
+                )
             return
         if operation == "goal_turn_review":
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="goal turn review job")
             expected_goal_version = request_payload.get("expected_goal_version")
             if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
                 raise ValueError("expected_goal_version must be a positive integer")
             if expected_goal_version <= 0:
                 raise ValueError("expected_goal_version must be a positive integer")
-            await process_goal_turn_review_job(
-                job_id=job_id,
-                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
-                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
-                expected_goal_version=expected_goal_version,
-                agent_id=resolved_agent_id,
-            )
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_goal_turn_review_job(
+                    job_id=job_id,
+                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                    root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
+                    goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                    expected_goal_version=expected_goal_version,
+                    agent_id=resolved_agent_id,
+                )
             return
 
         parent_agent = await _load_async_job_parent_agent(resolved_agent_id)
@@ -2076,6 +2155,7 @@ async def process_async_job(
         root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
         if operation == "sub_agent_async":
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="sub-agent job")
             request_context = RuntimeContext.from_payload(
                 _runtime_context_payload(request_payload.get("request_context"))
             )
@@ -2111,57 +2191,61 @@ async def process_async_job(
                     "sub_agent_async job requires an integer 'depth' >= 1 — a delegated "
                     "sub-agent never runs at the conversation-root position (depth 0)"
                 )
-            await process_sub_agent_job(
-                job_id=job_id,
-                sub_agent=sub_agent,
-                raw_args=raw_args,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                conversation_id=conversation_id,
-                message_id=request_payload.get("message_id"),
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                scoped_history=scoped_history,
-                depth=depth,
-                initial_seq=request_payload.get("initial_seq"),
-                seq_block_end=request_payload.get("seq_block_end"),
-                model=request_payload.get("model"),
-                temperature=request_payload.get("temperature"),
-                max_tokens=request_payload.get("max_tokens"),
-                top_p=request_payload.get("top_p"),
-                frequency_penalty=request_payload.get("frequency_penalty"),
-                presence_penalty=request_payload.get("presence_penalty"),
-                reasoning=request_payload.get("reasoning"),
-                include_reasoning=(
-                    _optional_bool_from_payload(request_payload["include_reasoning"], "include_reasoning")
-                    if request_payload.get("include_reasoning") is not None
-                    else None
-                ),
-                show_reasoning=_nullable_bool_from_payload(request_payload.get("show_reasoning"), "show_reasoning"),
-                voice=request_payload.get("voice"),
-                style=request_payload.get("style"),
-                verbosity=request_payload.get("verbosity"),
-                skip_initial_pending_injection_check=_optional_bool_from_payload(
-                    request_payload.get("skip_initial_pending_injection_check"),
-                    "skip_initial_pending_injection_check",
-                ),
-                user_turn_started_at=_delegated_started_at_from_payload(request_payload.get("user_turn_started_at")),
-                mcp_use_user_credential=_optional_bool_from_payload(
-                    request_payload.get("mcp_use_user_credential"),
-                    "mcp_use_user_credential",
-                ),
-                persist_trace_phases=_optional_bool_from_payload(
-                    request_payload.get("persist_trace_phases"),
-                    "persist_trace_phases",
-                ),
-                request_context=request_context,
-                approval_config=approval_config,
-                timeout_seconds=timeout_seconds,
-                **sub_agent_guard_kwargs,
-            )
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_sub_agent_job(
+                    job_id=job_id,
+                    sub_agent=sub_agent,
+                    raw_args=raw_args,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    conversation_id=conversation_id,
+                    message_id=request_payload.get("message_id"),
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    scoped_history=scoped_history,
+                    depth=depth,
+                    initial_seq=request_payload.get("initial_seq"),
+                    seq_block_end=request_payload.get("seq_block_end"),
+                    model=request_payload.get("model"),
+                    temperature=request_payload.get("temperature"),
+                    max_tokens=request_payload.get("max_tokens"),
+                    top_p=request_payload.get("top_p"),
+                    frequency_penalty=request_payload.get("frequency_penalty"),
+                    presence_penalty=request_payload.get("presence_penalty"),
+                    reasoning=request_payload.get("reasoning"),
+                    include_reasoning=(
+                        _optional_bool_from_payload(request_payload["include_reasoning"], "include_reasoning")
+                        if request_payload.get("include_reasoning") is not None
+                        else None
+                    ),
+                    show_reasoning=_nullable_bool_from_payload(request_payload.get("show_reasoning"), "show_reasoning"),
+                    voice=request_payload.get("voice"),
+                    style=request_payload.get("style"),
+                    verbosity=request_payload.get("verbosity"),
+                    skip_initial_pending_injection_check=_optional_bool_from_payload(
+                        request_payload.get("skip_initial_pending_injection_check"),
+                        "skip_initial_pending_injection_check",
+                    ),
+                    user_turn_started_at=_delegated_started_at_from_payload(
+                        request_payload.get("user_turn_started_at")
+                    ),
+                    mcp_use_user_credential=_optional_bool_from_payload(
+                        request_payload.get("mcp_use_user_credential"),
+                        "mcp_use_user_credential",
+                    ),
+                    persist_trace_phases=_optional_bool_from_payload(
+                        request_payload.get("persist_trace_phases"),
+                        "persist_trace_phases",
+                    ),
+                    request_context=request_context,
+                    approval_config=approval_config,
+                    timeout_seconds=timeout_seconds,
+                    **sub_agent_guard_kwargs,
+                )
             return
 
         if operation == "tool_async":
+            overlay = require_runtime_model_policy_overlay(request_payload, owner="tool job")
             runtime_snapshot = ToolRuntimeSnapshot.from_payload(request_payload.get("tool_runtime"))
             tool_obj = parent_agent.tool_manager.get_tool(tool_name)
             if tool_obj is None:
@@ -2174,28 +2258,29 @@ async def process_async_job(
                     "tool_assignment_agent_id": tool_assignment_agent_id,
                     "expected_tool_fingerprints": expected_tool_fingerprints,
                 }
-            await process_tool_job(
-                job_id=job_id,
-                tool_obj=tool_obj,
-                raw_args=raw_args,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                conversation_id=conversation_id,
-                message_id=request_payload.get("message_id"),
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                persist_trace_phases=_optional_bool_from_payload(
-                    request_payload.get("persist_trace_phases"),
-                    "persist_trace_phases",
-                ),
-                runtime_snapshot=runtime_snapshot,
-                approval_config_override=(
-                    parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
-                ),
-                has_approval_config_override=has_approval_override,
-                timeout_seconds=timeout_seconds,
-                **tool_guard_kwargs,
-            )
+            with runtime_model_policy_overlay_scope(overlay):
+                await process_tool_job(
+                    job_id=job_id,
+                    tool_obj=tool_obj,
+                    raw_args=raw_args,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    conversation_id=conversation_id,
+                    message_id=request_payload.get("message_id"),
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    persist_trace_phases=_optional_bool_from_payload(
+                        request_payload.get("persist_trace_phases"),
+                        "persist_trace_phases",
+                    ),
+                    runtime_snapshot=runtime_snapshot,
+                    approval_config_override=(
+                        parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
+                    ),
+                    has_approval_config_override=has_approval_override,
+                    timeout_seconds=timeout_seconds,
+                    **tool_guard_kwargs,
+                )
             return
 
         raise ValueError(f"Unsupported async operation '{operation}'")
@@ -2842,6 +2927,11 @@ async def process_artifact_goal_follow_up_job(
         trigger_question_answer_follow_up,
     )
 
+    model_policy_overlay = require_runtime_model_policy_overlay(
+        request_payload,
+        owner="artifact or question follow-up job",
+    )
+    budget_context = require_runtime_budget_context(request_payload, owner="artifact or question follow-up job")
     ownership = await mark_processing(job_id)
     if ownership is None:
         logger.info(
@@ -2864,6 +2954,7 @@ async def process_artifact_goal_follow_up_job(
             auth_principal=build_internal_proxy_principal(
                 tenant_id=resolved_tenant_id,
                 user_id=resolved_user_id,
+                runtime_budget_context=budget_context,
             ),
         )
         operation = require_non_empty_str(request_payload.get("operation"), "operation")
@@ -2877,20 +2968,21 @@ async def process_artifact_goal_follow_up_job(
                 if raw_knowledge_base_scope is not None
                 else None
             )
-            await trigger_artifact_action_follow_up(
-                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
-                artifact_type=require_non_empty_str(request_payload.get("artifact_type"), "artifact_type"),
-                label=require_non_empty_str(request_payload.get("label"), "label"),
-                action_name=require_non_empty_str(request_payload.get("action_name"), "action_name"),
-                event_id=require_non_empty_str(request_payload.get("event_id"), "event_id"),
-                artifact_action_part_id=require_non_empty_str(
-                    request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-                ),
-                summary=summary,
-                seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
-                knowledge_base_scope=knowledge_base_scope,
-            )
+            with runtime_model_policy_overlay_scope(model_policy_overlay):
+                await trigger_artifact_action_follow_up(
+                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                    artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
+                    artifact_type=require_non_empty_str(request_payload.get("artifact_type"), "artifact_type"),
+                    label=require_non_empty_str(request_payload.get("label"), "label"),
+                    action_name=require_non_empty_str(request_payload.get("action_name"), "action_name"),
+                    event_id=require_non_empty_str(request_payload.get("event_id"), "event_id"),
+                    artifact_action_part_id=require_non_empty_str(
+                        request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+                    ),
+                    summary=summary,
+                    seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
+                    knowledge_base_scope=knowledge_base_scope,
+                )
         elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
             raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
             knowledge_base_scope = (
@@ -2898,18 +2990,20 @@ async def process_artifact_goal_follow_up_job(
                 if raw_knowledge_base_scope is not None
                 else None
             )
-            await trigger_goal_progress_after_artifact_action(
-                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                artifact_action_part_id=require_non_empty_str(
-                    request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-                ),
-                knowledge_base_scope=knowledge_base_scope,
-            )
+            with runtime_model_policy_overlay_scope(model_policy_overlay):
+                await trigger_goal_progress_after_artifact_action(
+                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                    artifact_action_part_id=require_non_empty_str(
+                        request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+                    ),
+                    knowledge_base_scope=knowledge_base_scope,
+                )
         elif operation == QUESTION_ANSWER_FOLLOW_UP_OPERATION:
-            await trigger_question_answer_follow_up(
-                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
-            )
+            with runtime_model_policy_overlay_scope(model_policy_overlay):
+                await trigger_question_answer_follow_up(
+                    conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                    request_id=require_non_empty_str(request_payload.get("request_id"), "request_id"),
+                )
         else:
             raise ValueError(f"Unsupported root follow-up operation {operation!r}")
 

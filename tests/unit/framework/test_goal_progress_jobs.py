@@ -13,6 +13,7 @@ from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_progress_follow_up, goal_progress_jobs
 from framework.services.goal_service import GoalService
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -49,6 +50,7 @@ async def test_enqueue_goal_progress_follow_up_creates_one_versioned_job(
     monkeypatch.setattr(goal_progress_jobs, "create_job", create_job)
     monkeypatch.setattr(goal_progress_jobs, "get_current_tenant", lambda: "tenant_a")
     monkeypatch.setattr(goal_progress_jobs, "logger", logger)
+    set_full_context_fixture(None, "tenant_a", _USER_ID)
 
     job_id = await goal_progress_jobs.enqueue_goal_progress_follow_up(
         snapshot=_snapshot(),
@@ -93,6 +95,7 @@ async def test_eval_goal_progress_job_preserves_eval_context(
     create_job = AsyncMock()
     monkeypatch.setattr(goal_progress_jobs, "create_job", create_job)
     monkeypatch.setattr(goal_progress_jobs, "get_current_tenant", lambda: "tenant_a")
+    set_full_context_fixture(None, "tenant_a", _USER_ID)
 
     with eval_environment_scope("core"):
         await goal_progress_jobs.enqueue_goal_progress_follow_up(

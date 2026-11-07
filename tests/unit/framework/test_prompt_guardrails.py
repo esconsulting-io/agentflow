@@ -789,7 +789,12 @@ async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatc
     base_policy = TenantModelPolicy(
         "byo",
         frozenset({"bedrock"}),
-        frozenset({"bedrock/anthropic.claude-sonnet-4-20250514-v1:0"}),
+        frozenset(
+            {
+                "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+                "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+            }
+        ),
     )
     tenant_llm_service = Mock()
     tenant_llm_service.get_model_policy = AsyncMock(return_value=base_policy)
@@ -811,6 +816,8 @@ async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatc
         "byo",
         frozenset({"bedrock"}),
         frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+        enabled_models=frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+        runtime_allowed_models=frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
     )
 
 

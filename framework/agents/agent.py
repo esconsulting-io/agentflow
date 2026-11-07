@@ -4503,6 +4503,7 @@ class Agent(PromptMixin, Executable):
                 resolved_tenant_model = await resolve_tenant_model(
                     get_tenant_id(),
                     current_model,
+                    principal=get_auth_principal(),
                     allow_fallback=normalized_model is None and validated_response_format is None,
                     require_json_object=requires_json_object,
                     require_json_schema=requires_json_schema,

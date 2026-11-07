@@ -72,6 +72,10 @@ from framework.services.agent_tool_assignment_service import ActiveAgentToolAssi
 agent_lab_origin_migration = importlib.import_module("migrations.versions.0104_agent_lab_origin_types")
 
 
+def _http_request() -> Request:
+    return Request({"type": "http", "method": "PATCH", "path": "/", "headers": []})
+
+
 def _assignment_snapshots(**counts: int) -> dict[str, int]:
     return counts
 
@@ -561,7 +565,7 @@ async def test_add_candidate_creates_a_new_duplicate_slot_and_seed_lane(monkeypa
     response = await add_agent_lab_candidate(
         AgentLabCandidateMutationRequest(candidate_id="main"),
         "conv_lab",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert response is updated_response
@@ -959,6 +963,9 @@ async def test_update_candidate_overrides_persists_response_format_and_preserves
         updated_at=now,
         is_active=True,
     )
+    database = SimpleNamespace(
+        get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4"}))
+    )
     update_conversation = Mock()
 
     async def fake_require_session(session_id, user_id, *, access_level="viewer"):
@@ -984,6 +991,20 @@ async def test_update_candidate_overrides_persists_response_format_and_preserves
         return updated
 
     monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_agent_lab_available_resource_ids",
+        AsyncMock(return_value=(set(), set())),
+    )
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.resolve_tenant_model",
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+    )
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.update_conversation",
         fake_update_conversation,
@@ -1012,9 +1033,10 @@ async def test_update_candidate_overrides_persists_response_format_and_preserves
                 response_format=_strict_response_format(),
             )
         ),
+        _http_request(),
         "conv_lab",
         "agent-research",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert response.candidates[1].runtime_overrides is not None
@@ -1062,6 +1084,19 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
         AsyncMock(return_value=conversation),
     )
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_agent_lab_available_resource_ids",
+        AsyncMock(return_value=(set(), set())),
+    )
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.resolve_tenant_model",
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+    )
     update_conversation = AsyncMock()
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.update_conversation",
@@ -1071,9 +1106,10 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
     with pytest.raises(HTTPException) as exc_info:
         await update_agent_lab_candidate_overrides(
             AgentLabUpdateCandidateOverridesRequest(runtime_overrides=AgentRuntimeOverrides(top_p=0.8)),
+            _http_request(),
             "conv_lab",
             "agent-main",
-            SimpleNamespace(user_id="auth0|user"),
+            SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
         )
 
     assert exc_info.value.status_code == 422
@@ -1114,6 +1150,15 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
         AsyncMock(return_value=conversation),
     )
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_agent_lab_available_resource_ids",
+        AsyncMock(return_value=(set(), set())),
+    )
+    monkeypatch.setattr(
+        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
+    )
     resolve_model = AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6"))
     monkeypatch.setattr("app.endpoints.agent_lab.resolve_tenant_model", resolve_model)
     update_conversation = AsyncMock(return_value=conversation)
@@ -1128,9 +1173,10 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
 
     await update_agent_lab_candidate_overrides(
         AgentLabUpdateCandidateOverridesRequest(runtime_overrides=AgentRuntimeOverrides(top_p=0.8)),
+        _http_request(),
         "conv_lab",
         "agent-main",
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     resolve_model.assert_awaited_once()
@@ -1176,9 +1222,10 @@ async def test_update_candidate_overrides_rejects_candidate_outside_session(monk
     with pytest.raises(HTTPException) as exc_info:
         await update_agent_lab_candidate_overrides(
             AgentLabUpdateCandidateOverridesRequest(runtime_overrides=AgentRuntimeOverrides(model="openai/gpt-5.4")),
+            _http_request(),
             "conv_lab",
             "agent-outside",
-            SimpleNamespace(user_id="auth0|user"),
+            SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
         )
 
     assert exc_info.value.status_code == 404
@@ -1415,7 +1462,7 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
             source_user_part_id=user_part.id,
             source_agent_id="agent-main",
         ),
-        SimpleNamespace(user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert seed.prompt == user_part.content

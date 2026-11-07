@@ -75,6 +75,7 @@ def test_recommend_threads_tenant_id_to_llm_service():
         "tenant-a",
         DEFAULT_AGENT_LLM_MODEL,
         allow_fallback=True,
+        principal=_test_user(),
     )
     llm_service.create_chat_completion.assert_awaited_once()
     kwargs = llm_service.create_chat_completion.await_args.kwargs
@@ -215,4 +216,5 @@ def test_autocomplete_threads_tenant_id_to_llm_service():
     tenant_service.resolve_helper_model.assert_awaited_once_with(
         "tenant-a",
         AgentFlowLLMHelper.AUTOCOMPLETE,
+        principal=_test_user(),
     )

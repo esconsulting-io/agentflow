@@ -54,16 +54,26 @@ class _FakeUpdateKB:
 @pytest.mark.asyncio
 async def test_reranker_enable_omission_disable_persist_without_rebuilding(monkeypatch):
     kb = _FakeUpdateKB(source_type="file")
+    principal = _auth_user()
     resolve = AsyncMock()
     monkeypatch.setattr(update_endpoint, "resolve_tenant_model", resolve)
-    enabled = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(reranker_model="cohere/rerank-v4.0-fast"))
+    enabled = await _run_update(
+        monkeypatch,
+        kb,
+        UpdateKnowledgeBaseRequest(reranker_model="cohere/rerank-v4.0-fast"),
+        current_user=principal,
+    )
     assert enabled["configuration"]["reranker_model"] == "cohere/rerank-v4.0-fast"
     assert enabled["requires_reindex"] is False
-    resolve.assert_awaited_once_with("syncly", "cohere/rerank-v4.0-fast", allow_fallback=False)
-    omitted = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(description="New description"))
+    resolve.assert_awaited_once_with("syncly", "cohere/rerank-v4.0-fast", principal=principal, allow_fallback=False)
+    omitted = await _run_update(
+        monkeypatch, kb, UpdateKnowledgeBaseRequest(description="New description"), current_user=principal
+    )
     assert omitted["configuration"]["reranker_model"] == "cohere/rerank-v4.0-fast"
     kb._reranker = object()
-    disabled = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(reranker_model=None))
+    disabled = await _run_update(
+        monkeypatch, kb, UpdateKnowledgeBaseRequest(reranker_model=None), current_user=principal
+    )
     assert disabled["configuration"]["reranker_model"] is None
     assert disabled["requires_reindex"] is False
     assert kb._reranker is None
@@ -84,7 +94,13 @@ async def test_disabled_reranker_is_rejected_without_persisting_or_changing_mode
     assert kb.reranker_model is None
 
 
-async def _run_update(monkeypatch: pytest.MonkeyPatch, kb: _FakeUpdateKB, body: UpdateKnowledgeBaseRequest) -> dict:
+async def _run_update(
+    monkeypatch: pytest.MonkeyPatch,
+    kb: _FakeUpdateKB,
+    body: UpdateKnowledgeBaseRequest,
+    *,
+    current_user: AuthenticatedPrincipal | None = None,
+) -> dict:
     async def fake_get_authorized_kb_from_database(
         _id: str, _current_user, *, request: Request, write: bool = False, management: bool = False
     ) -> _FakeUpdateKB:
@@ -99,7 +115,9 @@ async def _run_update(monkeypatch: pytest.MonkeyPatch, kb: _FakeUpdateKB, body: 
     monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     request = Request({"type": "http", "method": "PUT", "path": "/api/v1/knowledge-bases/kb-id", "headers": []})
-    return await update_endpoint.update_knowledge_base(request, body, id="kb-id", current_user=_auth_user())
+    return await update_endpoint.update_knowledge_base(
+        request, body, id="kb-id", current_user=_auth_user() if current_user is None else current_user
+    )
 
 
 @pytest.mark.parametrize(
@@ -337,6 +355,7 @@ async def test_unavailable_explicit_image_model_preserves_existing_configuration
     from framework.services.tenant_llm_service import TenantModelPolicyError
 
     kb = _FakeUpdateKB(source_type="file")
+    principal = _auth_user()
     existing = {"file": {"image_text": {"version": "pdf-region-v2", "model": "openai/gpt-5.4-mini"}}}
     kb.source_config = existing
     resolve = AsyncMock(side_effect=TenantModelPolicyError("Selected model is unavailable."))
@@ -348,10 +367,16 @@ async def test_unavailable_explicit_image_model_preserves_existing_configuration
         }
     )
     with pytest.raises(HTTPException) as error:
-        await _run_update(monkeypatch, kb, body)
+        await _run_update(monkeypatch, kb, body, current_user=principal)
     assert error.value.status_code == 422
     assert error.value.detail == "Selected model is unavailable."
     assert kb.source_config is existing
     assert kb.description == "Test knowledge base"
     assert kb.saved is False
-    resolve.assert_awaited_once_with("syncly", "anthropic/claude-sonnet-4-6", allow_fallback=False, require_vision=True)
+    resolve.assert_awaited_once_with(
+        "syncly",
+        "anthropic/claude-sonnet-4-6",
+        principal=principal,
+        allow_fallback=False,
+        require_vision=True,
+    )

@@ -173,6 +173,7 @@ class AuthenticatedPrincipal(BaseModel):
     runtime_budget_context: BudgetContext | None = None
     runtime_run_budget: RunBudget | None = None
     runtime_context: dict[str, Any] = Field(default_factory=dict)
+    runtime_model_policy_overlay: dict[str, Any] | None = Field(default=None, exclude=True, repr=False)
     token_claims: dict[str, Any] = Field(default_factory=dict)
     raw_token: str | None = Field(default=None, repr=False)
     admin_tenant_name: str | None = None

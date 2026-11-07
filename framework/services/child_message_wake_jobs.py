@@ -16,7 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.background_follow_up import owned_background_source
 from framework.batch.job_store import BatchJobOwnership, JobMetadata, create_job_in_session, parse_job_metadata
+from framework.budget.context import BudgetContext
 from framework.database.migration_models import ConversationPart
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.validation import require_non_empty_str
@@ -84,7 +86,15 @@ def child_message_wake_request(
     return request
 
 
-async def enqueue_child_message_wake_job(session: Any, *, tenant_id: str, user_id: str, request: dict[str, Any]) -> str:
+async def enqueue_child_message_wake_job(
+    session: Any,
+    *,
+    tenant_id: str,
+    user_id: str,
+    request: dict[str, Any],
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
+) -> str:
     """Create the long-running parent wake in the outbox claim transaction."""
     job_id = child_message_wake_job_id(child_job_id=request["child_job_id"], message_part_id=request["message_part_id"])
     existing = await create_job_in_session(
@@ -97,12 +107,19 @@ async def enqueue_child_message_wake_job(session: Any, *, tenant_id: str, user_i
             tenant_id=tenant_id,
             idempotency_key=f"{CHILD_MESSAGE_WAKE_OPERATION}:{request['child_job_id']}:{request['message_part_id']}",
             config=request,
+            budget_context=budget_context.model_dump(mode="json", by_alias=True),
+            model_policy_overlay=model_policy_overlay,
         ),
     )
-    if existing is not None and (
-        existing["created_by_user_id"] != user_id or parse_job_metadata(existing).get("config") != request
-    ):
-        raise ValueError("Child-message wake job conflicts with its durable identity")
+    if existing is not None:
+        existing_metadata = parse_job_metadata(existing)
+        if (
+            existing["created_by_user_id"] != user_id
+            or existing_metadata.get("config") != request
+            or existing_metadata.get("model_policy_overlay")
+            != (model_policy_overlay.to_payload() if model_policy_overlay is not None else None)
+        ):
+            raise ValueError("Child-message wake job conflicts with its durable identity")
     return job_id
 
 

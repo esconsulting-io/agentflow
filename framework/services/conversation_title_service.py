@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass
 import hashlib
 
-from framework.context.tool_context import get_tenant_id
+from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService
@@ -122,6 +122,7 @@ class ConversationTitleService:
             await get_tenant_llm_service().resolve_helper_model(
                 tenant_id,
                 AgentFlowLLMHelper.CONVERSATION_TITLE,
+                principal=get_auth_principal(),
             )
             if tenant_id
             else None

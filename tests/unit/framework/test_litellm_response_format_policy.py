@@ -49,6 +49,7 @@ async def test_response_format_constrains_tenant_model_fallback(method_name: str
     resolve_model.assert_awaited_once_with(
         "tenant-a",
         "openai/gpt-5.4-mini",
+        principal=None,
         allow_fallback=True,
         require_vision=False,
         require_tools=False,

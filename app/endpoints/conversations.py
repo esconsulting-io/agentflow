@@ -2825,6 +2825,7 @@ async def start_conversation_goal(
     ] = None,
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
+    current_user = await get_execution_principal(http_request, current_user)
     _require_goal_feature_tenant(current_user)
     conversation = await _require_conversation_mutation_access(
         conversation_id,
@@ -2867,19 +2868,22 @@ async def start_conversation_goal(
 
     if eval_environment is None:
         fire_and_forget(
-            _generate_title_background(
-                conversation_id, _goal_title_seed(snapshot), budget_context=current_user.runtime_budget_context
-            ),
+            _generate_title_background(conversation_id, _goal_title_seed(snapshot), budget_context=budget_context),
             description="generate conversation title",
             on_error=_log_title_generation_error(conversation_id),
         )
 
     try:
+        from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+
+        model_policy_overlay = capture_runtime_model_policy_overlay(current_user)
         if eval_environment is None:
             await create_and_enqueue_goal_start_follow_up(
                 snapshot=snapshot,
                 user_id=current_user.user_id,
                 agent_id=conversation.agent_id,
+                model_policy_overlay=model_policy_overlay,
+                budget_context=budget_context,
             )
         else:
             run = await create_goal_start_follow_up_run(
@@ -2890,11 +2894,14 @@ async def start_conversation_goal(
             if run.root_call_id is None:
                 raise RuntimeError("Goal start driver run is missing its root call id.")
             with eval_environment_scope(eval_environment):
-                result = await run_goal_start_follow_up(
-                    snapshot,
-                    conversation_run_id=run.id,
-                    root_call_id=run.root_call_id,
-                )
+                from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
+
+                with runtime_model_policy_overlay_scope(model_policy_overlay, principal=current_user):
+                    result = await run_goal_start_follow_up(
+                        snapshot,
+                        conversation_run_id=run.id,
+                        root_call_id=run.root_call_id,
+                    )
             if result is None:
                 raise RuntimeError("Goal start driver did not return durable goal state.")
             snapshot = result
@@ -3072,10 +3079,12 @@ async def cancel_conversation_goal(
 
 @router.post("/{conversation_id}/goal/check-now", response_model=GoalOverviewResponse, status_code=202)
 async def check_conversation_goal_now(
+    http_request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Request an immediate reassessment of the current open goal."""
+    current_user = await get_execution_principal(http_request, current_user)
     _require_goal_feature_tenant(current_user)
     conversation = await _require_conversation_mutation_access(
         conversation_id,
@@ -3093,9 +3102,19 @@ async def check_conversation_goal_now(
         raise HTTPException(status_code=409, detail="Resume the goal first.")
     if snapshot.goal.status == "blocked":
         raise HTTPException(status_code=409, detail="Reply in chat to unblock this goal.")
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
+        raise HTTPException(status_code=503, detail="Goal budget context is unavailable.")
 
     try:
-        await enqueue_goal_check_now(snapshot=snapshot, user_id=current_user.user_id)
+        from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+
+        await enqueue_goal_check_now(
+            snapshot=snapshot,
+            user_id=current_user.user_id,
+            model_policy_overlay=capture_runtime_model_policy_overlay(current_user),
+            budget_context=budget_context,
+        )
     except GoalBackgroundRunInFlightError as exc:
         raise HTTPException(status_code=409, detail="The agent is already working on this goal.") from exc
     except GoalCheckNowAlreadyQueuedError as exc:
@@ -3110,26 +3129,37 @@ async def check_conversation_goal_now(
 
 @router.post("/{conversation_id}/goal/resume", response_model=GoalOverviewResponse)
 async def resume_conversation_goal(
+    http_request: Request,
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Resume a paused goal and make it active goal context again."""
-    return await _run_conversation_goal_action(
-        conversation_id=conversation_id,
-        current_user=current_user,
-        payload=payload,
-        action=GoalService.resume_conversation_goal,
-    )
+    current_user = await get_execution_principal(http_request, current_user)
+    from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
+    from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+
+    with runtime_model_policy_overlay_scope(
+        capture_runtime_model_policy_overlay(current_user),
+        principal=current_user,
+    ):
+        return await _run_conversation_goal_action(
+            conversation_id=conversation_id,
+            current_user=current_user,
+            payload=payload,
+            action=GoalService.resume_conversation_goal,
+        )
 
 
 @router.post("/{conversation_id}/goal/reopen", response_model=GoalOverviewResponse)
 async def reopen_conversation_goal(
+    http_request: Request,
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Reopen the latest terminal goal and make it active goal context again."""
+    current_user = await get_execution_principal(http_request, current_user)
 
     async def _reopen_action(
         action_conversation_id: str,
@@ -3144,12 +3174,19 @@ async def reopen_conversation_goal(
             status_message=status_message or "Reopened by user.",
         )
 
-    return await _run_conversation_goal_action(
-        conversation_id=conversation_id,
-        current_user=current_user,
-        payload=payload,
-        action=_reopen_action,
-    )
+    from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
+    from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+
+    with runtime_model_policy_overlay_scope(
+        capture_runtime_model_policy_overlay(current_user),
+        principal=current_user,
+    ):
+        return await _run_conversation_goal_action(
+            conversation_id=conversation_id,
+            current_user=current_user,
+            payload=payload,
+            action=_reopen_action,
+        )
 
 
 @router.post("/{conversation_id}/goal/archive", response_model=GoalOverviewResponse)

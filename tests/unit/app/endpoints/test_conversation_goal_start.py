@@ -152,6 +152,8 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
             "snapshot": snapshot,
             "user_id": canonical_test_user_id("auth0|user_test"),
             "agent_id": "MainAgent",
+            "model_policy_overlay": None,
+            "budget_context": _user().runtime_budget_context,
         }
     ]
     create_payload = create_goal.await_args.args[0]

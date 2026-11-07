@@ -42,6 +42,7 @@ from framework.billing.provider_receipts import requires_exact_provider_cost_rec
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
@@ -236,6 +237,7 @@ class TenantModelPolicy:
     # or the cheapest enabled schema-capable chat model.
     default_reflection_model: str | None = None
     default_image_generation_model: str | None = None
+    runtime_allowed_models: frozenset[str] | None = None
 
     @property
     def uses_byo(self) -> bool:
@@ -245,6 +247,8 @@ class TenantModelPolicy:
         return bool(provider) and provider not in self.disabled_providers
 
     def is_model_enabled(self, model: str) -> bool:
+        if self.runtime_allowed_models is not None and model not in self.runtime_allowed_models:
+            return False
         provider = get_model_provider(model, default="")
         category = get_model_category(model)
         if category == "embedding":
@@ -262,6 +266,8 @@ class TenantModelPolicy:
     def is_guardrail_model_enabled(self, model: str) -> bool:
         """Return whether a chat model is enabled for guardrail evaluation."""
         if get_model_category(model) != "chat":
+            return False
+        if self.runtime_allowed_models is not None and model not in self.runtime_allowed_models:
             return False
         provider = get_model_provider(model, default="")
         if not self.is_provider_enabled(provider) or model in self.disabled_models:
@@ -1884,6 +1890,7 @@ class TenantLLMService:
         tenant_id: str | None,
         model: str,
         *,
+        principal: AuthenticatedPrincipal | None = None,
         allow_fallback: bool = True,
         require_vision: bool = False,
         require_tools: bool = False,
@@ -1895,6 +1902,7 @@ class TenantLLMService:
         resolved = await self._resolve_policy_model(
             tenant_id,
             model,
+            principal=principal,
             allow_fallback=allow_fallback,
             require_vision=require_vision,
             require_tools=require_tools,
@@ -1951,6 +1959,7 @@ class TenantLLMService:
         tenant_id: str | None,
         model: str,
         *,
+        principal: AuthenticatedPrincipal | None = None,
         allow_fallback: bool = True,
         require_vision: bool = False,
         require_tools: bool = False,
@@ -1959,10 +1968,24 @@ class TenantLLMService:
         effective_policy: TenantModelPolicy | None = None,
     ) -> ResolvedTenantModel:
         """Resolve an effective model satisfying the tenant policy and requested capabilities."""
+        if principal is None:
+            from framework.context.tool_context import get_auth_principal
+
+            principal = get_auth_principal()
         if model != model.strip():
             raise TenantModelPolicyError("Model id cannot include leading or trailing whitespace.")
         requested = model
         if not tenant_id:
+            from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+
+            policy = merge_runtime_effective_model_policy(
+                TenantModelPolicy("platform", frozenset(), frozenset()),
+                principal,
+            )
+            if policy.runtime_allowed_models is not None and requested not in policy.runtime_allowed_models:
+                raise TenantModelPolicyError(f"Model '{requested}' is excluded by the active runtime scope.")
+            if requested in policy.disabled_models or not policy.is_provider_enabled(get_model_provider(requested)):
+                raise TenantModelPolicyError(f"Model '{requested}' is excluded by the active runtime scope.")
             if require_vision and not self._model_supports_policy_vision(requested):
                 raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
             if require_tools and not supports_tools(requested):
@@ -1971,7 +1994,7 @@ class TenantLLMService:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support JSON object responses.")
             if require_json_schema and not supports_json_schema_response_format(requested):
                 raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
-            return ResolvedTenantModel(model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset()))
+            return ResolvedTenantModel(model=requested, policy=policy)
 
         policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)
         requested_category = get_model_category(requested)
@@ -1986,6 +2009,10 @@ class TenantLLMService:
                 f"Unsupported model '{requested}' for tenant '{tenant_id}'. "
                 "Choose a supported provider-qualified model id."
             )
+
+        from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+
+        policy = merge_runtime_effective_model_policy(policy, principal)
 
         requested_enabled = policy.is_model_enabled(requested)
         requested_allowed = (
@@ -2092,8 +2119,17 @@ class TenantLLMService:
         self,
         tenant_id: str,
         helper: AgentFlowLLMHelper,
+        *,
+        principal: AuthenticatedPrincipal | None = None,
     ) -> ResolvedTenantModel | None:
+        if principal is None:
+            from framework.context.tool_context import get_auth_principal
+
+            principal = get_auth_principal()
         policy, helper_models = await self.get_model_policy_with_helpers(tenant_id)
+        from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+
+        policy = merge_runtime_effective_model_policy(policy, principal)
         resolved = self.helper_model_for_policy(policy, helper_models, helper)
         if resolved is not None:
             await self._require_provider_model_entitlement(
@@ -2306,7 +2342,8 @@ class TenantLLMService:
             )
         except TimeoutError as exc:
             raise BedrockModelDiscoveryError(
-                "Bedrock model discovery timed out while reading the exact provider inventory."
+                "Bedrock model discovery timed out while reading the exact provider inventory.",
+                status_code=504,
             ) from exc
 
     async def _discover_bedrock_accessible_model_ids(
@@ -3182,6 +3219,7 @@ async def resolve_tenant_model(
     tenant_id: str | None,
     model: str,
     *,
+    principal: AuthenticatedPrincipal | None = None,
     allow_fallback: bool = True,
     require_vision: bool = False,
     require_tools: bool = False,
@@ -3193,6 +3231,7 @@ async def resolve_tenant_model(
     return await get_tenant_llm_service().resolve_model(
         tenant_id,
         model,
+        principal=principal,
         allow_fallback=allow_fallback,
         require_vision=require_vision,
         require_tools=require_tools,
@@ -3231,6 +3270,8 @@ def _validate_reflection_model(model: object) -> str | None:
 async def resolve_reflection_model(
     tenant_id: str | None,
     agent_reflection_model: str | None,
+    *,
+    principal: AuthenticatedPrincipal | None = None,
 ) -> str:
     """Resolve the effective reflection judge model for a tenant.
 
@@ -3250,8 +3291,25 @@ async def resolve_reflection_model(
     exists — the reflection tool then publishes the draft under its fail-open
     policy, unchanged.
     """
+    if principal is None:
+        from framework.context.tool_context import get_auth_principal
+
+        principal = get_auth_principal()
     if not tenant_id:
         preferred = agent_reflection_model or DEFAULT_REFLECTION_LLM_MODEL
+        from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+
+        policy = merge_runtime_effective_model_policy(
+            TenantModelPolicy("platform", frozenset(), frozenset()), principal
+        )
+        if policy.runtime_allowed_models is not None and preferred not in policy.runtime_allowed_models:
+            raise TenantModelPolicyError(
+                f"Reflection judge model '{preferred}' is excluded by the active runtime scope."
+            )
+        if preferred in policy.disabled_models or not policy.is_provider_enabled(get_model_provider(preferred)):
+            raise TenantModelPolicyError(
+                f"Reflection judge model '{preferred}' is excluded by the active runtime scope."
+            )
         if not supports_json_schema_response_format(preferred):
             raise TenantModelPolicyError(
                 f"Reflection judge model '{preferred}' does not support strict JSON-schema responses."
@@ -3260,6 +3318,9 @@ async def resolve_reflection_model(
 
     service = get_tenant_llm_service()
     policy = await service.get_model_policy(tenant_id)
+    from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+
+    policy = merge_runtime_effective_model_policy(policy, principal)
     resolved = resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id)
     await service._require_provider_model_entitlement(
         tenant_id,

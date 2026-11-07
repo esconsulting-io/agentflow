@@ -1814,6 +1814,7 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
             request_payload={
                 "run_id": "eval-1",
                 "principal": evals.EvaluationRunService._principal_snapshot(principal),
+                "model_policy_overlay": None,
             },
             budget_context=principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
             tenant_id=principal.tenant_name,
@@ -1835,7 +1836,7 @@ async def test_eval_worker_does_not_separately_fail_job_if_atomic_run_failure_ra
     with pytest.raises(RuntimeError, match="database unavailable"):
         await evals.process_evaluation_run_job(
             job_id="job-1",
-            request_payload={"run_id": "eval-1"},
+            request_payload={"run_id": "eval-1", "model_policy_overlay": None},
             budget_context=None,
             tenant_id="tenant-1",
             user_id="user-1",

@@ -293,6 +293,8 @@ def test_update_artifact_state_uses_user_state_service():
         conversation_id="conv_123",
         user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_state_sent_sent",
+        model_policy_overlay=None,
+        budget_context=_test_user().runtime_budget_context,
     )
 
 
@@ -319,8 +321,12 @@ async def test_artifact_action_resumes_waiting_goal_progress():
     )
     run_goal_progress = AsyncMock(return_value=waiting_snapshot)
 
-    async def enqueue_and_run(*, conversation_id, user_id, artifact_action_part_id):
+    async def enqueue_and_run(
+        *, conversation_id, user_id, artifact_action_part_id, model_policy_overlay, budget_context
+    ):
         assert user_id == canonical_test_user_id("auth0|user_123")
+        assert model_policy_overlay is None
+        assert budget_context == _test_user().runtime_budget_context
         await follow_up.trigger_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
             artifact_action_part_id=artifact_action_part_id,
@@ -396,6 +402,8 @@ def test_update_artifact_state_does_not_fail_when_goal_progress_enqueue_fails():
         conversation_id="conv_123",
         user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_state_sent_sent",
+        model_policy_overlay=None,
+        budget_context=_test_user().runtime_budget_context,
     )
     safe_increment_mock.assert_called_once_with(
         "artifact.goal_progress.enqueue_failed",
@@ -566,6 +574,8 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
         conversation_id="conv_123",
         user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_choice_choice_selected_evt_1",
+        model_policy_overlay=None,
+        budget_context=_test_user().runtime_budget_context,
     )
     safe_increment_mock.assert_called_once_with(
         "artifact.goal_progress.enqueue_failed",

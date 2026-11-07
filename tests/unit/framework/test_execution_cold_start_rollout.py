@@ -561,10 +561,12 @@ async def test_prompt_block_sources_build_root_snapshot_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_summary(monkeypatch):
+async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkpoint_owner(monkeypatch):
     from app.endpoints import execution as exec_mod
+    from tests.fixtures.root_memory_checkpoint import install_root_checkpoint_boundary
 
     checkpoint_store = _install_checkpoint_store(monkeypatch)
+    install_root_checkpoint_boundary(monkeypatch, checkpoint_store, mock_agent_writer_fence=True)
     scheduled_tasks: list[str] = []
     monkeypatch.setattr(MemoryConfig, "compaction_limit_for", lambda _self, _model: (400_000, 0))
 
@@ -774,19 +776,9 @@ async def test_chat_endpoint_preserves_owned_prompt_while_queuing_cold_start_sum
     assert "Only this agent's role." in system_prompt
     assert "Only the sibling's role." not in system_prompt
     assert "Shared role." not in system_prompt
-    for _ in range(40):
-        if fake_llm.prompts and "conv_test" in checkpoint_store:
-            break
-        await asyncio.sleep(0.05)
-
-    assert scheduled_tasks == ["background conversation summarization"]
-    assert len(fake_llm.prompts) == 1
-    assert "u1" in fake_llm.prompts[0]
-    start_run_kwargs = exec_mod.agent_chat_runtime.start_conversation_run.await_args.kwargs
-    assert getattr(fake_llm.contexts[0], "call_id", None) == start_run_kwargs["root_call_id"]
-    assert getattr(fake_llm.contexts[0], "root_call_id", None) == start_run_kwargs["root_call_id"]
-    assert checkpoint_store["conv_test"]["summary_text"] == "cold-start summary"
-    assert checkpoint_store["conv_test"]["covered_until_seq"] == 4
+    assert scheduled_tasks == []
+    assert fake_llm.prompts == []
+    assert "conv_test" not in checkpoint_store
 
 
 @pytest.mark.asyncio

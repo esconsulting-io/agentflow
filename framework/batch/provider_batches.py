@@ -23,6 +23,7 @@ from litellm.exceptions import (
 
 from config.settings import DEFAULT_AGENT_MAX_TOKENS, DEFAULT_TOOL_LLM_MODEL
 from framework.batch.models import CompletionRequest
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_canonical_model_id
 from framework.llm.task_executor import _build_message_builder
 from framework.llm.utils import extract_provider
@@ -173,13 +174,19 @@ def _has_explicit_model(request: CompletionRequest) -> bool:
     return bool((request.model or "").strip())
 
 
-async def _resolved_batch_model(request: CompletionRequest, tenant_id: str | None) -> str:
+async def _resolved_batch_model(
+    request: CompletionRequest,
+    tenant_id: str | None,
+    *,
+    principal: AuthenticatedPrincipal | None = None,
+) -> str:
     model = request_model(request)
     if not tenant_id:
         return model
     resolved = await resolve_tenant_model(
         tenant_id,
         model,
+        principal=principal,
         allow_fallback=not _has_explicit_model(request),
     )
     return resolved.model
@@ -188,10 +195,12 @@ async def _resolved_batch_model(request: CompletionRequest, tenant_id: str | Non
 async def resolved_provider_batch_request(
     request: CompletionRequest,
     tenant_id: str | None,
+    *,
+    principal: AuthenticatedPrincipal | None = None,
 ) -> CompletionRequest:
     """Return the exact finite request shape that will be sent to the provider."""
 
-    model = await _resolved_batch_model(request, tenant_id)
+    model = await _resolved_batch_model(request, tenant_id, principal=principal)
     return request.model_copy(
         update={
             "model": model,
@@ -211,9 +220,14 @@ def validate_provider_batch_model(model: str) -> str:
     return provider
 
 
-async def validate_provider_batch_request(request: CompletionRequest, tenant_id: str | None) -> None:
+async def validate_provider_batch_request(
+    request: CompletionRequest,
+    tenant_id: str | None,
+    *,
+    principal: AuthenticatedPrincipal | None = None,
+) -> None:
     """Fail closed before a provider-batch job is persisted."""
-    model = await _resolved_batch_model(request, tenant_id)
+    model = await _resolved_batch_model(request, tenant_id, principal=principal)
     provider = validate_provider_batch_model(model)
     if request.reasoning is not None and request.reasoning.mode != "omitted":
         raise ProviderBatchError(

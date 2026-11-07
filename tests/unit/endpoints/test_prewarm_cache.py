@@ -171,7 +171,7 @@ class _FakeAgent:
         return [{"type": "function", "function": {"name": "do_thing"}}]
 
 
-def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> None:
+def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> list[object]:
     async def _init(current_user, agent_id, timings_ms=None):
         return agent, False
 
@@ -181,7 +181,10 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
     async def _load_db_prompt_blocks(*args, **kwargs):
         return []
 
-    async def _resolve(tenant_id, model, *, allow_fallback=True, require_vision=False):
+    resolved_principals: list[object] = []
+
+    async def _resolve(tenant_id, model, *, principal=None, allow_fallback=True, require_vision=False):
+        resolved_principals.append(principal)
         return SimpleNamespace(model=model)
 
     monkeypatch.setattr(execution, "_load_authenticated_agent", _init)
@@ -194,6 +197,7 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
         return None
 
     monkeypatch.setattr(execution, "require_user_or_scoped_machine_principal_any", _allow)
+    return resolved_principals
 
 
 def _fake_user() -> SimpleNamespace:
@@ -413,7 +417,7 @@ async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admissi
     agent = _FakeAgent("openai/gpt-5.4-mini")
     loader = execution._load_authenticated_agent
     binder = execution._bind_authenticated_request_context
-    _patch_prewarm_dependencies(monkeypatch, agent)
+    resolved_principals = _patch_prewarm_dependencies(monkeypatch, agent)
     monkeypatch.setattr(execution, "_load_authenticated_agent", loader)
     monkeypatch.setattr(execution, "_bind_authenticated_request_context", binder)
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
@@ -425,6 +429,7 @@ async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admissi
     set_tenant_context("tenant-x")
     result = await prewarm_agent_cache(id="agent-db-id", current_user=principal, credentials=None)
     assert result["status"] in {"scheduled", "warm"}
+    assert resolved_principals == [principal]
     admin.assert_awaited_once_with(principal)
     unused.assert_not_awaited()
     await _drain_background_warm()

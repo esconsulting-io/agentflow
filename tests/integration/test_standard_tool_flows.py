@@ -9,7 +9,13 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import get_tools, set_conversation_id, set_runtime_resources, set_tools
+from framework.context.tool_context import (
+    get_auth_principal,
+    get_tools,
+    set_conversation_id,
+    set_runtime_resources,
+    set_tools,
+)
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
 from framework.execution.runtime_context import RuntimeContext
@@ -807,7 +813,11 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
         runtime_overrides={"model": "openai/gpt-5.4-mini"},
     )
     resolved = await agent_lab._resolve_agent_lab_effective_config(
-        config, db=db, agent_id=agent._db_agent_id, tenant_id=get_current_tenant()
+        config,
+        db=db,
+        agent_id=agent._db_agent_id,
+        tenant_id=get_current_tenant(),
+        principal=get_auth_principal(),
     )
     assert resolved.skills == config.skills
     assert resolved.artifacts == config.artifacts
@@ -817,6 +827,7 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
             db=db,
             agent_id=agent._db_agent_id,
             tenant_id=get_current_tenant(),
+            principal=get_auth_principal(),
         )
     assert error.value.status_code == 422
     assert error.value.detail == "Run artifact scope excludes required artifact dependencies"
@@ -872,6 +883,7 @@ async def test_independent_resources_reject_tool_scopes_missing_prerequisites(cu
             db=db,
             agent_id=agent._db_agent_id,
             tenant_id=get_current_tenant(),
+            principal=get_auth_principal(),
         )
     assert error.value.status_code == 422
     assert error.value.detail == (

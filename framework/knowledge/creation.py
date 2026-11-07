@@ -2159,13 +2159,15 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
             job=ownership,
         )
         operation, manifests = await operation_execution_context(operation_id, tenant_id)
-        if strict_knowledge_base_creation_enabled() and _operation_owner_scope(operation) is None:
-            raise CreationConflictError("Creation requires a scoped knowledge-base operation")
         from framework.budget.context import BudgetContext, budget_context_scope
         from framework.context.tool_context import service_principal_context
 
         raw_budget_context = (getattr(operation, "runtime_context", None) or {}).get("budget_context")
-        budget_context = BudgetContext.model_validate(raw_budget_context) if raw_budget_context is not None else None
+        if raw_budget_context is None:
+            raise ValueError("Knowledge-base creation job is missing its trusted budget context")
+        budget_context = BudgetContext.model_validate(raw_budget_context)
+        if strict_knowledge_base_creation_enabled() and _operation_owner_scope(operation) is None:
+            raise CreationConflictError("Creation requires a scoped knowledge-base operation")
         if not manifests:
             raise ValueError("empty_source")
         source_paths: list[str] = []

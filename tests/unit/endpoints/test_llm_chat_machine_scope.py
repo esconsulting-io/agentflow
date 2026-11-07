@@ -11,7 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import llm
@@ -24,6 +24,10 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
 
 def _request(*, top_p: float | None = None) -> llm.LLMChatRequest:
     return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=False, top_p=top_p)
+
+
+def _http_request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/llm/chat", "headers": []})
 
 
 def _user() -> AuthenticatedPrincipal:
@@ -59,13 +63,37 @@ async def _invoke(principal: AuthenticatedPrincipal):
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         patch.object(llm, "_emit_llm_chat_completion_observability", Mock()),
     ):
-        return await llm.llm_chat(_request(), current_user=principal), service
+        return await llm.llm_chat(_request(), _http_request(), current_user=principal), service
 
 
 async def test_llm_chat_allows_user_principal_without_machine_scope():
     response, service = await _invoke(_user())
 
     assert response.status_code == 200
+    service.create_chat_completion.assert_awaited_once()
+
+
+async def test_llm_chat_forwards_authenticated_principal_to_model_resolution():
+    principal = _user()
+    service = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")],
+                usage=None,
+                model="openai/gpt-5.4-mini",
+            )
+        )
+    )
+    resolve_model = AsyncMock(return_value="openai/gpt-5.4-mini")
+    with (
+        patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=resolve_model),
+        patch.object(llm, "_emit_llm_chat_completion_observability", Mock()),
+    ):
+        response = await llm.llm_chat(_request(), _http_request(), current_user=principal)
+
+    assert response.status_code == 200
+    assert resolve_model.await_args.kwargs["principal"] is principal
     service.create_chat_completion.assert_awaited_once()
 
 
@@ -84,7 +112,7 @@ async def test_llm_chat_rejects_top_p_after_effective_model_resolution():
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         pytest.raises(HTTPException) as exc_info,
     ):
-        await llm.llm_chat(_request(top_p=0.8), current_user=principal)
+        await llm.llm_chat(_request(top_p=0.8), _http_request(), current_user=principal)
 
     assert exc_info.value.status_code == 422
     assert "gpt-5.4-mini" in exc_info.value.detail

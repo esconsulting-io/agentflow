@@ -13,7 +13,9 @@ from __future__ import annotations
 import hashlib
 
 from framework.batch.job_store import JobMetadata, create_job
+from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text
@@ -45,7 +47,14 @@ def question_answer_follow_up_job_id(request_id: str) -> str:
     return f"question_answer_follow_up_{digest}"
 
 
-async def enqueue_question_answer_follow_up_job(*, conversation_id: str, user_id: str, request_id: str) -> str:
+async def enqueue_question_answer_follow_up_job(
+    *,
+    conversation_id: str,
+    user_id: str,
+    request_id: str,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    budget_context: BudgetContext,
+) -> str:
     """Durably enqueue the long-running root-agent follow-up for one answer."""
     tenant_id = get_current_tenant()
     if not tenant_id:
@@ -55,6 +64,8 @@ async def enqueue_question_answer_follow_up_job(*, conversation_id: str, user_id
         operation=QUESTION_ANSWER_FOLLOW_UP_OPERATION,
         tenant_id=tenant_id,
         config={"conversation_id": conversation_id, "request_id": request_id},
+        budget_context=budget_context.model_dump(mode="json", by_alias=True),
+        model_policy_overlay=model_policy_overlay,
     )
     try:
         await create_job(job_id, user_id, [], metadata)

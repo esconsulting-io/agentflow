@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -28,6 +29,8 @@ from framework.batch.provider_batches import (
 )
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.budget.providers import tenant_budget_context
+from framework.database.connection import tenant_context
 from framework.identity.principal import PrincipalRef
 from framework.llm.litellm_service import ProviderChargePlan
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
@@ -57,6 +60,7 @@ _TEST_CHARGE_PLAN = ProviderChargePlan(
     request_dimensions={"service_tier": "batch"},
 )
 _REAL_DESERIALIZE_PROVIDER_CHARGE_PLAN = processor._deserialize_provider_charge_plan
+_TEST_BUDGET_CONTEXT = tenant_budget_context("tenant-a").model_dump(mode="json", by_alias=True)
 
 
 def _test_batch_charge_plan(provider: str, model: str) -> ProviderChargePlan:
@@ -146,7 +150,7 @@ def _test_dispatch_attempt(job_id: str, tenant_id: str) -> ProviderDispatchAttem
 
 
 @pytest.fixture(autouse=True)
-def _provider_billing_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+async def _provider_billing_identity(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     def charge_plan_for_metadata(metadata: dict[str, Any]) -> ProviderChargePlan:
         provider = str(metadata.get("provider") or "openai")
         model = str(metadata.get("model") or "openai/gpt-4.1-mini")
@@ -168,6 +172,14 @@ def _provider_billing_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(processor, "_deserialize_provider_charge_plan", charge_plan_for_metadata)
 
+    async def get_job_status(job_id: str) -> dict[str, Any]:
+        return {
+            "id": job_id,
+            "metadata": {"tenant_id": "tenant-a", "budget_context": _TEST_BUDGET_CONTEXT},
+        }
+
+    monkeypatch.setattr(processor, "get_status", get_job_status)
+
     async def admitted_attempt(job_id: str, _provider_metadata: dict[str, Any], *, tenant_id: str):
         return _test_dispatch_attempt(job_id, tenant_id)
 
@@ -175,6 +187,8 @@ def _provider_billing_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         processor, "captured_provider_batch_credentials", AsyncMock(return_value={"api_key": "captured-key"})
     )
+    async with tenant_context("tenant-a"):
+        yield
 
 
 def _request(**overrides: Any) -> CompletionRequest:
@@ -1168,7 +1182,13 @@ async def test_production_provider_batch_rejects_tenantless_dispatch_before_clai
     submit.assert_not_awaited()
 
 
-_SUBMISSION_PAYLOAD = {"execution_mode": "provider_batch", "operation": "sentiment", "model": "openai/gpt-4.1-mini"}
+_SUBMISSION_PAYLOAD = {
+    "execution_mode": "provider_batch",
+    "operation": "sentiment",
+    "model": "openai/gpt-4.1-mini",
+    "model_policy_overlay": None,
+    "budget_context": _TEST_BUDGET_CONTEXT,
+}
 
 
 @pytest.fixture
@@ -1325,7 +1345,7 @@ async def test_provider_submission_terminalizes_claim_when_preprocessing_fails(
 ) -> None:
     monkeypatch.setattr(processor, "get_pending_items", AsyncMock(side_effect=RuntimeError("database unavailable")))
 
-    await _submit_job_1({"operation": "sentiment"})
+    await _submit_job_1({**_SUBMISSION_PAYLOAD, "model_policy_overlay": None})
 
     submission_flow.admit.assert_not_awaited()
     submission_flow.record_failure.assert_not_awaited()

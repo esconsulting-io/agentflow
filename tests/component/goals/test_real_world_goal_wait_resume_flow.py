@@ -26,7 +26,7 @@ from framework.services.goal_service import GoalContinuationRequestRecord, GoalS
 from framework.services.goal_wake import WakeResult
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from tests.fixtures.batch_jobs import make_batch_job_ownership
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.component, pytest.mark.fast]
 
@@ -135,6 +135,8 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
     monkeypatch.setattr(continuation_jobs, "create_job", fake_create_job)
     monkeypatch.setattr(continuation_jobs, "get_current_tenant", lambda: "tenant_a")
+    principal = _machine([MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE])
+    set_full_context_fixture(None, "tenant_a", principal.user_id, auth_principal=principal)
 
     async def fake_wake(*_args, **_kwargs):
         await continuation_jobs.enqueue_goal_continuation_follow_up(
@@ -159,7 +161,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
             metadata={key: value for key, value in (record.metadata or {}).items() if key != "wake"},
         ),
         continuation_id=record.continuation_id,
-        current_principal=_machine([MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE]),
+        current_principal=principal,
     )
 
     expected_job_id = goal_continuation_follow_up_job_id(

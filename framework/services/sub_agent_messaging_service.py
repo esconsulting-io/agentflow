@@ -51,6 +51,7 @@ from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.exceptions import ToolError
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
@@ -150,6 +151,8 @@ class SubAgentJob:
     tool_name: str
     root_call_id: str | None
     config: dict[str, Any]
+    model_policy_overlay: RuntimeModelPolicyOverlay | None
+    has_model_policy_overlay: bool
 
     @property
     def status(self) -> str:
@@ -177,7 +180,12 @@ def require_runtime_scope(runtime: ToolRuntimeContext, tool_name: str) -> Runtim
     return RuntimeScope(user_id=user_id, tenant_id=tenant_id, agent_id=agent_id, conversation_id=conversation_id)
 
 
-def _sub_agent_job(task_id: str, job: dict[str, Any], config: dict[str, Any]) -> SubAgentJob:
+def _sub_agent_job(
+    task_id: str,
+    job: dict[str, Any],
+    config: dict[str, Any],
+    metadata: dict[str, Any],
+) -> SubAgentJob:
     root_call_id = config.get("root_call_id")
     return SubAgentJob(
         task_id=task_id,
@@ -188,6 +196,12 @@ def _sub_agent_job(task_id: str, job: dict[str, Any], config: dict[str, Any]) ->
         tool_name=config["tool_name"],
         root_call_id=root_call_id if isinstance(root_call_id, str) and root_call_id else None,
         config=config,
+        model_policy_overlay=(
+            RuntimeModelPolicyOverlay.from_payload(metadata["model_policy_overlay"])
+            if "model_policy_overlay" in metadata
+            else None
+        ),
+        has_model_policy_overlay="model_policy_overlay" in metadata,
     )
 
 
@@ -410,7 +424,7 @@ async def load_own_background_job(runtime: ToolRuntimeContext, *, tool_name: str
     config = metadata["config"]
     if config["tool_call_id"] != child_call_id:
         raise_task_error(tool_name, TASK_NOT_FOUND, not_found_message, task_id=task_id)
-    return _sub_agent_job(task_id, job, config)
+    return _sub_agent_job(task_id, job, config, metadata)
 
 
 def matches_reply_part(part: Any) -> bool:
@@ -852,6 +866,8 @@ async def deliver_to_parent(
     conversation_id = job.conversation_id
     root_call_id = job.root_call_id
     sub_agent_name = job.tool_name
+    if not job.has_model_policy_overlay:
+        raise ValueError("Cannot wake a parent from a legacy sub-agent job without its model-policy projection")
 
     from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
     from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -889,8 +905,14 @@ async def deliver_to_parent(
                 "conversation_id": conversation_id,
                 "message_part_id": persisted.id,
             }
+            from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+
+            wake_payload["budget_context"] = capture_current_runtime_budget_context_payload()
             if knowledge_base_scope is not None:
                 wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+            wake_payload["model_policy_overlay"] = (
+                job.model_policy_overlay.to_payload() if job.model_policy_overlay is not None else None
+            )
             wake_outbox_id = await enqueue_outbox_in_session(
                 session,
                 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,

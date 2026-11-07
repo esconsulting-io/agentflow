@@ -623,7 +623,7 @@ async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm(
 
     service._bedrock_discovery.discover_evidence = AsyncMock(side_effect=delayed_discovery)
 
-    with pytest.raises(BedrockModelDiscoveryError, match="timed out"):
+    with pytest.raises(BedrockModelDiscoveryError, match="timed out") as exc_info:
         await service.get_bedrock_accessible_model_ids(
             "tenant-a",
             model_ids=[_BEDROCK_PROFILE_ID],
@@ -631,6 +631,7 @@ async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm(
             deadline_s=0.001,
         )
 
+    assert exc_info.value.status_code == 504
     await asyncio.wait_for(finished.wait(), timeout=0.1)
 
 

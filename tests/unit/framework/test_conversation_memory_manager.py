@@ -15,7 +15,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.trace_phases import TracePhaseRecorder
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.model_registry import ReasoningConfig, background_reasoning_for_model
 from framework.models.executable import ExecutionContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
@@ -217,9 +217,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned_v1[1])
     assert checkpoint_store[conv_id]["covered_until_seq"] == 3
-    # Background summarization must explicitly pin the cheapest reasoning
-    # so a future global default change can't inflate the summary latency.
-    assert llm.reasoning_configs == [ReasoningConfig(mode="effort", effort="low")]
+    assert llm.reasoning_configs == [background_reasoning_for_model(conversation_memory_module.DEFAULT_AGENT_LLM_MODEL)]
 
     # Same history should reuse checkpoint without another summarize call.
     pruned_v1_repeat = await manager.manage_conversation_history(
@@ -906,10 +904,16 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     }
     cas_calls = {"count": 0}
 
-    async def _get_checkpoint(conversation_id: str):
+    async def _get_checkpoint(conversation_id: str, _scope_key: str):
         return checkpoint_store.get(conversation_id)
 
-    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+    async def _compare_and_set(
+        *,
+        conversation_id: str,
+        scope_key: str,
+        checkpoint: dict,
+        expected_updated_at: str | None,
+    ):
         cas_calls["count"] += 1
         if cas_calls["count"] == 1:
             checkpoint_store[conversation_id] = {
@@ -926,8 +930,12 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
         checkpoint_store[conversation_id] = checkpoint
         return True
 
-    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
-    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(ConversationService, "get_scoped_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(
+        ConversationService,
+        "compare_and_set_scoped_memory_checkpoint",
+        staticmethod(_compare_and_set),
+    )
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
@@ -954,6 +962,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_retry",
+        checkpoint_scope_key="test-scope",
         summarize_even_if_under_limit=True,
     )
 
@@ -1293,7 +1302,7 @@ async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summ
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "fresh summary"
@@ -1368,7 +1377,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "incremental summary"
@@ -1666,7 +1675,7 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "rebuilt summary"
@@ -1744,7 +1753,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["delta"] = [m.get("content") for m in messages]
         captured["prior_summary"] = prior_summary
         return "updated summary"
@@ -1864,28 +1873,32 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
         }
     }
 
-    async def _get_checkpoint(conversation_id: str):
+    async def _get_checkpoint(conversation_id: str, _scope_key: str):
         return checkpoint_store.get(conversation_id)
 
-    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "get_scoped_memory_checkpoint", staticmethod(_get_checkpoint))
 
     # Gate the background summarizer so the task stays pending across both
     # passes; release it at the end so no task leaks.
     gate = asyncio.Event()
     summarize_calls = {"count": 0}
 
-    async def _gated_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+    async def _gated_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         summarize_calls["count"] += 1
         await gate.wait()
         return "updated summary"
 
     monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _gated_summarize)
 
-    async def _compare_and_set(conversation_id, checkpoint, expected_updated_at):  # noqa: ARG001
+    async def _compare_and_set(conversation_id, _scope_key, checkpoint, expected_updated_at):  # noqa: ARG001
         checkpoint_store[conversation_id] = checkpoint
         return True
 
-    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(
+        ConversationService,
+        "compare_and_set_scoped_memory_checkpoint",
+        staticmethod(_compare_and_set),
+    )
 
     manager = ConversationMemoryManager(
         config=MemoryConfig(keep_messages=2),
@@ -1919,6 +1932,7 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_inflight",
+        checkpoint_scope_key="test-scope",
         summarize_even_if_under_limit=True,
         on_background_summarization_scheduled=lambda: scheduled.append(True),
     )
@@ -1931,6 +1945,7 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_inflight",
+        checkpoint_scope_key="test-scope",
         summarize_even_if_under_limit=True,
         on_background_summarization_scheduled=lambda: scheduled.append(True),
     )
@@ -1977,7 +1992,7 @@ async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(m
 
     # Neutralize the background refresh so the test asserts only the returned
     # message shape without leaking a task.
-    def _no_background_refresh(self, **kwargs):  # noqa: ANN001, ANN003, ARG001
+    async def _no_background_refresh(self, **kwargs):  # noqa: ANN001, ANN003, ARG001
         return None
 
     monkeypatch.setattr(

@@ -55,6 +55,10 @@ class BedrockDiscoveredModel:
 class BedrockModelDiscoveryError(ValueError):
     """A configured Bedrock provider failed while its exact inventory was read."""
 
+    def __init__(self, message: str, *, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 def validate_bedrock_auth_mode(
     auth_mode: str | None,
@@ -487,13 +491,20 @@ class BedrockModelDiscovery:
                 response.raise_for_status()
                 body = response.json()
         except httpx.HTTPStatusError as exc:
-            raise ValueError(f"Bedrock model discovery failed with HTTP {exc.response.status_code}.") from exc
+            raise BedrockModelDiscoveryError(
+                f"Bedrock model discovery failed with HTTP {exc.response.status_code}."
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise BedrockModelDiscoveryError(
+                "Bedrock model discovery timed out for API key credentials.",
+                status_code=504,
+            ) from exc
         except (httpx.HTTPError, ValueError) as exc:
-            raise ValueError("Bedrock model discovery failed for API key credentials.") from exc
+            raise BedrockModelDiscoveryError("Bedrock model discovery failed for API key credentials.") from exc
 
         raw_models = body.get("data") if isinstance(body, dict) else None
         if not isinstance(raw_models, list):
-            raise ValueError("Bedrock model discovery response did not include a model list.")
+            raise BedrockModelDiscoveryError("Bedrock model discovery response did not include a model list.")
 
         discovered: list[BedrockDiscoveredModel] = []
         for entry in raw_models:

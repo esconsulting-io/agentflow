@@ -28,6 +28,7 @@ from framework.services.goal_turn_review import (
     review_goal_turn_best_effort,
 )
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.principals import set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -404,6 +405,7 @@ async def test_completed_turn_schedules_a_durable_review_job(monkeypatch: pytest
     monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "always")
     monkeypatch.setattr(goal_turn_review_jobs, "create_job", create_job)
     monkeypatch.setattr(goal_turn_review_jobs, "get_current_tenant", lambda: "tenant_1")
+    set_full_context_fixture(None, "tenant_1", "auth0|owner")
 
     await review_goal_after_run_best_effort(
         conversation_id="conv_1",

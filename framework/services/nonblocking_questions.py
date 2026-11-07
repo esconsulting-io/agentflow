@@ -27,6 +27,8 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import runtime_model_policy_overlay
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
 from framework.services.agent_chat_runtime import start_conversation_run
@@ -169,6 +171,7 @@ async def answer_nonblocking_question(
     request_id: str,
     responder: str,
     answers: dict[str, str | list[str]],
+    principal: AuthenticatedPrincipal,
 ) -> bool:
     """Record the single answer to a pending non-blocking question.
 
@@ -201,10 +204,16 @@ async def answer_nonblocking_question(
     )
     # A seq lost to a concurrent answer is a harmless gap in the conversation counter.
     seq = await ConversationService.reserve_conversation_part_seq_block(record.conversation_id, block_size=1)
+    if principal.runtime_budget_context is None:
+        raise ValueError("Question answer follow-up requires the caller's trusted budget context")
     follow_up_payload = {
         "conversation_id": record.conversation_id,
         "user_id": record.user_id,
         "request_id": request_id,
+        "model_policy_overlay": (
+            overlay.to_payload() if (overlay := runtime_model_policy_overlay(principal)) is not None else None
+        ),
+        "budget_context": principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
     }
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
