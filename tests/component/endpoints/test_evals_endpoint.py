@@ -1271,6 +1271,23 @@ def _candidate_part(seq: int, part_type: str, **fields) -> ConversationPartData:
 
 async def test_judge_receives_context_answers_and_curated_trace_in_execution_order(monkeypatch) -> None:
     """Defect: the judge got every saved trace key (ids, icons, snapshots) and no settled cost or latency."""
+
+    @asynccontextmanager
+    async def prepare_judge_environment(request, *, judge_candidate_attempt_id):
+        assert request.eval_environment == "demo"
+        assert request.run_id == "eval-1"
+        assert request.attempt_id == "judge-1"
+        assert judge_candidate_attempt_id == "attempt-1"
+        yield None
+
+    monkeypatch.setattr(evals, "prepare_eval_attempt", prepare_judge_environment)
+    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+
+    monkeypatch.setattr(
+        conversation_trace_service,
+        "load_artifact_privacy_context",
+        AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
+    )
     principal = _user_principal()
     attempt = _candidate_attempt(status="completed", conversation_id="candidate-conversation")
     attempt.reasoning = {"mode": "effort", "effort": "high", "reasoning_budget_tokens": None}
@@ -1377,6 +1394,7 @@ async def test_judge_receives_context_answers_and_curated_trace_in_execution_ord
         ownership=make_batch_job_ownership("job-1"),
     )
 
+    assert chat_mock.await_count == 1, evals.EvaluationRunService.record_judge_attempt.await_args_list
     message = chat_mock.await_args.kwargs["request"].message
     sections = _judge_sections(message)
     trace = sections["Candidate trace"]

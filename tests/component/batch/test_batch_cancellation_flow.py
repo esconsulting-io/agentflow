@@ -209,8 +209,11 @@ async def test_execute_background_job_rejects_malformed_artifact_ids_before_pers
 
     saved_result = save_results.await_args.args[1][0]
     assert saved_result["success"] is False
-    assert saved_result["result"] is None
-    assert "artifact_ids must be a list of canonical art_ IDs" in saved_result["error"]
+    assert saved_result["result"] == {
+        "error_type": "ToolResultContractError",
+        "error_message": "artifact_ids must be a list of canonical art_ IDs",
+    }
+    assert saved_result["error"] == "artifact_ids must be a list of canonical art_ IDs"
     assert finalized["background_result"]["error_type"] == "ToolResultContractError"
     assert finalized["terminal_status"] == "failed"
     assert finalized["success"] is False

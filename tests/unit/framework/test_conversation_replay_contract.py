@@ -67,8 +67,10 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             hydrate_trace_payloads: bool = True,
             newest_first: bool = False,
             root_scope_only: bool = False,
+            session: object | None = None,
         ):
             captured["conversation_id"] = conversation_id
+            captured["session"] = session
             captured["parent_call_id"] = parent_call_id
             captured["limit"] = limit
             captured["offset"] = offset
@@ -92,6 +94,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
     assert result == []
     assert captured == {
         "conversation_id": "conv_test",
+        "session": None,
         "parent_call_id": "__unset__",
         "limit": None,
         "offset": 0,

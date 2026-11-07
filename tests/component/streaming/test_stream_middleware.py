@@ -970,8 +970,15 @@ Line 3
         assert "</highlight>" in result
 
     @pytest.mark.asyncio
-    async def test_mixed_content_and_tags(self, middleware):
-        """Test mixed markdown and XML tags."""
+    async def test_mixed_content_and_tags(self, middleware, monkeypatch):
+        """Chunked prose remains ordered around a persisted inline visual marker."""
+        created = []
+
+        async def create_artifact(**kwargs):
+            created.append(kwargs)
+            return SimpleNamespace(id="art_mixed_sparkline", content=kwargs["content"], state=kwargs.get("state", {}))
+
+        monkeypatch.setattr(ArtifactService, "create_artifact", create_artifact)
         content = """# Header
 
 Here's important info:
@@ -980,7 +987,7 @@ Here's important info:
 
 And a chart:
 
-<sparkline values="1,2,3" />
+<sparkline>{"values":[1,2,3]}</sparkline>
 
 The end."""
 
@@ -993,8 +1000,12 @@ The end."""
 
         assert "# Header" in result
         assert "<highlight>Critical data</highlight>" in result
-        assert '<sparkline values="1,2,3" />' in result
-        assert "The end." in result
+        marker = artifact_marker("sparkline", "art_mixed_sparkline", "complete", True)
+        assert marker in result
+        assert "<sparkline" not in result
+        assert [entry["artifact_type"] for entry in created] == ["sparkline"]
+        assert created[0]["content"]["values"] == [1, 2, 3]
+        assert result.index("And a chart:") < result.index(marker) < result.index("The end.")
 
 
 class TestStreamingArtifacts:

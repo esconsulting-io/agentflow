@@ -18,11 +18,11 @@ def test_token_fitting_measures_complete_messages_and_preserves_retrieval(model,
 
     monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 4_000)
     original = {"role": "tool", "tool_call_id": "call_full", "name": "source", "content": dumps_tool_message(text)}
-    assert result_bounding.count_tool_message_tokens(original, model=model) > 1_000
+    assert result_bounding.count_tool_message_tokens(original, model=model) > 400
     [fitted] = result_bounding.fit_tool_messages_to_model([original], model=model)
-    assert result_bounding.count_tool_message_tokens(fitted, model=model) <= 1_000
+    assert result_bounding.count_tool_message_tokens(fitted, model=model) <= 400
     envelope = json.loads(fitted["content"])
-    assert envelope["budget_tokens"] == 1_000
+    assert envelope["budget_tokens"] == 400
     assert envelope["retrieval"]["cache_id"] == "call_full"
     assert original["content"] == dumps_tool_message(text)
     assert result_bounding.fit_tool_messages_to_model([fitted], model=model) == [fitted]
@@ -35,7 +35,7 @@ def test_token_fitting_measures_complete_messages_and_preserves_retrieval(model,
             cache_id="call_full",
             path="",
             budget_chars=result_bounding.STORED_RESULT_MAX_CHARS,
-            budget_tokens=1_000,
+            budget_tokens=400,
             count_tokens=lambda content: result_bounding.count_tool_message_tokens(
                 {**original, "content": content}, model=model
             ),
@@ -45,7 +45,7 @@ def test_token_fitting_measures_complete_messages_and_preserves_retrieval(model,
         )
         assert (
             result_bounding.count_tool_message_tokens({**original, "content": dumps_tool_message(page)}, model=model)
-            <= 1_000
+            <= 400
         )
         recovered.append(page["text"])
         following = page["next_start_char"]
@@ -57,7 +57,7 @@ def test_token_fitting_measures_complete_messages_and_preserves_retrieval(model,
 def test_low_token_density_result_is_not_cut_just_because_it_has_many_characters(monkeypatch):
     from framework.tools import result_bounding
 
-    monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 8_000)
+    monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 20_000)
     message = {"role": "tool", "tool_call_id": "call_full", "content": "a" * 12_000}
     assert result_bounding.count_tool_message_tokens(message, model="openai/gpt-4o") < 2_000
     assert result_bounding.fit_tool_messages_to_model([message], model="openai/gpt-4o") == [message]
@@ -146,12 +146,12 @@ def test_receipt_result_refits_from_immutable_source_when_the_model_budget_chang
     original = {"role": "user", "content": "The peer finished.", CHILD_NOTICE_RESULT_KEY: result}
     [first] = result_bounding.fit_tool_messages_to_model([original], model="openai/gpt-5.4-mini")
     first_result = first[CHILD_NOTICE_RESULT_KEY]
-    assert json.loads(first_result.fitted_content)["budget_tokens"] == 2_000
+    assert json.loads(first_result.fitted_content)["budget_tokens"] == 800
     window = 4_000
     [second] = result_bounding.fit_tool_messages_to_model([first], model="openai/gpt-5.4-mini")
     second_result = second[CHILD_NOTICE_RESULT_KEY]
     assert second_result.content == result.content
-    assert json.loads(second_result.fitted_content)["budget_tokens"] == 1_000
+    assert json.loads(second_result.fitted_content)["budget_tokens"] == 400
     assert json.loads(second_result.fitted_content)["retrieval"]["cache_id"] == "peer_call"
     assert CHILD_NOTICE_RESULT_KEY not in render_child_notice_message(second)
     assert original[CHILD_NOTICE_RESULT_KEY] is result and result.fitted_content is None

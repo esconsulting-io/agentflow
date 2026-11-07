@@ -59,6 +59,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
 )
+from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 from framework.services.conversation_info_service import ConversationInfo
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -81,6 +82,16 @@ def _mock_read_session_owner(monkeypatch):
 
     monkeypatch.setattr(
         conversations, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
+    )
+
+
+@pytest.fixture(autouse=True)
+def _mock_artifact_privacy_lookup(monkeypatch):
+    # Privacy SQL is covered by the real child-artifact draft integration cases.
+    monkeypatch.setattr(
+        conversations,
+        "load_artifact_privacy_context",
+        AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
     )
 
 
@@ -400,8 +411,7 @@ def _make_metric(*, call_id: str, custom_metrics: dict | None = None) -> SimpleN
 def test_pending_execution_signature_uses_stable_json_order_and_hash():
     part_with_seq = _make_part(part_id="tool_b", part_type="tool_request", seq=2, status="running")
     part_with_seq.output_data = {"b": 2, "a": 1}
-    part_without_seq = _make_part(part_id="tool_a", part_type="tool_request", seq=None, status="queued")
-    part_without_seq.output_data = None
+    part_without_seq = SimpleNamespace(id="tool_a", seq=None, status="queued", output_data=None)
 
     separator = conversations.CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR
     row_separator = conversations.CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR

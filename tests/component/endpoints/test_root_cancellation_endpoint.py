@@ -30,10 +30,6 @@ def _build_test_app() -> FastAPI:
 
 
 class _FakeDb:
-    def __init__(self) -> None:
-        self.updated_parts: list[str] = []
-        self.updated_conversations: list[str] = []
-
     async def get_parts_by_call_id(self, call_id: str):
         if call_id != "root_call_1":
             return []
@@ -81,26 +77,10 @@ class _FakeDb:
             ),
         ]
 
-    async def update_conversation_part(
-        self,
-        part_id: str,
-        updates: dict[str, str],
-        *,
-        bump_conversation_activity: bool = False,
-    ):
-        assert updates == {"status": "cancelled"}
-        assert bump_conversation_activity is True
-        self.updated_parts.append(part_id)
-        return SimpleNamespace(id=part_id, status="cancelled")
-
-    async def update_conversation(self, conversation_id: str, updates: dict):
-        assert updates == {}
-        self.updated_conversations.append(conversation_id)
-        return SimpleNamespace(id=conversation_id)
-
 
 @pytest.mark.core
-def test_cancel_execution_marks_active_child_execution_parts_cancelled():
+def test_cancel_execution_reports_retryable_when_child_settlement_is_unavailable():
+    """A delivered cancellation signal is not proof of durable child settlement."""
     app = _build_test_app()
     client = TestClient(app)
     fake_db = _FakeDb()
@@ -116,6 +96,10 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
 
     assert response.status_code == 200
     assert response.json()["success"] is True
+    # This fixture has no SQL session to confirm settlement after mark_cancelled.
+    assert response.json()["fully_cancelled"] is False
+    assert response.json()["retryable"] is True
+    assert response.json()["system_event_written"] is False
     cancel_call_mock.assert_has_awaits(
         [
             call("root_call_1", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")),
@@ -139,5 +123,3 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
             ),
         ]
     )
-    assert fake_db.updated_parts == ["tool_call_1", "sub_call_1"]
-    assert fake_db.updated_conversations == []
