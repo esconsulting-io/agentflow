@@ -186,8 +186,9 @@ async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> di
     """Select public completed sources with cardinality-independent database round trips.
 
     Only genuinely absent durable aliases may use live-cache execution provenance.
-    A completed request may race response outbox apply: one shared wake/deadline
-    covers the entire set. Running tools are not waited out or published early.
+    The returned tool result may precede atomic request completion/response apply.
+    One shared outbox wake/deadline covers the set, including requests still marked
+    running. A cache copy is never published without completed visible output.
     """
     unique_ids = tuple(dict.fromkeys(cache_ids))
     if any(not isinstance(ref, str) or _CACHE_ID_RE.fullmatch(ref) is None for ref in unique_ids):
@@ -255,7 +256,7 @@ async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> di
                                 f"{cache_id} does not match its saved handle", tool_name=source.tool_name
                             )
                     sources[cache_id] = _public_source(part, cache_id, source.cached_at)
-                elif part.status == "completed":
+                elif part.status in {"queued", "running", "completed"}:
                     waiting[cache_id] = source
                 else:
                     raise DatasetUnavailableError(

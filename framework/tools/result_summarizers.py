@@ -14,7 +14,7 @@ from typing import Any, Literal, NamedTuple
 
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.datasets import DatasetPeriods, parse_dataset, period_coverage, profile_dataset
-from framework.tools.result_cache import MAX_RESULT_CACHE_BYTES, get_result_cache
+from framework.tools.result_cache import get_result_cache
 from framework.tools.tool import get_full_tool_result
 
 logger = get_logger()
@@ -31,8 +31,7 @@ TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 DEFAULT_TTL_SECONDS = TTL_COMMS
 CACHED_RESULT_DESCRIPTION_HINT = (
     "Cached results return {summary, summary_completeness, cache_id, tool_name, cached_at, expires_at}; "
-    "use get_cached_result(cache_id=...) only when the preview is insufficient; "
-    "oversized results return {tool_name, summary, summary_completeness, cache_error}."
+    "use get_cached_result(cache_id=...) only when the preview is insufficient."
 )
 
 
@@ -435,30 +434,6 @@ async def cache_large_result(
             items_key=config.items_key,
             ttl_seconds=config.ttl_seconds,
         )
-    except ValueError as exc:
-        if "exceeds" in str(exc):
-            logger.warning(
-                f"Cache store rejected oversized result for {tool_name}; returning bounded summary",
-                data={
-                    "tool_name": tool_name,
-                    "encoded_byte_length": encoded_byte_length,
-                    "max_result_cache_bytes": MAX_RESULT_CACHE_BYTES,
-                },
-            )
-            return {
-                "tool_name": tool_name,
-                "summary": summary,
-                "summary_completeness": config.summary_completeness,
-                "cache_error": (
-                    f"Full result was {encoded_byte_length} bytes, above the "
-                    f"{MAX_RESULT_CACHE_BYTES} byte cache limit. Ask for a narrower query."
-                ),
-            }
-        logger.warning(
-            f"Cache store rejected result for {tool_name}, leaving full result in tool history",
-            data={"tool_name": tool_name, "error": str(exc)},
-        )
-        return None
     except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
         logger.warning(
             f"Cache store failed for {tool_name}, leaving full result in tool history",

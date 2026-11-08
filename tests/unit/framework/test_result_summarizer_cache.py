@@ -254,41 +254,6 @@ async def test_cache_large_result_leaves_full_result_when_store_is_skipped(monke
 
 
 @pytest.mark.asyncio
-async def test_cache_large_result_returns_bounded_summary_when_result_exceeds_cache_limit(monkeypatch):
-    class _OversizedCache:
-        async def store_ref(self, *_args, **_kwargs):
-            raise ValueError("Cached tool result exceeds 123 bytes")
-
-    def _summarize(result: dict) -> dict:
-        return {"total": len(result["items"])}
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _OversizedCache())
-    result_summarizers._REGISTRY["cache_oversize_fixture"] = result_summarizers._CacheConfig(
-        _summarize,
-        "items",
-    )
-
-    try:
-        result = await result_summarizers.cache_large_result(
-            result={"items": [1, 2, 3]},
-            tool_name="cache_oversize_fixture",
-            conversation_id="conv_1",
-            tool_call_id="call_test",
-            mode="always",
-        )
-    finally:
-        result_summarizers._REGISTRY.pop("cache_oversize_fixture", None)
-
-    assert result is not None
-    assert result["tool_name"] == "cache_oversize_fixture"
-    assert result["summary"] == {"total": 3}
-    assert result["summary_completeness"] == "lossy"
-    assert "cache_error" in result
-    assert "narrower query" in result["cache_error"]
-
-
-@pytest.mark.asyncio
 async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypatch):
     def _summarize(_result: dict) -> dict:
         raise ValueError("bad summary")

@@ -10,7 +10,6 @@ for inline artifact expansion.
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import os
 from typing import Any
 import uuid
 
@@ -25,7 +24,6 @@ from framework.logging.enhanced_logger import get_logger
 OUTBOX_READY_WAIT_SECONDS = 1.5
 
 logger = get_logger()
-MAX_RESULT_CACHE_BYTES = int(os.getenv("RESULT_CACHE_MAX_BYTES", str(2 * 1024 * 1024)))
 
 CACHED_RESULTS_TABLE = sa.Table(
     "cached_results",
@@ -163,8 +161,6 @@ class ResultCache:
             )
             return None
         cache_id = f"cr_{uuid.uuid4().hex[:12]}"
-        if encoded_byte_length > MAX_RESULT_CACHE_BYTES:
-            raise ValueError(f"Cached tool result exceeds {MAX_RESULT_CACHE_BYTES} bytes")
         cached_at = datetime.now(timezone.utc)
         expires_at = cached_at + timedelta(seconds=ttl_seconds) if ttl_seconds > 0 else None
         db = await get_database()

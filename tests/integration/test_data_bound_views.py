@@ -426,8 +426,20 @@ async def test_ref_view_persists_a_snapshot_and_follow_up_history_holds_no_rows(
 # ---------------------------------------------------------------------------
 
 
-async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harness):
-    orders = sales_orders("2024-01-01", "2025-12-31")["rows"]
+async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harness, monkeypatch):
+    # A valid natural result above the retired 2MiB cache cap must still issue
+    # a usable ref; a compact cache_error summary would strand these rows.
+    def unicode_orders(start, end):
+        payload = sales_orders(start, end)
+        return {
+            **payload,
+            "rows": [{**row, "order_id": row["order_id"] + " · " + "漢字🙂" * 16} for row in payload["rows"]],
+        }
+
+    monkeypatch.setattr(sales_fixture, "sales_orders", unicode_orders)
+    payload = unicode_orders("2024-01-01", "2025-12-31")
+    orders = payload["rows"]
+    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 2 * 1024 * 1024
     conversation_id = await harness.new_conversation()
     await harness.turn(
         conversation_id,
@@ -453,6 +465,23 @@ async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(harnes
     assert "SO-020101" not in json.dumps(snapshot["messages"], default=str)
     trace = await get_conversation_trace(conversation_id)
     assert "SO-020101" not in json.dumps(trace, default=str)
+
+    # The owning executor/outbox really stored the full value. Reopening the
+    # saved table after deleting only its temporary cache retains exact IDs,
+    # Unicode and every row, without replaying the source operation.
+    parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+    source = next(
+        part for part in parts if part.extra_metadata.get("cached_tool_result", {}).get("cache_id") == cache_id
+    )
+    assert source.status == "completed" and source.output_data["rows"] == orders
+    (saved,) = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    assert saved.artifact_type == "table"
+    assert saved.content["dataset"]["rows"] == orders
+    await get_result_cache().clear_conversation(conversation_id)
+    reopened = await ArtifactService.get_artifact(saved.id)
+    assert reopened is not None and reopened.id == saved.id
+    assert reopened.content == saved.content
+    assert (await harness.dataset(conversation_id, cache_id))["rows"] == orders
 
 
 # ---------------------------------------------------------------------------
@@ -3442,19 +3471,17 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
         for index, source in enumerate(sources.values())
     ]
     await insert_historical_conversation_parts(*requests)
-    # A live request has no completed-output privacy proof: neither public
-    # dataset reading nor artifact authoring may snapshot its cache copy.
-    with pytest.raises(DatasetUnavailableError, match="no completed output"):
-        await resolve_datasets(conversation_id, cache_ids)
-    with pytest.raises(AuthoredArtifactValidationError, match="no completed output"):
-        await AuthoredArtifactContent(conversation_id).prepare(
-            "line_chart",
-            {
-                "ref": cache_ids[0],
-                "label_key": "name",
-                "series": [{"key": "value", "label": "Value"}],
-            },
-        )
+    # A live request has no completed-output privacy proof: a bounded outbox
+    # window may await its response, but never publish the cache copy early.
+    with monkeypatch.context() as unresolved:
+        unresolved.setattr(dataset_service, "OUTBOX_READY_WAIT_SECONDS", 0)
+        with pytest.raises(DatasetUnavailableError, match="not ready"):
+            await resolve_datasets(conversation_id, cache_ids)
+        with pytest.raises(AuthoredArtifactValidationError, match="not ready"):
+            await AuthoredArtifactContent(conversation_id).prepare(
+                "line_chart",
+                {"ref": cache_ids[0], "label_key": "name", "series": [{"key": "value", "label": "Value"}]},
+            )
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
     async with db.async_session_factory() as session:
         await session.execute(
@@ -3471,6 +3498,18 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
         with pytest.raises(DatasetUnavailableError, match="not ready"):
             await resolve_datasets(conversation_id, cache_ids)
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
+    # Atomic outbox completion can still be unapplied when the model receives
+    # the tool result: make the real wait start from running request rows.
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(ConversationPart)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.id.in_([part.id for part in requests]),
+            )
+            .values(status="running")
+        )
+        await session.commit()
     # One real conversation wake completes the entire pending set. Interpose
     # only an event announcing entry to the existing wait, not source I/O.
     waiting = asyncio.Event()
@@ -3484,21 +3523,29 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     resolving = asyncio.create_task(resolve_datasets(conversation_id, cache_ids))
     try:
         await asyncio.wait_for(waiting.wait(), timeout=5)
-        await insert_historical_conversation_parts(
-            *[
-                ConversationPartData(
-                    id="map_response_" + uuid4().hex,
-                    conversation_id=conversation_id,
-                    part_type="tool_response",
-                    seq=index * 2 + 2,
-                    call_id=source.tool_call_id,
-                    tool_name=source.tool_name,
-                    status="completed",
-                    output_data=source.data,
+        responses = [
+            ConversationPartData(
+                id="map_response_" + uuid4().hex,
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=index * 2 + 2,
+                call_id=source.tool_call_id,
+                tool_name=source.tool_name,
+                status="completed",
+                output_data=source.data,
+            )
+            for index, source in enumerate(sources.values())
+        ]
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.update(ConversationPart)
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.id.in_([part.id for part in requests]),
                 )
-                for index, source in enumerate(sources.values())
-            ]
-        )
+                .values(status="completed")
+            )
+            session.add_all(ConversationPart(**part.model_dump()) for part in responses)
         await notify_conversation_stream_changed(conversation_id)
         awakened = await resolving
         assert list(awakened) == cache_ids
