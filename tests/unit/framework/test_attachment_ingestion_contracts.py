@@ -1319,3 +1319,30 @@ async def test_ingest_file_still_tokenizes_a_preview_within_the_guard(monkeypatc
 
     assert tokenizer_calls == [len(parsed_text)]
     assert result["metadata"]["estimated_tokens"] == 42
+
+
+@pytest.mark.asyncio
+async def test_content_read_reports_parse_failure_without_returning_error_prose_or_mutating_metadata(
+    monkeypatch, tmp_path
+):
+    path = tmp_path / "scenarios.csv"
+    path.write_text("Case,Value\nBase,10\nNotes,with,commas\n", encoding="utf-8")
+    metadata = {
+        "file_id": "2f8802d5-20a4-462e-b65f-63c906b04a3c",
+        "file_type": ".csv",
+        "s3_key": "original",
+        "processing_status": "ready",
+    }
+    download = AsyncMock(return_value=str(path))
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: SimpleNamespace(download_file=download))
+
+    payload = await ingestion_module.get_attachment_content(
+        "2f8802d5-20a4-462e-b65f-63c906b04a3c", tenant="test-tenant", metadata=metadata
+    )
+
+    assert payload["metadata"]["processing_status"] == "unavailable"
+    assert payload["metadata"]["processing_error_code"] == "parse_failed"
+    assert payload["content"]["text"] == ""
+    assert payload["content"]["summary"] == payload["metadata"]["processing_error"]
+    assert metadata["processing_status"] == "ready"
+    download.assert_awaited_once_with("original")

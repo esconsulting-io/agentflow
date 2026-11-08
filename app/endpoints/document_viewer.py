@@ -406,7 +406,7 @@ async def get_attachment_document_view(
         normalized_file_id,
         tenant=current_user.tenant_name,
         metadata=metadata,
-        source_text=metadata["file_type"] in {".json", ".html", ".htm"},
+        source_text=metadata["file_type"] in {".csv", ".json", ".html", ".htm"},
     )
     if not file_content:
         raise HTTPException(status_code=404, detail=f"Attachment not found: {normalized_file_id}")

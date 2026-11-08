@@ -411,9 +411,10 @@ async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(m
     [
         ("json", '{"title":"Café, Québec & 東京", "ratio":0.75}\n'),
         ("html", "<h1>Québec &amp; 東京</h1><p><strong>Ready</strong></p>\n"),
+        ("csv", "Case,Value,Value\nBase,001,0\nNotes,with,commas,extra\n"),
         ("html", "<p>" + "é" * 100_001 + "</p>"),
     ],
-    ids=["json-source", "html-source", "bounded-html"],
+    ids=["json-source", "html-source", "ragged-csv-source", "bounded-html"],
 )
 async def test_attachment_code_preview_preserves_bounded_original_source(monkeypatch, tmp_path, extension, source):
     from framework.attachments import ingestion

@@ -1004,6 +1004,19 @@ async def get_attachment_content(
                 },
             )
 
+            if _parser_returned_error(content):
+                error_message = (
+                    "We couldn't extract text from this file. The original remains available by attachment UUID "
+                    "and can still be downloaded."
+                )
+                resolved_metadata = {
+                    **resolved_metadata,
+                    "processing_status": ATTACHMENT_STATUS_UNAVAILABLE,
+                    "processing_error_code": ATTACHMENT_ERROR_PARSE_FAILED,
+                    "processing_error": error_message,
+                }
+                content = {"text": "", "structured": None, "summary": error_message}
+
             payload = {"metadata": resolved_metadata, "content": content}
             if vision_image is not None:
                 payload["vision_image"] = vision_image
