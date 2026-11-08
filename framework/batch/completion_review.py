@@ -328,7 +328,9 @@ async def record_review_input_in_session(
     row = await _locked_job(session, job_id)
     _authorize(row, caller)
     state = _state(row["metadata"])
-    existing = await session.get(ConversationPart, part.id)
+    db = await get_database()
+    existing_row = await session.get(ConversationPart, part.id)
+    existing = db._conversation_part_to_data(existing_row) if existing_row is not None else None
     if existing is not None:
         if (
             existing.content != part.content
@@ -363,7 +365,6 @@ async def record_review_input_in_session(
     # This is parent-authored task input, not human input owned by the follow-up
     # run's root. The locked task and _authorize checks above establish the exact
     # recipient; use the same narrow insert path as parent-to-child messages.
-    db = await get_database()
     await db._insert_conversation_part_in_session(session, part, commit=False)
     phase = "revision_pending" if state.review_deadline is not None else "working"
     state = state.model_copy(
@@ -423,7 +424,9 @@ async def record_child_review_input_in_session(
     ):
         raise CompletionReviewError("Child notice does not belong to this review manager")
     state = _state(metadata)
-    existing = await session.get(ConversationPart, part.id)
+    db = await get_database()
+    existing_row = await session.get(ConversationPart, part.id)
+    existing = db._conversation_part_to_data(existing_row) if existing_row is not None else None
     if existing is not None:
         if (
             existing.content != part.content
@@ -438,7 +441,6 @@ async def record_child_review_input_in_session(
     _require_live(row, state, now)
     if state.phase in {"accepted", "expired"}:
         raise CompletionReviewError(f"Cannot add input to a {state.phase} completion review")
-    db = await get_database()
     await db.create_conversation_part(part, session=session)
     state = state.model_copy(
         update={
@@ -560,9 +562,10 @@ async def publish_proposal(
             raise CompletionReviewError(rejection)
         if metadata.get("budget_context") is None:
             raise CompletionReviewError("Parent review requires the job's saved budget projection")
-        existing = await session.scalar(
+        existing_row = await session.scalar(
             sa.select(ConversationPart).where(ConversationPart.id == part.id).with_for_update()
         )
+        existing = db._conversation_part_to_data(existing_row) if existing_row is not None else None
         proposal_metadata = {
             **part.extra_metadata,
             "completion_proposal": True,
