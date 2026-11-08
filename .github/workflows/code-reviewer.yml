@@ -40,7 +40,7 @@ jobs:
           post_comments: "false"
           # Strategy, models, retries, and timeouts intentionally inherit the
           # action's defaults so measured improvements flow through upgrades.
-          max_cost_usd: "0.25"
+          max_cost_usd: "2.00"
 
       - name: Preserve review findings
         if: always()
