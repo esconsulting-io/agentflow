@@ -15,7 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
@@ -89,7 +89,7 @@ _CACHE_ID_RE = re.compile(r"cr_[a-f0-9]{12}")
 
 
 class DatasetUnavailableError(ValueError):
-    """A tool call in this conversation issued the cache id, but its stored output is not a bindable dataset."""
+    """An issued result cannot be publicly materialized or satisfy its declared dataset contract."""
 
     def __init__(self, message: str, *, tool_name: str | None) -> None:
         super().__init__(message)
@@ -144,6 +144,20 @@ class ResolvedDataset:
     forecast_levels: list[int] | None
 
 
+class PublicCachedSource(NamedTuple):
+    """Completed visible natural output; a live legacy mapping may supply its actual cache date.
+
+    Durable handles need not have timestamps for raw rendering. Dataset snapshots
+    validate the saved timestamp separately, without inventing a legacy date.
+    """
+
+    part: ConversationPartData
+    value: Any
+    tool_name: str
+    tool_call_id: str
+    legacy_cached_at: datetime | None = None
+
+
 async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDataset | None:
     """The single-reference path uses exactly the same authority policy as a bulk bind."""
     return (await resolve_datasets(conversation_id, [cache_id])).get(cache_id)
@@ -153,14 +167,16 @@ def _part_from_row(row: RowMapping) -> ConversationPartData:
     return ConversationPartData(**{key: value for key, value in row.items() if key != "cache_id"})
 
 
-def _public_source(part: ConversationPartData, cache_id: str, created_at: datetime) -> tuple[Any, str, str, datetime]:
+def _public_source(
+    part: ConversationPartData, cache_id: str, *, legacy_cached_at: datetime | None = None
+) -> PublicCachedSource:
     try:
         value, tool_name, call_id = complete_cached_result_value(part)
         if historical_artifact_result_is_private(value, part):
             raise ValueError("has no public completed output")
     except ValueError as exc:
         raise DatasetUnavailableError(f"{cache_id} {exc}", tool_name=part.tool_name) from exc
-    return value, tool_name, call_id, created_at
+    return PublicCachedSource(part, value, tool_name, call_id, legacy_cached_at)
 
 
 async def _execution_sources(conversation_id: str, call_ids: Sequence[str]) -> dict[str, list[ConversationPartData]]:
@@ -182,7 +198,9 @@ async def _execution_sources(conversation_id: str, call_ids: Sequence[str]) -> d
     return parts
 
 
-async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> dict[str, ResolvedDataset]:
+async def resolve_public_cached_sources(
+    conversation_id: str, cache_ids: Sequence[str]
+) -> dict[str, PublicCachedSource | DatasetUnavailableError]:
     """Select public completed sources with cardinality-independent database round trips.
 
     Only genuinely absent durable aliases may use live-cache execution provenance.
@@ -208,22 +226,17 @@ async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> di
     candidates: dict[str, list[ConversationPartData]] = {}
     for row in rows:
         candidates.setdefault(row["cache_id"], []).append(_part_from_row(row))
-    sources = {}
+    sources: dict[str, PublicCachedSource | DatasetUnavailableError] = {}
     for cache_id, parts in candidates.items():
         try:
             part = unique_active_result_source(parts)
+            sources[cache_id] = _public_source(part, cache_id)
         except ValueError as exc:
-            raise DatasetUnavailableError(f"{cache_id} {exc}", tool_name=parts[0].tool_name) from exc
-        handle = part.extra_metadata[CACHED_TOOL_RESULT_KEY]
-        try:
-            created_at = datetime.fromisoformat(handle["cached_at"])
-            if created_at.tzinfo is None or created_at.utcoffset() is None:
-                raise ValueError("cached_at must include a timezone")
-        except (KeyError, TypeError, ValueError) as exc:
-            raise DatasetUnavailableError(
-                f"{cache_id} has invalid saved cache metadata", tool_name=part.tool_name
-            ) from exc
-        sources[cache_id] = _public_source(part, cache_id, created_at)
+            sources[cache_id] = (
+                exc
+                if isinstance(exc, DatasetUnavailableError)
+                else DatasetUnavailableError(f"{cache_id} {exc}", tool_name=parts[0].tool_name)
+            )
     missing = [cache_id for cache_id in unique_ids if cache_id not in candidates]
     pending = await get_result_cache().get_sources(conversation_id, missing) if missing else {}
     if pending:
@@ -234,53 +247,78 @@ async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> di
             recorded = await _execution_sources(conversation_id, [source.tool_call_id for source in pending.values()])
             waiting = {}
             for cache_id, source in pending.items():
-                parts = recorded.get(source.tool_call_id, [])
-                responses = [part for part in parts if part.part_type == "tool_response"]
-                owners = responses or parts
-                if not owners:
-                    # A cache copy alone cannot authorize a new public dataset.
-                    raise DatasetUnavailableError(f"{cache_id} has no recorded source", tool_name=source.tool_name)
                 try:
-                    part = unique_active_result_source(owners)
-                except ValueError as exc:
-                    raise DatasetUnavailableError(f"{cache_id} {exc}", tool_name=source.tool_name) from exc
-                if part.tool_name != source.tool_name:
-                    raise DatasetUnavailableError(
-                        f"{cache_id} does not match its recorded source", tool_name=source.tool_name
-                    )
-                if responses:
-                    if CACHED_TOOL_RESULT_KEY in part.extra_metadata:
-                        handle = part.extra_metadata[CACHED_TOOL_RESULT_KEY]
-                        if not isinstance(handle, dict) or handle.get("cache_id") != cache_id:
-                            raise DatasetUnavailableError(
-                                f"{cache_id} does not match its saved handle", tool_name=source.tool_name
-                            )
-                    sources[cache_id] = _public_source(part, cache_id, source.cached_at)
-                elif part.status in {"queued", "running", "completed"}:
-                    waiting[cache_id] = source
-                else:
-                    raise DatasetUnavailableError(
-                        f"{cache_id} has no completed output; retry this reference when ready",
-                        tool_name=source.tool_name,
-                    )
+                    parts = recorded.get(source.tool_call_id, [])
+                    responses = [part for part in parts if part.part_type == "tool_response"]
+                    owners = responses or parts
+                    if not owners:
+                        # A cache copy alone cannot authorize public result materialization.
+                        raise DatasetUnavailableError(f"{cache_id} has no recorded source", tool_name=source.tool_name)
+                    try:
+                        part = unique_active_result_source(owners)
+                    except ValueError as exc:
+                        raise DatasetUnavailableError(f"{cache_id} {exc}", tool_name=source.tool_name) from exc
+                    if part.tool_name != source.tool_name:
+                        raise DatasetUnavailableError(
+                            f"{cache_id} does not match its recorded source", tool_name=source.tool_name
+                        )
+                    if responses:
+                        if CACHED_TOOL_RESULT_KEY in part.extra_metadata:
+                            handle = part.extra_metadata[CACHED_TOOL_RESULT_KEY]
+                            if not isinstance(handle, dict) or handle.get("cache_id") != cache_id:
+                                raise DatasetUnavailableError(
+                                    f"{cache_id} does not match its saved handle", tool_name=source.tool_name
+                                )
+                        sources[cache_id] = _public_source(part, cache_id, legacy_cached_at=source.cached_at)
+                    elif part.status in {"queued", "running", "completed"}:
+                        waiting[cache_id] = source
+                    else:
+                        raise DatasetUnavailableError(
+                            f"{cache_id} has no completed output; retry this reference when ready",
+                            tool_name=source.tool_name,
+                        )
+                except DatasetUnavailableError as exc:
+                    sources[cache_id] = exc
             if not waiting:
                 break
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
-                first = next(iter(waiting.values()))
-                raise DatasetUnavailableError(
-                    "Dataset output is not ready; retry the same reference", tool_name=first.tool_name
-                )
+                for cache_id, source in waiting.items():
+                    sources[cache_id] = DatasetUnavailableError(
+                        f"{cache_id} output is not ready; retry the same reference", tool_name=source.tool_name
+                    )
+                break
             # One final durable read covers notification loss at the existing deadline.
             with suppress(asyncio.TimeoutError):
                 await wait_for_conversation_stream_change(cursor, timeout_seconds=remaining)
             cursor = await capture_conversation_stream_wake_cursor(conversation_id)
             pending = waiting
-    return {
-        cache_id: _resolve_source(sources[cache_id], conversation_id, cache_id)
-        for cache_id in unique_ids
-        if cache_id in sources
-    }
+    return {cache_id: sources[cache_id] for cache_id in unique_ids if cache_id in sources}
+
+
+async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> dict[str, ResolvedDataset]:
+    """Apply the strict declared dataset contract after shared public source selection."""
+    sources = await resolve_public_cached_sources(conversation_id, cache_ids)
+    resolved = {}
+    for cache_id, source in sources.items():
+        if isinstance(source, DatasetUnavailableError):
+            raise source
+        if source.legacy_cached_at is not None:
+            created_at = source.legacy_cached_at
+        else:
+            try:
+                handle = source.part.extra_metadata[CACHED_TOOL_RESULT_KEY]
+                created_at = datetime.fromisoformat(handle["cached_at"])
+                if created_at.tzinfo is None or created_at.utcoffset() is None:
+                    raise ValueError("cached_at must include a timezone")
+            except (KeyError, TypeError, ValueError) as exc:
+                raise DatasetUnavailableError(
+                    f"{cache_id} has invalid saved cache metadata", tool_name=source.part.tool_name
+                ) from exc
+        resolved[cache_id] = _resolve_source(
+            (source.value, source.tool_name, source.tool_call_id, created_at), conversation_id, cache_id
+        )
+    return resolved
 
 
 def _resolve_source(source: tuple[Any, str, str, datetime], conversation_id: str, cache_id: str) -> ResolvedDataset:
@@ -347,5 +385,8 @@ __all__ = [
     "DatasetUnavailableError",
     "PartialPeriods",
     "ResolvedDataset",
+    "PublicCachedSource",
     "resolve_dataset",
+    "resolve_datasets",
+    "resolve_public_cached_sources",
 ]

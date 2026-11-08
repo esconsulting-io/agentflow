@@ -66,6 +66,7 @@ from framework.citations.egress import CitationInvocation, expand_citation_argum
 from framework.citations.handles import CitationHandleContractError
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
+from framework.database.connection import resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import (
@@ -76,8 +77,10 @@ from framework.services.artifact_service import (
 from framework.services.dataset_service import (
     DatasetNotDeclaredError,
     DatasetUnavailableError,
+    PublicCachedSource,
     ResolvedDataset,
     resolve_dataset,
+    resolve_public_cached_sources,
 )
 from framework.streaming.artifact_parsers import (
     INLINE_VISUAL_ARTIFACT_TYPES,
@@ -221,7 +224,7 @@ MAX_UNBUFFERED_TAG_CHARS = 128 * 1024
 
 # Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
 _MAGAZINE_DATA_REF_PATTERN = re.compile(r'\bdata-ref=(["\'])(cr_[a-f0-9]+)\1', re.IGNORECASE)
-_MAGAZINE_CACHE_ID_PATTERN = re.compile(r"cr_[a-f0-9]+", re.IGNORECASE)
+_MAGAZINE_CACHE_ID_PATTERN = re.compile(r"cr_[a-f0-9]{12}")
 _HTML_ATTR_PATTERN = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(['\"])(.*?)\2", re.DOTALL)
 
 # Pattern for a full chart-slot div. Server-side renders the chart type using
@@ -521,6 +524,10 @@ class ArtifactMiddleware:
         # emits the same artifact twice). None is a legit value (expired
         # ref); the dict's absence vs presence is the "looked up?" signal.
         self._resolved_cache_refs: dict[tuple[str, str], Any] = {}
+        self._public_result_sources: dict[str, PublicCachedSource | None] = {}
+        self._public_result_scope: (
+            tuple[str | None, str | None, str, str | None, ArtifactAuthoringScope | None] | None
+        ) = None
         # Exact ref-bound view tags already validated, so a tag still in the buffer is not re-checked.
         self._validated_view_tags: set[str] = set()
         # Quote-aware scan state for an unbuffered opener held at ``buffer[0]``.
@@ -743,6 +750,35 @@ class ArtifactMiddleware:
         stream_status = "cancelled" if isinstance(exc, (asyncio.CancelledError, OperationCancelled)) else "error"
         return await self._rescue_partial_artifact(reason, stream_status=stream_status)
 
+    async def _prefetch_public_result_sources(self, cache_ids: list[str]) -> None:
+        # One middleware is one authoring stream. If a caller reuses it under
+        # another bound principal/scope, none of the prior public values carry over.
+        tenant_id, user_id = get_tenant_context()
+        scope = (tenant_id, user_id, self.conversation_id, resolved_tenant_name(), self.authoring_scope)
+        if scope != self._public_result_scope:
+            self._public_result_sources.clear()
+            self._public_result_scope = scope
+        missing = list(
+            dict.fromkeys(
+                cache_id
+                for cache_id in cache_ids
+                if _MAGAZINE_CACHE_ID_PATTERN.fullmatch(cache_id) and cache_id not in self._public_result_sources
+            )
+        )
+        if not missing:
+            return
+        sources = await resolve_public_cached_sources(self.conversation_id, missing)
+        for cache_id in missing:
+            source = sources.get(cache_id)
+            if isinstance(source, DatasetUnavailableError):
+                logger.warning(
+                    "Stored result is unavailable for public rendering",
+                    event="artifact.source_unavailable",
+                    data={"cache_id": cache_id, "reason": redact_text(str(source), max_chars=512)},
+                )
+                source = None
+            self._public_result_sources[cache_id] = source
+
     async def _expand_cache_refs(self) -> None:
         """Resolve cache-ref tags in the normal (not in-tag) buffer."""
         expanded = await self._expand_cache_refs_in(self.buffer)
@@ -761,8 +797,6 @@ class ArtifactMiddleware:
         owns the turn and nothing from the rejected response may be emitted.
         Lookups are memoised per stream; every view over one ``cr_…`` shares one.
         """
-        from framework.tools.result_cache import get_result_cache
-
         matches = [
             match
             for match in SELF_CLOSING_TAG_PATTERN.finditer(text)
@@ -772,7 +806,7 @@ class ArtifactMiddleware:
         if not matches:
             return text
 
-        cache = get_result_cache()
+        legacy_refs: list[str] = []
         resolvable: dict[int, tuple[str, str]] = {}
         dropped: set[int] = set()
         unauthorized_refs: dict[int, str] = {}
@@ -787,7 +821,7 @@ class ArtifactMiddleware:
                     tag_name, event="artifact.cache_ref.unauthorized_type"
                 )
                 continue
-            if RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) is None:
+            if cache_id is None or RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) is None:
                 logger.warning(
                     "Malformed cache ref tag; dropping tag",
                     data={"cache_id": cache_id, "conversation_id": self.conversation_id, "tag_name": tag_name},
@@ -809,13 +843,12 @@ class ArtifactMiddleware:
             is_view = tag_name in VIEW_COMPONENTS
             cache_key = (_DATA_VIEW_MEMO_KEY if is_view else tag_name, cache_id)
             resolvable[i] = cache_key
-            if cache_key in self._resolved_cache_refs or cache_key in pending:
-                continue
-            lookup = (
-                self._lookup_view_dataset(cache_id) if is_view else cache.get_source(self.conversation_id, cache_id)
-            )
-            pending[cache_key] = asyncio.create_task(lookup)
+            if not is_view:
+                legacy_refs.append(cache_id)
+            elif cache_key not in self._resolved_cache_refs and cache_key not in pending:
+                pending[cache_key] = asyncio.create_task(self._lookup_view_dataset(cache_id))
 
+        await self._prefetch_public_result_sources(legacy_refs)
         if pending:
             await asyncio.gather(*pending.values(), return_exceptions=True)
         for cache_key, task in pending.items():
@@ -840,20 +873,21 @@ class ArtifactMiddleware:
             tag_name = match.group(1)
             cache_id = resolvable[i][1]
             other_attrs = _without_ref_attribute(match.group(2))
-            data = self._resolved_cache_refs[resolvable[i]]
             if tag_name in VIEW_COMPONENTS:
+                resolved = self._resolved_cache_refs[resolvable[i]]
                 if match.group(0) not in self._validated_view_tags and not self._data_view_is_valid(
-                    tag_name, other_attrs, cache_id, data, match.group(0)
+                    tag_name, other_attrs, cache_id, resolved, match.group(0)
                 ):
                     return None
                 # Rows stay at their durable source; the client binds them by ref.
                 self._validated_view_tags.add(match.group(0))
                 parts.append(match.group(0))
-            elif data is None:
+            elif (source := self._public_result_sources.get(cache_id)) is None:
                 self._reject_generated_tag(
                     tag_name,
-                    f"{cache_id} is not a live cached result in this conversation (it expired, belongs to another "
-                    "conversation, or was never issued). Re-run the source tool and use the cache_id it returns.",
+                    f"{cache_id} is not an available completed result in this conversation. Retry this reference when "
+                    "ready or inspect durable state; do not replay the original operation unless it is known to be "
+                    "read-only or idempotent.",
                     match.group(0),
                     cache_id=cache_id,
                 )
@@ -863,18 +897,18 @@ class ArtifactMiddleware:
                 artifact_default = get_artifact_default(tag_name) if is_artifact_type else None
                 if is_artifact_type:
                     accepted = artifact_default.cache_ref_sources if artifact_default is not None else frozenset()
-                    if data.tool_name not in accepted:
+                    if source.tool_name not in accepted:
                         expected = ", ".join(sorted(accepted)) or "no tool"
                         self._reject_generated_tag(
                             tag_name,
                             f"<{tag_name}> displays results of {expected}, but {cache_id} came from "
-                            f"{data.tool_name}. Show that result with a chart, table or metric tag bound by ref "
+                            f"{source.tool_name}. Show that result with a chart, table or metric tag bound by ref "
                             "instead.",
                             match.group(0),
                             cache_id=cache_id,
                         )
                         return None
-                data = data.data
+                data = source.value
                 attr_str = f" {other_attrs.strip()}" if other_attrs.strip() else ""
                 if artifact_default is not None and artifact_default.cache_ref_normalizer is not None:
                     data = artifact_default.cache_ref_normalizer(data)
@@ -1095,7 +1129,6 @@ class ArtifactMiddleware:
         if not matches:
             return output
 
-        slot_key = "_magazine_chart"
         specs: list[dict[str, Any]] = []
         # Dedupe cache_ids before fetching: multiple slots can share a
         # single reference (e.g. the same sparkline rendered on two pages).
@@ -1103,7 +1136,7 @@ class ArtifactMiddleware:
         for m in matches:
             attrs = _parse_html_attrs(m.group("attrs"))
             chart_type = attrs.get("data-chart", "").strip().lower()
-            cache_id = attrs.get("data-ref", "").strip().lower()
+            cache_id = attrs.get("data-ref", "")
             inline_values = attrs.get("data-values")
 
             if not _has_class_token(attrs, "chart-slot") or not chart_type:
@@ -1116,7 +1149,7 @@ class ArtifactMiddleware:
 
             if valid_cache_id:
                 cid = valid_cache_id
-                if (slot_key, cid) not in self._resolved_cache_refs and cid not in unique_ids:
+                if cid not in unique_ids:
                     unique_ids.append(cid)
             elif inline_values is not None:
                 try:
@@ -1136,17 +1169,7 @@ class ArtifactMiddleware:
                 }
             )
 
-        if unique_ids:
-            from framework.tools.result_cache import get_result_cache
-
-            cache = get_result_cache()
-            results = await asyncio.gather(
-                *(cache.get(self.conversation_id, cid) for cid in unique_ids),
-                return_exceptions=True,
-            )
-            for cache_id, data in zip(unique_ids, results, strict=True):
-                resolved = None if isinstance(data, Exception) else data
-                self._resolved_cache_refs[(slot_key, cache_id)] = resolved
+        await self._prefetch_public_result_sources(unique_ids)
 
         parts: list[str] = []
         last_end = 0
@@ -1163,7 +1186,8 @@ class ArtifactMiddleware:
             cache_id = spec["cache_id"]
 
             if cache_id:
-                data = self._resolved_cache_refs[(slot_key, cache_id)]
+                source = self._public_result_sources.get(cache_id)
+                data = source.value if source is not None else None
             elif spec["inline_error"]:
                 logger.warning(
                     f"Magazine chart-slot data-values invalid for {chart_type}: {spec['inline_error']}",
@@ -1194,6 +1218,9 @@ class ArtifactMiddleware:
     async def _resolve_magazine_payload(self, output: str) -> str:
         if not output:
             return output
+        # A chunk can mix SVG slots and raw data attributes; read their distinct
+        # sources as one batch before either renderer consumes the memo.
+        await self._prefetch_public_result_sources([m.group(2) for m in _MAGAZINE_DATA_REF_PATTERN.finditer(output)])
         if _MAGAZINE_CHART_SLOT_PATTERN.search(output):
             output = await self._resolve_magazine_chart_slots(output)
         if _MAGAZINE_DATA_REF_PATTERN.search(output):
@@ -1210,33 +1237,11 @@ class ArtifactMiddleware:
         if not matches:
             return output
 
-        from framework.tools.result_cache import get_result_cache
-
-        cache = get_result_cache()
-
-        # Reuse the cache_ref memo so a magazine that references the same
-        # data-values multiple times pays one round-trip per unique id.
-        magazine_key = "_magazine_data"
-        results: list[Any] = []
-        pending: list[tuple[int, str]] = []
-        for i, m in enumerate(matches):
-            cache_id = m.group(2).lower()
-            cache_key = (magazine_key, cache_id)
-            if cache_key in self._resolved_cache_refs:
-                results.append(self._resolved_cache_refs[cache_key])
-            else:
-                results.append(None)  # placeholder; filled in below
-                pending.append((i, cache_id))
-
-        if pending:
-            fetched = await asyncio.gather(
-                *(cache.get(self.conversation_id, cid) for _, cid in pending),
-                return_exceptions=True,
-            )
-            for (i, cache_id), data in zip(pending, fetched, strict=True):
-                resolved = None if isinstance(data, Exception) else data
-                self._resolved_cache_refs[(magazine_key, cache_id)] = resolved
-                results[i] = resolved
+        await self._prefetch_public_result_sources([match.group(2) for match in matches])
+        results = []
+        for match in matches:
+            source = self._public_result_sources.get(match.group(2))
+            results.append(source.value if source is not None else None)
 
         for match, data in zip(reversed(matches), reversed(results), strict=True):
             if data is None:

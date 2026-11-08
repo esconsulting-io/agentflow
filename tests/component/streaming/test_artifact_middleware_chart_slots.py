@@ -12,6 +12,9 @@ from typing import Any
 
 import pytest
 
+from framework.artifacts.child_drafts import ArtifactAuthoringScope
+from framework.database.base import ConversationPartData
+from framework.services.dataset_service import PublicCachedSource
 from framework.streaming.artifact_middleware import (
     _MAGAZINE_CHART_SLOT_PATTERN,
     ArtifactMiddleware,
@@ -28,15 +31,32 @@ def _known_artifact_types() -> frozenset[str]:
 
 
 class FakeResultCache:
-    """Async-compatible cache stub keyed on (conversation_id, cache_id)."""
+    """Storage-boundary double; the actual SVG/HTML renderers remain in use."""
 
     def __init__(self, entries: dict[str, Any]):
         self._entries = entries
-        self.get_calls: list[tuple[str, str]] = []
+        self.get_calls: list[tuple[str, tuple[str, ...]]] = []
 
-    async def get(self, conversation_id: str, cache_id: str) -> Any:
-        self.get_calls.append((conversation_id, cache_id))
-        return self._entries.get(cache_id)
+    async def read(self, conversation_id: str, cache_ids: list[str]):
+        self.get_calls.append((conversation_id, tuple(cache_ids)))
+        return {
+            cache_id: PublicCachedSource(
+                ConversationPartData(
+                    id=cache_id,
+                    conversation_id=conversation_id,
+                    part_type="tool_response",
+                    seq=index,
+                    status="completed",
+                    tool_name="chart_fixture",
+                    call_id=cache_id,
+                ),
+                self._entries[cache_id],
+                "chart_fixture",
+                cache_id,
+            )
+            for index, cache_id in enumerate(cache_ids)
+            if cache_id in self._entries
+        }
 
 
 class FakeArtifactStore:
@@ -58,14 +78,7 @@ def make_middleware(monkeypatch):
         )
         mw._fake_artifact_store = artifact_store
 
-        def _get_result_cache() -> FakeResultCache:
-            return cache
-
-        # Both the chart-slot resolver and the data-ref resolver import
-        # get_result_cache lazily — patch the source module.
-        import framework.tools.result_cache as rc
-
-        monkeypatch.setattr(rc, "get_result_cache", _get_result_cache)
+        monkeypatch.setattr("framework.streaming.artifact_middleware.resolve_public_cached_sources", cache.read)
 
         async def fake_create_artifact(**kwargs):
             artifact_store.created.append(kwargs)
@@ -204,7 +217,7 @@ class TestChartSlotResolution:
         assert "<svg" in out
         # End dot lands at the max-value point.
         assert 'cx="300"' in out and 'cy="5"' in out
-        assert cache.get_calls == [("conv_chart_slot", "cr_a1b2c3d4e5f6")]
+        assert cache.get_calls == [("conv_chart_slot", ("cr_a1b2c3d4e5f6",))]
 
     @pytest.mark.asyncio
     async def test_donut_slot_uses_segments(self, make_middleware):
@@ -293,16 +306,18 @@ class TestChartSlotResolution:
         assert cache.get_calls == []
 
     @pytest.mark.asyncio
-    async def test_cache_miss_leaves_placeholder_and_warns(self, make_middleware, capture_warnings):
-        mw, _ = make_middleware({})
-        html = '<div class="chart-slot" data-chart="sparkline" data-ref="cr_aaaabbbbcccc"></div>'
-        out = await mw.process_chunk(html)
+    @pytest.mark.parametrize("ref", ["cr_aaaabbbbcccc", "CR_ABCDEF012345"])
+    async def test_cache_miss_leaves_placeholder_and_warns(self, make_middleware, capture_warnings, ref):
+        mw, source = make_middleware({"cr_abcdef012345": [1, 2, 3]})
+        markup = f'<div class="chart-slot" data-chart="sparkline" data-ref="{ref}"></div>'
+        out = await mw.process_chunk(markup)
         assert 'aria-label="chart unavailable"' in out
-        assert "chart-slot" not in out
-        assert any(
-            record.levelno == logging.WARNING and "cr_aaaabbbbcccc" in record.getMessage()
-            for record in capture_warnings
-        )
+        assert "<polyline" not in out and "chart-slot" not in out
+        if ref == "cr_aaaabbbbcccc":
+            assert any(record.levelno == logging.WARNING and ref in record.getMessage() for record in capture_warnings)
+        else:
+            # Invalid selectors cannot be normalized into another issued ref.
+            assert source.get_calls == []
 
     @pytest.mark.asyncio
     async def test_unknown_chart_type_leaves_placeholder_and_warns(self, make_middleware, capture_warnings):
@@ -336,7 +351,7 @@ class TestChartSlotResolution:
         out = await mw.process_chunk(html)
         assert out.count("<svg") == 2
         assert "chart-slot" not in out
-        assert len(cache.get_calls) == 2
+        assert cache.get_calls == [("conv_chart_slot", ("cr_a1a1a1a1a1a1", "cr_b2b2b2b2b2b2"))]
 
     @pytest.mark.asyncio
     async def test_repeated_cache_id_fetched_once(self, make_middleware):
@@ -347,8 +362,16 @@ class TestChartSlotResolution:
         )
         out = await mw.process_chunk(html)
         assert out.count("<svg") == 2
-        # Memoization means the same cache_id is fetched once, not twice.
         assert len(cache.get_calls) == 1
+        assert 'points="0,70 100,48.33 200,26.67 300,5"' in out
+        # Reusing this object for another actual authoring scope must not carry
+        # the prior owner's graph forward, even when conversation/ref are equal.
+        cache._entries["cr_c3c3c3c3c3c3"] = [4, 3, 2, 1]
+        mw.authoring_scope = ArtifactAuthoringScope("conv_chart_slot", "another-call", "another-root")
+        revised = await mw.process_chunk(html)
+        assert 'points="0,5 100,26.67 200,48.33 300,70"' in revised
+        assert 'points="0,70 100,48.33 200,26.67 300,5"' not in revised
+        assert len(cache.get_calls) == 2
 
     @pytest.mark.asyncio
     async def test_bare_data_ref_falls_through_to_data_values_injection(self, make_middleware):

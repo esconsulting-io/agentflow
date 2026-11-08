@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import datetime
 from decimal import Decimal
 import html
 import importlib.util
@@ -1309,7 +1310,7 @@ async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness)
 # ---------------------------------------------------------------------------
 
 
-async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expected: str) -> None:
+async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expected: str) -> str:
     conversation_id = await harness.new_conversation()
     feedback: list[str] = []
 
@@ -1331,6 +1332,7 @@ async def _artifact_ref_is_repaired(harness, bad_tag: Callable[[str], str], expe
     assert "Broken" not in json.dumps(response)
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     assert [artifact.artifact_type for artifact in artifacts] == ["table"]
+    return conversation_id
 
 
 async def test_cache_id_in_artifact_ref_is_fed_back_not_a_failed_turn(harness):
@@ -1339,19 +1341,222 @@ async def test_cache_id_in_artifact_ref_is_fed_back_not_a_failed_turn(harness):
     )
 
 
-async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(harness):
-    await _artifact_ref_is_repaired(
+async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
+    harness, monkeypatch, disposable_processing_tenant
+):
+    conversation_id = await _artifact_ref_is_repaired(
         harness,
         lambda cache_id: f'<warehouse_query_result ref="{cache_id}" />',
         "came from get_sales_timeseries",
     )
+    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from framework.database.base import ConversationPartData
+    from framework.database.migration_models import ConversationPart
+    from framework.services import dataset_service
+    from tests.fixtures.conversation_history import insert_historical_conversation_parts
+
+    db = await get_database()
+    refs = ["cr_" + uuid4().hex[:12] for _ in range(3)]
+    payloads = [
+        {
+            "records": [{"name": "O'Reilly & <sample> №" + str(index), "amount": 0, "missing": None}],
+            "fields": ["name", "amount", "missing"],
+            "total": 1,
+            "trajectory": [0, index + 1, 0],
+        }
+        for index in range(3)
+    ]
+    start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=3)
+    parts = [
+        ConversationPartData(
+            id="legacy_public_" + uuid4().hex,
+            conversation_id=conversation_id,
+            part_type="tool_response",
+            seq=start + index,
+            call_id="legacy_call_" + uuid4().hex,
+            parent_call_id="historical-root",
+            root_call_id="historical-root",
+            tool_name="execute_sql",
+            status="completed",
+            output_data=payload,
+            started_at=datetime(2020, 1, 1),
+            # Actual original1551 handles have no cached_at. Raw rendering must not invent one.
+            extra_metadata={"cached_tool_result": {"cache_id": ref, "tool_name": "execute_sql"}},
+        )
+        for index, (ref, payload) in enumerate(zip(refs, payloads, strict=True))
+    ]
+    await insert_historical_conversation_parts(*parts)
+    await get_result_cache().clear_conversation(conversation_id)
+
+    def fragment(ids):
+        return "".join(
+            f'<div class="chart-slot" data-chart="sparkline" data-ref="{ref}"></div><span data-ref="{ref}"></span>'
+            for ref in [*ids, ids[0]]
+        )
+
+    def middleware():
+        return ArtifactMiddleware(
+            conversation_id, "legacy-mixed", allowed_artifact_types=frozenset({"warehouse_query_result"})
+        )
+
+    async def stored(part, **values):
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(
+                sa.update(ConversationPart)
+                .where(
+                    ConversationPart.id == part.id,
+                    ConversationPart.conversation_id == conversation_id,
+                )
+                .values(**values)
+            )
+
+    # Historical source remains renderable even with malformed date metadata:
+    # dates are irrelevant to raw rendering, while typedDataset keeps its own strict date admission.
+    await stored(
+        parts[0],
+        extra_metadata={
+            "cached_tool_result": {
+                "cache_id": refs[0],
+                "tool_name": "execute_sql",
+                "cached_at": "not-a-date",
+                "expires_at": "2000-01-01",
+            }
+        },
+    )
+    statements = []
+
+    def observe(_connection, _cursor, statement, _parameters, _context, _many):
+        if (
+            "row_number() OVER" in statement and "conversation_parts" in statement
+        ) or "FROM cached_results" in statement:
+            statements.append(statement)
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        for ids in (refs[:1], refs):
+            statements.clear()
+            rendered = await middleware()._resolve_magazine_payload(fragment(ids))
+            assert len(statements) == 1  # All distinct+repeated refs across SVG/raw consumers, one durable read.
+            soup = BeautifulSoup(rendered, "html.parser")
+            assert len(soup.find_all("svg")) == len(ids) + 1
+            assert [json.loads(span["data-values"]) for span in soup.find_all("span")] == [
+                payloads[refs.index(ref)] for ref in [*ids, ids[0]]
+            ]
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+
+    # Only a genuine old live mapping can identify a response predating saved handles.
+    # Its stale cache copy is not the value: the completed natural response wins.
+    for part in parts:
+        await stored(part, extra_metadata={})
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.insert(CACHED_RESULTS_TABLE),
+            [
+                {
+                    "id": ref,
+                    "tenant_id": os.environ["TENANT"],
+                    "conversation_id": conversation_id,
+                    "tool_name": "execute_sql",
+                    "tool_call_id": part.call_id,
+                    "data": {"trajectory": [9999], "records": [{"name": "stale-copy"}]},
+                }
+                for ref, part in zip(refs, parts, strict=True)
+            ],
+        )
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        for ids in (refs[:1], refs):
+            statements.clear()
+            rendered = await middleware()._resolve_magazine_payload(fragment(ids))
+            assert len(statements) == 3  # Durable absence + ONEbulk cache + ONEbatch execution provenance.
+            soup = BeautifulSoup(rendered, "html.parser")
+            assert [json.loads(span["data-values"]) for span in soup.find_all("span")] == [
+                payloads[refs.index(ref)] for ref in [*ids, ids[0]]
+            ]
+            assert "stale-copy" not in rendered
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+    for ref, part in zip(refs, parts, strict=True):
+        await stored(part, extra_metadata={"cached_tool_result": {"cache_id": ref, "tool_name": "execute_sql"}})
+    await get_result_cache().clear_conversation(conversation_id)
+    await harness.turn(
+        conversation_id,
+        "Display the saved historical warehouse result.",
+        lambda _messages: (f'<warehouse_query_result ref="{refs[0]}" />', None),
+    )
+    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    (saved,) = [artifact for artifact in artifacts if artifact.artifact_type == "warehouse_query_result"]
+    assert saved.content["records"] == payloads[0]["records"]
+
+    # Cached public values never cross tenant/owner scope even if a caller reuses the stream object.
+    reused = middleware()
+    assert "<svg" in await reused._resolve_magazine_payload(fragment(refs[:1]))
+    async with tenant_context(disposable_processing_tenant):
+        set_tenant_context(disposable_processing_tenant)
+        foreign = await reused._resolve_magazine_payload(fragment(refs[:1]))
+        foreign_soup = BeautifulSoup(foreign, "html.parser")
+        assert len(foreign_soup.find_all("svg", attrs={"aria-label": "chart unavailable"})) == 2
+        assert foreign_soup.find_all("polyline") == []
+        assert all("data-values" not in span.attrs for span in foreign_soup.find_all("span"))
+        assert "O'Reilly" not in html.unescape(foreign)
+    set_tenant_context(os.environ["TENANT"])
+
+    for values in (
+        {"extra_metadata": {**parts[0].extra_metadata, ARTIFACT_PRIVATE_RESULT_METADATA_KEY: True}},
+        {"replaced_at": parts[0].started_at},
+    ):
+        await stored(parts[0], **values)
+        rendered = await middleware()._resolve_magazine_payload(fragment(refs[:2]))
+        soup = BeautifulSoup(rendered, "html.parser")
+        assert len(soup.find_all("polyline")) == 1
+        assert len(soup.find_all("svg", attrs={"aria-label": "chart unavailable"})) == 2
+        assert "data-values" not in soup.find_all("span")[0].attrs
+        assert json.loads(soup.find_all("span")[1]["data-values"]) == payloads[1]
+        assert await middleware()._expand_cache_refs_in(f'<warehouse_query_result ref="{refs[0]}" />') is None
+        assert (await ArtifactService.get_artifact(saved.id)).content == saved.content
+        await stored(parts[0], extra_metadata=parts[0].extra_metadata, replaced_at=None)
+
+    # A public raw renderer cannot publish a still-running request's cache copy.
+    pending_call = "legacy_pending_" + uuid4().hex
+    encoded = json.dumps({"trajectory": [99, 100], "records": [{"name": "pending-secret"}]})
+    pending_id = await get_result_cache().store(
+        conversation_id,
+        encoded,
+        len(encoded.encode()),
+        tool_name="execute_sql",
+        tool_call_id=pending_call,
+        ttl_seconds=60,
+    )
+    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id="legacy_request_" + uuid4().hex,
+            conversation_id=conversation_id,
+            part_type="tool_request",
+            seq=seq,
+            call_id=pending_call,
+            tool_name="execute_sql",
+            status="running",
+        )
+    )
+    with monkeypatch.context() as pending:
+        pending.setattr(dataset_service, "OUTBOX_READY_WAIT_SECONDS", 0)
+        rendered = await middleware()._resolve_magazine_payload(fragment([pending_id]))
+        pending_soup = BeautifulSoup(rendered, "html.parser")
+        assert len(pending_soup.find_all("svg", attrs={"aria-label": "chart unavailable"})) == 2
+        assert pending_soup.find_all("polyline") == []
+        assert all("data-values" not in span.attrs for span in pending_soup.find_all("span"))
+        assert "pending-secret" not in rendered
+        assert await middleware()._expand_cache_refs_in(f'<warehouse_query_result ref="{pending_id}" />') is None
+    assert (await ArtifactService.get_artifact(saved.id)).content == saved.content
 
 
 async def test_unknown_cache_id_in_artifact_type_is_fed_back_not_persisted_as_the_answer(harness):
     await _artifact_ref_is_repaired(
         harness,
         lambda _cache_id: '<warehouse_query_result ref="cr_0123456789ab" />',
-        "cr_0123456789ab is not a live cached result in this conversation",
+        "cr_0123456789ab is not an available completed result in this conversation",
     )
 
 
