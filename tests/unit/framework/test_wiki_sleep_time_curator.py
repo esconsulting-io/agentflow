@@ -50,12 +50,12 @@ def test_large_excerpt_never_spills_into_following_markdown_section() -> None:
     assert "Must stay outside the excerpt" not in excerpt
 
 
-def test_excerpt_with_no_term_overlap_falls_back_to_page_head() -> None:
+def test_small_page_is_supplied_in_full_for_update_reconciliation() -> None:
     content = "# First section\n\nInitial context.\n\n# Last section\n\nUnrelated tail."
 
-    excerpt = _select_relevant_page_excerpt(content, "No matching vocabulary here")
+    excerpt = _select_relevant_page_excerpt(content, "Update this project's current terms")
 
-    assert excerpt == "# First section\n\nInitial context.\n\n"
+    assert excerpt == content
 
 
 @pytest.mark.asyncio
@@ -253,26 +253,41 @@ async def test_wiki_curation_rejects_malformed_create_output(monkeypatch) -> Non
 @pytest.mark.asyncio
 async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None:
     partition = "scope:v1:sha256:" + "c" * 64
-    current = _wiki_page("# Acme\n\nOld note.", updated_at="2026-05-24T12:00:00")
+    current_content = (
+        "# Orion\n\n"
+        "## Current deal terms\n"
+        "Escrow: $5 million. Maximum consideration: $32 million.\n\n"
+        "## Board minutes\n"
+        "2026-11-01 preliminary proposal: $6 million escrow, pending definitive terms."
+    )
+    current = _wiki_page(current_content, updated_at="2026-11-05T12:00:00")
+    updated_content = (
+        "# Orion\n\n"
+        "## Current deal terms (as of 2026-11-06)\n"
+        "Escrow: $4 million. Maximum consideration: $31 million.\n\n"
+        "## Superseded terms\n"
+        "The 2026-11-06 CFO update supersedes the definitive term sheet's $5 million escrow / $32 million cap; "
+        "those terms had already superseded the 2026-11-01 preliminary $6 million escrow proposal."
+    )
     llm_mock = AsyncMock(
         side_effect=[
             _llm_response(
                 {
                     "action": "update",
-                    "path": "projects/acme.md",
+                    "path": "projects/orion.md",
                     "confidence": "high",
                 }
             ),
             _llm_response(
                 {
                     "unchanged": False,
-                    "old_text": "Old note.",
-                    "new_text": "Old note.\n\nDecision: expand pilot.",
+                    "old_text": current_content,
+                    "new_text": updated_content,
                 }
             ),
         ]
     )
-    list_mock = AsyncMock(return_value=[_wiki_summary("projects/acme.md")])
+    list_mock = AsyncMock(return_value=[_wiki_summary("projects/orion.md")])
     get_mock = AsyncMock(return_value=current)
     edit_mock = AsyncMock()
 
@@ -294,28 +309,34 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
         await run_sleep_time_wiki_curation(
             conversation_id="conv-1",
             user_id="u1",
-            conversation_text="user: expand pilot",
+            conversation_text=(
+                "user: Project Orion CFO update dated 2026-11-06 supersedes the prior $5 million escrow with $4 "
+                "million and sets the maximum consideration at $31 million."
+            ),
             scope_partition_key=partition,
             outcome=lambda *_a, **_k: None,
         )
 
+    update_prompt = llm_mock.await_args_list[1].kwargs["messages"][0]["content"]
+    assert current_content in update_prompt
     edit_mock.assert_awaited_once_with(
         "u1",
-        "projects/acme.md",
-        "Old note.",
-        "Old note.\n\nDecision: expand pilot.",
-        expected_updated_at="2026-05-24T12:00:00",
+        "projects/orion.md",
+        current_content,
+        updated_content,
+        expected_updated_at="2026-11-05T12:00:00",
         partition=sleep_time_curator.WikiScopePartition(partition),
     )
     list_mock.assert_awaited_once_with(
         "u1",
-        "user: expand pilot",
+        "user: Project Orion CFO update dated 2026-11-06 supersedes the prior $5 million escrow with $4 "
+        "million and sets the maximum consideration at $31 million.",
         limit=sleep_time_curator.MAX_WIKI_CURATOR_PATHS,
         partition=sleep_time_curator.WikiScopePartition(partition),
     )
     get_mock.assert_awaited_once_with(
         "u1",
-        "projects/acme.md",
+        "projects/orion.md",
         partition=sleep_time_curator.WikiScopePartition(partition),
     )
 
@@ -359,9 +380,9 @@ async def test_wiki_curation_skips_low_confidence_without_reading_or_writing(mon
 @pytest.mark.asyncio
 async def test_wiki_curation_updates_relevant_section_of_large_page(monkeypatch) -> None:
     current = _wiki_page(
-        "# Historical notes\n\n" + ("Archived context. " * 500) + "\n\n# Zeta launch\n\nStatus: legacy."
+        "# Historical notes\n\n" + ("Archived context. " * 1200) + "\n\n# Zeta launch\n\nStatus: legacy."
     )
-    assert len(current.content) > 6000
+    assert len(current.content) > sleep_time_curator.MAX_WIKI_CURATOR_EXCERPT_CHARS
     llm_mock = AsyncMock(
         side_effect=[
             _llm_response(

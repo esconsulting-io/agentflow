@@ -66,6 +66,11 @@ Return JSON with `action`, `path`, and `confidence`.
 - action must be "none", "create", or "update".
 - Choose "none" unless there is a high-confidence, durable wiki-worthy note.
 - Choose at most one page. Prefer updating an existing page for the same topic.
+- For an ongoing project discussed across sessions, keep one canonical overview page at
+  "projects/<project-slug>.md". Update that page for later project decisions instead of creating a near-duplicate
+  page for each conversation or document. The overview may link to existing, independently useful child pages.
+- Create a separate child page only when the source contains substantial reference material that should stand on
+  its own; keep the overview as the index of current status, key decisions, and links.
 - Use stable relative markdown paths like "projects/acme.md" or "decisions/2026-05-memory-model.md".
 - Do not request deletion; automatic Wiki deletion is intentionally disabled.
 """
@@ -95,6 +100,8 @@ Return JSON with `unchanged` and `content`.
 - Otherwise content must be the complete new markdown page content.
 - Keep the page concise, synthesized, and useful as long-term reference.
 - Include concrete dates for time-bound decisions or policies.
+- For a project overview, distinguish current terms from history and link only to related pages that already exist.
+- Prefer one canonical overview over repeated pages that summarize individual conversations about the same project.
 - Do not store secrets, credentials, raw transcripts, tool dumps, rejected ideas,
   or small facts/preferences that belong in Core/Archival memory.
 """
@@ -128,6 +135,11 @@ Return JSON with `unchanged`, `old_text`, and `new_text`.
 - Otherwise old_text must be the smallest useful non-empty exact substring copied from the excerpt, and new_text must
   be a non-empty complete replacement. The replacement is applied atomically only when old_text occurs exactly once.
 - Preserve headings and useful existing knowledge. Merge the new information instead of adding duplicate facts.
+- When a dated source explicitly changes or supersedes a fact, replace the old active value. Keep the prior value only
+  as clearly labeled history with its source/date; never leave both values presented as current. Prefer the newest
+  explicit source, and leave the page unchanged when the sources do not establish which value governs.
+- Keep a project's current summary on its canonical overview page. Add a link to an existing child page when it has
+  useful supporting detail; do not create another near-duplicate overview.
 - Keep the replacement concise and include concrete dates for time-bound decisions or policies.
 - Do not modify unrelated sections or store secrets, raw transcripts, tool dumps, rejected ideas, or small facts that
   belong in Core/Archival memory.
@@ -176,6 +188,9 @@ def _render_wiki_pages_for_curator(pages: list[WikiPageSummaryData]) -> str:
 
 def _select_relevant_page_excerpt(content: str, conversation_text: str) -> str:
     """Choose one conversation-relevant Markdown section without loading the whole page into the prompt."""
+    if len(content) <= MAX_WIKI_CURATOR_EXCERPT_CHARS:
+        return content
+
     headings = list(_MARKDOWN_HEADING_RE.finditer(content))
     sections: list[tuple[int, int]] = []
     if not headings:
