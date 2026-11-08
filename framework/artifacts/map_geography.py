@@ -20,10 +20,18 @@ def parent_key(entry: dict[str, Any]) -> RegionKey | None:
         if "parent_dataset_id" in entry or "parent_version" in entry:
             raise ValueError("Bundled root regions cannot contain parent dataset/version metadata")
         return None
-    values = (entry.get("parent_dataset_id"), entry.get("parent_version"), parent_id)
-    if any(not isinstance(value, str) or not value for value in values):
+    parent_dataset_id = entry.get("parent_dataset_id")
+    parent_version = entry.get("parent_version")
+    if (
+        not isinstance(parent_dataset_id, str)
+        or not parent_dataset_id
+        or not isinstance(parent_version, str)
+        or not parent_version
+        or not isinstance(parent_id, str)
+        or not parent_id
+    ):
         raise ValueError("Bundled map geography requires complete explicit parent identities")
-    return values
+    return parent_dataset_id, parent_version, parent_id
 
 
 @lru_cache(maxsize=1)
@@ -100,9 +108,9 @@ def is_ancestor(ancestor: RegionKey, entry: dict[str, Any]) -> bool:
 
 @lru_cache(maxsize=1)
 def _reference_hashes() -> tuple[str, str]:
-    return tuple(
-        sha256((_REFERENCE_ROOT / name).read_bytes()).hexdigest()
-        for name in ("region-index.json", "geometry-assets.json")
+    return (
+        sha256((_REFERENCE_ROOT / "region-index.json").read_bytes()).hexdigest(),
+        sha256((_REFERENCE_ROOT / "geometry-assets.json").read_bytes()).hexdigest(),
     )
 
 

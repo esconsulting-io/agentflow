@@ -82,9 +82,9 @@ class Mutation:
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M59-a2mdx-runtime-selection",
-        "framework/artifacts/custom_renderer.py",
-        "validate_tree_data(root, {**inline_data, **content})",
-        "pass  # Mutant: omit source-aware runtime selection validation",
+        "framework/artifacts/a2mdx_contract.py",
+        'and not any(option["value"] == value for option in attributes["options"])',
+        "and False  # Mutant: allow choices outside the source's options",
         "Custom artifact content accepts selected values that are absent from the source's allowed options.",
         (
             "tests/unit/framework/test_custom_artifact_renderer.py::"

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_validator
 
 from framework.artifacts.inspection import INSPECT_OPERATION, InspectArtifact, VisualControls
 
@@ -186,6 +186,12 @@ class MapControls:
         return observed.model_dump(mode="json")
 
 
+def _map_text(value: JsonValue) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Map feature IDs and non-null categories must be strings")
+    return value
+
+
 def _validate_layered_state(state: dict, content: dict) -> None:
     from framework.artifacts.map_content import CustomMapBoundary, LayeredMapContent, MapBoundary, RegionMapLayer
 
@@ -211,7 +217,7 @@ def _validate_layered_state(state: dict, content: dict) -> None:
         layer = layers[layer_id]
         key = layer.region_key if isinstance(layer, RegionMapLayer) else layer.id_key
         feature_ids = {
-            row[key]
+            _map_text(row[key])
             for row in saved.datasets[layer.dataset].rows
             if layer.frame_key is None or row[layer.frame_key] == state["frame_id"]
         }
@@ -228,7 +234,7 @@ def _validate_layered_state(state: dict, content: dict) -> None:
                     )
                 )
             elif isinstance(boundary, CustomMapBoundary):
-                feature_ids = {row[boundary.feature_id_key] for row in saved.datasets[boundary.dataset].rows}
+                feature_ids = {_map_text(row[boundary.feature_id_key]) for row in saved.datasets[boundary.dataset].rows}
         if (
             len(selection["feature_ids"]) != len(set(selection["feature_ids"]))
             or not set(selection["feature_ids"]) <= feature_ids
@@ -245,7 +251,10 @@ def _validate_layered_state(state: dict, content: dict) -> None:
         if spec is None or spec.kind != item["kind"]:
             raise ValueError("Filter is not declared by this map layer")
         if item["kind"] == "categorical":
-            categories = {row[item["key"]] for row in saved.datasets[layer.dataset].rows}
+            categories = {
+                None if (value := row[item["key"]]) is None else _map_text(value)
+                for row in saved.datasets[layer.dataset].rows
+            }
             if len(item["values"]) != len(set(item["values"])) or not set(item["values"]) <= categories:
                 raise ValueError("Filter contains unknown category values")
     from framework.artifacts.map_geography import is_ancestor, parent_key, region, region_key

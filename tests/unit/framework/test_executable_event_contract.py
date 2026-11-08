@@ -178,7 +178,7 @@ def test_public_mcp_auth_error_exposes_only_validated_connection_details(error_t
     content = public["content"]
 
     assert content["error_type"] == error_type
-    assert content["error_category"] == "internal_error"
+    assert content["error_category"] == "tool_auth"
     assert content["request_id"] == "mcp-auth-root"
     assert content["details"] == {
         "auth_type": "oauth",
