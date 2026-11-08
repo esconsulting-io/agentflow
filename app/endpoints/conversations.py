@@ -4452,6 +4452,7 @@ async def list_conversations(
             total = await ConversationService.count_conversations(
                 user_id=current_user.user_id,
                 agent_id=agent_id,
+                exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
                 attention_status=attention_status,
                 attention_user_id=current_user.user_id,
                 session=session,

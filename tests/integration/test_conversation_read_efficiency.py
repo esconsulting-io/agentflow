@@ -13,6 +13,7 @@ from app.endpoints import conversations
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
     Agent,
@@ -294,6 +295,31 @@ async def test_agent_inbox_list_and_total_share_a_snapshot_on_one_lease(processi
     db = await get_database()
     principal = authenticated_principal_fixture(user_id=f"snapshot-{uuid4()}", tenant_name=get_current_tenant())
     agent_id = await _seed_filter_agent(db)
+    hidden_id = str(uuid4())
+    async with db.async_session_factory() as session:
+        session.add(
+            Conversation(
+                id=hidden_id,
+                title="Hidden experiment",
+                agent_id=agent_id,
+                owner_user_id=principal.user_id,
+                origin_type=EXPERIMENT_ORIGIN_TYPE,
+                origin_id=str(uuid4()),
+                extra_metadata={},
+            )
+        )
+        await session.flush()
+        session.add(
+            ConversationGrant(
+                id=str(uuid4()),
+                conversation_id=hidden_id,
+                grantee_type="user",
+                grantee_id=principal.user_id,
+                access_level="owner",
+                grant_source="owner",
+            )
+        )
+        await session.commit()
     _commit_a_conversation_after_the_list_read(monkeypatch, db, principal, agent_id)
     engine = db.engine.sync_engine
     leases = []
