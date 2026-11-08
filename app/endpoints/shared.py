@@ -70,7 +70,6 @@ from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
-    ImageGenerationModelId,
     JsonSchemaModelId,
     ReasoningConfig,
     ReasoningEffortValue,
@@ -1938,7 +1937,6 @@ class AgentConfigResponse(BaseModel):
     max_reflection_attempts: int
     # Stored value: null for an inheriting agent, a concrete id when pinned.
     reflection_model: JsonSchemaModelId | None
-    image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None = None
     tenant_configurable_llm: bool
     tool_ids: list[str]
@@ -1975,7 +1973,6 @@ class AgentConfigUpdate(BaseModel):
     # Null is a MEANINGFUL update: switch the agent to inherit the tenant/global
     # judge. Exempted from the null-guard below.
     reflection_model: JsonSchemaModelId | None = None
-    image_generation_model: ImageGenerationModelId | None = None
     reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     tool_ids: list[str] | SkipJsonSchema[None] = None
     kb_ids: list[str] | SkipJsonSchema[None] = None
@@ -1997,7 +1994,6 @@ class AgentConfigUpdate(BaseModel):
             "prompt_chips",
             "mention_type_keys",
             "reflection_model",
-            "image_generation_model",
             "reflection_criteria",
         }
         invalid_fields = sorted(

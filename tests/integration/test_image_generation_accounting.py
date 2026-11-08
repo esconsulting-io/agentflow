@@ -205,8 +205,8 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
     storage.upload_file.assert_awaited_once()
 
 
-async def test_image_model_settings_inherit_override_clear_and_enforce_provider_policy(processing_tenant, monkeypatch):
-    from framework.database.connection import get_async_session, get_database
+async def test_image_tool_uses_tenant_default_or_available_provider(processing_tenant, monkeypatch):
+    from framework.database.connection import get_async_session
     from framework.database.migration_models import Agent
     from framework.services.tenant_llm_service import TenantLLMService
 
@@ -238,26 +238,27 @@ async def test_image_model_settings_inherit_override_clear_and_enforce_provider_
         updated_by="admin",
     )
     # A Google-only tenant can use the shared tool without an OpenAI key.
-    assert await images.resolve_image_generation_model(processing_tenant, agent_id) == "gemini/gemini-3.1-flash-image"
+    assert await images.resolve_image_generation_model(processing_tenant) == "gemini/gemini-3.1-flash-image"
     with pytest.raises(ValueError, match="Configure credentials"):
         await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
     keys["openai"] = "openai-test-only"
     await service.set_default_image_generation_model(
         processing_tenant, "gemini/gemini-3.1-flash-image", updated_by="admin"
     )
-    db = await get_database()
-    configured = await db.update_agent(agent_id, {"image_generation_model": "openai/gpt-image-1.5"})
-    assert configured.image_generation_model == "openai/gpt-image-1.5"
-    assert await images.resolve_image_generation_model(processing_tenant, agent_id) == "openai/gpt-image-1.5"
-    # A disabled explicit override must fail; it must not silently spend with another provider.
+    assert await images.resolve_image_generation_model(processing_tenant) == "gemini/gemini-3.1-flash-image"
+    await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
+    assert await images.resolve_image_generation_model(processing_tenant) == "openai/gpt-image-1.5"
+    # Explicit defaults must fail when disabled, rather than silently change the provider charged.
     async with get_async_session() as session:
         await session.execute(sa.text("UPDATE tenant_config SET llm_disabled_providers='[\"openai\"]'::jsonb"))
         await session.commit()
     with pytest.raises(images.ImageGenerationError, match="disabled or not allowed"):
-        await images.resolve_image_generation_model(processing_tenant, agent_id)
-    cleared = await db.update_agent(agent_id, {"image_generation_model": None})
-    assert cleared.image_generation_model is None
-    assert await images.resolve_image_generation_model(processing_tenant, agent_id) == "gemini/gemini-3.1-flash-image"
+        await images.resolve_image_generation_model(processing_tenant)
+    await service.set_default_image_generation_model(processing_tenant, None, updated_by="admin")
+    assert await images.resolve_image_generation_model(processing_tenant) == "gemini/gemini-3.1-flash-image"
+    await service.set_default_image_generation_model(
+        processing_tenant, "gemini/gemini-3.1-flash-image", updated_by="admin"
+    )
     # Removing an image from platform availability must disable even a saved tenant default.
     await service.set_model_availability(
         processing_tenant,
@@ -266,6 +267,6 @@ async def test_image_model_settings_inherit_override_clear_and_enforce_provider_
         updated_by="admin",
     )
     with pytest.raises(images.ImageGenerationError, match="disabled or not allowed"):
-        await images.resolve_image_generation_model(processing_tenant, agent_id)
+        await images.resolve_image_generation_model(processing_tenant)
     with pytest.raises(ValueError, match="does not support image generation"):
         await service.set_default_image_generation_model(processing_tenant, "openai/gpt-5.4-mini", updated_by="admin")

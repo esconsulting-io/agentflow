@@ -204,7 +204,6 @@ async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(m
             retrieval_mode="both",
             max_reflection_attempts=3,
             reflection_model=None,
-            image_generation_model=None,
             reflection_criteria=None,
         )
         for name in implementations

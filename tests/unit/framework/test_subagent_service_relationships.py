@@ -95,7 +95,6 @@ class _DbAgent:
     retrieval_mode: str = "both"
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
-    image_generation_model: str | None = None
     reflection_criteria: str | None = None
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None

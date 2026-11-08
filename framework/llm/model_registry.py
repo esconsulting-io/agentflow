@@ -1885,7 +1885,9 @@ def _validate_llm_config_values(
             allow_none=False,
         )
         if get_model_category(config["model"]) != "chat":
-            raise ValueError(f"{field_name}.model must be a chat model; configure image_generation_model separately")
+            raise ValueError(
+                f"{field_name}.model must be a chat model; configure the tenant image-generation model separately"
+            )
     if "temperature" in config:
         temperature = config["temperature"]
         if isinstance(temperature, bool) or not isinstance(temperature, int | float):

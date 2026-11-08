@@ -123,7 +123,7 @@ Invite the bot to the test channel and create the Slack user link before testing
 
 Image models use the existing model catalog, tenant provider integrations, allowlists, and credential policy. Supported catalog entries are OpenAI GPT Image 1.5 and Google Gemini 3.1 Flash Image. Vision input support alone does not make a model capable of generating images.
 
-Choose a tenant default in LLM settings or an override in the agent settings. Clearing the override restores tenant selection. If neither is selected, the tool chooses an available image-generation model using the tenant's existing provider configuration. An explicitly selected model with unavailable credentials or a disabled provider fails clearly; it does not silently switch providers. The agent's conversational model is independent of its image model.
+Choose a tenant default in Model Access, or leave it unset for automatic selection. The shared `generate_image` tool selects only an enabled image model with available credentials under the tenant's key-source policy; OpenAI is not required. Agents have no image-model setting. An explicitly selected model with unavailable credentials or a disabled provider fails clearly; it does not silently switch providers. The agent's conversational model is independent of its image model.
 
 The tool accepts `size`, `quality`, `aspect_ratio`, `background`, and `output_format`. Supported values and defaults come from the selected model's catalog capabilities; incompatible options fail before provider dispatch. Each call generates one image. Existing provider admission and durable usage settlement capture actual input, text/thinking output, and image-output token charges. Timeouts are not automatically retried.
 
@@ -155,7 +155,7 @@ Shared settings remain `SLACK_EVENT_MAX_AGE_SECONDS`, `SLACK_BROAD_MENTION_POLIC
 
 Migration `0313_slack_bots` preserves the original app's encrypted credentials and installation identities in a default binding to its existing MainAgent. It scopes existing receipts, OAuth states, and threads to that binding, namespaces conversation origins without changing conversation IDs or owners, and upgrades pending outbox payloads.
 
-Migration `0314_image_model_settings` adds nullable tenant-default and agent-override image model settings; existing agents retain automatic selection until configured.
+Migration `0325_tool_owned_image_model` moves an unambiguous existing agent choice to the tenant default and removes agent overrides. Conflicting saved choices stop migration for an explicit administrator decision. Unset defaults retain automatic provider-aware selection.
 
 Use a **strict maintenance** deployment: pause/drain old web, Socket Mode, and background workers before applying the migration, then start the matching new versions together. Old writers cannot insert into the new non-null bot ID columns. Drain or resolve interrupted paid provider attempts using the existing accounting runbook; do not automatically regenerate them.
 

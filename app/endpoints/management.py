@@ -479,7 +479,6 @@ def _build_agent_config_response(
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         reflection_model=config.reflection_model,
-        image_generation_model=config.image_generation_model,
         reflection_criteria=config.reflection_criteria,
         tenant_configurable_llm=config.tenant_configurable_llm,
         tool_ids=visible_tool_ids,
@@ -1304,7 +1303,6 @@ async def _apply_agent_config_updates(
                 "enable_reflection",
                 "max_reflection_attempts",
                 "reflection_model",
-                "image_generation_model",
                 "reflection_criteria",
                 "llm_config",
             }
@@ -1328,8 +1326,6 @@ async def _apply_agent_config_updates(
     if prompt_chips_was_set and config_update.prompt_chips is None:
         updates["prompt_chips"] = None
     # Explicit null on model overrides restores inheritance; preserve it through exclude_none.
-    if "image_generation_model" in config_update.model_fields_set:
-        updates["image_generation_model"] = config_update.image_generation_model
     if "reflection_model" in config_update.model_fields_set and config_update.reflection_model is None:
         updates["reflection_model"] = None
     # Explicit null or empty string on reflection_criteria means "clear the rubric

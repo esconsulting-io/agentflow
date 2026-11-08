@@ -12,14 +12,12 @@ import httpx
 from httpx import AsyncClient
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
-import sqlalchemy as sa
 
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch_attempt
 from framework.billing.provider_rate_cards import price_provider_rate_card
-from framework.database.connection import get_async_session
-from framework.database.migration_models import Agent, LLMConfigurationModel
+from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions
 from framework.llm.litellm_service import (
     LLMUsageAccountingError,
@@ -70,17 +68,9 @@ async def available_image_generation_models(
     return available
 
 
-async def resolve_image_generation_model(tenant_id: str, agent_id: str) -> str:
-    async with get_async_session() as session:
-        agent_model = (
-            await session.execute(
-                sa.select(Agent.image_generation_model).where(Agent.id == agent_id, Agent.is_active.is_(True))
-            )
-        ).one_or_none()
-    if agent_model is None:
-        raise ImageGenerationError("Image generation requires an active agent.")
+async def resolve_image_generation_model(tenant_id: str) -> str:
     configurations, policy, _ = await get_tenant_llm_service().get_model_configuration_snapshot(tenant_id)
-    requested = agent_model[0] if agent_model[0] is not None else policy.default_image_generation_model
+    requested = policy.default_image_generation_model
     if requested is not None:
         validate_image_generation_model_id(requested)
         if not policy.is_model_enabled(requested):

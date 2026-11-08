@@ -43,7 +43,6 @@ def sub_agent(
     max_reflection_attempts: int | None = None,
     reflection_model: str | None = None,
     tenant_configurable_llm: bool = False,
-    image_generation_model: str | None = None,
     require_approval: ApprovalConfigInput = False,
     evictable: bool | None = None,
     progress_updates: tuple[Any, ...] | list[Any] = (),
@@ -99,7 +98,6 @@ def sub_agent(
             label=label,
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
-            image_generation_model=image_generation_model,
             additional_context_for_prompt=additional_context_for_prompt,
             llm_config=build_llm_config(
                 llm_config if llm_config is not None else {},

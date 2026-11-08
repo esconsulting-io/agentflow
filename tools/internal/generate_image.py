@@ -58,7 +58,7 @@ async def generate_image(
         raise ToolError("Image generation requires a conversation.", tool_name="generate_image")
     if not prompt.strip() or not title.strip():
         raise ToolError("A prompt and title are required.", tool_name="generate_image")
-    model = await resolve_image_generation_model(identity.tenant_id, identity.agent_id)
+    model = await resolve_image_generation_model(identity.tenant_id)
     image = await generate_image_bytes(
         model=model,
         options=ImageGenerationOptions(

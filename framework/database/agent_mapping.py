@@ -57,7 +57,6 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         enable_reflection=db_agent.enable_reflection,
         max_reflection_attempts=db_agent.max_reflection_attempts,
         reflection_model=db_agent.reflection_model,
-        image_generation_model=db_agent.image_generation_model,
         reflection_criteria=db_agent.reflection_criteria,
         knowledge_bases=None,
         keep_messages=db_agent.keep_messages,

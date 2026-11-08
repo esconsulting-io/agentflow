@@ -143,7 +143,6 @@ class _AgentCatalogMixin:
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
             reflection_model=agent.reflection_model,
-            image_generation_model=agent.image_generation_model,
             reflection_criteria=agent.reflection_criteria,
             keep_messages=agent.keep_messages,
             extra_metadata={
@@ -633,7 +632,6 @@ class _AgentCatalogMixin:
                             "max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS
                         ),
                         reflection_model=agent_data.get("reflection_model"),
-                        image_generation_model=agent_data.get("image_generation_model"),
                         reflection_criteria=agent_data.get("reflection_criteria"),
                         keep_messages=agent_data.get("keep_messages", 5),
                         extra_metadata=agent_data.get("metadata"),

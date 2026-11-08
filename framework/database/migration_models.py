@@ -281,7 +281,6 @@ class Agent(Base):
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
     reflection_model = Column(String(255), nullable=True, default=None)
-    image_generation_model = Column(String(255), nullable=True)
     reflection_criteria = Column(Text, nullable=True)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)

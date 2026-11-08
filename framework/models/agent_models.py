@@ -21,7 +21,6 @@ from config.settings import (
 )
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
-    ImageGenerationModelId,
     JsonSchemaModelId,
     build_llm_config,
     validate_top_p_capability,
@@ -136,7 +135,6 @@ class AgentConfig(BaseAgentInfo):
     # ``None`` (the default) inherits the tenant/global reflection judge model;
     # a concrete id pins this agent's judge (validated schema-capable).
     reflection_model: JsonSchemaModelId | None = None
-    image_generation_model: ImageGenerationModelId | None = None
     # Per-agent addendum appended to the reflection judge rubric. ``None`` (or an
     # empty string) leaves the platform rubric byte-identical.
     reflection_criteria: ReflectionCriteria | None = None
