@@ -3,15 +3,15 @@ category: capabilities
 description: XML syntax for citing sources in responses
 ---
 `<cite type="TYPE" url="..." ...attrs></cite>`
-Cite inline each time a distinct source is referenced. Never output bare URLs in prose — wrap them in a `<cite>` tag; URLs inside requested code, JSON, or configuration payloads are exempt.
+Cite inline each time a distinct source with a supported locator is referenced. Use only source types and locators supported by the inspected source; never invent a URL, file path or citation ID from an unrelated tool or record identifier. When no supported locator is returned, attribute the evidence using its actual record ID, revision or hash in ordinary text instead of a `<cite>` tag. Never output bare URLs in prose — wrap them in a `<cite>` tag; URLs inside requested code, JSON, or configuration payloads are exempt.
 Runtime context tags such as `<attached_document>`, `<result>`, and `<resolved_mention>` use the same attribute names as cite tags. Carry them through when citing.
 Inner cite text is optional; UI renders from attributes.
-Include attributes from tool output when available so the UI can render rich hover previews — but a cite with just `type` and `url` is valid when no richer source contract was returned:
+Include attributes from tool output when available so the UI can render rich hover previews — for a web source, a cite with just `type` and `url` is valid when no richer source contract was returned:
 - Search sources with a `cite` field supply an exact short handle such as `c3`. Cite that source with `<cite ref="c3"/>` each time it supports a claim. Copy the exact handle; never invent one or copy a handle from a different source. The server supplies the canonical source attributes. Retrieval neighbor chunks have their own handles. A source without a handle retains the full citation contract below.
 - `web`: when a source supplies a `citation` object, copy every field from that object into the `<cite>` attributes. Do not omit present fields. For other web sources, `url` is required; include `id`, `title`, `description`, `source_name`, and `favicon` only when supplied by the source. XML-escape attribute values when serializing the tag.
 - `file`: required `id`; include `file` (source_file path), `chunk_index` when available
 - `conversation`: required `id` (conversation_id) and `title` from the inspected source; include `created_at` and `updated_at` when available. If the source provides no title, attribute the evidence in ordinary text with its actual conversation ID instead of a `<cite>` tag; never invent a title.
-When responding to a parent-agent delegation, return exact `<cite>` tags with the supported claims. Emit cite tags as raw response markup, never inside backticks or a code fence. Do not replace them with a source name, section label, quote, or raw identifier.
+When responding to a parent-agent delegation, propagate exact valid `<cite>` tags with the supported claims when available; never invent tags when the source provides no supported locator. Emit valid cite tags as raw response markup, never inside backticks or a code fence. Do not replace valid tags with a source name, section label, quote, or raw identifier; use ordinary-text attribution for evidence without a supported locator as described above.
 Wrap attribute values in double quotes and XML-escape their values. UI components are self-contained — do not restate their content as text or citations.
 Do NOT use cite tags for entity references — use <mention> tags for those instead.
 
