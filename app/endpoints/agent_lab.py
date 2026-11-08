@@ -18,6 +18,8 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
+from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
 from app.endpoints.conversation_title_generation import (
     generate_title_background,
     log_title_generation_error,
@@ -26,7 +28,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
-from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock
+from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock, _validate_attachment_id_list
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
@@ -216,6 +218,7 @@ class AgentLabMessage(BaseModel):
     prompt: str
     created_at: str
     responses: list[AgentLabMessageResponse]
+    attachments: list[AttachmentFileMetadataResponse] = Field(default_factory=list)
 
 
 class AgentLabSession(BaseModel):
@@ -294,6 +297,7 @@ class AgentLabSeed(BaseModel):
     prompt: str
     response: str
     source_runtime_defaults: AgentRuntimeOverrides | None = None
+    attachments: list[AttachmentFileMetadataResponse] = Field(default_factory=list)
 
 
 class AgentLabSeedAudit(BaseModel):
@@ -350,12 +354,24 @@ class AgentLabCandidateMutationRequest(BaseModel):
 class AgentLabCreateMessageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    message: str = Field(..., max_length=_PROMPT_MAX_CHARS)
+    message: str = Field(default="", max_length=_PROMPT_MAX_CHARS)
+    attachment_ids: list[str] | None = None
+
+    @field_validator("attachment_ids")
+    @classmethod
+    def validate_attachment_ids(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_attachment_id_list(value)
 
     @field_validator("message")
     @classmethod
     def validate_message(cls, value: str) -> str:
-        return _validate_exact_string(value, "message", max_chars=_PROMPT_MAX_CHARS)
+        return _validate_exact_string(value, "message", max_chars=_PROMPT_MAX_CHARS) if value else value
+
+    @model_validator(mode="after")
+    def require_content(self) -> AgentLabCreateMessageRequest:
+        if not self.message and not self.attachment_ids:
+            raise ValueError("A message or attachments are required")
+        return self
 
 
 class AgentLabCreateMessageResponse(BaseModel):
@@ -854,6 +870,7 @@ async def _session_messages(
                 prompt=part.content or "",
                 created_at=_iso(part.started_at or part.completed_at),
                 responses=responses,
+                attachments=metadata.get("attachments", []),
             )
         )
     return messages, has_more
@@ -897,7 +914,10 @@ async def _load_agent_lab_seed(
         or user_part.part_type != "user"
         or user_part.seq >= assistant_part.seq
         or not isinstance(user_part.content, str)
-        or not user_part.content.strip()
+        or (
+            not user_part.content.strip()
+            and not (user_part.enrichment_data is not None and user_part.enrichment_data.get("attachments"))
+        )
     ):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Source prompt is unavailable")
     if len(user_part.content) > _PROMPT_MAX_CHARS:
@@ -929,6 +949,12 @@ async def _load_agent_lab_seed(
         if source_agent is not None:
             source_runtime_defaults = _runtime_defaults_from_agent_config(source_agent)
 
+    source_attachment_ids = (
+        [item["file_id"] for item in user_part.enrichment_data.get("attachments", [])]
+        if user_part.enrichment_data is not None
+        else []
+    )
+    source_attachments = await gather_authorized_attachment_metadata_by_file_id(source_attachment_ids, current_user)
     return AgentLabSeed(
         source_conversation_id=source_conversation.id,
         source_assistant_part_id=assistant_part.id,
@@ -937,6 +963,7 @@ async def _load_agent_lab_seed(
         prompt=user_part.content,
         response=assistant_part.content,
         source_runtime_defaults=source_runtime_defaults,
+        attachments=[_attachment_file_metadata_response(item) for item in source_attachments.values()],
     )
 
 
@@ -1013,6 +1040,7 @@ async def _create_seeded_agent_lab_message(
         message_id=message_id,
         prompt=seed.prompt,
         stored_responses=stored_responses,
+        attachments=seed.attachments,
     )
 
 
@@ -1276,6 +1304,7 @@ async def _persist_agent_lab_message(
     message_id: str,
     prompt: str,
     stored_responses: list[AgentLabStoredMessageResponse],
+    attachments: list[AttachmentFileMetadataResponse] | None = None,
 ) -> AgentLabMessage:
     has_observed_response = any(response.observed for response in stored_responses)
     await ConversationService.add_system_event_part(
@@ -1286,11 +1315,13 @@ async def _persist_agent_lab_message(
             _AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT,
             "message_id": message_id,
             "responses": [_stored_message_response_payload(response) for response in stored_responses],
+            **({"attachments": [item.model_dump() for item in attachments]} if attachments else {}),
         },
     )
     return AgentLabMessage(
         id=message_id,
         prompt=prompt,
+        attachments=attachments or [],
         created_at=_iso(datetime.now(timezone.utc)),
         responses=[
             AgentLabMessageResponse(
@@ -2926,6 +2957,8 @@ async def create_agent_lab_message(
             detail="Agent Lab message must select at least one configured run",
         )
 
+    attachment_metadata = await gather_authorized_attachment_metadata_by_file_id(request.attachment_ids, current_user)
+    attachments = [_attachment_file_metadata_response(item) for item in attachment_metadata.values()]
     message_id = f"labmsg_{uuid.uuid4().hex}"
     runtime_overrides_by_candidate_id = {candidate.id: candidate.runtime_overrides for candidate in candidates}
     stored_response_messages = [
@@ -2941,6 +2974,7 @@ async def create_agent_lab_message(
         message_id=message_id,
         prompt=request.message,
         stored_responses=stored_response_messages,
+        attachments=attachments,
     )
     await _schedule_agent_lab_title_generation(
         conversation, request.message, user_id=current_user.user_id, budget_context=current_user.runtime_budget_context

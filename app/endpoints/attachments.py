@@ -87,6 +87,16 @@ class AttachmentFileMetadataResponse(BaseModel):
     content_type: str | None
 
 
+def _attachment_file_metadata_response(metadata: dict[str, Any]) -> AttachmentFileMetadataResponse:
+    return AttachmentFileMetadataResponse(
+        file_id=metadata["file_id"],
+        original_name=metadata["original_name"],
+        file_type=metadata["file_type"],
+        file_size=metadata["file_size"],
+        content_type=metadata.get("content_type"),
+    )
+
+
 def _attachment_response(metadata: dict[str, Any]) -> AttachmentResponse:
     return AttachmentResponse(
         file_id=metadata["file_id"],
@@ -708,13 +718,7 @@ async def get_universal_attachment_file_metadata(
 ) -> AttachmentFileMetadataResponse:
     """Read display metadata without loading or parsing stored file content."""
     metadata = await get_authorized_attachment_metadata(file_id, current_user, artifact_id=artifact_id)
-    return AttachmentFileMetadataResponse(
-        file_id=metadata["file_id"],
-        original_name=metadata["original_name"],
-        file_type=metadata["file_type"],
-        file_size=metadata["file_size"],
-        content_type=metadata.get("content_type"),
-    )
+    return _attachment_file_metadata_response(metadata)
 
 
 @universal_router.get("/{file_id}")

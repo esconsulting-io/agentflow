@@ -182,3 +182,41 @@ async def test_lab_history_reads_latest_exact_message_state_in_one_lease(lab_row
     assert await get_agent_lab_run_states({}) == {}
     async with db.async_session_factory() as session:
         assert len((await session.execute(select(ConversationRun.id))).all()) == lane_count * 4
+
+
+async def test_lab_powerpoint_prompt_snapshots_survive_database_reload(lab_rows):
+    from app.endpoints.attachments import AttachmentFileMetadataResponse
+
+    db = await get_database()
+    session_id = f"lab_attachments_{uuid4().hex}"
+    lab_rows["conversations"].append(session_id)
+    async with db.async_session_factory() as session:
+        session.add(
+            Conversation(
+                id=session_id,
+                owner_user_id="lab-attachment-owner",
+                origin_type="agent_lab",
+                title="Attachment comparison",
+            )
+        )
+        await session.commit()
+    attachment = AttachmentFileMetadataResponse(
+        file_id=str(uuid4()),
+        original_name="comparison.pptx",
+        file_type=".pptx",
+        file_size=1200,
+        content_type=None,
+    )
+    created = await agent_lab._persist_agent_lab_message(
+        session_id=session_id,
+        message_id=f"labmsg_{uuid4().hex}",
+        prompt="Inspect both slides",
+        stored_responses=[],
+        attachments=[attachment],
+    )
+    reloaded, has_more = await agent_lab._session_messages(session_id, [])
+    assert has_more is False
+    assert len(reloaded) == 1
+    assert reloaded[0].id == created.id
+    assert reloaded[0].attachments == [attachment]
+    assert reloaded[0].prompt == "Inspect both slides"

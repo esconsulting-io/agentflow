@@ -1287,7 +1287,7 @@ def test_agent_lab_should_auto_title_stops_after_generated_title():
 
 
 @pytest.mark.asyncio
-async def test_session_messages_limits_system_event_parts(monkeypatch):
+async def test_session_messages_limits_system_event_parts(monkeypatch, lab_attachment):
     captured_kwargs = {}
     now = datetime.now(timezone.utc)
 
@@ -1304,6 +1304,7 @@ async def test_session_messages_limits_system_event_parts(monkeypatch):
                     "agent_lab_event": "message",
                     "message_id": f"msg_{index}",
                     "responses": [],
+                    "attachments": [lab_attachment],
                 },
             )
             for index in range(101)
@@ -1316,6 +1317,7 @@ async def test_session_messages_limits_system_event_parts(monkeypatch):
 
     messages, has_more = await _session_messages("conv_lab", [])
 
+    assert messages[0].attachments[0].original_name == "comparison.pptx"
     assert len(messages) == 100
     assert messages[0].id == "msg_0"
     assert messages[-1].id == "msg_99"
@@ -1412,7 +1414,10 @@ async def test_session_messages_preserves_observed_response_without_a_run(monkey
 
 
 @pytest.mark.asyncio
-async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_response(monkeypatch):
+@pytest.mark.parametrize("with_attachment", [False, True])
+async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_response(
+    monkeypatch, lab_attachment, with_attachment
+):
     now = datetime.now(timezone.utc)
     source_conversation = ConversationData(
         id="source-conversation",
@@ -1456,6 +1461,10 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
         get_latest_user_part,
     )
 
+    if with_attachment:
+        user_part.enrichment_data = {"attachments": [{"file_id": lab_attachment["file_id"]}]}
+    authorize = AsyncMock(return_value={lab_attachment["file_id"]: lab_attachment} if with_attachment else {})
+    monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", authorize)
     seed = await _load_agent_lab_seed(
         AgentLabSeedRequest(
             source_conversation_id=source_conversation.id,
@@ -1466,6 +1475,8 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
         SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
+    assert [file.file_id for file in seed.attachments] == ([lab_attachment["file_id"]] if with_attachment else [])
+    authorize.assert_awaited_once()
     assert seed.prompt == user_part.content
     assert seed.response == assistant_part.content
     assert seed.source_agent_id == "agent-main"
@@ -2133,7 +2144,7 @@ async def test_cleanup_agent_lab_conversations_skips_missing_conversations(monke
 
 
 @pytest.mark.asyncio
-async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
+async def test_create_message_returns_timezone_aware_created_at(monkeypatch, lab_attachment):
     now = datetime.utcnow()
     session = ConversationData(
         id="conv_lab",
@@ -2182,8 +2193,10 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
     monkeypatch.setattr("app.endpoints.agent_lab.logger.info", info)
 
+    metadata = AsyncMock(return_value={lab_attachment["file_id"]: lab_attachment})
+    monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", metadata)
     response = await create_agent_lab_message(
-        AgentLabCreateMessageRequest(message="Compare these"),
+        AgentLabCreateMessageRequest(attachment_ids=[lab_attachment["file_id"]]),
         "conv_lab",
         SimpleNamespace(user_id="auth0|user", runtime_budget_context=None),
     )
@@ -2203,6 +2216,13 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
             "candidate_count": 2,
         },
     )
+
+    assert response.message.attachments[0].file_id == lab_attachment["file_id"]
+    assert (
+        add_system_event_part.await_args.kwargs["extra_metadata"]["attachments"][0]["original_name"]
+        == "comparison.pptx"
+    )
+    metadata.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -3269,3 +3289,43 @@ async def test_update_candidate_overrides_validates_reasoning_and_preserves_type
         )
 
     update_conversation.assert_not_awaited()
+
+
+@pytest.fixture
+def lab_attachment():
+    return {
+        "file_id": "94ac076b-2cf1-4774-9f81-fabbdce424ef",
+        "original_name": "comparison.pptx",
+        "file_type": ".pptx",
+        "file_size": 1200,
+        "content_type": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_lab_attachment_authorization_precedes_prompt_persistence(monkeypatch, lab_attachment):
+    principal = SimpleNamespace(user_id="test-user")
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._stored_candidates", lambda _: [SimpleNamespace(id="lane", runtime_overrides=None)]
+    )
+    authorize = AsyncMock(side_effect=HTTPException(status_code=404, detail="Attachment not found"))
+    persist = AsyncMock()
+    monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", authorize)
+    monkeypatch.setattr("app.endpoints.agent_lab._persist_agent_lab_message", persist)
+    with pytest.raises(HTTPException) as error:
+        await create_agent_lab_message(
+            AgentLabCreateMessageRequest(message="Inspect", attachment_ids=[lab_attachment["file_id"]]),
+            "lab",
+            principal,
+        )
+    assert error.value.status_code == 404
+    authorize.assert_awaited_once_with([lab_attachment["file_id"]], principal)
+    persist.assert_not_awaited()
+
+
+@pytest.mark.parametrize("attachment_ids", [["bad-id"], ["94ac076b-2cf1-4774-9f81-fabbdce424ef"] * 2])
+def test_lab_rejects_invalid_attachment_sets(attachment_ids):
+    with pytest.raises(ValueError):
+        AgentLabCreateMessageRequest(message="Inspect", attachment_ids=attachment_ids)
