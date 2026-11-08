@@ -95,5 +95,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": title,
         "subtitle": " · ".join(subtitle_parts) if subtitle_parts else "Generated podcast episode",
-        "content_preview": preview[:200],
+        "preview": preview[:200],
     }

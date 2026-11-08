@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -611,6 +612,41 @@ def test_artifact_action_event_builder_does_not_mutate_summarizer_result() -> No
     assert len(events) == 1
     assert shared_summary == {"subject": "Hello"}
     assert events[0]["part_id"] == "ctx_action_art_1_sent"
+
+
+def test_replay_summary_lifts_preview_beside_summary_without_mutating_result() -> None:
+    spec = _context_spec()
+    artifact = _content_artifact("draft_email", {})
+    summary = {"title": "Hello", "to": "alice@example.com", "preview": "Hi there"}
+
+    assert json.loads(artifact_service_module._serialize_replay_summary(summary)) == {
+        "summary": {"title": "Hello", "to": "alice@example.com"},
+        "preview": "Hi there",
+    }
+    events = artifact_service_module._build_artifact_summary_events_from_spec(
+        spec,
+        lambda _content: summary,
+        artifact,
+        {},
+        {"sent": True},
+    )
+    assert '"summary": {"title": "Hello", "to": "alice@example.com"}, "preview": "Hi there"' in events[0]["content"]
+    assert summary["preview"] == "Hi there"
+
+
+def test_replay_summary_without_preview_key_stays_flat() -> None:
+    summary = {"title": "Tenant card", "rows": 3}
+
+    assert artifact_service_module._serialize_replay_summary(summary) == json.dumps(summary)
+
+
+def test_replay_summary_over_cap_falls_back_to_title_stub() -> None:
+    oversized = "x" * artifact_service_module._MAX_ARTIFACT_REPLAY_SUMMARY_BYTES
+
+    assert json.loads(artifact_service_module._serialize_replay_summary({"title": "Big", "preview": oversized})) == {
+        "title": "Big",
+        "summary_omitted": "artifact summary exceeded replay size limit",
+    }
 
 
 async def test_artifact_service_conditional_action_state_records_events_when_state_matches(

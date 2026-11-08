@@ -89,7 +89,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "cc": content.get("cc") or None,
         "bcc": content.get("bcc") or None,
         "subject": subject,
-        "body_preview": body_preview[:_MAX_BODY_PREVIEW_CHARS],
+        "preview": body_preview[:_MAX_BODY_PREVIEW_CHARS],
     }
     reply_to_email_id = content.get("reply_to_email_id")
     if reply_to_email_id:

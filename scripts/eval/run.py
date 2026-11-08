@@ -1074,7 +1074,7 @@ def _merge_draft_email_content(
         merged.get("body"),
         fetched.get("body") if isinstance(fetched, dict) else None,
         streamed.get("body") if isinstance(streamed, dict) else None,
-        preview.get("body_preview") if isinstance(preview, dict) else None,
+        preview.get("preview") if isinstance(preview, dict) else None,
     )
     if preferred_body:
         merged["body"] = preferred_body
@@ -1090,7 +1090,7 @@ def _merge_draft_email_content(
         preview_to = preview.get("to")
         if not merged.get("to") and isinstance(preview_to, str) and preview_to.strip() and preview_to != "?":
             merged["to"] = preview_to.strip()
-        body_preview = preview.get("body_preview")
+        body_preview = preview.get("preview")
         if not merged.get("body") and isinstance(body_preview, str) and body_preview.strip():
             merged["body"] = body_preview.strip()
     return merged if _artifact_content_is_usable("draft_email", merged) else None
@@ -1105,7 +1105,7 @@ def _summarize_artifact_content(
     """Build a human-readable summary from artifact content for eval scoring."""
     if artifact_type == "draft_email":
         if isinstance(preview, dict):
-            body_preview = preview.get("body_preview")
+            body_preview = preview.get("preview")
             if not content.get("body") and isinstance(body_preview, str) and body_preview.strip():
                 content = {**content, "body": body_preview.strip()}
         parts = []

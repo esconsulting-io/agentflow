@@ -160,7 +160,7 @@ def extract_artifact_snapshot_from_events(events: list[dict[str, Any]], artifact
             preview = None
         preferred = _preferred_email_body(
             artifact_content.get("body"),
-            None if preview is None else preview.get("body_preview"),
+            None if preview is None else preview.get("preview"),
         )
         if preferred:
             email_bodies.append(preferred)
@@ -180,7 +180,7 @@ def extract_artifact_snapshot_from_events(events: list[dict[str, Any]], artifact
         best["content"] = {**best["content"], "body": best_email_body}
         preview = best.get("preview")
         if isinstance(preview, dict):
-            best["preview"] = {**preview, "body_preview": best_email_body}
+            best["preview"] = {**preview, "preview": best_email_body}
     return best
 
 

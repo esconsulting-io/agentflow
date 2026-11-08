@@ -26,7 +26,7 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "description": "Draft clear customer communications.",
         "body": "Use this skill when drafting customer communications.",
         "tags": [],
-        "files": [],
+        "files": {},
     },
     "draft_tool": {
         "name": "lookup_account",

@@ -123,7 +123,7 @@ Three facets, one declaration:
 - **Cached-result sources** — `cache_ref_sources` names the cached tools whose results `<artifact_type ref="cr_..." />` may expand; a cache id from any other tool is fed back to the agent.
 - **Cached-result shape** — `cache_ref_normalizer` is an optional synchronous, no-I/O transform from cached tool output to canonical artifact content before `<artifact_type ref="cr_..." />` expansion.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
-- **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
+- **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews: a non-empty `title` (the chip), facts about the content, and a `preview` key holding a short verbatim excerpt when the artifact has previewable content. On replay the model sees `{"summary": {...}, "preview": ...}`; above 8 KiB the whole dict is replaced by a title-only stub, so keep the excerpt small.
 
 The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/api/v1/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
 

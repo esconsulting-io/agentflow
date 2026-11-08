@@ -42,7 +42,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": title,
         "step_count": len(steps),
-        "steps": [
+        "preview": [
             f"[{step.get('status', 'unknown')}] {step.get('id', '?')}: {step.get('content', '?')}" for step in steps
         ],
     }

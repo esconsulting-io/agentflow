@@ -1020,7 +1020,7 @@ def test_extract_artifact_content_from_events_keeps_email_body_over_complete_not
                     "cc": "bradley.miller@adams-group.example, rebecca.martinez@adams-group.example",
                 },
                 "state": {"stream_status": "complete"},
-                "preview": {"body_preview": notes},
+                "preview": {"preview": notes},
             },
         },
     ]

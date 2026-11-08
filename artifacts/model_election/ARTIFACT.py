@@ -49,4 +49,9 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "vote_count": len(votes),
         "phase": phase,
         "tally": tally if isinstance(tally, dict) else None,
+        "preview": [
+            f"{turn.get('speaker', '?')}: {str(turn.get('argument') or '')[:120]}"
+            for turn in turns[:5]
+            if isinstance(turn, dict)
+        ],
     }

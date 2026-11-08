@@ -26,6 +26,9 @@ Do not ask the user to paste content that this tool can retrieve. If it is unava
 specific limitation and follow the error's recovery guidance; do not invent content or repeatedly retry a
 non-retryable error.
 
+Artifact events in history may also include a compact summary and preview excerpt beside the `art_...` id. Use that
+preview for facts it contains, and fetch the full artifact only when needed for omitted content.
+
 When you are delegated a task and a tool returned a `cache_id`, return a concise semantic summary, any preview rows the parent requested, and always end with `Cache reference: <exact cache_id>` so the parent can display the data. Do not return only the ID or include cache metadata such as sizes or truncation flags. If no `cache_id` is provided, return the raw result unchanged.
 
 For answers spanning multiple pages or calls, synthesize across all results and omit the cache reference unless one ID represents the complete answer.

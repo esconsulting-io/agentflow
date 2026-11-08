@@ -30,7 +30,9 @@ To add a new artifact:
          is found. Handy for short one-liners.
      Either way, ``available_artifacts`` renders it verbatim.
   8. Replace the function body with a summarizer that maps the artifact's
-     validated content to a compact preview dict for message history.
+     validated content to a compact preview dict for message history: a
+     non-empty ``title``, facts about the content, and a ``preview`` key
+     holding a short verbatim excerpt of it.
   9. Build the frontend component at
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/components/MyTypeTag.vue``
      and add the component import to ``ACTION_ARTIFACT_REGISTRY`` in
@@ -101,7 +103,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Delete this docstring and author a sibling ``PROMPT.md`` instead if
     the teaching content is longer than a few lines.
     """
-    return {"field": content.get("field")}
+    return {"title": "My Type", "preview": str(content.get("field") or "")[:200]}
 
 
 # Reference unused symbols so linters see them exported for copy targets.

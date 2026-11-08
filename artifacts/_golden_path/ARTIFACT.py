@@ -39,5 +39,6 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     body = str(content.get("body") or "")
     return {
         "title": title,
-        "subtitle": body[:80] if body else "Draft note",
+        "subtitle": f"{len(body.split())} word note" if body else "Draft note",
+        "preview": body[:200],
     }

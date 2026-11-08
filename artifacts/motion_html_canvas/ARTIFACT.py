@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 from artifacts.motion_html_canvas.progress import MOTION_HTML_CANVAS_PROGRESS_UPDATES
 from framework.artifacts import StateAction, artifact
+from framework.artifacts.preview import html_outline
 
 
 class MotionHtmlCanvasContent(BaseModel):
@@ -59,4 +60,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "subtitle": " · ".join(bits),
         "duration_seconds": duration,
         "frame_count": frame_count,
+        "preview": html_outline(content.get("html"))[0],
     }

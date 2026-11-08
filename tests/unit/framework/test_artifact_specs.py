@@ -147,6 +147,7 @@ def test_model_council_summary_reports_real_round_count_only():
             "phase": "round_3",
             "cast": [{"name": "Hypatia"}],
             "turns": [{"round": 1}],
+            "synthesis": "Use a staged rollout.",
         }
     )
 
@@ -156,6 +157,7 @@ def test_model_council_summary_reports_real_round_count_only():
     assert preview["deliberation_style"] == "skeptical"
     assert preview["judgment_type"] == ["majority_opinion", "dissenting_opinion"]
     assert preview["council_names"] == ["Hypatia"]
+    assert preview["preview"] == "Use a staged rollout."
 
     malformed_preview = _summarize_model_council({"question": "Should we migrate?", "rounds": True})
     assert malformed_preview["rounds"] is None
@@ -169,7 +171,7 @@ def test_model_election_summary_reports_tally_and_votes():
             "options": ["Ship", "Wait"],
             "phase": "complete",
             "cast": [{"name": "Socrates"}],
-            "turns": [{"round": 1}],
+            "turns": [{"round": 1, "speaker": "Socrates", "argument": "Ship after the staged pilot."}],
             "votes": [{"speaker": "Socrates", "vote": "Ship", "status": "cast"}],
             "tally": {
                 "total_ballots": 1,
@@ -189,6 +191,7 @@ def test_model_election_summary_reports_tally_and_votes():
     assert preview["council_names"] == ["Socrates"]
     assert preview["turn_count"] == 1
     assert preview["vote_count"] == 1
+    assert preview["preview"] == ["Socrates: Ship after the staged pilot."]
 
 
 @pytest.mark.asyncio
@@ -336,7 +339,7 @@ class TestSummarizeDraftPlan:
         assert result["title"] == "Quarterly Review Plan"
         assert result["step_count"] == 7
         # All 7 steps enumerated, not truncated to 5.
-        assert result["steps"] == [
+        assert result["preview"] == [
             "[completed] step_1: Step 1",
             "[in_progress] step_2: Step 2",
             "[pending] step_3: Step 3",
@@ -351,33 +354,33 @@ class TestSummarizeDraftPlan:
         before = _summarize_draft_plan({"steps": [dict(s) for s in steps]})
         steps[0]["status"] = "completed"
         after = _summarize_draft_plan({"steps": [dict(s) for s in steps]})
-        assert before["steps"] != after["steps"]
-        assert after["steps"][0] == "[completed] step_1: Step 1"
+        assert before["preview"] != after["preview"]
+        assert after["preview"][0] == "[completed] step_1: Step 1"
 
     def test_falls_back_to_original_query(self):
         result = _summarize_draft_plan({"original_query": "Help me plan", "steps": []})
         assert result["title"] == "Help me plan"
         assert result["step_count"] == 0
-        assert result["steps"] == []
+        assert result["preview"] == []
 
     def test_minimal_content(self):
         result = _summarize_draft_plan({"steps": [self._step(1, "in_progress")]})
         assert result["title"] == "Plan"
         assert result["step_count"] == 1
-        assert result["steps"] == ["[in_progress] step_1: Step 1"]
+        assert result["preview"] == ["[in_progress] step_1: Step 1"]
 
     def test_empty_content(self):
         result = _summarize_draft_plan({})
         assert result["title"] == "Plan"
         assert result["step_count"] == 0
-        assert result["steps"] == []
+        assert result["preview"] == []
 
     def test_malformed_steps_degrade_gracefully(self):
         content = {"steps": [self._step(1, "pending"), "bad", 123, {"content": "no id or status"}]}
         result = _summarize_draft_plan(content)
         # Non-dict entries are excluded from both the count and the enumeration.
         assert result["step_count"] == 2
-        assert result["steps"] == [
+        assert result["preview"] == [
             "[pending] step_1: Step 1",
             "[unknown] ?: no id or status",
         ]
@@ -385,7 +388,7 @@ class TestSummarizeDraftPlan:
     def test_non_list_steps_degrade_gracefully(self):
         result = _summarize_draft_plan({"steps": "not a list"})
         assert result["step_count"] == 0
-        assert result["steps"] == []
+        assert result["preview"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -436,21 +439,21 @@ class TestSummarizeMagazine:
 
         assert result["title"] == "Renewal Room"
         assert result["subtitle"] == "2 sections · 7 words"
-        assert result["content_preview"] == "Renewal outlook\nProcurement path"
-        assert "<" not in result["content_preview"]
-        assert "Commented heading" not in result["content_preview"]
-        assert "Script heading" not in result["content_preview"]
-        assert "False heading" not in result["content_preview"]
-        assert "Template heading" not in result["content_preview"]
-        assert "Noscript heading" not in result["content_preview"]
-        assert "Private title" not in result["content_preview"]
+        assert result["preview"] == "Renewal outlook\nProcurement path"
+        assert "<" not in result["preview"]
+        assert "Commented heading" not in result["preview"]
+        assert "Script heading" not in result["preview"]
+        assert "False heading" not in result["preview"]
+        assert "Template heading" not in result["preview"]
+        assert "Noscript heading" not in result["preview"]
+        assert "Private title" not in result["preview"]
 
     def test_empty_content(self):
         result = _summarize_magazine({})
 
         assert result["title"] == "Magazine"
         assert result["subtitle"] is None
-        assert result["content_preview"] == ""
+        assert result["preview"] == ""
 
 
 class TestSummarizeHtmlCanvas:
@@ -465,14 +468,14 @@ class TestSummarizeHtmlCanvas:
 
         assert result["title"] == "Renewal Snapshot"
         assert result["subtitle"] == "Built from account notes."
-        assert result["content_preview"] == "Executive sponsor sync"
+        assert result["preview"] == "Executive sponsor sync"
 
     def test_empty_content(self):
         result = _summarize_html_canvas({})
 
         assert result["title"] == "HTML Canvas"
         assert result["subtitle"] == ""
-        assert result["content_preview"] == ""
+        assert result["preview"] == ""
 
 
 class TestSummarizeMotionHtmlCanvas:
@@ -480,6 +483,12 @@ class TestSummarizeMotionHtmlCanvas:
         result = _summarize_motion_html_canvas(
             {
                 "title": "Expansion Motion Brief",
+                "html": (
+                    "<!doctype html><html><head><title>Private motion title</title>"
+                    "<script>document.body.innerHTML = 'Private script text';</script></head><body>"
+                    "<main data-motion-canvas><section><h1>Expansion signal</h1></section>"
+                    "<section><h2>Next move</h2></section></main></body></html>"
+                ),
                 "duration_seconds": 42,
                 "frame_count": 4,
                 "aspect_ratio": "16:9",
@@ -490,6 +499,7 @@ class TestSummarizeMotionHtmlCanvas:
         assert result["subtitle"] == "42s · 4 frames · 16:9"
         assert result["duration_seconds"] == 42
         assert result["frame_count"] == 4
+        assert result["preview"] == "Expansion signal\nNext move"
 
 
 # ---------------------------------------------------------------------------
@@ -761,7 +771,7 @@ class TestArtifactDefaults:
 
         assert result["title"] == "Renewal Briefing"
         assert result["subtitle"] == "3 min · A quick account recap."
-        assert "account setup" in result["content_preview"]
+        assert "account setup" in result["preview"]
 
 
 class TestGroupBContentSchemas:

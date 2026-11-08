@@ -31,9 +31,10 @@ from framework.tools.draft import ToolDraftContent, ToolDraftState
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:
-        return {"title": "Tool draft", "subtitle": None, "details": None}
+        return {"title": "Tool draft", "subtitle": None, "details": None, "preview": ""}
     return {
         "title": content["name"],
         "subtitle": content["description"],
         "details": "Requires approval" if content.get("require_approval") else None,
+        "preview": content["function_code"][:400],
     }

@@ -32,14 +32,16 @@ from framework.artifacts.custom_renderer import (
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:
-        return {"title": "Custom artifact draft", "subtitle": None, "details": None}
+        return {"title": "Custom artifact draft", "subtitle": None, "details": None, "preview": ""}
 
     if "render_spec" in content:
-        fields = sum(len(section["fields"]) for section in content["render_spec"]["sections"])
+        sections = content["render_spec"]["sections"]
+        fields = sum(len(section["fields"]) for section in sections)
         return {
             "title": "Custom artifact draft",
             "subtitle": f"{fields} fields",
             "details": None,
+            "preview": [section["title"] for section in sections[:5]],
         }
 
     mdx_source = content["mdx"]["source"]
@@ -48,4 +50,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "title": "Custom artifact draft",
         "subtitle": f"A2MDX surface: {surface}",
         "details": None,
+        "preview": mdx_source[:400],
     }

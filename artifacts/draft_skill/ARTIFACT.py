@@ -52,7 +52,7 @@ def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) 
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     if not content:
-        return {"title": "Skill draft", "subtitle": None, "details": None}
+        return {"title": "Skill draft", "subtitle": None, "details": None, "preview": ""}
 
     tags = content["tags"]
     files = content["files"]
@@ -65,4 +65,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "title": content["name"],
         "subtitle": content["description"],
         "details": " · ".join(details) or None,
+        "preview": content["body"][:400],
     }

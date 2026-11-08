@@ -77,5 +77,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": title,
         "subtitle": source_summary if isinstance(source_summary, str) and source_summary.strip() else facts,
-        "content_preview": preview,
+        "preview": preview,
     }

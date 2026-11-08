@@ -20,6 +20,22 @@ from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 from framework.artifacts.summarizers import _SUMMARIZERS
 from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 
+# These restored summaries expose excerpts under the common ``preview`` key.
+# Report and newer image/file types keep their later-authored presentation keys.
+_COMMON_PREVIEW_ARTIFACTS = {
+    "draft_artifact_renderer",
+    "draft_email",
+    "draft_plan",
+    "draft_skill",
+    "draft_tool",
+    "html_canvas",
+    "magazine",
+    "model_council",
+    "model_election",
+    "motion_html_canvas",
+    "podcast_episode",
+}
+
 # Load framework artifact defaults at import time so ``_DEFAULTS`` is populated
 # before ``@pytest.mark.parametrize`` evaluates its list below.
 load_artifact_defaults()
@@ -170,6 +186,10 @@ def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
     assert preview is not None, f"{artifact_type!r} summarizer returned falsy for minimal content"
     assert "title" in preview
     assert isinstance(preview["title"], str) and preview["title"].strip()
+    if artifact_type in _COMMON_PREVIEW_ARTIFACTS:
+        assert "preview" in preview
+        if artifact_type not in {"model_council", "model_election"}:
+            assert preview["preview"]
 
 
 @pytest.mark.parametrize(("artifact_type", "summarizer"), _registered_summarizer_contracts())
@@ -189,6 +209,8 @@ def test_every_registered_artifact_handles_empty_content(artifact_type: str, sum
     assert preview is not None, f"{artifact_type!r} summarizer returned falsy for empty content"
     assert "title" in preview
     assert isinstance(preview["title"], str) and preview["title"].strip()
+    if artifact_type in _COMMON_PREVIEW_ARTIFACTS:
+        assert "preview" in preview
 
 
 def test_every_registered_artifact_is_covered_by_this_test():

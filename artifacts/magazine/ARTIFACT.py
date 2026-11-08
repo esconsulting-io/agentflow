@@ -65,5 +65,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": title,
         "subtitle": facts if preview else None,
-        "content_preview": preview,
+        "preview": preview,
     }

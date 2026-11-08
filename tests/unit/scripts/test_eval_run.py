@@ -846,7 +846,7 @@ async def test_fetch_artifact_summaries_prefers_streamed_body_over_subject_only_
                 {
                     "content": {"subject": "Tesla update for the team"},
                     "state": {"stream_status": "error", "failure_reason": "finalize_failed"},
-                    "preview": {"title": "Tesla update for the team", "body_preview": body},
+                    "preview": {"title": "Tesla update for the team", "preview": body},
                 },
             )
 
@@ -908,7 +908,7 @@ async def test_fetch_artifact_summaries_prefers_streamed_body_over_error_notes()
                     },
                     "preview": {
                         "title": "Re: Urgent: Please send the SSO configuration guide today",
-                        "body_preview": notes,
+                        "preview": notes,
                     },
                 },
             )
@@ -961,7 +961,7 @@ async def test_fetch_artifact_summaries_prefers_email_body_over_complete_cc_note
                     "cc": "bradley.miller@adams-group.example",
                 },
                 "state": {"stream_status": "complete"},
-                "preview": {"title": "Checking in after last week's reviews", "body_preview": notes},
+                "preview": {"title": "Checking in after last week's reviews", "preview": notes},
             },
         },
     ]
@@ -981,7 +981,7 @@ async def test_fetch_artifact_summaries_prefers_email_body_over_complete_cc_note
                         "body": notes,
                     },
                     "state": {"stream_status": "complete"},
-                    "preview": {"body_preview": notes},
+                    "preview": {"preview": notes},
                 },
             )
 
@@ -1216,7 +1216,7 @@ def test_artifact_preview_summary_does_not_promote_untitled_placeholder() -> Non
         "draft_email",
         {
             "title": "Untitled email",
-            "body_preview": "Partial body from an interrupted draft.",
+            "preview": "Partial body from an interrupted draft.",
         },
     )
 

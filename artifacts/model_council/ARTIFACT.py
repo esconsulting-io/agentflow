@@ -49,5 +49,5 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "council_names": [member.get("name") for member in cast if isinstance(member, dict)],
         "turn_count": len(turns),
         "phase": phase,
-        "synthesis_preview": synthesis[:240] if isinstance(synthesis, str) else "",
+        "preview": synthesis[:240] if isinstance(synthesis, str) else "",
     }

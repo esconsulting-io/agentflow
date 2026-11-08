@@ -8,11 +8,11 @@ The artifact ``preview`` is the bridge between agent and UI:
   panels in the chat UI.
 
 Every summarizer must include a ``title`` field — the single universal
-string the inline card renders. ``subtitle`` is optional; any other keys
-flow through to the details payload the agent sees on replay. The
-framework validates the shape on every summarizer invocation, so a
-missing ``title`` fails loud at call time instead of silently rendering
-an empty chip.
+string the inline card renders. ``subtitle`` is optional; other factual
+fields stay in the summary, while a ``preview`` excerpt is lifted beside
+that summary on replay. The framework validates the shape on every
+summarizer invocation, so a missing ``title`` fails loud at call time
+instead of silently rendering an empty chip.
 """
 
 from __future__ import annotations
@@ -52,9 +52,9 @@ def validate_preview(name: str, preview: Any) -> dict[str, Any]:
 
     Returns the validated dict unchanged. Raises ``TypeError`` if the
     summarizer returned something other than a dict, or ``ValueError`` if
-    ``title`` is missing or not a non-empty string. Summarizers may
-    include any additional keys they want — those flow through to the
-    ``details`` payload the agent sees on replay.
+    ``title`` is missing or not a non-empty string. Additional factual keys
+    stay in the replay summary; an optional ``preview`` excerpt is lifted
+    beside that summary for the agent.
     """
     if not isinstance(preview, dict):
         raise TypeError(

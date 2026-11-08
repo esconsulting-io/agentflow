@@ -19,7 +19,7 @@ conversation; the SPA watches the instance live and renders a preview from its
 - `actions={"saved": StateAction(timestamp_key="saved_at")}`,
   `requires_review=True`, `review_resolves_on=["saved"]`
 - `agent=["ArtifactAuthorAgent"]`, `display_mode="panel"`
-- `summarizer`: reports the A2MDX surface id.
+- `summarizer`: reports the A2MDX surface id and previews the head of the MDX source.
 
 ## A2MDX document shape
 

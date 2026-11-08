@@ -106,7 +106,7 @@ def _passthrough(content: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "title": title[:240],
-        "fields": fields,
+        "preview": fields,
     }
 
 

@@ -289,7 +289,9 @@ def artifact(
     """Register an artifact type: metadata + teaching prompt + summarizer.
 
     The decorated function:
-      - Its body summarizes artifact content into a compact preview dict.
+      - Its body summarizes artifact content into a compact preview dict with a
+        non-empty ``title``, facts about the content, and a short verbatim
+        ``preview`` excerpt when the artifact has previewable content.
       - Its teaching prompt — the Level-2 full tag contract loaded on demand
         via ``load_artifact_spec`` — comes from a sibling ``PROMPT.md`` in the
         same folder as the ARTIFACT.py if present, otherwise from the

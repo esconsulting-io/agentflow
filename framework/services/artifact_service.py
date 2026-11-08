@@ -474,7 +474,12 @@ def _build_user_content_edit_event(
 
 
 def _serialize_replay_summary(summary_dict: dict[str, Any]) -> str:
-    summary = json.dumps(summary_dict, ensure_ascii=False, default=str)
+    replay = summary_dict
+    if "preview" in summary_dict:
+        facts = dict(summary_dict)
+        preview = facts.pop("preview")
+        replay = {"summary": facts, "preview": preview}
+    summary = json.dumps(replay, ensure_ascii=False, default=str)
     if len(summary.encode("utf-8")) <= _MAX_ARTIFACT_REPLAY_SUMMARY_BYTES:
         return summary
     return json.dumps(
