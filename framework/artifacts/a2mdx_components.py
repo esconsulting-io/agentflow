@@ -106,6 +106,7 @@ _ATTRIBUTES: dict[str, set[str]] = {
     "Calendar": {"id", "label", "rows", "view", "date"},
     "Diagram": {"id", "label", "graph", "direction"},
     "Map": {
+        "artifact_id",
         "id",
         "title",
         "markers",
@@ -435,6 +436,18 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
 
 
 def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+
+    if "artifact_id" in attributes:
+        if set(attributes) - {"id", "artifact_id"}:
+            raise ValueError("Map.artifact_id is disjoint from inline map presentation/data attributes")
+        binding = match_binding(attributes["artifact_id"])
+        if binding is None:
+            raise ValueError("Map.artifact_id must bind a saved map ID from payload data")
+        identity = resolve_component_value(attributes["artifact_id"], data)
+        if not isinstance(identity, str) or not ARTIFACT_ID_PATTERN.fullmatch(identity):
+            raise ValueError("Map.artifact_id must be an exact saved artifact ID")
+        return
     if attributes.get("basemap", "overview") not in {"overview", "light", "streets"}:
         raise ValueError("Map.basemap must be overview, light, or streets")
     if "title" in attributes:
@@ -1136,7 +1149,7 @@ def validate_component_values(
         "Kanban": {"label", "columns", "rows"},
         "Calendar": {"label", "rows"},
         "Diagram": {"label", "graph"},
-        "Map": {"markers"},
+        "Map": set() if "artifact_id" in attributes else {"markers"},
     }.get(name, set())
     missing = required - attributes.keys()
     if missing:

@@ -28,6 +28,7 @@ from framework.artifacts.context_writer import (
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     a2mdx_asset_references,
+    a2mdx_map_artifact_references,
     is_generated_custom_artifact_type,
     validate_custom_artifact_runtime_data,
 )
@@ -240,6 +241,7 @@ def _normalize_content_for_persistence(
 
 
 async def _validate_a2mdx_assets_for_content(
+    db: Any,
     artifact_type: str,
     content: dict[str, Any],
     *,
@@ -255,6 +257,20 @@ async def _validate_a2mdx_assets_for_content(
         source, data, owner, prefix = mdx_source, content, conversation_id, "content"
     else:
         return
+    map_ids = a2mdx_map_artifact_references(source, data)
+    if map_ids:
+        maps = await db.get_artifacts_by_ids(conversation_id, sorted(map_ids))
+        if {str(item.id) for item in maps if item.artifact_type == "map"} != map_ids:
+            raise ArtifactContentValidationError(
+                artifact_type,
+                [
+                    {
+                        "loc": (prefix,),
+                        "msg": "Map.artifact_id must reference a saved map in this conversation.",
+                        "type": "value_error.map_artifact_unavailable",
+                    }
+                ],
+            )
     references = a2mdx_asset_references(source, data)
     if references:
         async with get_async_session() as session:
@@ -294,7 +310,7 @@ async def _validate_content_for_persistence(
 ) -> dict[str, Any]:
     if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
         normalized = await _prepare_owned_content(artifact_type, content, previous=previous)
-        await _validate_a2mdx_assets_for_content(artifact_type, normalized, conversation_id=conversation_id)
+        await _validate_a2mdx_assets_for_content(db, artifact_type, normalized, conversation_id=conversation_id)
         return normalized
     spec = await get_artifact(
         db,
@@ -306,7 +322,7 @@ async def _validate_content_for_persistence(
         return content
     normalized = _validate_custom_content(spec, content)
     await _validate_a2mdx_assets_for_content(
-        artifact_type, normalized, conversation_id=conversation_id, mdx_source=spec.mdx_source
+        db, artifact_type, normalized, conversation_id=conversation_id, mdx_source=spec.mdx_source
     )
     return normalized
 
@@ -1617,6 +1633,29 @@ class ArtifactService:
             if "dataset" in content and not json_values_equal(content["dataset"], current_content.get("dataset")):
                 raise ArtifactContentPermissionError(artifact.artifact_type, ["dataset"])
             content = {**content, "dataset": current_content["dataset"]}
+        layered_map = artifact.artifact_type == "map" and current_content.get("schema_version") == 2
+        if (
+            artifact.artifact_type == "map"
+            and not layered_map
+            and (content.get("schema_version") == 2 or "datasets" in content)
+        ):
+            raise ArtifactContentPermissionError(artifact.artifact_type, ["datasets"])
+        if layered_map:
+            if expected_updated_at is None:
+                if artifact.updated_at is None:
+                    raise RuntimeError("A persisted map artifact must have an update timestamp")
+                expected_updated_at = artifact.updated_at.isoformat()
+            if "datasets" in content and not json_values_equal(content["datasets"], current_content.get("datasets")):
+                raise ArtifactContentPermissionError(artifact.artifact_type, ["datasets"])
+            if "geography_snapshot" in content and not json_values_equal(
+                content["geography_snapshot"], current_content.get("geography_snapshot")
+            ):
+                raise ArtifactContentPermissionError(artifact.artifact_type, ["geography_snapshot"])
+            content = {
+                **content,
+                "datasets": current_content["datasets"],
+                "geography_snapshot": current_content.get("geography_snapshot"),
+            }
         safe_content = _preserve_server_managed_content(
             artifact.artifact_type,
             current_content,
@@ -1627,6 +1666,8 @@ class ArtifactService:
         if artifact.artifact_type in VIEW_COMPONENTS:
             # Preserve the actual locked row's snapshot if a tool rebinds while a user edits presentation.
             server_managed_content_keys += ("dataset",)
+        if layered_map:
+            server_managed_content_keys += ("datasets", "geography_snapshot")
         spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
         if spec is None:
             raise ArtifactCatalogChangedError("This artifact type is no longer available.")
@@ -1637,6 +1678,7 @@ class ArtifactService:
             else _validate_custom_content(spec, safe_content)
         )
         await _validate_a2mdx_assets_for_content(
+            db,
             artifact.artifact_type,
             normalized_content,
             conversation_id=artifact.conversation_id,

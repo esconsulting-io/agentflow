@@ -13,7 +13,7 @@ from framework.artifacts.report_charts import ReportChartError, prepare_report_c
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.services.artifact_service import ArtifactService
-from framework.services.dataset_service import ResolvedDataset, resolve_dataset
+from framework.services.dataset_service import ResolvedDataset, resolve_dataset, resolve_datasets
 from framework.tools.datasets import DatasetColumn
 from framework.tools.draft import validate_generated_tool_draft
 
@@ -49,6 +49,11 @@ class AuthoredArtifactContent:
         if name in VIEW_COMPONENTS:
             try:
                 return await self._prepare_visual(name, content, previous=previous)
+            except ValueError as exc:
+                raise AuthoredArtifactValidationError(str(exc)) from exc
+        if name == "map" and content.get("schema_version") == 2:
+            try:
+                return await self._prepare_map(content, previous=previous)
             except ValueError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
         if name == "draft_tool":
@@ -91,18 +96,7 @@ class AuthoredArtifactContent:
             )
             return {"title": title, **presentation, "dataset": deepcopy(prior_dataset)}
         if has_ref:
-            cache_id = presentation.pop("ref")
-            if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
-                raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
-            resolved = self._visual_datasets.get(cache_id)
-            if resolved is None:
-                try:
-                    resolved = await resolve_dataset(self.conversation_id, cache_id)
-                except ValueError as exc:
-                    raise AuthoredArtifactValidationError(str(exc)) from exc
-                if resolved is None:
-                    raise AuthoredArtifactValidationError("ref is not a dataset issued in this conversation")
-                self._visual_datasets[cache_id] = resolved
+            resolved = await self._resolve_visual_ref(presentation.pop("ref"))
             validate_view_spec(
                 name,
                 title,
@@ -112,25 +106,7 @@ class AuthoredArtifactContent:
                 bound_by_ref=True,
                 forecast_levels=resolved.forecast_levels,
             )
-            dataset = {
-                "rows": resolved.dataset.rows,
-                "columns": [column.model_dump(mode="json") for column in resolved.dataset.columns],
-                "total_rows": len(resolved.dataset.rows),
-                "truncated": resolved.truncated,
-                "partial_periods": (
-                    {"column": resolved.partial_periods.column, "values": resolved.partial_periods.values}
-                    if resolved.partial_periods is not None
-                    else None
-                ),
-                "forecast_levels": resolved.forecast_levels,
-                "note": resolved.note,
-                "created_at": resolved.created_at.isoformat(),
-                "source": {
-                    "cache_id": resolved.cache_id,
-                    "tool_name": resolved.tool_name,
-                    "tool_call_id": resolved.tool_call_id,
-                },
-            }
+            dataset = self._snapshot_resolved_dataset(resolved)
         else:
             rows = presentation.pop("rows")
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
@@ -150,6 +126,107 @@ class AuthoredArtifactContent:
             **presentation,
             "dataset": VisualDataset.model_validate(dataset).model_dump(mode="json"),
         }
+
+    @staticmethod
+    def _snapshot_resolved_dataset(resolved: ResolvedDataset) -> dict[str, Any]:
+        return {
+            "rows": resolved.dataset.rows,
+            "columns": [column.model_dump(mode="json") for column in resolved.dataset.columns],
+            "total_rows": len(resolved.dataset.rows),
+            "truncated": resolved.truncated,
+            "partial_periods": (
+                {"column": resolved.partial_periods.column, "values": resolved.partial_periods.values}
+                if resolved.partial_periods is not None
+                else None
+            ),
+            "forecast_levels": resolved.forecast_levels,
+            "note": resolved.note,
+            "created_at": resolved.created_at.isoformat(),
+            "source": {
+                "cache_id": resolved.cache_id,
+                "tool_name": resolved.tool_name,
+                "tool_call_id": resolved.tool_call_id,
+            },
+        }
+
+    async def _resolve_visual_ref(self, cache_id: Any) -> ResolvedDataset:
+        if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
+            raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
+        resolved = self._visual_datasets.get(cache_id)
+        if resolved is None:
+            try:
+                resolved = await resolve_dataset(self.conversation_id, cache_id)
+            except ValueError as exc:
+                raise AuthoredArtifactValidationError(str(exc)) from exc
+            if resolved is None:
+                raise AuthoredArtifactValidationError("ref is not a dataset issued in this conversation")
+            self._visual_datasets[cache_id] = resolved
+        return resolved
+
+    async def _prepare_map(self, content: dict[str, Any], *, previous: dict[str, Any] | None) -> dict[str, Any]:
+        submitted = content.get("datasets")
+        prior = previous.get("datasets", {}) if previous is not None else {}
+        if not isinstance(submitted, dict) or not submitted:
+            raise AuthoredArtifactValidationError("A layered map needs named datasets")
+        refs = []
+        for source in submitted.values():
+            if isinstance(source, dict) and set(source) == {"ref"}:
+                cache_id = source["ref"]
+                if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
+                    raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
+                if cache_id not in self._visual_datasets:
+                    refs.append(cache_id)
+        if refs:
+            resolved = await resolve_datasets(self.conversation_id, refs)
+            if any(cache_id not in resolved for cache_id in refs):
+                raise AuthoredArtifactValidationError("ref is not a dataset issued in this conversation")
+            self._visual_datasets.update(resolved)
+        snapshots = {}
+        for name, source in submitted.items():
+            if not isinstance(source, dict):
+                raise AuthoredArtifactValidationError("A map dataset must be an object")
+            if name in prior and json_values_equal(source, prior[name]):
+                snapshots[name] = deepcopy(prior[name])
+                continue
+            if set(source) == {"ref"}:
+                resolved = await self._resolve_visual_ref(source["ref"])
+                snapshot = self._snapshot_resolved_dataset(resolved)
+            elif set(source) == {"rows"}:
+                rows = source["rows"]
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    raise AuthoredArtifactValidationError("rows must be an array of objects")
+                snapshot = {
+                    "rows": rows,
+                    "columns": [
+                        DatasetColumn(name=key, type_family=None).model_dump(mode="json")
+                        for key in dict.fromkeys(key for row in rows for key in row)
+                    ],
+                    "total_rows": len(rows),
+                    "truncated": False,
+                }
+            else:
+                raise AuthoredArtifactValidationError("Use exactly rows or ref; map snapshots cannot be authored")
+            snapshots[name] = VisualDataset.model_validate(snapshot).model_dump(mode="json")
+        from framework.artifacts.map_geography import geography_snapshot
+
+        if "geography_snapshot" in content and (
+            previous is None or not json_values_equal(content["geography_snapshot"], previous.get("geography_snapshot"))
+        ):
+            raise AuthoredArtifactValidationError("geography_snapshot is server-owned")
+        boundaries = []
+        for layer in content.get("layers", []):
+            boundary = layer.get("boundary") if isinstance(layer, dict) else None
+            if isinstance(boundary, dict) and boundary.get("kind") != "custom":
+                identity = (boundary.get("dataset_id"), boundary.get("version"))
+                if any(not isinstance(value, str) or not value for value in identity):
+                    raise AuthoredArtifactValidationError("Registered boundaries require exact dataset_id/version")
+                boundaries.append(identity)
+        geography = geography_snapshot(boundaries)
+        if previous is not None and isinstance(previous.get("geography_snapshot"), dict):
+            prior_geography = previous["geography_snapshot"]
+            if json_values_equal(prior_geography.get("datasets"), geography["datasets"]):
+                geography = deepcopy(prior_geography)
+        return {**content, "datasets": snapshots, "geography_snapshot": geography}
 
     async def _enrich_attachments(self, name: str, content: dict[str, Any]) -> dict[str, Any]:
         """Normalize, auto-materialize ``art_id``, and enrich ``attachments`` for any

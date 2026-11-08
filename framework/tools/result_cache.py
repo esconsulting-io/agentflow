@@ -7,6 +7,7 @@ The middleware can later resolve a cache_id back to the items array
 for inline artifact expansion.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import os
@@ -86,7 +87,7 @@ class CachedResultRef:
         return metadata
 
 
-def _scoped_predicate(conversation_id: str, cache_id: str) -> sa.ColumnElement[bool] | None:
+def _scoped_predicate(conversation_id: str, cache_id: str | Sequence[str]) -> sa.ColumnElement[bool] | None:
     """Build the tenant + conversation + freshness predicate for a read.
 
     ``cached_results`` is a single table shared across every tenant, so a
@@ -105,7 +106,11 @@ def _scoped_predicate(conversation_id: str, cache_id: str) -> sa.ColumnElement[b
         )
         return None
     return sa.and_(
-        CACHED_RESULTS_TABLE.c.id == cache_id,
+        (
+            CACHED_RESULTS_TABLE.c.id == cache_id
+            if isinstance(cache_id, str)
+            else CACHED_RESULTS_TABLE.c.id.in_(cache_id)
+        ),
         CACHED_RESULTS_TABLE.c.tenant_id == tenant_id,
         CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
         _NOT_EXPIRED,
@@ -233,6 +238,33 @@ class ResultCache:
         return CachedResultSource(
             data=row.data, tool_name=row.tool_name, tool_call_id=row.tool_call_id, cached_at=row.created_at
         )
+
+    async def get_sources(self, conversation_id: str, cache_ids: Sequence[str]) -> dict[str, CachedResultSource]:
+        """Read deduplicated live sources in one tenant/conversation-scoped query."""
+        if not cache_ids:
+            return {}
+        predicate = _scoped_predicate(conversation_id, tuple(dict.fromkeys(cache_ids)))
+        if predicate is None:
+            return {}
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            rows = (
+                await session.execute(
+                    sa.select(
+                        CACHED_RESULTS_TABLE.c.id,
+                        CACHED_RESULTS_TABLE.c.data,
+                        CACHED_RESULTS_TABLE.c.tool_name,
+                        CACHED_RESULTS_TABLE.c.tool_call_id,
+                        CACHED_RESULTS_TABLE.c.created_at,
+                    ).where(predicate, CACHED_RESULTS_TABLE.c.tool_call_id.isnot(None))
+                )
+            ).all()
+        return {
+            row.id: CachedResultSource(
+                data=row.data, tool_name=row.tool_name, tool_call_id=row.tool_call_id, cached_at=row.created_at
+            )
+            for row in rows
+        }
 
     async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None | _ItemsNotTabular:
         """Retrieve the items array for artifact expansion.

@@ -9,6 +9,7 @@ only for the short window before the outbox has applied that part.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -118,6 +119,55 @@ async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDatase
         if pending is None:
             return None
         source = (pending.data, pending.tool_name, pending.tool_call_id, pending.cached_at)
+    return _resolve_source(source, conversation_id, cache_id)
+
+
+_BULK_DURABLE_SOURCE_SQL = sa.text(
+    f"""
+    SELECT DISTINCT ON (extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id')
+      extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id' AS cache_id,
+      output_data, tool_name, call_id,
+      extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cached_at' AS cached_at
+    FROM conversation_parts
+    WHERE conversation_id = :conversation_id
+      AND part_type = 'tool_response'
+      AND extra_metadata ? '{CACHED_TOOL_RESULT_KEY}'
+      AND (extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id') = ANY(:cache_ids)
+    """
+)
+
+
+async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> dict[str, ResolvedDataset]:
+    """Resolve many conversation datasets with one durable and at most one pending-cache read."""
+    unique_ids = tuple(dict.fromkeys(cache_ids))
+    if not unique_ids:
+        return {}
+    async with get_async_session() as session:
+        rows = (
+            await session.execute(
+                _BULK_DURABLE_SOURCE_SQL, {"conversation_id": conversation_id, "cache_ids": list(unique_ids)}
+            )
+        ).all()
+    sources = {
+        row.cache_id: (row.output_data, row.tool_name, row.call_id, datetime.fromisoformat(row.cached_at))
+        for row in rows
+    }
+    missing = [cache_id for cache_id in unique_ids if cache_id not in sources]
+    if missing:
+        sources.update(
+            {
+                cache_id: (source.data, source.tool_name, source.tool_call_id, source.cached_at)
+                for cache_id, source in (await get_result_cache().get_sources(conversation_id, missing)).items()
+            }
+        )
+    return {
+        cache_id: _resolve_source(sources[cache_id], conversation_id, cache_id)
+        for cache_id in unique_ids
+        if cache_id in sources
+    }
+
+
+def _resolve_source(source: tuple[Any, str, str, datetime], conversation_id: str, cache_id: str) -> ResolvedDataset:
     output, tool_name, tool_call_id, created_at = source
     declaration = dataset_declaration(tool_name)
     if declaration is None:

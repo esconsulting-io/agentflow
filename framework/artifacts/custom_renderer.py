@@ -381,7 +381,10 @@ def validate_custom_artifact_mdx_definition(
             continue
         closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
         if document.root[match.end() : closing.start()].strip():
-            binding = match_binding(_parse_attributes(match[3])["markers"])
+            attributes = _parse_attributes(match[3])
+            if "artifact_id" in attributes:
+                raise ValueError("Referenced maps own their details; Map.artifact_id cannot have children")
+            binding = match_binding(attributes["markers"])
             if binding and not example_data.get(binding[1].strip()[1:]):
                 raise ValueError("Map detail layout requires at least one representative example marker")
     _validate_component_values(document, data, content=example_data)
@@ -422,12 +425,14 @@ def _component_contexts(
         stack.append(contexts)
         contexts = child_contexts
         if component == "Map":
-            binding = match_binding(attributes["markers"])
-            # A template with no children retains the existing inline-marker contract.
+            # Empty paired tags and self-closing tags have the same no-children contract.
             closing_map = next(tag for tag in _TAG_RE.finditer(root, match.end()) if tag[1] and tag[2] == "Map")
             tail = root[match.end() : closing_map.start()]
             if not tail.strip():
                 continue
+            if "artifact_id" in attributes:
+                raise ValueError("Referenced maps cannot have detail children")
+            binding = match_binding(attributes["markers"])
             if binding is None or binding[1].strip()[1:] not in content:
                 raise ValueError("Map with details must bind markers from example_data and runtime content")
             key = binding[1].strip()[1:]
@@ -513,6 +518,23 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
     return references
 
 
+def a2mdx_map_artifact_references(source: str, content: dict[str, JsonValue]) -> set[str]:
+    """Resolve proper map references from the actual scoped payload, not constants."""
+    document = _parse_a2mdx_blocks(source)
+    references = set()
+    for component, attributes, scope, paths, _ in _component_contexts(
+        document, _merged_data(document, content), content
+    ):
+        if component != "Map" or "artifact_id" not in attributes:
+            continue
+        binding = match_binding(attributes["artifact_id"])
+        assert binding is not None
+        if binding[1].strip()[1:] not in paths:
+            raise ValueError("Map.artifact_id must reference saved runtime payload data")
+        references.add(cast(str, resolve_component_value(attributes["artifact_id"], scope)))
+    return references
+
+
 def custom_artifact_maps(
     source: str, content: dict[str, JsonValue]
 ) -> dict[str, tuple[str, list[dict[str, JsonValue]]]]:
@@ -533,7 +555,7 @@ def custom_artifact_maps(
             ),
         )
         for component, attributes, scope, _paths, _scope_path in _component_contexts(document, data, content)
-        if component == "Map"
+        if component == "Map" and "artifact_id" not in attributes
     }
 
 

@@ -3152,3 +3152,171 @@ async def test_a_new_chart_fence_that_is_not_one_json_object_is_rejected_on_save
                 conversation.owner_user_id,
             )
         assert expected in rejected.value.feedback
+
+
+async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_reads(harness):
+    """A real saved map owns its data after cache deletion; layers never rebind by array position."""
+    from copy import deepcopy
+
+    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from framework.services.artifact_service import ArtifactContentPermissionError
+    from framework.services.dataset_service import resolve_datasets
+
+    conversation_id = await harness.new_conversation()
+    set_tenant_context(os.environ["TENANT"])
+    db = await get_database()
+    cache_ids = []
+    for index in range(3):
+        result = {
+            "rows": [
+                {
+                    "id": f"office-{index}",
+                    "name": f"Office {index}",
+                    "lat": 40 + index,
+                    "lng": -74,
+                    "value": 0 if index == 0 else None,
+                }
+            ],
+            "columns": [{"name": key, "type_family": None} for key in ("id", "name", "lat", "lng", "value")],
+        }
+        encoded = json.dumps(result)
+        cache_id = await get_result_cache().store(
+            conversation_id,
+            encoded,
+            len(encoded),
+            tool_name="get_sales_orders",
+            tool_call_id=f"call_map_fixture_{index}",
+            ttl_seconds=60,
+        )
+        assert cache_id is not None
+        cache_ids.append(cache_id)
+    statements = []
+
+    def observe(_connection, _cursor, statement, _parameters, _context, _many):
+        if "conversation_parts" in statement and "ANY(" in statement or "cached_results" in statement:
+            statements.append(statement)
+
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        for refs in (cache_ids[:1], cache_ids + cache_ids[:1]):
+            statements.clear()
+            resolved = await resolve_datasets(conversation_id, refs)
+            assert list(resolved) == list(dict.fromkeys(refs))
+            assert len(statements) == 2  # One durable lookup plus one scoped pending-cache lookup, independent of U.
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+    layers = [
+        {
+            "kind": "points",
+            "id": name,
+            "label": name,
+            "dataset": dataset,
+            "id_key": "id",
+            "label_key": "name",
+            "lat_key": "lat",
+            "lng_key": "lng",
+            "value_key": "value",
+            "color": {"kind": "sequential"},
+        }
+        for name, dataset in (("first", "a"), ("shared", "a"), ("other", "b"))
+    ]
+    authored = {
+        "schema_version": 2,
+        "datasets": {"a": {"ref": cache_ids[0]}, "b": {"ref": cache_ids[1]}},
+        "layers": layers,
+    }
+    tag = "<map>" + json.dumps(authored) + "</map>"
+    await harness.turn(conversation_id, "Show these supplied fixture locations.", lambda _messages: (tag, None))
+    (saved,) = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    assert saved.artifact_type == "map"
+    assert saved.content["datasets"]["a"]["rows"][0]["value"] == 0
+    assert saved.content["datasets"]["b"]["rows"][0]["value"] is None
+    assert saved.content["datasets"]["a"]["source"]["cache_id"] == cache_ids[0]
+    await get_result_cache().clear_conversation(conversation_id)
+    updated = deepcopy(saved.content)
+    updated["title"] = "Reordered, same data"
+    updated["layers"].reverse()
+    prepared = await AuthoredArtifactContent(conversation_id).prepare("map", updated, previous=saved.content)
+    assert prepared["datasets"] == saved.content["datasets"]
+    principal = await _machine_principal()
+    revised = await ArtifactService.update_artifact_content_for_user(
+        saved.id,
+        prepared,
+        "map_presentation_edit",
+        principal.user_id,
+    )
+    assert revised is not None
+    reloaded = await ArtifactService.get_artifact(saved.id)
+    assert reloaded is not None and reloaded.id == saved.id
+    assert reloaded.content["datasets"] == saved.content["datasets"]
+    assert [layer["id"] for layer in reloaded.content["layers"]] == ["other", "shared", "first"]
+    forged = deepcopy(reloaded.content)
+    forged["datasets"]["a"]["rows"][0]["value"] = 999
+    with pytest.raises(ArtifactContentPermissionError):
+        await ArtifactService.update_artifact_content_for_user(saved.id, forged, "forged_edit", principal.user_id)
+    # Real outbox-persisted tool data uses the same batch resolver after pending cache expiration.
+    await harness.turn(
+        conversation_id,
+        "Read the supplied fixture sales series.",
+        fetch("get_sales_timeseries", grain="month", start="2024-01-01", end="2025-12-31"),
+        lambda _messages: ("The supplied series is available.", None),
+    )
+    durable_id = latest_cache_id(harness.llm.requests[-1])
+    await durable_tool_response(conversation_id, durable_id)
+    await get_result_cache().clear_conversation(conversation_id)
+    statements.clear()
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
+    try:
+        durable = await resolve_datasets(conversation_id, [durable_id, durable_id])
+        assert list(durable) == [durable_id]
+        assert durable[durable_id].tool_name == "get_sales_timeseries"
+        assert len(statements) == 1
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
+    assert reloaded.content["geography_snapshot"] == saved.content["geography_snapshot"]
+    from framework.services.artifact_service import _validate_a2mdx_assets_for_content
+
+    source = '@surface saved-map catalog=basic\n@root\n<Map id="saved-map" artifact_id="{{/map_artifact_id}}" />'
+    from framework.artifacts.custom_renderer import (
+        CustomArtifactDefinition,
+        a2mdx_map_artifact_references,
+        custom_artifact_maps,
+    )
+
+    payload = {"map_artifact_id": saved.id}
+    for embedding in (source, source.replace(" />", "></Map>")):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": embedding, "catalog_id": "basic"}, "example_data": payload}
+        )
+        assert a2mdx_map_artifact_references(embedding, payload) == {saved.id}
+        assert custom_artifact_maps(embedding, payload) == {}
+        await _validate_a2mdx_assets_for_content(
+            db, "custom_fixture", payload, conversation_id=conversation_id, mdx_source=embedding
+        )
+    with pytest.raises(ValueError, match="exact saved artifact ID"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"map_artifact_id": str(uuid4())}}
+        )
+    for invalid_source in (
+        source.replace('artifact_id="{{/map_artifact_id}}"', 'artifact_id="{{/map_artifact_id}}" markers="[]"'),
+        source.replace('artifact_id="{{/map_artifact_id}}"', 'artifact_id="not-a-binding"'),
+        source.replace(" />", '><Text id="child" text="Unexpected child" /></Map>'),
+    ):
+        with pytest.raises(ValueError):
+            CustomArtifactDefinition.model_validate(
+                {"mdx": {"source": invalid_source, "catalog_id": "basic"}, "example_data": payload}
+            )
+    foreign = await harness.new_conversation()
+    with pytest.raises(ArtifactContentValidationError) as unavailable:
+        await _validate_a2mdx_assets_for_content(
+            db, "custom_fixture", {"map_artifact_id": saved.id}, conversation_id=foreign, mdx_source=source
+        )
+    assert unavailable.value.errors == [
+        {
+            "loc": ("content",),
+            "msg": "Map.artifact_id must reference a saved map in this conversation.",
+            "type": "value_error.map_artifact_unavailable",
+        }
+    ]
+    with pytest.raises(AuthoredArtifactValidationError, match="not a dataset issued"):
+        await AuthoredArtifactContent(foreign).prepare("map", authored)

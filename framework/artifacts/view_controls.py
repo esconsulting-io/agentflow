@@ -6,6 +6,7 @@ from typing import Any
 from framework.artifacts import list_artifacts
 from framework.artifacts.custom_renderer import custom_artifact_maps, custom_artifact_visuals
 from framework.artifacts.inspection import VisualControls
+from framework.artifacts.json_contract import canonical_json_bytes
 from framework.artifacts.map_controls import MapControls
 from framework.artifacts.view_models import ViewRegistration, ViewTarget
 from framework.database.base import ArtifactData
@@ -66,10 +67,14 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
         return []
     maps = {}
     visuals = {}
+    proper_map = artifact.artifact_type == "map" and artifact.content.get("schema_version") == 2
     if spec.mdx_source:
         source = spec.mdx_source
         maps = custom_artifact_maps(source, artifact.content)
         visuals = custom_artifact_visuals(source, artifact.content)
+    elif proper_map:
+        source = canonical_json_bytes(artifact.content).decode("utf-8")
+        maps = {"map": (artifact.content.get("title") or "Map", [])}
     elif artifact.artifact_type == "report":
         source = artifact.content["content"]
         charts, _html = render_markdown_to_html(source)
@@ -112,12 +117,14 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
             {
                 **target.model_dump(mode="json"),
                 "title": title,
+                **({"map_content": artifact.content} if proper_map else {}),
                 "point_ids": [point["id"] for point in markers if "id" in point],
                 "kind": "Map",
                 "operations": [
                     name
                     for name in MapControls.operations
-                    if name != "map.select_point" or any("id" in point for point in markers)
+                    if (name != "map.select_point" or any("id" in point for point in markers))
+                    and (name != "map.set_state" or proper_map)
                 ],
             }
         )
