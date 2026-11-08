@@ -13,7 +13,7 @@ Code Reviewer is the automated PR reviewer configured in `.github/workflows/code
   checkout, avoiding GitHub's oversized-diff API limit.
 - Posts one sticky top-level pull request summary comment.
 - Does not post inline comments and does not auto-approve or merge pull requests.
-- Uploads only `.review/findings.json` and `.review/summary.md`, including these hidden-directory files, as
+- Uploads `.review/findings.json`, `.review/mira-result.json`, and `.review/summary.md`, including these hidden files, as
   `code-review-<head SHA>-<run attempt>` for seven days, even after a failed review step.
 - Uses a hard per-review cost cap of `$2.00` and a repository `.mira.yaml` override allowing file diffs up to
   200,000 characters. Models, retries, timeouts, and other review limits retain the action defaults. The summary
