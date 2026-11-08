@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.execution.runtime_session_tokens import RuntimeSessionError
 from framework.identity.principal import PrincipalRef
+from framework.knowledge.sources.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
 
 if TYPE_CHECKING:
     from framework.services.delegation_events import bind_current_delegation_event_target
@@ -172,6 +173,8 @@ from framework.integrations.shared_provider import (
 )
 
 __all__ = [
+    "PublicFetchPolicyError",
+    "register_public_fetch_policy",
     "MachineRuntimeSessionRequest",
     "PrincipalRef",
     "RuntimeSessionResult",

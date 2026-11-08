@@ -1121,3 +1121,9 @@ one family across accounts would revoke unrelated account sessions for the same
 service. A future reuse contract must isolate tenant, service identity and account
 and define concurrent-session behavior. This API intentionally accepts no
 caller-selected family. Family reuse alone would not remove old snapshots.
+
+### Public-fetch host policy
+
+Trusted extension `register()` code may call `register_public_fetch_policy(domain, user_agent=..., before_request=...)` from `framework.extensions`. The domain and its subdomains have one non-overlapping owner. Shared SSRF-safe public fetches resolve the identity and await the optional access callback independently on every validated redirect hop; the identity is never forwarded to an unrelated host. Contact addresses belong in installation code, never agent prompts or tenant-user personalization.
+
+An access callback may raise `PublicFetchPolicyError` with code `RATE_LIMITED` or `FETCH_UNAVAILABLE` and an explicit retryable flag. The URL reader retains that failure per page, so other readable pages remain usable. Extensions own any cross-process coordination; a local process lock cannot guarantee a service-wide quota.

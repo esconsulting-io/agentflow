@@ -29,6 +29,8 @@ import pytest_asyncio
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.extensions import PublicFetchPolicyError, register_public_fetch_policy
+from framework.knowledge.sources import public_fetch_policy
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
@@ -262,17 +264,25 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
     tenants: tuple[str, str],
     site: RecordedSite,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a 404, an SSRF target, or an undecodable page is reported as success, opens a connection to a
     refused target, or fails the whole batch."""
-    site.route("example.com", "/", _page("example_com.html"))
+    monkeypatch.setattr(public_fetch_policy, "_policies", {})
+
+    async def deny_access():
+        raise PublicFetchPolicyError("RATE_LIMITED", "Public source access is busy.", retryable=True)
+
+    register_public_fetch_policy("example.com", user_agent="Example contact@example.test", before_request=deny_access)
+    site.route("www.postgresql.org", "/", _page("example_com.html"))
     site.route("www.postgresql.org", "/missing/", Reply(404, b"<html>gone</html>"))
     site.route(
         "www.postgresql.org",
         "/latin/",
         Reply(200, b"<html><body><p>caf\xe9</p></body></html>", content_type="text/html; charset=x-unknown-8bit"),
     )
-    ok_url = _url("example.com", "/")
+    ok_url = _url("www.postgresql.org", "/")
+    limited_url = _url("example.com", "/limited/")
     missing_url = _url("www.postgresql.org", "/missing/")
     undecodable_url = _url("www.postgresql.org", "/latin/")
     metadata_url = "http://169.254.169.254/latest/meta-data/"
@@ -283,11 +293,21 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
         result = _final_result(
             await _run(
                 tenants[0],
-                {"urls": [ok_url, missing_url, metadata_url, undecodable_url, localhost_url, malformed_url]},
+                {
+                    "urls": [
+                        ok_url,
+                        missing_url,
+                        metadata_url,
+                        undecodable_url,
+                        localhost_url,
+                        malformed_url,
+                        limited_url,
+                    ]
+                },
             )
         )
 
-    ok, missing, metadata, undecodable, localhost, malformed = result["pages"]
+    ok, missing, metadata, undecodable, localhost, malformed, limited = result["pages"]
     assert ok == {
         "url": ok_url,
         "status": "ok",
@@ -323,7 +343,16 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
         "is_retryable": False,
     }
     assert (undecodable["error_type"], undecodable["is_retryable"]) == ("FETCH_FAILED", False)
-    assert sorted(site.requests) == sorted(["example.com/", "www.postgresql.org/missing/", "www.postgresql.org/latin/"])
+    assert limited == {
+        "url": limited_url,
+        "status": "error",
+        "error_type": "RATE_LIMITED",
+        "error_message": "Public source access is busy.",
+        "is_retryable": True,
+    }
+    assert sorted(site.requests) == sorted(
+        ["www.postgresql.org/", "www.postgresql.org/missing/", "www.postgresql.org/latin/"]
+    )
 
     refusals = [record for record in caplog.records if getattr(record, "event", None) == "get_url_context.url_refused"]
     assert {record.data["host"] for record in refusals} == {"169.254.169.254", "localhost", None}

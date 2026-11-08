@@ -17,6 +17,10 @@ from framework.extensions.contracts import (
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.registry import ExtensionRegistry, LoadedExtension, extension_registry
+from framework.knowledge.sources.public_fetch_policy import (
+    restore_public_fetch_policies,
+    snapshot_public_fetch_policies,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
@@ -182,12 +186,14 @@ def load_extensions(
     budget_contribution_snapshot = snapshot_budget_contributions()
     extension_contribution_snapshot = extension_contribution_registry.snapshot()
     eval_environment_snapshot = eval_environment_registry.snapshot()
+    public_fetch_policy_snapshot = snapshot_public_fetch_policies()
 
     def restore_registration_state() -> None:
         registry.restore(registry_snapshot)
         restore_budget_contributions(budget_contribution_snapshot)
         extension_contribution_registry.restore(extension_contribution_snapshot)
         eval_environment_registry.restore(eval_environment_snapshot)
+        restore_public_fetch_policies(public_fetch_policy_snapshot)
 
     pending_registration_ids: set[str] = set()
     for loaded in candidates:

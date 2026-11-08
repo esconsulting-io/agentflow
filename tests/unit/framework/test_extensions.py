@@ -58,6 +58,10 @@ from framework.extensions.contributions import (
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.extensions.workflow_events import workflow_event_provider_registry
 from framework.integrations.shared_provider import shared_integration_provider_registry
+from framework.knowledge.sources.public_fetch_policy import (
+    restore_public_fetch_policies,
+    snapshot_public_fetch_policies,
+)
 from framework.llm.model_registry import (
     ModelSpec,
     SupportedModelId,
@@ -125,6 +129,7 @@ def _remove_modules(module_prefix: str) -> None:
 @pytest.fixture(autouse=True)
 def restore_extension_contributions():
     contribution_snapshot = extension_contribution_registry.snapshot()
+    public_fetch_policy_snapshot = snapshot_public_fetch_policies()
     request_user_profile_provider_snapshot = request_user_profile_provider_registry.snapshot()
     shared_integration_provider_snapshot = shared_integration_provider_registry.snapshot()
     workflow_event_provider_snapshot = workflow_event_provider_registry.snapshot()
@@ -134,6 +139,7 @@ def restore_extension_contributions():
         yield
     finally:
         extension_contribution_registry.restore(contribution_snapshot)
+        restore_public_fetch_policies(public_fetch_policy_snapshot)
         request_user_profile_provider_registry.restore(request_user_profile_provider_snapshot)
         shared_integration_provider_registry.restore(shared_integration_provider_snapshot)
         workflow_event_provider_registry.restore(workflow_event_provider_snapshot)
@@ -764,9 +770,11 @@ def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict
     monkeypatch,
 ):
     registry = ExtensionRegistry()
+    policies_before = snapshot_public_fetch_policies()
     (tmp_path / "broken_registration.py").write_text(
-        "from framework.extensions import AgentFlowExtension\n"
+        "from framework.extensions import AgentFlowExtension, register_public_fetch_policy\n"
         "def register():\n"
+        "    register_public_fetch_policy('rollback.example.test', user_agent='Example contact@example.test')\n"
         "    raise RuntimeError('Authorization: Bearer customer-secret-token')\n"
         "extension = AgentFlowExtension(id='broken', version='1.0.0', register=register)\n",
         encoding="utf-8",
@@ -779,6 +787,7 @@ def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict
         assert "broken" in str(exc_info.value)
         assert "customer-secret-token" not in str(exc_info.value)
         assert registry.list() == ()
+        assert snapshot_public_fetch_policies() == policies_before
     finally:
         _remove_modules("broken_registration")
 

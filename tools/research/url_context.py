@@ -21,6 +21,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.knowledge.sources.public_fetch_policy import PublicFetchPolicyError
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     SafeUrlFetchResult,
@@ -57,6 +58,7 @@ GET_URL_CONTEXT_DESCRIPTION = (
     'in input order: status "ok" with the full extracted `text`, `truncated: false`, and `total_chars`, '
     "plus `title` and "
     '`final_url` when known; or status "error" with `error_type` (HTTP_ERROR, URL_REFUSED, FETCH_FAILED, '
+    "RATE_LIMITED, FETCH_UNAVAILABLE, "
     "NO_CONTENT), `error_message` and `is_retryable`; HTTP_ERROR also includes integer `http_status`. "
     "Raises ALL_URLS_FAILED only when no page returns content. Follow each page's `is_retryable`; do not repeat "
     "non-retryable 403/404 URLs. Find verified alternative sources instead. "
@@ -223,6 +225,13 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
     try:
         async with asyncio.timeout(URL_READ_DEADLINE_SECONDS):
             response = await _fetch_with_one_retry(url, session=session)
+    except PublicFetchPolicyError as exc:
+        return _error_page(
+            url,
+            error_type=exc.code,
+            error_message=redact_text(str(exc), max_chars=MAX_PAGE_ERROR_CHARS),
+            is_retryable=exc.retryable,
+        )
     except UrlHostResolutionTimeoutError:
         return _error_page(
             url, error_type="FETCH_FAILED", error_message="Resolving the host timed out.", is_retryable=True

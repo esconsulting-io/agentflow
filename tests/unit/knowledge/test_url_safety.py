@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.extensions import register_public_fetch_policy
+from framework.knowledge.sources import public_fetch_policy
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -188,26 +191,48 @@ def _stub_public_dns(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_fetch_text_with_safe_redirects_validates_each_location(monkeypatch) -> None:
     _stub_public_dns(monkeypatch)
-    first = _FakeResponse(301, {"Location": "https://www.example.test/final"})
-    second = _FakeResponse(200, {"Content-Type": "text/html"}, "<html>ok</html>")
-    session = _FakeSession([first, second])
+    monkeypatch.setattr(public_fetch_policy, "_policies", {})
+    access = AsyncMock()
+    register_public_fetch_policy(
+        "provider.example.test", user_agent="Example Research contact@example.test", before_request=access
+    )
+    for overlap in ("provider.example.test", "data.provider.example.test", "example.test"):
+        with pytest.raises(ValueError):
+            register_public_fetch_policy(overlap, user_agent="Other")
+    first = _FakeResponse(301, {"Location": "https://provider.example.test.external.test/external"})
+    second = _FakeResponse(302, {"Location": "https://data.provider.example.test/final"})
+    third = _FakeResponse(200, {"Content-Type": "text/html"}, "<html>ok</html>")
+    session = _FakeSession([first, second, third])
+    headers = {"user-agent": "Generic reader", "Accept": "text/html"}
 
     result = await fetch_text_with_safe_redirects(
         session,
-        "http://example.test/start",
-        allowed_hosts={"example.test", "www.example.test"},
+        "https://www.provider.example.test/start",
+        headers=headers,
+        allowed_hosts={
+            "www.provider.example.test",
+            "provider.example.test.external.test",
+            "data.provider.example.test",
+        },
     )
 
-    assert result.url == "https://www.example.test/final"
+    assert result.url == "https://data.provider.example.test/final"
     assert result.text == "<html>ok</html>"
     assert result.headers.get("content-type") == "text/html"
-    assert first.released is True
-    assert second.released is True
+    assert all(response.released for response in (first, second, third))
     assert [url for url, _ in session.requests] == [
-        "http://example.test/start",
-        "https://www.example.test/final",
+        "https://www.provider.example.test/start",
+        "https://provider.example.test.external.test/external",
+        "https://data.provider.example.test/final",
     ]
+    assert [request["headers"] for _, request in session.requests] == [
+        {"User-Agent": "Example Research contact@example.test", "Accept": "text/html"},
+        headers,
+        {"User-Agent": "Example Research contact@example.test", "Accept": "text/html"},
+    ]
+    assert headers == {"user-agent": "Generic reader", "Accept": "text/html"}
     assert all(request["allow_redirects"] is False for _, request in session.requests)
+    assert access.await_count == 2
 
 
 @pytest.mark.asyncio

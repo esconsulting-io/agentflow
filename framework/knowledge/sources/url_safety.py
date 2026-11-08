@@ -12,6 +12,8 @@ import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
 
+from framework.knowledge.sources.public_fetch_policy import public_fetch_headers
+
 
 class UnsafeUrlError(ValueError):
     """Raised when a URL points at a disallowed network target."""
@@ -234,7 +236,8 @@ async def fetch_text_with_safe_redirects(
             label="fetch",
         )
         request_timeout = aiohttp.ClientTimeout(total=float(timeout)) if timeout is not None else None
-        response = await session.get(safe_url, headers=headers, timeout=request_timeout, allow_redirects=False)
+        hop_headers = await public_fetch_headers(safe_url, headers)
+        response = await session.get(safe_url, headers=hop_headers, timeout=request_timeout, allow_redirects=False)
         try:
             response_headers = {str(key).lower(): value for key, value in response.headers.items()}
             if response.status not in _REDIRECT_STATUS_CODES:
