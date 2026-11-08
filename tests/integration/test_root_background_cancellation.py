@@ -31,7 +31,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, tenant_context
+from framework.database.connection import get_async_session, set_current_tenant, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
@@ -43,6 +43,7 @@ from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.redis_pool import get_shared_redis
+from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
@@ -56,7 +57,6 @@ from tests.integration.conftest import (
     _drop_tenant_database,
 )
 from tests.integration.test_background_completion_coalescing import queue_follow_up
-from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.sub_agents]
 
@@ -303,10 +303,20 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
         await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": delivery_job})
         await session.commit()
     late = await queue_follow_up(state, state.payload)
-    await run_queued_jobs(state)
+    # The post-commit dispatch can already fence this late delivery before the simulated crash.
+    # Poll the real worker without requiring it to claim work that is already terminal.
+    worker = BatchJobWorker(tenant=state.tenant)
+    try:
+        await worker.poll()
+        tasks = tuple(worker._async_job_tasks.values())
+        if tasks:
+            await asyncio.wait_for(asyncio.gather(*tasks), timeout=60)
+    finally:
+        await worker.shutdown_background_tasks()
+    set_current_tenant(state.tenant)
+    await drain_background_tasks(timeout=10)
     assert (await statuses(late))[late] == "cancelled"
     assert state.provider_calls == []
-    await drain_background_tasks(timeout=10)
 
 
 async def test_completed_root_with_only_settled_history_conflicts_without_a_stop_notice(completion_intent):

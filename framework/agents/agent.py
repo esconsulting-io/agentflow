@@ -70,6 +70,7 @@ from framework.agents.trace_phases import (
 )
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.child_drafts import ArtifactAuthoringScope
+from framework.artifacts.generation_errors import ArtifactRepairMode
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.artifacts.runtime import list_runtime_artifacts
 from framework.cancellation import OperationCancelled
@@ -3087,6 +3088,11 @@ class Agent(PromptMixin, Executable):
                         generation_failure_explanation=(
                             artifact_middleware_ref.generation_failure_explanation if artifact_middleware_ref else None
                         ),
+                        generation_repair_mode=(
+                            artifact_middleware_ref.generation_repair_mode
+                            if artifact_middleware_ref
+                            else ArtifactRepairMode.PRIVATE
+                        ),
                     ),
                 )
                 if completion_phase is not None:
@@ -3330,6 +3336,7 @@ class Agent(PromptMixin, Executable):
         turn_streamed_artifact_ids: list[str] = []
         turn_stream_diagnostics: dict[str, Any] | None = None
         turn_generation_feedback: str | None = None
+        turn_generation_repair_mode = ArtifactRepairMode.PRIVATE
         turn_generation_failure_explanation: str | None = None
         turn_completion_phase: TracePhase | None = None
         durable_text_part_id: str | None = None
@@ -3639,6 +3646,7 @@ class Agent(PromptMixin, Executable):
                         turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
                         turn_stream_diagnostics = payload.stream_diagnostics
                         turn_generation_feedback = payload.generation_feedback
+                        turn_generation_repair_mode = payload.generation_repair_mode
                         turn_generation_failure_explanation = payload.generation_failure_explanation
                         break
                     if event is None:
@@ -3872,6 +3880,7 @@ class Agent(PromptMixin, Executable):
                 streamed_artifact_ids=turn_streamed_artifact_ids,
                 stream_diagnostics=turn_stream_diagnostics,
                 generation_feedback=turn_generation_feedback,
+                generation_repair_mode=turn_generation_repair_mode,
                 generation_failure_explanation=turn_generation_failure_explanation,
                 turn_completion_phase=turn_completion_phase,
             ),
@@ -5926,11 +5935,11 @@ class Agent(PromptMixin, Executable):
                     return
                 yield _generated_content_validation_error_event(context), TurnOutcome.FAIL
                 return
-            ts.generated_artifact_repair_pending = True
+            ts.generated_artifact_repair_pending = turn_result.generation_repair_mode is ArtifactRepairMode.PRIVATE
             context.conversation_history.append(
                 _active_turn_system_message(
                     "The previous generated artifact failed validation. Correct it using the "
-                    "private feedback below before presenting a result."
+                    "server feedback below before presenting a result."
                     + (_FINAL_GENERATION_REPAIR_INSTRUCTION if not ts.generation_repairs_remaining else "")
                 )
             )

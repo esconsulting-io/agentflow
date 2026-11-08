@@ -5,7 +5,9 @@ from copy import deepcopy
 import json
 from typing import Any
 
+from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
 from framework.artifacts.data_views import VIEW_COMPONENTS, validate_view_spec
+from framework.artifacts.generation_errors import ArtifactDataRecoveryRequired, AuthoredArtifactValidationError
 from framework.artifacts.inline_visuals import VisualDataset
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
@@ -13,16 +15,17 @@ from framework.artifacts.report_charts import ReportChartError, prepare_report_c
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.services.artifact_service import ArtifactService
-from framework.services.dataset_service import ResolvedDataset, resolve_dataset, resolve_datasets
+from framework.services.dataset_service import (
+    DatasetSourceMismatchError,
+    ResolvedDataset,
+    resolve_dataset,
+    resolve_datasets,
+)
 from framework.tools.datasets import DatasetColumn
 from framework.tools.draft import validate_generated_tool_draft
 
 ATTACHMENT_CARRIER_TYPES = frozenset({"draft_email", "draft_slack_message", "draft_meeting_invite"})
 MAX_ARTIFACT_ATTACHMENTS = 100
-
-
-class AuthoredArtifactValidationError(ValueError):
-    """Generated artifact syntax or attachment inputs need correction by the author."""
 
 
 def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
@@ -49,6 +52,8 @@ class AuthoredArtifactContent:
         if name in VIEW_COMPONENTS:
             try:
                 return await self._prepare_visual(name, content, previous=previous)
+            except ArtifactDataRecoveryRequired:
+                raise
             except ValueError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
         if name == "map" and content.get("schema_version") == 2:
@@ -97,15 +102,18 @@ class AuthoredArtifactContent:
             return {"title": title, **presentation, "dataset": deepcopy(prior_dataset)}
         if has_ref:
             resolved = await self._resolve_visual_ref(presentation.pop("ref"))
-            validate_view_spec(
-                name,
-                title,
-                presentation,
-                resolved.dataset.rows,
-                resolved.dataset.columns,
-                bound_by_ref=True,
-                forecast_levels=resolved.forecast_levels,
-            )
+            try:
+                validate_view_spec(
+                    name,
+                    title,
+                    presentation,
+                    resolved.dataset.rows,
+                    resolved.dataset.columns,
+                    bound_by_ref=True,
+                    forecast_levels=resolved.forecast_levels,
+                )
+            except ViewRowLimitExceeded as exc:
+                raise ArtifactDataRecoveryRequired(str(exc)) from exc
             dataset = self._snapshot_resolved_dataset(resolved)
         else:
             rows = presentation.pop("rows")
@@ -156,6 +164,8 @@ class AuthoredArtifactContent:
         if resolved is None:
             try:
                 resolved = await resolve_dataset(self.conversation_id, cache_id)
+            except DatasetSourceMismatchError as exc:
+                raise ArtifactDataRecoveryRequired(str(exc)) from exc
             except ValueError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
             if resolved is None:

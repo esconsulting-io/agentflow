@@ -15,9 +15,12 @@ from typing import Any
 from markdown_it.token import Token
 from pydantic import JsonValue
 
+from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
 from framework.artifacts.data_views import validate_rows_spec, validate_view_spec
+from framework.artifacts.generation_errors import ArtifactDataRecoveryRequired
 from framework.services.dataset_service import (
     DatasetNotDeclaredError,
+    DatasetSourceMismatchError,
     DatasetUnavailableError,
     ResolvedDataset,
     resolve_dataset,
@@ -216,6 +219,8 @@ async def _snapshot(conversation_id: str, spec: dict[str, Any], datasets: dict[s
             raise ReportChartError(
                 f"{exc}. Author small inline rows instead, or describe the result in prose."
             ) from exc
+        except DatasetSourceMismatchError as exc:
+            raise ArtifactDataRecoveryRequired(str(exc)) from exc
         except DatasetUnavailableError as exc:
             raise ReportChartError(str(exc)) from exc
         if resolved is None:
@@ -235,12 +240,12 @@ async def _snapshot(conversation_id: str, spec: dict[str, Any], datasets: dict[s
             bound_by_ref=False,
             forecast_levels=resolved.forecast_levels,
         )
-    except ValueError as exc:
-        raise ReportChartError(
+    except ViewRowLimitExceeded as exc:
+        raise ArtifactDataRecoveryRequired(
             f"{exc} Reports have no density mode: aggregate long series in the tool (a coarser grain) first."
-            if "rows cannot contain more than" in str(exc)
-            else str(exc)
         ) from exc
+    except ValueError as exc:
+        raise ReportChartError(str(exc)) from exc
     # A rebind replaces the previous snapshot's metadata and any PNG rendered from it.
     snapshot = {key: value for key, value in spec.items() if key != "ref" and key not in _METADATA_KEYS}
     snapshot["rows"] = rows
@@ -396,6 +401,8 @@ async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
             replacements[index] = (
                 await _snapshot(conversation_id, spec, datasets) if "ref" in spec else adapt_legacy_chart(spec)
             )
+        except ArtifactDataRecoveryRequired as exc:
+            raise ArtifactDataRecoveryRequired(f"Chart {number}: {exc}") from exc
         except ReportChartError as exc:
             raise ReportChartError(f"Chart {number}: {exc}") from exc
     return _rewrite_fences(markdown, replacements, fences)

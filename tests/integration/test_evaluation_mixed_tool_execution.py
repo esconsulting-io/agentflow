@@ -233,9 +233,9 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     ]
     assert sorted(timeline_tool_events, key=lambda item: (item[0], item[2] == "end")) == [
         (_LIVE_CALL_ID, "search_current_conversation", "start", {"input": _LIVE_ARGUMENTS}),
-        (_LIVE_CALL_ID, "search_current_conversation", "end", live_result),
+        (_LIVE_CALL_ID, "search_current_conversation", "end", {"result": live_result["result"]}),
         (_MOCK_CALL_ID, "search_web", "start", {"input": _SEARCH_ARGUMENTS}),
-        (_MOCK_CALL_ID, "search_web", "end", mock_result),
+        (_MOCK_CALL_ID, "search_web", "end", {"result": mock_result}),
     ]
 
     # Mock state is bound to the one candidate conversation that called the mocked tool.

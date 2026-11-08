@@ -23,6 +23,12 @@ _FORMATS = {"text", "number", "currency", "percent"}
 # Row ceiling for model-authored rows and every chart except a ref-bound line chart, whose renderer
 # downsamples long series itself; those are bounded only by the result-cache size cap.
 CHART_ROW_LIMIT = 2000
+
+
+class ViewRowLimitExceeded(ValueError):
+    """The shared renderer cannot display this many chart rows."""
+
+
 _ATTRIBUTES: dict[str, set[str]] = {
     "Audio": {"id", "label", "file"},
     "Video": {"id", "label", "file", "captions"},
@@ -382,7 +388,7 @@ def _numeric_rows(
 ) -> list[tuple[str, int | float]]:
     rows = _array(value, f"{name}.rows")
     if row_limit is not None and len(rows) > row_limit:
-        raise ValueError(f"{name}.rows cannot contain more than {row_limit} rows")
+        raise ViewRowLimitExceeded(f"{name}.rows cannot contain more than {row_limit} rows")
     validated = []
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"label", "value"}:
@@ -631,7 +637,7 @@ def _validate_kanban(attributes: dict[str, str], data: dict[str, JsonValue]) -> 
 def _record_rows(value: JsonValue, name: str, *, row_limit: int | None = CHART_ROW_LIMIT) -> list[dict[str, JsonValue]]:
     rows = _array(value, f"{name}.rows")
     if row_limit is not None and len(rows) > row_limit:
-        raise ValueError(f"{name}.rows cannot contain more than {row_limit} rows")
+        raise ViewRowLimitExceeded(f"{name}.rows cannot contain more than {row_limit} rows")
     records: list[dict[str, JsonValue]] = []
     for row in rows:
         if not isinstance(row, dict):

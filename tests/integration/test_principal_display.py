@@ -40,9 +40,9 @@ async def test_authenticated_execution_records_the_verified_profile_after_tenant
         runtime_scope_path=tuple(path),
     )
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
-    monkeypatch.setattr(
-        execution, "_load_authenticated_agent", AsyncMock(return_value=(SimpleNamespace(name="Agent"), False))
-    )
+    agent = SimpleNamespace(name="Agent")
+    agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
+    monkeypatch.setattr(execution, "_load_authenticated_agent", AsyncMock(return_value=(agent, False)))
     try:
         await execution._init_authenticated_request(current_user=principal, credentials=None, agent_id="agent")
         db = await get_database()

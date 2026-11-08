@@ -258,6 +258,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             assert resumed_args == {
                 "ticket_id": "approved-ticket" if terminal_status == "completed" else "ticket-6",
                 "blocking": False,
+                "completion_mode": "automatic",
             }
             part = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
             assert part is not None and part.status == "queued"

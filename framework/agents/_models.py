@@ -7,6 +7,7 @@ from datetime import datetime
 import enum
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from framework.artifacts.generation_errors import ArtifactRepairMode
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import ReasoningConfig
 
@@ -68,6 +69,7 @@ class ChatTurnResult:
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
     generation_feedback: str | None = None
+    generation_repair_mode: ArtifactRepairMode = ArtifactRepairMode.PRIVATE
     # User-facing explanation the turn ends with when its repairs run out (set for rejected view tags).
     generation_failure_explanation: str | None = None
 
@@ -92,6 +94,7 @@ class ChatTurnPayload:
     stream_diagnostics: dict[str, Any] | None = None
     turn_completion_phase: "TracePhase | None" = None
     generation_feedback: str | None = None
+    generation_repair_mode: ArtifactRepairMode = ArtifactRepairMode.PRIVATE
     generation_failure_explanation: str | None = None
 
 

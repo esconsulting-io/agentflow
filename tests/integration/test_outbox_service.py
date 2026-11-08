@@ -834,6 +834,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 
         assert "_writer_intents" not in _public_metadata((await get_job(job_id))["metadata"])
     if (producer, kind, outcome) == ("claimed", "text", "completed"):
+        from fastapi import Request
+
         from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
         from app.endpoints.conversations import get_conversation_timeline
         from framework.services.access_control_service import require_conversation_access
@@ -861,7 +863,14 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             assert changed["content"]["revision"] != initial_revision
             assert changed["content"] == {"conversation_id": writer.conversation_id, "revision": changed["event_id"]}
             assert await conversation_revision(writer.conversation_id) == changed["event_id"]
-            timeline = await get_conversation_timeline(writer.conversation_id, principal, scope="visible")
+            timeline = await get_conversation_timeline(
+                request=Request(
+                    {"type": "http", "method": "GET", "path": f"/{writer.conversation_id}/timeline", "headers": []}
+                ),
+                conversation_id=writer.conversation_id,
+                current_user=principal,
+                scope="visible",
+            )
             transcript = [
                 content
                 for message in timeline["messages"]

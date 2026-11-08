@@ -130,8 +130,9 @@ class ScriptedLLM(MockLLMService):
     def _get_intelligent_response(self, messages, tools):
         tool_names = {tool["function"]["name"] for tool in tools}
         self.last_tools = tools
-        if "get_sales_timeseries" not in tool_names:
-            # Auxiliary model calls (titles, summaries) are not part of the scripted turn.
+        if "get_sales_timeseries" not in tool_names and not has_feedback(messages):
+            # Private artifact correction forbids tools but still owns the scripted turn.
+            # Auxiliary title/summary calls carry neither the fixture tool nor repair feedback.
             return "Sales review", None
         self.requests.append(json.loads(json.dumps(messages, default=str)))
         if not self.steps:
@@ -2358,7 +2359,11 @@ async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
 
     def repair(messages):
         feedback.extend(str(m["content"]) for m in messages if REPORT_FEEDBACK in str(m.get("content")))
-        return None, tool_call("get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"})
+        if grain == "hour":
+            return None, tool_call(
+                "get_sales_timeseries", {"grain": "month", "start": "2025-01-01", "end": "2025-12-31"}
+            )
+        return report_xml("Revenue", chart(latest_cache_id(messages))), None
 
     await harness.turn(
         conversation_id,
@@ -2366,7 +2371,7 @@ async def test_invalid_report_charts_are_fed_back_and_only_the_repair_is_saved(
         fetch("get_sales_timeseries", grain=grain, start=start, end=end),
         emit(lambda cache_id: report_xml("Revenue", chart(cache_id, **broken))),
         repair,
-        emit(lambda cache_id: report_xml("Revenue", chart(cache_id))),
+        *([emit(lambda cache_id: report_xml("Revenue", chart(cache_id)))] if grain == "hour" else []),
     )
     assert expected in feedback[0] and "Chart 1:" in feedback[0]
     (saved,) = saved_charts((await only_report(conversation_id)).content["content"])

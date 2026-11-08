@@ -157,7 +157,10 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
                     (conversation_id, call_id, "tool_request", _ARGUMENTS, None),
                     (conversation_id, call_id, "tool_response", None, _TOOL_RESULT),
                 ],
-                "timeline": [(call_id, "start", {"input": _ARGUMENTS}), (call_id, "end", _TOOL_RESULT)],
+                "timeline": [
+                    (call_id, "start", {"input": _ARGUMENTS}),
+                    (call_id, "end", {"result": _TOOL_RESULT["result"]}),
+                ],
                 "judge_trace": [
                     (call_id, "tool_request", _ARGUMENTS, None),
                     (call_id, "tool_response", None, _TOOL_RESULT),
