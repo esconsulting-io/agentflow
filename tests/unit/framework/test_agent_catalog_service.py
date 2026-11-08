@@ -56,6 +56,9 @@ class _CatalogDb:
     async def list_agents(self, **_kwargs):
         return list(self.rows)
 
+    async def list_agent_identities(self):
+        return [(row.id, row.name) for row in self.rows]
+
     async def execute(self, _statement, _params=None):
         """Answer the catalog projection."""
         return _Result(

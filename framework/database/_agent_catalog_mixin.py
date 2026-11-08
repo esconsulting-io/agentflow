@@ -472,6 +472,14 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to update agent configuration for {agent_id}: {e}", exc_info=True)
             raise
 
+    async def list_agent_identities(self) -> list[tuple[str, str]]:
+        """Read active names and IDs without hydrating executable agent configuration."""
+        async with self.async_session_factory() as session:
+            rows = await session.execute(
+                select(Agent.id, Agent.name).where(Agent.is_active).order_by(desc(Agent.updated_at))
+            )
+            return [(row.id, row.name) for row in rows]
+
     async def list_agents(
         self, limit: int | None = 50, offset: int = 0, active_only: bool = True, *, session: AsyncSession | None = None
     ) -> list[AgentConfig]:

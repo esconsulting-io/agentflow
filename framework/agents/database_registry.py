@@ -25,7 +25,7 @@ from config.settings import (
 )
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
-from framework.agents.identity import is_main_agent
+from framework.agents.identity import is_main_agent, is_main_agent_name
 from framework.agents.registry_errors import (
     DATABASE_UNAVAILABLE_ERRORS,
     AgentRegistryUnavailable,
@@ -223,14 +223,6 @@ class DatabaseBackedRegistry:
         agent = self._cache.get(self._tenant_key(), {}).get(agent_id)
         return agent.get_performance_stats() if agent is not None else None
 
-    def _cache_agent_name(self, tenant_key: str, agent: Any) -> None:
-        name = getattr(agent, "name", None)
-        agent_id = getattr(agent, "id", None)
-        if not _is_exact_non_empty_string(name) or not _is_exact_non_empty_string(agent_id):
-            logger.warning(f"Skipping invalid agent row while building registry cache for tenant '{tenant_key}'")
-            return
-        self._name_to_id_cache.setdefault(tenant_key, {})[name] = agent_id
-
     def _enforce_bootstrap_retry_backoff(self, tenant_key: str) -> None:
         """Fail fast while a deferred tenant bootstrap is cooling down."""
         if tenant_key not in self._bootstrap_deferred_tenants:
@@ -334,18 +326,24 @@ class DatabaseBackedRegistry:
                     ) from exc
 
             try:
-                agents = await db.list_agents(limit=None)
-                if not AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED and not any(is_main_agent(agent) for agent in agents):
+                identities = await db.list_agent_identities()
+                names: dict[str, str] = {}
+                for agent_id, name in identities:
+                    if not _is_exact_non_empty_string(name) or not _is_exact_non_empty_string(agent_id):
+                        raise TenantRegistryUnavailable(
+                            "Tenant catalog contains an invalid agent identity.",
+                            tenant_key=tenant_key,
+                            operation="load_agent_names",
+                        )
+                    names[name] = agent_id
+                if not AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED and not any(is_main_agent_name(name) for name in names):
                     raise TenantRegistryUnavailable(
                         f"Tenant catalog is missing active '{MAIN_AGENT_NAME}'. Run the managed catalog sync.",
                         tenant_key=tenant_key,
                         operation="load_agent_names",
                     )
-                self._name_to_id_cache[tenant_key] = {}
-                for agent in agents:
-                    self._cache_agent_name(tenant_key, agent)
-
-                agent_count = len(self._name_to_id_cache[tenant_key])
+                self._name_to_id_cache[tenant_key] = names
+                agent_count = len(names)
                 logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
             except _DATABASE_UNAVAILABLE_ERRORS as exc:
                 logger.error(f"Failed to initialize registry for tenant '{tenant_key}': {exc}")

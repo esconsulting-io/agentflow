@@ -23,16 +23,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 # ---------------------------------------------------------------------------
 
 
-def _make_agent_config(name: str, agent_id: str) -> Mock:
-    """Create a mock AgentConfig."""
-    cfg = Mock()
-    cfg.name = name
-    cfg.id = agent_id
-    cfg.is_system_agent = True
-    cfg.is_active = True
-    return cfg
-
-
 def _make_mock_agent(name: str, agent_id: str) -> Mock:
     """Create a mock Agent."""
     agent = Mock()
@@ -80,17 +70,17 @@ class TestDatabaseBackedRegistryTenantIsolation:
         agent_a = _make_mock_agent("AgentA", "id-a")
         agent_b = _make_mock_agent("AgentB", "id-b")
 
-        agents_a = [_make_agent_config("AgentA", "id-a")]
-        agents_b = [_make_agent_config("AgentB", "id-b")]
+        agents_a = [("id-a", "AgentA")]
+        agents_b = [("id-b", "AgentB")]
 
         call_count = {"tenant": None}
 
         async def fake_get_database():
             db = AsyncMock()
             if call_count["tenant"] == "tenant_a":
-                db.list_agents = AsyncMock(return_value=agents_a)
+                db.list_agent_identities = AsyncMock(return_value=agents_a)
             else:
-                db.list_agents = AsyncMock(return_value=agents_b)
+                db.list_agent_identities = AsyncMock(return_value=agents_b)
             return db
 
         async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
@@ -127,7 +117,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         from framework.agents.registry_errors import TenantRegistryUnavailable
 
         db = AsyncMock()
-        db.list_agents.return_value = []
+        db.list_agent_identities.return_value = []
         bootstrap = AsyncMock(side_effect=AssertionError("requests cannot write the managed catalog"))
         monkeypatch.setattr("framework.agents.database_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
         monkeypatch.setattr("framework.agents.database_registry.get_database", AsyncMock(return_value=db))
@@ -137,10 +127,15 @@ class TestDatabaseBackedRegistryTenantIsolation:
         with pytest.raises(TenantRegistryUnavailable, match="Tenant catalog is missing active"):
             await registry.ensure_tenant_ready()
 
-        db.list_agents.return_value = [SimpleNamespace(name="MainAgent", id="persisted-main")]
+        db.list_agent_identities.return_value = [("persisted-main", "MainAgent"), ("bad-id", "")]
+        with pytest.raises(TenantRegistryUnavailable, match="invalid agent identity"):
+            await registry.ensure_tenant_ready()
+        assert "tenant_a" not in registry._name_to_id_cache
+
+        db.list_agent_identities.return_value = [("persisted-main", "MainAgent")]
         await asyncio.gather(registry.ensure_tenant_ready(), registry.ensure_tenant_ready())
         assert registry._name_to_id_cache["tenant_a"] == {"MainAgent": "persisted-main"}
-        assert db.list_agents.await_count == 2
+        assert db.list_agent_identities.await_count == 3
         bootstrap.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -150,7 +145,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 
         db = AsyncMock()
-        db.list_agents = AsyncMock(return_value=[])
+        db.list_agent_identities = AsyncMock(return_value=[])
         bootstrap_error = TenantBootstrapError(BootstrapResult(errors=["agent upsert failed"]))
 
         async def fake_get_database():
@@ -169,7 +164,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
         assert exc_info.value.__cause__ is bootstrap_error
         assert exc_info.value.to_details() == {"tenant": "tenant_a", "operation": "bootstrap_tenant"}
-        db.list_agents.assert_not_awaited()
+        db.list_agent_identities.assert_not_awaited()
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
 
@@ -178,7 +173,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
 
         db = AsyncMock()
-        db.list_agents = AsyncMock(return_value=[])
+        db.list_agent_identities = AsyncMock(return_value=[])
         bootstrap = AsyncMock(
             side_effect=[
                 BootstrapResult(deferred=True, warnings=["catalog busy"]),
@@ -218,7 +213,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         from framework.agents.registry_errors import TenantRegistryUnavailable
 
         db = AsyncMock()
-        db.list_agents = AsyncMock(return_value=[])
+        db.list_agent_identities = AsyncMock(return_value=[])
         bootstrap_error = RuntimeError("tenant scope missing")
 
         async def fake_get_database():
@@ -237,7 +232,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
         assert exc_info.value.__cause__ is bootstrap_error
         assert exc_info.value.to_details() == {"tenant": "tenant_a", "operation": "bootstrap_tenant"}
-        db.list_agents.assert_not_awaited()
+        db.list_agent_identities.assert_not_awaited()
         assert "tenant_a" not in registry._name_to_id_cache
         assert "tenant_a" not in registry._bootstrapped_tenants
 

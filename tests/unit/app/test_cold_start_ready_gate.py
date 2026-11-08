@@ -61,6 +61,9 @@ class _FakeDB:
     async def list_agents(self, *args, **kwargs):
         return [self._config]
 
+    async def list_agent_identities(self):
+        return [(self._config.id, self._config.name)]
+
     async def get_agent(self, agent_id: str):
         self.get_agent_calls += 1
         if agent_id != self._config.id:
