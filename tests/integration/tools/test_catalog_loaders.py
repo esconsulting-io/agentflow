@@ -260,7 +260,14 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     (report_body,) = (await harness.execute("SELECT body FROM artifacts WHERE name = 'report'")).scalars().all()
     assert report_body.strip()
 
-    body = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"artifact_type": "report"})))
+    obsolete_argument = _error(
+        await _call(harness, cues, ToolUse("load_artifact_spec", {"artifact_type": "report"})),
+        "ToolValidationError",
+    )
+    assert "Required parameters: ['name']" in obsolete_argument["error_message"]
+    assert "Unknown parameter 'artifact_type'. Valid parameters: ['name']" in obsolete_argument["error_message"]
+
+    body = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "report"})))
     assert body.startswith(report_body)
     assert body.removeprefix(report_body).startswith(
         "\n\nWhen read_artifact and update_artifact are available, edit a saved instance by its exact ID."
@@ -287,7 +294,7 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     assert authored_main_only
     unbound = authored_main_only[0]
     other_agent = _error(
-        await _call(harness, cues, ToolUse("load_artifact_spec", {"artifact_type": unbound}), agent="ResearchAgent"),
+        await _call(harness, cues, ToolUse("load_artifact_spec", {"name": unbound}), agent="ResearchAgent"),
         "ARTIFACT_TYPE_NOT_FOUND",
     )
     assert other_agent["error_message"].startswith(f"Artifact type '{unbound}' is not in this agent's catalog.")
@@ -298,7 +305,7 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     token = current_tools.set(frozenset({"load_artifact_spec"}))
     try:
         out_of_run_scope = await harness.run_tool(
-            "load_artifact_spec", {"artifact_type": "report"}, harness.runtime(skills=[], artifacts=[])
+            "load_artifact_spec", {"name": "report"}, harness.runtime(skills=[], artifacts=[])
         )
     finally:
         current_tools.reset(token)
@@ -308,14 +315,14 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     )
 
     not_found = _error(
-        await _call(harness, cues, ToolUse("load_artifact_spec", {"artifact_type": "reports"})),
+        await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "reports"})),
         "ARTIFACT_TYPE_NOT_FOUND",
     )
     assert not_found["error_message"].startswith("Artifact type 'reports' is not in this agent's catalog. Available: ")
     assert "report" in not_found["error_message"].split("Available: ")[1]
     assert "model_council" not in not_found["error_message"]
     not_authored = _error(
-        await _call(harness, cues, ToolUse("load_artifact_spec", {"artifact_type": "model_council"})),
+        await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "model_council"})),
         "ARTIFACT_TYPE_NOT_AUTHORED",
     )
     assert not_authored["error_message"] == (
@@ -324,14 +331,14 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
 
     await harness.execute("UPDATE artifacts SET body = '' WHERE name = 'report'")
     invalid = _error(
-        await _call(harness, cues, ToolUse("load_artifact_spec", {"artifact_type": "report"})),
+        await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "report"})),
         "ARTIFACT_SPEC_INVALID",
     )
     assert invalid["error_message"] == "Artifact type 'report' has no loadable spec; do not emit it."
 
     token = current_agent_id.set(None)
     try:
-        no_agent = await harness.run_tool("load_artifact_spec", {"artifact_type": "report"}, _without_agent(harness))
+        no_agent = await harness.run_tool("load_artifact_spec", {"name": "report"}, _without_agent(harness))
     finally:
         current_agent_id.reset(token)
     assert no_agent.failed("MISSING_CONTEXT")["error_message"] == (
@@ -446,7 +453,7 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
             harness,
             removed,
             loaders,
-            lambda: harness.run_tool("load_artifact_spec", {"artifact_type": "report"}, harness.runtime()),
+            lambda: harness.run_tool("load_artifact_spec", {"name": "report"}, harness.runtime()),
         )
     ).failed("ARTIFACT_TYPE_NOT_FOUND")
     assert denied_artifact["error_message"].startswith("Artifact type 'report' is not in this agent's catalog.")

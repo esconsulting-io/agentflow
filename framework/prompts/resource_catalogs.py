@@ -21,7 +21,7 @@ _SKILL_INSTRUCTION = (
 _ARTIFACT_INSTRUCTION = (
     "These are the artifact types you can emit; each entry is a one-line summary. "
     "Before emitting any authored-XML type for the first time in a conversation, you MUST call "
-    'load_artifact_spec(artifact_type="<name>") with the exact catalog name; '
+    'load_artifact_spec(name="<name>") with the exact catalog name; '
     "never infer its tag body from the summary. "
     "When the user names a saved artifact type, match its <label> to the corresponding <name>, "
     "load that type's spec, and emit its required runtime data in that exact tag. "

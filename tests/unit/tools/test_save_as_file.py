@@ -190,6 +190,54 @@ async def _save(*, ref: str, format: str, conversation_id: str | None = "conv-te
 # ----- round-trip tests -------------------------------------------------------
 
 
+@pytest.mark.parametrize("output_format", ["xlsx", "csv"])
+async def test_spreadsheet_saved_file_round_trip(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
+    output_format: str,
+) -> None:
+    from framework.spreadsheets.engine import prepare_spreadsheet
+
+    _patch_tool_context(monkeypatch)
+    content = await prepare_spreadsheet(
+        {
+            "title": "Revenue model",
+            "sheets": [
+                {"name": "Inputs", "cells": {"A1": {"value": 25}}},
+                {"name": "Forecast", "cells": {"A1": {"formula": "=Inputs!A1*10"}}},
+            ],
+        }
+    )
+    artifact = _make_artifact("spreadsheet", content)
+    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
+    result = await save_as_file_module.save_as_file(
+        ref=artifact.id,
+        format=output_format,
+        sheet_name="Forecast" if output_format == "csv" else None,
+        runtime=build_tool_runtime_context(
+            call_id="call_save_workbook",
+            conversation_id="conv-test",
+            message_id="part-test",
+        ),
+    )
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    if output_format == "csv":
+        assert fetched == b"250.0\r\n"
+        assert result["name"] == "Revenue-model-Forecast.csv"
+        assert result["content_type"] == "text/csv"
+    else:
+        reopened = load_workbook(io.BytesIO(fetched), data_only=True)
+        assert reopened.sheetnames == ["Inputs", "Forecast"]
+        assert reopened["Forecast"]["A1"].value == 250
+        assert load_workbook(io.BytesIO(fetched))["Forecast"]["A1"].value == "=Inputs!A1*10"
+        assert result["name"] == "Revenue-model.xlsx"
+    assert result["size"] == len(fetched)
+    assert result["artifact_ids"] == ["art_saved_file_test"]
+    _s3, db = memory_attachments
+    assert db.rows[result["file_id"]].metadata["source"] == f"spreadsheet_{output_format}"
+    assert db.rows[result["file_id"]].conversation_id == "conv-test"
+
+
 async def test_report_docx_round_trip(
     monkeypatch: pytest.MonkeyPatch,
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],

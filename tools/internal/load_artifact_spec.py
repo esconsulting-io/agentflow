@@ -36,18 +36,18 @@ MAX_NAMES_IN_ERROR = 40
 ArtifactType = Annotated[str, Field(min_length=1, max_length=MAX_ARTIFACT_TYPE_CHARS, pattern=ARTIFACT_TYPE_PATTERN)]
 
 
-def _raise_loader_error(error_type: str, message: str, artifact_type: str) -> NoReturn:
+def _raise_loader_error(error_type: str, message: str, name: str) -> NoReturn:
     logger.info(
         "load_artifact_spec rejected",
         event=f"{TOOL_NAME}.rejected",
-        data={"error_type": error_type, "artifact_type": artifact_type},
+        data={"error_type": error_type, "artifact_type": name},
     )
     raise ToolError(
         message=message,
         tool_name=TOOL_NAME,
         error_type=error_type,
         is_retryable=False,
-        inputs={"artifact_type": artifact_type},
+        inputs={"name": name},
     )
 
 
@@ -59,7 +59,7 @@ def _raise_loader_error(error_type: str, message: str, artifact_type: str) -> No
     description=(
         "Return the full tag contract (required fields, attributes, examples) of an authored artifact type "
         "listed in <available_artifacts>, as markdown. Call it before you first emit that type's tag in a "
-        "conversation, passing artifact_type exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists "
+        "conversation, passing name exactly as the <name> shown there; ARTIFACT_TYPE_NOT_FOUND lists "
         "the valid names. Not needed for a type already loaded in this conversation, for a self-closing ref "
         "tag over a cached tool result, or for tool-produced types (ARTIFACT_TYPE_NOT_AUTHORED): for an HTML "
         "canvas call create_html_canvas or create_motion_html_canvas when you have them. "
@@ -69,24 +69,24 @@ def _raise_loader_error(error_type: str, message: str, artifact_type: str) -> No
     show_in_timeline=False,
     evictable=True,
 )
-async def load_artifact_spec(artifact_type: ArtifactType) -> str:
+async def load_artifact_spec(name: ArtifactType) -> str:
     """Return the full teaching body for an artifact type in this agent's catalog.
 
     Args:
-        artifact_type: Artifact type name (the XML tag name) from the available
+        name: Artifact type name (the XML tag name) from the available
             artifacts catalog, e.g. ``report`` or ``draft_email``.
     """
     agent_id = get_agent_id()
     if not agent_id:
         _raise_loader_error(
-            "MISSING_CONTEXT", "load_artifact_spec requires an authenticated agent execution context.", artifact_type
+            "MISSING_CONTEXT", "load_artifact_spec requires an authenticated agent execution context.", name
         )
 
-    if not is_llm_authored_artifact_type(artifact_type):
+    if not is_llm_authored_artifact_type(name):
         _raise_loader_error(
             "ARTIFACT_TYPE_NOT_AUTHORED",
-            f"'{artifact_type}' is produced by a tool, not authored as a tag; do not load or emit it.",
-            artifact_type,
+            f"'{name}' is produced by a tool, not authored as a tag; do not load or emit it.",
+            name,
         )
 
     db = await get_database()
@@ -101,7 +101,7 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             resource_id=str(artifact.id),
         )
     ]
-    spec = next((artifact for artifact in enabled if artifact.name == artifact_type), None)
+    spec = next((artifact for artifact in enabled if artifact.name == name), None)
     if spec is None:
         names = sorted(artifact.name for artifact in enabled if is_llm_authored_artifact_type(artifact.name))
         shown = ", ".join(names[:MAX_NAMES_IN_ERROR])
@@ -110,9 +110,9 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
         catalog = f" Available: {shown}." if names else " This agent has no authored artifact types."
         _raise_loader_error(
             "ARTIFACT_TYPE_NOT_FOUND",
-            f"Artifact type '{artifact_type}' is not in this agent's catalog.{catalog} "
+            f"Artifact type '{name}' is not in this agent's catalog.{catalog} "
             "Use an exact <name> from <available_artifacts>.",
-            artifact_type,
+            name,
         )
 
     # The run composition carries metadata only; read the teaching body for the one type requested.
@@ -121,8 +121,8 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
         if spec is None:
             _raise_loader_error(
                 "ARTIFACT_TYPE_NOT_FOUND",
-                f"Artifact type '{artifact_type}' is no longer in this agent's catalog.",
-                artifact_type,
+                f"Artifact type '{name}' is no longer in this agent's catalog.",
+                name,
             )
     if spec.mdx_source is not None and spec.example_data is not None:
         body = build_custom_artifact_mdx_teaching_prompt(
@@ -136,8 +136,8 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
     elif artifact_spec_body_problem(spec.body) is not None:
         _raise_loader_error(
             "ARTIFACT_SPEC_INVALID",
-            f"Artifact type '{artifact_type}' has no loadable spec; do not emit it.",
-            artifact_type,
+            f"Artifact type '{name}' has no loadable spec; do not emit it.",
+            name,
         )
     else:
         body = spec.body

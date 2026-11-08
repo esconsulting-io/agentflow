@@ -9,7 +9,11 @@ whole-content revision hash. A successful update publishes the saved snapshot to
 
 This is an authored workbook MVP, not an Excel clone or an arbitrary XLSX editor. It supports multiple sheets,
 Excel-style formulas, spilled results, number formats, bold labels, formula inspection, and formula-preserving XLSX
-downloads. Imported workbooks, macros, pivots, external connections, add-ins, and arbitrary Excel formatting are
+downloads and single-worksheet CSV exports. CSV uses saved calculated values, preserves blank coordinates, and
+prefixes formula-like text with an apostrophe using the same protection as query exports. A multi-sheet CSV export
+requires an exact `sheet_name`; it never silently selects the first sheet. The agent revises the original artifact
+before exporting a new file. Spreadsheet is preselected alongside Report for new agents; existing user assignments
+remain authoritative. Imported workbooks, macros, pivots, external connections, add-ins, and arbitrary Excel formatting are
 outside this slice. Warehouse query artifacts retain their existing tool-owned contract.
 
 ## Research and alternatives

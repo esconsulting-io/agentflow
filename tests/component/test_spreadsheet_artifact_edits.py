@@ -2,8 +2,9 @@
 
 import base64
 from copy import deepcopy
+import csv
 from datetime import datetime, timezone
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -19,6 +20,7 @@ from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.services import artifact_service as service
 from framework.services.artifact_service import ArtifactService
+from framework.spreadsheets.export import workbook_csv
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal.read_artifact import read_artifact
@@ -156,6 +158,10 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     assert events[1]["saved"] is True
     result = await read_artifact(current.id, path="/calculation/sheets/1/cells/B1", runtime=runtime)
     assert json.loads(result["content_fragment"])["value"] == 500
+    assert list(csv.reader(StringIO(workbook_csv(current.content, sheet_name="Forecast").decode())))[0] == [
+        "Revenue",
+        "500.0",
+    ]
     snapshot = canonical_json_hash(current.content)
     for formula in (
         "=1/0",
@@ -201,12 +207,15 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     assert "Calculation rejected" in failure.value.feedback
 
 
-async def test_header_download_and_agent_materialization_export_the_identical_saved_workbook(monkeypatch):
+@pytest.mark.parametrize("output_format", ["xlsx", "csv"])
+async def test_header_download_and_agent_materialization_export_the_identical_saved_workbook(
+    monkeypatch, output_format
+):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from app.endpoints import artifacts
-    from framework.spreadsheets.export import XLSX_CONTENT_TYPE
+    from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_artifact
 
@@ -227,21 +236,68 @@ async def test_header_download_and_agent_materialization_export_the_identical_sa
     app.dependency_overrides[artifacts.get_current_user] = lambda: authenticated_principal_fixture(
         user_id="sheet-reader", tenant_name="tenant-a"
     )
+    params = {"format": output_format}
+    if output_format == "csv":
+        params["sheet_name"] = "Forecast"
     with TestClient(app) as client:
-        response = client.get(f"/artifacts/{current.id}/download?format=xlsx")
+        response = client.get(f"/artifacts/{current.id}/download", params=params)
         assert response.status_code == 200
-        assert response.headers["content-type"] == XLSX_CONTENT_TYPE
-        assert response.content == base64.b64decode(saved["calculation"]["xlsx_base64"])
+        if output_format == "xlsx":
+            assert response.headers["content-type"] == XLSX_CONTENT_TYPE
+            assert response.content == base64.b64decode(saved["calculation"]["xlsx_base64"])
+        else:
+            assert response.headers["content-type"] == f"{CSV_CONTENT_TYPE}; charset=utf-8"
+            rows = list(csv.reader(StringIO(response.text)))
+            assert rows[0] == ["Revenue", "250.0"]
+            assert rows[1] == ["", ""]
+            assert [float(row[0]) for row in rows[2:]] == [1, 2, 3]
+            assert float(rows[2][1]) == 6
+            assert [row[1] for row in rows[3:]] == ["", ""]
+            missing = client.get(f"/artifacts/{current.id}/download?format=csv")
+            assert missing.status_code == 400
+            assert missing.json()["detail"] == (
+                "CSV exports one worksheet. Supply sheet_name for a multi-sheet workbook."
+            )
+            unknown = client.get(f"/artifacts/{current.id}/download?format=csv&sheet_name=forecast")
+            assert unknown.status_code == 400
+            assert unknown.json()["detail"] == "Worksheet 'forecast' does not exist in the saved workbook."
+            assert client.get(f"/artifacts/{current.id}/download?format=csv&sheet_name=").status_code == 422
+            wrong_format = client.get(f"/artifacts/{current.id}/download?format=xlsx&sheet_name=Forecast")
+            assert wrong_format.status_code == 400
+            assert wrong_format.json()["detail"] == "sheet_name is only supported for spreadsheet CSV exports"
+            current.content = deepcopy(saved)
+            current.content["calculation"]["sheets"][0]["row_count"] = "INTERNAL_SNAPSHOT_DETAIL"
+            malformed = client.get(f"/artifacts/{current.id}/download", params=params)
+            assert malformed.status_code == 400
+            assert malformed.json()["detail"] == "Spreadsheet has no valid calculated snapshot"
+            current.content = saved
         assert client.get(f"/artifacts/{current.id}/download?format=exe").status_code == 422
         current.artifact_type = "report"
-        invalid = client.get(f"/artifacts/{current.id}/download?format=xlsx")
+        invalid = client.get(f"/artifacts/{current.id}/download", params=params)
         assert invalid.status_code == 400
-        assert invalid.json()["detail"] == "XLSX export requires a spreadsheet artifact"
+        assert invalid.json()["detail"] == f"{output_format.upper()} export requires a spreadsheet artifact"
     current.artifact_type = "spreadsheet"
     payload, filename, media_type, kind = await _build_from_artifact(
-        current.id, "xlsx", conversation_id=current.conversation_id, tenant="tenant-a"
+        current.id,
+        output_format,
+        conversation_id=current.conversation_id,
+        tenant="tenant-a",
+        sheet_name="Forecast" if output_format == "csv" else None,
     )
     assert payload == response.content
-    assert filename == "Revenue-model.xlsx"
-    assert media_type == XLSX_CONTENT_TYPE
+    assert filename == ("Revenue-model-Forecast.csv" if output_format == "csv" else "Revenue-model.xlsx")
+    assert media_type == (CSV_CONTENT_TYPE if output_format == "csv" else XLSX_CONTENT_TYPE)
     assert kind == "spreadsheet"
+
+    if output_format == "csv":
+        with pytest.raises(ToolError, match="Supply sheet_name"):
+            await _build_from_artifact(current.id, "csv", conversation_id=current.conversation_id, tenant="tenant-a")
+        single_input = workbook()
+        single_input["sheets"] = single_input["sheets"][:1]
+        single_input["sheets"][0]["cells"]["A4"] = {"value": 'Comma, "quote"\nSão Paulo'}
+        single = await service._prepare_owned_content("spreadsheet", single_input, previous=None)
+        rows = list(csv.reader(StringIO(workbook_csv(single).decode())))
+        assert rows[0] == ["Units", "10.0", "", "0.0"]
+        assert rows[1] == ["Price", "25.0", "", "False"]
+        assert rows[2] == ["'=literal data", "", "", ""]
+        assert rows[3] == ['Comma, "quote"\nSão Paulo', "", "", ""]

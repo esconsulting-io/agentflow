@@ -743,8 +743,9 @@ async def update_artifact_content(
 async def download_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     output_format: Annotated[
-        Literal["docx", "pdf", "xlsx"], Query(alias="format", description="Export format")
+        Literal["docx", "pdf", "xlsx", "csv"], Query(alias="format", description="Export format")
     ] = "docx",
+    sheet_name: Annotated[str | None, Query(description="Exact worksheet name for CSV export", min_length=1)] = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     artifact = await _require_artifact(artifact_id)
@@ -755,19 +756,28 @@ async def download_artifact(
     )
 
     content = artifact.content if isinstance(artifact.content, dict) else {}
-    if output_format == "xlsx":
-        from framework.spreadsheets.export import XLSX_CONTENT_TYPE, workbook_xlsx
+    if sheet_name is not None and output_format != "csv":
+        raise HTTPException(status_code=400, detail="sheet_name is only supported for spreadsheet CSV exports")
+    if output_format in {"xlsx", "csv"}:
+        from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE, workbook_csv, workbook_xlsx
 
         if artifact.artifact_type != "spreadsheet":
-            raise HTTPException(status_code=400, detail="XLSX export requires a spreadsheet artifact")
+            raise HTTPException(
+                status_code=400, detail=f"{output_format.upper()} export requires a spreadsheet artifact"
+            )
         try:
-            export_bytes = workbook_xlsx(content)
-        except ValueError as exc:
+            export_bytes = (
+                workbook_csv(content, sheet_name=sheet_name) if output_format == "csv" else workbook_xlsx(content)
+            )
+        except ValidationError as exc:
             raise HTTPException(status_code=400, detail="Spreadsheet has no valid calculated snapshot") from exc
+        except ValueError as exc:
+            detail = str(exc) if output_format == "csv" else "Spreadsheet has no valid calculated snapshot"
+            raise HTTPException(status_code=400, detail=detail) from exc
         return Response(
             content=export_bytes,
-            media_type=XLSX_CONTENT_TYPE,
-            headers={"Content-Disposition": 'attachment; filename="workbook.xlsx"'},
+            media_type=CSV_CONTENT_TYPE if output_format == "csv" else XLSX_CONTENT_TYPE,
+            headers={"Content-Disposition": f'attachment; filename="workbook.{output_format}"'},
         )
 
     markdown = content.get("content")

@@ -33,6 +33,7 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
+from framework.spreadsheets.export import escape_spreadsheet_formula
 
 logger = get_logger()
 
@@ -45,8 +46,6 @@ _HTML_CONTENT_TYPE = "text/html"
 _CSV_CONTENT_TYPE = "text/csv"
 _MP3_FILE_TYPE = ".mp3"
 _MP3_CONTENT_TYPE = "audio/mpeg"
-_SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@")
-_SPREADSHEET_FORMULA_LEADING_CHARS = ("\t", "\r", "\n")
 _MAX_TABULAR_EXPORT_ROWS = 50000
 _MAX_TABULAR_EXPORT_CELLS = 500000
 
@@ -124,6 +123,7 @@ def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
 async def save_as_file(
     ref: str,
     format: Literal["docx", "pdf", "html", "csv", "xlsx", "mp3"],
+    sheet_name: str | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -132,6 +132,7 @@ async def save_as_file(
     Args:
         ref: ``art_xxx`` (artifact) or ``cr_xxx`` (cached query result).
         format: Output format supported by the referenced artifact or cached result.
+        sheet_name: Exact worksheet name for spreadsheet CSV export; required for multi-sheet workbooks.
 
     Returns:
         ``{file_id, name, size, content_type, artifact_ids}``. Present the saved-file artifact reference for downloads.
@@ -163,9 +164,12 @@ async def save_as_file(
             fmt=format,
             conversation_id=conversation_id,
             tenant=tenant,
+            sheet_name=sheet_name,
         )
         return await _present_saved_file(result, conversation_id=conversation_id, message_id=message_id)
     if ref.startswith("cr_"):
+        if sheet_name is not None:
+            raise ToolError("sheet_name is only supported for spreadsheet CSV exports.", tool_name=_TOOL_NAME)
         content_bytes, filename, content_type = await _build_from_cache(ref, conversation_id, format)
         source = _source_tag("cr_", None, format)
     else:
@@ -217,6 +221,7 @@ async def materialize_artifact_attachment(
     fmt: str,
     conversation_id: str,
     tenant: str,
+    sheet_name: str | None = None,
 ) -> dict[str, Any]:
     """Materialize an ``art_xxx`` reference into a downloadable attachment.
 
@@ -232,6 +237,8 @@ async def materialize_artifact_attachment(
             f"materialize_artifact_attachment requires an art_xxx ref, got '{artifact_id}'.",
             tool_name=_TOOL_NAME,
         )
+    if sheet_name is not None and fmt != "csv":
+        raise ToolError("sheet_name is only supported for spreadsheet CSV exports.", tool_name=_TOOL_NAME)
 
     existing_file = await _build_existing_artifact_file(
         artifact_id,
@@ -248,7 +255,7 @@ async def materialize_artifact_attachment(
         return SavedFileResult(**existing_file).model_dump()
 
     content_bytes, filename, content_type, artifact_type = await _build_from_artifact(
-        artifact_id, fmt, conversation_id=conversation_id, tenant=tenant
+        artifact_id, fmt, conversation_id=conversation_id, tenant=tenant, sheet_name=sheet_name
     )
     source = _source_tag("art_", artifact_type, fmt)
     agent_id = get_agent_id() or "universal"
@@ -329,6 +336,7 @@ async def _build_from_artifact(
     *,
     conversation_id: str,
     tenant: str,
+    sheet_name: str | None = None,
 ) -> tuple[bytes, str, str, str]:
     """Resolve an art_xxx ref. Returns (bytes, filename, content_type, artifact_type)."""
 
@@ -339,6 +347,8 @@ async def _build_from_artifact(
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
 
     artifact_type = artifact.artifact_type
+    if sheet_name is not None and (artifact_type != "spreadsheet" or fmt != "csv"):
+        raise ToolError("sheet_name is only supported for spreadsheet CSV exports.", tool_name=_TOOL_NAME)
     allowed = artifact_export_formats(artifact_type)
     if not allowed:
         raise ToolError(
@@ -361,13 +371,15 @@ async def _build_from_artifact(
         else:
             bytes_, name, ctype = await _build_report_docx(content, tenant=tenant, conversation_id=conversation_id)
     elif artifact_type == "spreadsheet":
-        from framework.spreadsheets.export import workbook_xlsx
+        from framework.spreadsheets.export import workbook_csv, workbook_xlsx
 
         try:
-            bytes_ = workbook_xlsx(content)
+            bytes_ = workbook_csv(content, sheet_name=sheet_name) if fmt == "csv" else workbook_xlsx(content)
         except ValueError as exc:
             raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
-        name, ctype = f"{_slugify(content['title'])}.xlsx", _XLSX_CONTENT_TYPE
+        title = f"{content['title']}-{sheet_name}" if sheet_name is not None else content["title"]
+        name = f"{_slugify(title)}.{fmt}"
+        ctype = _CSV_CONTENT_TYPE if fmt == "csv" else _XLSX_CONTENT_TYPE
     elif fmt == "html":
         if artifact_type == "html_canvas":
             from framework.artifacts.html_charts import html_canvas_export_source
@@ -498,8 +510,8 @@ def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
         )
 
     rows = [_row_values(record, fields) for record in records]
-    escaped_fields = [_escape_spreadsheet_formula(field) for field in fields]
-    escaped_rows = [[_escape_spreadsheet_formula(value) for value in row] for row in rows]
+    escaped_fields = [escape_spreadsheet_formula(field) for field in fields]
+    escaped_rows = [[escape_spreadsheet_formula(value) for value in row] for row in rows]
     title_slug = _slugify(fallback_title) or "query-result"
 
     if fmt == "csv":
@@ -552,20 +564,6 @@ def _row_values(record: Any, fields: list[str]) -> list[Any]:
         else:
             row.append(json.dumps(value, default=str))
     return row
-
-
-def _escape_spreadsheet_formula(value: Any) -> Any:
-    """Prefix formula-like strings so spreadsheet apps open exports as data."""
-    if not isinstance(value, str) or not value:
-        return value
-    if value.startswith("'"):
-        return value
-    if value.startswith(_SPREADSHEET_FORMULA_LEADING_CHARS):
-        return f"'{value}"
-    stripped = value.lstrip()
-    if stripped and stripped[0] in _SPREADSHEET_FORMULA_PREFIXES:
-        return f"'{value}"
-    return value
 
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")

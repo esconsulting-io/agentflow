@@ -164,7 +164,7 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
         set_tools(previous_tools)
 
 
-async def test_new_agent_defaults_include_only_report_and_its_dependencies(custom_agent):
+async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_with_dependencies(custom_agent):
     from framework.artifacts.defaults import default_artifact_ids_for_new_agents
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
     from framework.services.tool_service import ToolService
@@ -183,9 +183,15 @@ async def test_new_agent_defaults_include_only_report_and_its_dependencies(custo
         )
         await session.commit()
     resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
-    assert {artifact.name for artifact in resources.artifacts} == {"report"}
-    # New agents keep HEAD's brand and rich-ui playbooks beside the report's own.
-    assert {skill.name for skill in resources.skills} == {"brand", "report-preparation", "rich-ui"}
+    assert {artifact.name for artifact in resources.artifacts} == {"html_canvas", "report", "spreadsheet"}
+    # New agents keep brand and rich-ui beside the selected artifacts' required playbooks.
+    assert {skill.name for skill in resources.skills} == {
+        "brand",
+        "html-canvas",
+        "html-template-registry",
+        "report-preparation",
+        "rich-ui",
+    }
     configured = await AgentFactory.create_from_db(agent._db_agent_id)
     assert {"load_skill", "load_artifact_spec"} <= set(configured.list_tools())
     assert "planning" not in configured.list_tools()
@@ -194,7 +200,8 @@ async def test_new_agent_defaults_include_only_report_and_its_dependencies(custo
     assert "read_kb_document" not in configured.list_tools()
     for name, arguments in [
         ("load_skill", {"skill_name": "report-preparation"}),
-        ("load_artifact_spec", {"artifact_type": "report"}),
+        ("load_artifact_spec", {"name": "report"}),
+        ("load_artifact_spec", {"name": "spreadsheet"}),
     ]:
         assert isinstance(json.loads(await dispatch(configured, conversation_id, user_id, name, arguments)), str)
 
@@ -724,9 +731,7 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
         assert artifact_name not in await configured.bind_runtime_artifact_types(RuntimeContext())
     else:
         assert artifact_name in await configured.bind_runtime_artifact_types(RuntimeContext())
-        body = await dispatch(
-            configured, conversation_id, user_id, "load_artifact_spec", {"artifact_type": artifact_name}
-        )
+        body = await dispatch(configured, conversation_id, user_id, "load_artifact_spec", {"name": artifact_name})
         assert json.loads(body).startswith(
             f"{artifact.body}\n\nWhen read_artifact and update_artifact are available, edit a saved instance"
         )

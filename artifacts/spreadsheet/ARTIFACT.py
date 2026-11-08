@@ -22,9 +22,10 @@ from framework.spreadsheets.models import SpreadsheetContent
     content_schema=SpreadsheetContent,
     derived_content_keys=("calculation",),
     content_preparer=prepare_spreadsheet,
-    export_formats=("xlsx",),
+    export_formats=("xlsx", "csv"),
     default_export_format="xlsx",
-    description="A multi-sheet workbook with calculated Excel-style formulas and XLSX downloads. Use shared read_artifact/update_artifact tools to update the same open workbook.",
+    new_agent_order=130,
+    description="Create and edit spreadsheets for XLSX or CSV files. Supports multiple sheets and calculated Excel-style formulas. Use read_artifact/update_artifact to revise the same saved workbook; export XLSX or a worksheet as CSV with save_as_file.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

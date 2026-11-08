@@ -140,7 +140,7 @@ async def test_authoring_spec_includes_effective_brand_without_replacing_contrac
     monkeypatch.setattr(load_artifact_spec, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(load_artifact_spec, "list_runtime_artifacts", AsyncMock(return_value=[spec]))
     try:
-        result = await load_artifact_spec.load_artifact_spec("report")
+        result = await load_artifact_spec.load_artifact_spec(name="report")
     finally:
         clear_context()
     assert "#147D64" in result

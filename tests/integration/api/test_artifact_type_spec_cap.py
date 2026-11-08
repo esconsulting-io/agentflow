@@ -82,6 +82,6 @@ async def test_a_legacy_oversize_spec_is_refused_not_truncated(admin) -> None:
         "UPDATE artifacts SET body = repeat('x', :size) WHERE name = 'report'",
         {"size": MAX_ARTIFACT_SPEC_BODY_CHARS + 1},
     )
-    outcome = await harness.run_tool("load_artifact_spec", {"artifact_type": "report"}, harness.runtime())
+    outcome = await harness.run_tool("load_artifact_spec", {"name": "report"}, harness.runtime())
     error = outcome.failed("ARTIFACT_SPEC_INVALID")
     assert error["error_message"] == "Artifact type 'report' has no loadable spec; do not emit it."
