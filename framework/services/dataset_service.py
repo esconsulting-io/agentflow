@@ -9,40 +9,89 @@ only for the short window before the outbox has applied that part.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.engine import RowMapping
 
-from framework.database.connection import get_async_session
+from framework.context.tool_context import get_tenant_id
+from framework.database.base import ConversationPartData
+from framework.database.connection import get_async_session, resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.tools.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
-from framework.tools.result_cache import get_result_cache
+from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
+from framework.tools.result_serialization import (
+    complete_cached_result_value,
+    historical_artifact_result_is_private,
+    unique_active_result_source,
+)
 from framework.tools.result_summarizers import DatasetDeclaration, dataset_declaration
+from framework.utils.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
 
 logger = get_logger()
 
-# Served by the partial expression index ``idx_cp_cached_result_lookup``: one bounded probe.
-_DURABLE_SOURCE_SQL = sa.text(
+# Rank before projecting large outputs: at most two candidates per alias, including
+# revoked owners. Filtering revoked rows out would make stale-cache fallback unsafe.
+_PART_COLUMNS = (
+    "p.id, p.conversation_id, p.part_type, p.seq, p.output_data, p.tool_name, p.call_id, "
+    "p.status, p.replaced_at, p.extra_metadata"
+)
+_BULK_DURABLE_SOURCE_SQL = sa.text(
     f"""
-    SELECT output_data, tool_name, call_id, extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cached_at' AS cached_at
-    FROM conversation_parts
-    WHERE conversation_id = :conversation_id
-      AND part_type = 'tool_response'
-      AND extra_metadata ? '{CACHED_TOOL_RESULT_KEY}'
-      AND (extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id') = :cache_id
-    LIMIT 1
+    WITH ranked AS (
+      SELECT id, extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id' AS cache_id,
+        row_number() OVER (
+          PARTITION BY extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id'
+          ORDER BY (replaced_at IS NULL) DESC, seq DESC, started_at DESC, id DESC
+        ) AS rank
+      FROM conversation_parts
+      WHERE conversation_id = :conversation_id AND part_type = 'tool_response'
+        AND extra_metadata ? '{CACHED_TOOL_RESULT_KEY}'
+        AND (extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id') = ANY(:cache_ids)
+    )
+    SELECT ranked.cache_id, {_PART_COLUMNS}
+    FROM ranked JOIN conversation_parts p USING (id)
+    WHERE ranked.rank <= 2
+    ORDER BY ranked.cache_id, ranked.rank
     """
 )
+# A saved response (even revoked) takes precedence over an in-flight request.
+# This is one batched provenance read, never one execution lookup per reference.
+_BULK_PROVENANCE_SQL = sa.text(
+    f"""
+    WITH ranked AS (
+      SELECT id, row_number() OVER (
+        PARTITION BY call_id
+        ORDER BY (part_type = 'tool_response') DESC, (replaced_at IS NULL) DESC,
+          seq DESC, started_at DESC, id DESC
+      ) AS rank
+      FROM conversation_parts
+      WHERE conversation_id = :conversation_id AND call_id = ANY(:call_ids)
+        AND part_type IN ('tool_request', 'tool_response')
+    )
+    SELECT {_PART_COLUMNS}
+    FROM ranked JOIN conversation_parts p USING (id)
+    WHERE ranked.rank <= 2
+    ORDER BY p.call_id, ranked.rank
+    """
+)
+_CACHE_ID_RE = re.compile(r"cr_[a-f0-9]{12}")
 
 
 class DatasetUnavailableError(ValueError):
     """A tool call in this conversation issued the cache id, but its stored output is not a bindable dataset."""
 
-    def __init__(self, message: str, *, tool_name: str) -> None:
+    def __init__(self, message: str, *, tool_name: str | None) -> None:
         super().__init__(message)
         self.tool_name = tool_name
 
@@ -95,71 +144,137 @@ class ResolvedDataset:
     forecast_levels: list[int] | None
 
 
-async def _durable_source(conversation_id: str, cache_id: str) -> tuple[Any, str, str, datetime] | None:
-    async with get_async_session() as session:
-        row = (
-            await session.execute(_DURABLE_SOURCE_SQL, {"conversation_id": conversation_id, "cache_id": cache_id})
-        ).first()
-    if row is None:
-        return None
-    return row.output_data, row.tool_name, row.call_id, datetime.fromisoformat(row.cached_at)
-
-
 async def resolve_dataset(conversation_id: str, cache_id: str) -> ResolvedDataset | None:
-    """Resolve ``cache_id`` within one conversation of the bound tenant.
-
-    Returns ``None`` when no tool call in this conversation issued the id.
-    Raises ``DatasetNotDeclaredError`` when the producing tool declares no
-    dataset and ``DatasetSourceMismatchError`` when its stored output does not
-    satisfy the declaration; both are ``DatasetUnavailableError``.
-    """
-    source = await _durable_source(conversation_id, cache_id)
-    if source is None:
-        pending = await get_result_cache().get_source(conversation_id, cache_id)
-        if pending is None:
-            return None
-        source = (pending.data, pending.tool_name, pending.tool_call_id, pending.cached_at)
-    return _resolve_source(source, conversation_id, cache_id)
+    """The single-reference path uses exactly the same authority policy as a bulk bind."""
+    return (await resolve_datasets(conversation_id, [cache_id])).get(cache_id)
 
 
-_BULK_DURABLE_SOURCE_SQL = sa.text(
-    f"""
-    SELECT DISTINCT ON (extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id')
-      extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id' AS cache_id,
-      output_data, tool_name, call_id,
-      extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cached_at' AS cached_at
-    FROM conversation_parts
-    WHERE conversation_id = :conversation_id
-      AND part_type = 'tool_response'
-      AND extra_metadata ? '{CACHED_TOOL_RESULT_KEY}'
-      AND (extra_metadata -> '{CACHED_TOOL_RESULT_KEY}' ->> 'cache_id') = ANY(:cache_ids)
-    """
-)
+def _part_from_row(row: RowMapping) -> ConversationPartData:
+    return ConversationPartData(**{key: value for key, value in row.items() if key != "cache_id"})
+
+
+def _public_source(part: ConversationPartData, cache_id: str, created_at: datetime) -> tuple[Any, str, str, datetime]:
+    try:
+        value, tool_name, call_id = complete_cached_result_value(part)
+        if historical_artifact_result_is_private(value, part):
+            raise ValueError("has no public completed output")
+    except ValueError as exc:
+        raise DatasetUnavailableError(f"{cache_id} {exc}", tool_name=part.tool_name) from exc
+    return value, tool_name, call_id, created_at
+
+
+async def _execution_sources(conversation_id: str, call_ids: Sequence[str]) -> dict[str, list[ConversationPartData]]:
+    async with get_async_session() as session:
+        rows = (
+            (
+                await session.execute(
+                    _BULK_PROVENANCE_SQL,
+                    {"conversation_id": conversation_id, "call_ids": list(dict.fromkeys(call_ids))},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    parts: dict[str, list[ConversationPartData]] = {}
+    for row in rows:
+        part = _part_from_row(row)
+        parts.setdefault(row["call_id"], []).append(part)
+    return parts
 
 
 async def resolve_datasets(conversation_id: str, cache_ids: Sequence[str]) -> dict[str, ResolvedDataset]:
-    """Resolve many conversation datasets with one durable and at most one pending-cache read."""
+    """Select public completed sources with cardinality-independent database round trips.
+
+    Only genuinely absent durable aliases may use live-cache execution provenance.
+    A completed request may race response outbox apply: one shared wake/deadline
+    covers the entire set. Running tools are not waited out or published early.
+    """
     unique_ids = tuple(dict.fromkeys(cache_ids))
-    if not unique_ids:
+    if any(not isinstance(ref, str) or _CACHE_ID_RE.fullmatch(ref) is None for ref in unique_ids):
+        raise ValueError("ref must be an exact cr_ dataset identifier")
+    if not unique_ids or get_tenant_id() != resolved_tenant_name():
         return {}
     async with get_async_session() as session:
         rows = (
-            await session.execute(
-                _BULK_DURABLE_SOURCE_SQL, {"conversation_id": conversation_id, "cache_ids": list(unique_ids)}
+            (
+                await session.execute(
+                    _BULK_DURABLE_SOURCE_SQL, {"conversation_id": conversation_id, "cache_ids": list(unique_ids)}
+                )
             )
-        ).all()
-    sources = {
-        row.cache_id: (row.output_data, row.tool_name, row.call_id, datetime.fromisoformat(row.cached_at))
-        for row in rows
-    }
-    missing = [cache_id for cache_id in unique_ids if cache_id not in sources]
-    if missing:
-        sources.update(
-            {
-                cache_id: (source.data, source.tool_name, source.tool_call_id, source.cached_at)
-                for cache_id, source in (await get_result_cache().get_sources(conversation_id, missing)).items()
-            }
+            .mappings()
+            .all()
         )
+    candidates: dict[str, list[ConversationPartData]] = {}
+    for row in rows:
+        candidates.setdefault(row["cache_id"], []).append(_part_from_row(row))
+    sources = {}
+    for cache_id, parts in candidates.items():
+        try:
+            part = unique_active_result_source(parts)
+        except ValueError as exc:
+            raise DatasetUnavailableError(f"{cache_id} {exc}", tool_name=parts[0].tool_name) from exc
+        handle = part.extra_metadata[CACHED_TOOL_RESULT_KEY]
+        try:
+            created_at = datetime.fromisoformat(handle["cached_at"])
+            if created_at.tzinfo is None or created_at.utcoffset() is None:
+                raise ValueError("cached_at must include a timezone")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DatasetUnavailableError(
+                f"{cache_id} has invalid saved cache metadata", tool_name=part.tool_name
+            ) from exc
+        sources[cache_id] = _public_source(part, cache_id, created_at)
+    missing = [cache_id for cache_id in unique_ids if cache_id not in candidates]
+    pending = await get_result_cache().get_sources(conversation_id, missing) if missing else {}
+    if pending:
+        # Capture before querying so an outbox commit between query and wait is not lost.
+        cursor = await capture_conversation_stream_wake_cursor(conversation_id)
+        deadline = asyncio.get_running_loop().time() + OUTBOX_READY_WAIT_SECONDS
+        while pending:
+            recorded = await _execution_sources(conversation_id, [source.tool_call_id for source in pending.values()])
+            waiting = {}
+            for cache_id, source in pending.items():
+                parts = recorded.get(source.tool_call_id, [])
+                responses = [part for part in parts if part.part_type == "tool_response"]
+                owners = responses or parts
+                if not owners:
+                    # A cache copy alone cannot authorize a new public dataset.
+                    raise DatasetUnavailableError(f"{cache_id} has no recorded source", tool_name=source.tool_name)
+                try:
+                    part = unique_active_result_source(owners)
+                except ValueError as exc:
+                    raise DatasetUnavailableError(f"{cache_id} {exc}", tool_name=source.tool_name) from exc
+                if part.tool_name != source.tool_name:
+                    raise DatasetUnavailableError(
+                        f"{cache_id} does not match its recorded source", tool_name=source.tool_name
+                    )
+                if responses:
+                    if CACHED_TOOL_RESULT_KEY in part.extra_metadata:
+                        handle = part.extra_metadata[CACHED_TOOL_RESULT_KEY]
+                        if not isinstance(handle, dict) or handle.get("cache_id") != cache_id:
+                            raise DatasetUnavailableError(
+                                f"{cache_id} does not match its saved handle", tool_name=source.tool_name
+                            )
+                    sources[cache_id] = _public_source(part, cache_id, source.cached_at)
+                elif part.status == "completed":
+                    waiting[cache_id] = source
+                else:
+                    raise DatasetUnavailableError(
+                        f"{cache_id} has no completed output; retry this reference when ready",
+                        tool_name=source.tool_name,
+                    )
+            if not waiting:
+                break
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                first = next(iter(waiting.values()))
+                raise DatasetUnavailableError(
+                    "Dataset output is not ready; retry the same reference", tool_name=first.tool_name
+                )
+            # One final durable read covers notification loss at the existing deadline.
+            with suppress(asyncio.TimeoutError):
+                await wait_for_conversation_stream_change(cursor, timeout_seconds=remaining)
+            cursor = await capture_conversation_stream_wake_cursor(conversation_id)
+            pending = waiting
     return {
         cache_id: _resolve_source(sources[cache_id], conversation_id, cache_id)
         for cache_id in unique_ids

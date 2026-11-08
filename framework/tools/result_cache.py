@@ -21,6 +21,9 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
+# Existing response-outbox apply window, shared by single and batched readers.
+OUTBOX_READY_WAIT_SECONDS = 1.5
+
 logger = get_logger()
 MAX_RESULT_CACHE_BYTES = int(os.getenv("RESULT_CACHE_MAX_BYTES", str(2 * 1024 * 1024)))
 

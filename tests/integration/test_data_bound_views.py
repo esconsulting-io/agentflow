@@ -625,9 +625,41 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
     assert saved_line.content["dataset"]["source"]["cache_id"] == cache_id
     assert "ref" not in saved_line.content
     await durable_tool_response(conversation_id, cache_id)
+    from framework.database.migration_models import ConversationPart
+
     db = await get_database()
+    parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+    source = next(
+        part for part in parts if part.extra_metadata.get("cached_tool_result", {}).get("cache_id") == cache_id
+    )
+    original_metadata = {
+        **source.extra_metadata,
+        "cached_tool_result": {
+            **source.extra_metadata["cached_tool_result"],
+            "expires_at": "2000-01-01T00:00:00+00:00",
+        },
+    }
+    source = source.model_copy(update={"extra_metadata": original_metadata})
     async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(ConversationPart)
+            .where(
+                ConversationPart.id == source.id,
+                ConversationPart.conversation_id == conversation_id,
+            )
+            .values(extra_metadata=original_metadata)
+        )
         await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.id == cache_id))
+        assert (
+            await session.scalar(
+                sa.select(sa.func.count())
+                .select_from(CACHED_RESULTS_TABLE)
+                .where(
+                    CACHED_RESULTS_TABLE.c.conversation_id == conversation_id,
+                )
+            )
+            == 0
+        )
         await session.commit()
 
     assert await harness.dataset(conversation_id, cache_id) == before
@@ -641,6 +673,92 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
     assert len(artifacts) == 2
     assert saved_line.id in await agent_text(conversation_id)
     assert saved_bar.id in await agent_text(conversation_id)
+
+    # Revoked, ambiguous, private and incomplete owners cannot be resurrected by
+    # either dataset reader, even when a contradictory live cache copy survives.
+    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from framework.services.dataset_service import DatasetUnavailableError, resolve_datasets
+    from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, _bounded_tool_result_to_jsonable
+    from tests.fixtures.conversation_history import insert_historical_conversation_parts
+
+    parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
+    source = next(
+        part for part in parts if part.extra_metadata.get("cached_tool_result", {}).get("cache_id") == cache_id
+    )
+    original_metadata = source.extra_metadata
+
+    async def stored_state(part_id, **values):
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.update(ConversationPart)
+                .where(ConversationPart.id == part_id, ConversationPart.conversation_id == conversation_id)
+                .values(**values)
+            )
+            await session.commit()
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.insert(CACHED_RESULTS_TABLE).values(
+                id=cache_id,
+                tenant_id=os.environ["TENANT"],
+                conversation_id=conversation_id,
+                data=source.output_data,
+                tool_name=source.tool_name,
+                tool_call_id=source.call_id,
+            )
+        )
+        await session.commit()
+    for values, reason in (
+        *(
+            (
+                {
+                    "extra_metadata": {
+                        **original_metadata,
+                        "cached_tool_result": {
+                            **original_metadata["cached_tool_result"],
+                            "cached_at": timestamp,
+                        },
+                    }
+                },
+                "invalid saved cache metadata",
+            )
+            for timestamp in ("not-a-timestamp", "2024-01-01T00:00:00")
+        ),
+        ({"replaced_at": source.started_at}, "unique active source"),
+        (
+            {"extra_metadata": {**original_metadata, ARTIFACT_PRIVATE_RESULT_METADATA_KEY: True}},
+            "public completed output",
+        ),
+        (
+            {
+                "output_data": _bounded_tool_result_to_jsonable(
+                    {"oversize": "x" * (MAX_TOOL_EVENT_CONTENT_CHARS + 1)}, retain_full_result=False
+                )
+            },
+            "stored truncated",
+        ),
+    ):
+        await stored_state(source.id, **values)
+        assert reason in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
+        with pytest.raises(DatasetUnavailableError, match=reason):
+            await resolve_datasets(conversation_id, [cache_id, cache_id])
+        assert (await ArtifactService.get_artifact(saved_bar.id)).content == saved_bar.content
+        await stored_state(
+            source.id, replaced_at=None, extra_metadata=original_metadata, output_data=source.output_data
+        )
+    duplicate = source.model_copy(
+        update={
+            "id": "dataset_duplicate_" + uuid4().hex,
+            "call_id": "duplicate_" + uuid4().hex,
+            "seq": source.seq + 1000,
+        }
+    )
+    await insert_historical_conversation_parts(duplicate)
+    assert "unique active source" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
+    with pytest.raises(DatasetUnavailableError, match="unique active source"):
+        await resolve_datasets(conversation_id, [cache_id])
+    await stored_state(duplicate.id, replaced_at=source.started_at)
+    assert await harness.dataset(conversation_id, cache_id) == before
 
     # Reading and revising the actual saved artifact reuses its ID and prepares a new data snapshot.
     def revise(messages):
@@ -736,7 +854,6 @@ async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
     undeclared = await cache.store(
         conversation_id, encoded, len(encoded), tool_name="list_records", tool_call_id="call_plain", ttl_seconds=60
     )
-    await harness.dataset(conversation_id, undeclared, status=422)
 
     # A declared dataset tool whose output violates its own schema is a 422, never a 500.
     malformed = json.dumps({"columns": [{"name": "order_id", "type_family": "string"}]})
@@ -748,6 +865,28 @@ async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
         tool_call_id="call_broken",
         ttl_seconds=60,
     )
+    # These cache copies represent completed owned outputs, not source-less
+    # data. Preserve the schema-negative boundary behind real source authority.
+    from framework.database.base import ConversationPartData
+    from tests.fixtures.conversation_history import insert_historical_conversation_parts
+
+    sources = await cache.get_sources(conversation_id, [undeclared, broken])
+    await insert_historical_conversation_parts(
+        *[
+            ConversationPartData(
+                id="schema_response_" + uuid4().hex,
+                conversation_id=conversation_id,
+                part_type="tool_response",
+                seq=index + 1,
+                call_id=source.tool_call_id,
+                tool_name=source.tool_name,
+                status="completed",
+                output_data=source.data,
+            )
+            for index, source in enumerate(sources.values())
+        ]
+    )
+    assert "declares no column schema" in (await harness.dataset(conversation_id, undeclared, status=422))["detail"]
     detail = (await harness.dataset(conversation_id, broken, status=422))["detail"]
     assert "Re-run get_sales_orders" in detail
 
@@ -3246,7 +3385,7 @@ async def test_a_new_chart_fence_that_is_not_one_json_object_is_rejected_on_save
         assert expected in rejected.value.feedback
 
 
-async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_reads(harness):
+async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_reads(harness, monkeypatch):
     """A real saved map owns its data after cache deletion; layers never rebind by array position."""
     from copy import deepcopy
 
@@ -3282,6 +3421,93 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
         )
         assert cache_id is not None
         cache_ids.append(cache_id)
+    from framework.database.base import ConversationPartData
+    from framework.database.migration_models import ConversationPart
+    from framework.services import dataset_service
+    from framework.services.dataset_service import DatasetUnavailableError
+    from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+    from tests.fixtures.conversation_history import insert_historical_conversation_parts
+
+    sources = await get_result_cache().get_sources(conversation_id, cache_ids)
+    requests = [
+        ConversationPartData(
+            id="map_request_" + uuid4().hex,
+            conversation_id=conversation_id,
+            part_type="tool_request",
+            seq=index * 2 + 1,
+            call_id=source.tool_call_id,
+            tool_name=source.tool_name,
+            status="running",
+        )
+        for index, source in enumerate(sources.values())
+    ]
+    await insert_historical_conversation_parts(*requests)
+    # A live request has no completed-output privacy proof: neither public
+    # dataset reading nor artifact authoring may snapshot its cache copy.
+    with pytest.raises(DatasetUnavailableError, match="no completed output"):
+        await resolve_datasets(conversation_id, cache_ids)
+    with pytest.raises(AuthoredArtifactValidationError, match="no completed output"):
+        await AuthoredArtifactContent(conversation_id).prepare(
+            "line_chart",
+            {
+                "ref": cache_ids[0],
+                "label_key": "name",
+                "series": [{"key": "value", "label": "Value"}],
+            },
+        )
+    assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(ConversationPart)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.id.in_([part.id for part in requests]),
+            )
+            .values(status="completed")
+        )
+        await session.commit()
+    with monkeypatch.context() as unresolved:
+        unresolved.setattr(dataset_service, "OUTBOX_READY_WAIT_SECONDS", 0)
+        with pytest.raises(DatasetUnavailableError, match="not ready"):
+            await resolve_datasets(conversation_id, cache_ids)
+    assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
+    # One real conversation wake completes the entire pending set. Interpose
+    # only an event announcing entry to the existing wait, not source I/O.
+    waiting = asyncio.Event()
+    real_wait = dataset_service.wait_for_conversation_stream_change
+
+    async def observed_wait(*args, **kwargs):
+        waiting.set()
+        return await real_wait(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_service, "wait_for_conversation_stream_change", observed_wait)
+    resolving = asyncio.create_task(resolve_datasets(conversation_id, cache_ids))
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        await insert_historical_conversation_parts(
+            *[
+                ConversationPartData(
+                    id="map_response_" + uuid4().hex,
+                    conversation_id=conversation_id,
+                    part_type="tool_response",
+                    seq=index * 2 + 2,
+                    call_id=source.tool_call_id,
+                    tool_name=source.tool_name,
+                    status="completed",
+                    output_data=source.data,
+                )
+                for index, source in enumerate(sources.values())
+            ]
+        )
+        await notify_conversation_stream_changed(conversation_id)
+        awakened = await resolving
+        assert list(awakened) == cache_ids
+        assert [awakened[ref].dataset.rows[0]["value"] for ref in cache_ids] == [0, None, None]
+    finally:
+        if not resolving.done():
+            resolving.cancel()
+        await asyncio.gather(resolving, return_exceptions=True)
+    monkeypatch.setattr(dataset_service, "wait_for_conversation_stream_change", real_wait)
     statements = []
 
     def observe(_connection, _cursor, statement, _parameters, _context, _many):
@@ -3294,7 +3520,7 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
             statements.clear()
             resolved = await resolve_datasets(conversation_id, refs)
             assert list(resolved) == list(dict.fromkeys(refs))
-            assert len(statements) == 2  # One durable lookup plus one scoped pending-cache lookup, independent of U.
+            assert len(statements) == 3  # Durable aliases, live cache, batched completed provenance; independent of U.
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
     layers = [
@@ -3324,6 +3550,36 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     assert saved.content["datasets"]["a"]["rows"][0]["value"] == 0
     assert saved.content["datasets"]["b"]["rows"][0]["value"] is None
     assert saved.content["datasets"]["a"]["source"]["cache_id"] == cache_ids[0]
+    # Mixed sources are atomic at the authoring boundary: an otherwise valid
+    # layer cannot smuggle a private completed result into a new snapshot.
+    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(ConversationPart)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.part_type == "tool_response",
+                ConversationPart.call_id == sources[cache_ids[1]].tool_call_id,
+            )
+            .values(extra_metadata={ARTIFACT_PRIVATE_RESULT_METADATA_KEY: True})
+        )
+        await session.commit()
+    with pytest.raises(AuthoredArtifactValidationError, match="public completed output"):
+        await AuthoredArtifactContent(conversation_id).prepare("map", authored)
+    assert (await ArtifactService.get_artifact(saved.id)).content == saved.content
+    assert len(await ArtifactService.get_artifacts_by_conversation(conversation_id)) == 1
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(ConversationPart)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.part_type == "tool_response",
+                ConversationPart.call_id == sources[cache_ids[1]].tool_call_id,
+            )
+            .values(extra_metadata={})
+        )
+        await session.commit()
     await get_result_cache().clear_conversation(conversation_id)
     updated = deepcopy(saved.content)
     updated["title"] = "Reordered, same data"

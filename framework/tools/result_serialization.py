@@ -8,10 +8,11 @@ and for tool messages persisted into conversation history (via JSON strings).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.citations.authority import CitationSourceResult
@@ -37,6 +38,9 @@ from framework.tools.result_bounding import (
 )
 from framework.utils.sse import safe_json_serialize
 
+if TYPE_CHECKING:
+    from framework.database.base import ConversationPartData
+
 logger = get_logger()
 
 MAX_ERROR_LENGTH = 10_000
@@ -53,6 +57,50 @@ _KB_DOCUMENT_PAGE_HEADER = re.compile(
     r"\*\*Lines:\*\* (?P<start>\d+)-(?P<end>\d+) of (?P<total>\d+)\n\n\*\*Content:\*\*\n"
 )
 _KB_DOCUMENT_PAGE_TRAILER = re.compile(r"\n\n\*\*Next:\*\* start_line=\d+\Z")
+
+
+def unique_active_result_source(parts: Sequence[ConversationPartData]) -> ConversationPartData:
+    """Recorded replacement/ambiguity is unavailable, never an absent cache alias."""
+    active = [part for part in parts if part.replaced_at is None]
+    if len(active) != 1:
+        raise ValueError("has no unique active source")
+    return active[0]
+
+
+def complete_cached_result_value(part: ConversationPartData) -> tuple[Any, str, str]:
+    """Read the natural value only from an active, completed execution response."""
+    # Tool imports ArtifactService; defer its envelope predicate until source resolution.
+    from framework.tools.tool import is_client_bounded_preview
+
+    if (
+        part.replaced_at is not None
+        or part.status != "completed"
+        or part.output_data is None
+        or not isinstance(part.call_id, str)
+        or not part.call_id
+        or not isinstance(part.tool_name, str)
+        or not part.tool_name
+    ):
+        raise ValueError("has no active complete source")
+    value = tool_result_from_storage(part.output_data, metadata=part.extra_metadata)
+    if is_client_bounded_preview(value):
+        raise ValueError("was stored truncated; its complete data is unavailable")
+    return value, part.tool_name, part.call_id
+
+
+def historical_artifact_result_is_private(value: Any, part: ConversationPartData) -> bool:
+    """Public readers must retain completed output's server-owned privacy provenance."""
+    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
+
+    metadata = part.extra_metadata
+    if ARTIFACT_PRIVATE_RESULT_METADATA_KEY in metadata:
+        if type(metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY]) is not bool:
+            raise ValueError("Stored artifact-result privacy provenance must be a boolean")
+        if metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY] is True:
+            return True
+    return part.part_type in {"sub_agent_request", "sub_agent_response"} and (
+        withhold_artifact_drafts(value, frozenset(), historical_snapshots=True) != value
+    )
 
 
 class ToolResultContractError(ValueError):

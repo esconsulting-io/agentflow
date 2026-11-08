@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 from framework import ToolRuntimeContext
 from framework.agents.hydration_retention import is_active_eviction_stub
-from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
+from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 from framework.citations.authority import CitationSourceResult, search_source_hint
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
@@ -40,15 +40,17 @@ from framework.tools.result_bounding import (
     result_page,
     result_search,
 )
-from framework.tools.result_cache import get_result_cache
+from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
 from framework.tools.result_serialization import (
+    complete_cached_result_value,
+    historical_artifact_result_is_private,
     model_visible_tool_result,
     sub_agent_result_for_parent,
     tool_result_from_storage,
+    unique_active_result_source,
 )
 from framework.tools.tool import (
     get_full_tool_result,
-    is_client_bounded_preview,
     is_private_artifact_read_result,
     private_artifact_read_result,
 )
@@ -75,7 +77,7 @@ _RESPONSE_SOURCE_BY_RESPONSE_TYPE = {
 }
 # Outbox apply race only — do not wait out a still-running sibling tool.
 # Read these inside helpers (not as default args) so tests can monkeypatch them.
-_OUTBOX_READY_WAIT_SECONDS = 1.5
+_OUTBOX_READY_WAIT_SECONDS = OUTBOX_READY_WAIT_SECONDS
 _IN_FLIGHT_REQUEST_STATUSES = frozenset({"queued", "running"})
 _TERMINAL_REQUEST_STATUSES = frozenset({"completed", "failed", "cancelled"})
 CacheLookupId = Annotated[
@@ -302,21 +304,14 @@ def _owned_response_output(part: Any, *, view: str, runtime: ToolRuntimeContext)
 
 def _historical_artifact_read(value: Any, part: Any) -> Any:
     """Carry the authorized source's privacy through paging without changing the model's value."""
-    metadata = part.extra_metadata
-    if ARTIFACT_PRIVATE_RESULT_METADATA_KEY in metadata:
-        if type(metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY]) is not bool:
-            raise ValueError("Stored artifact-result privacy provenance must be a boolean")
-        if metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY] is True:
-            return private_artifact_read_result(value)
-    if part.part_type == "sub_agent_response":
-        if withhold_artifact_drafts(value, frozenset(), historical_snapshots=True) != value:
-            return private_artifact_read_result(value)
-    elif (
-        part.part_type == "sub_agent_request"
-        and withhold_artifact_drafts(value, frozenset(), historical_snapshots=True) != value
-    ):
-        # The cache can precede its response outbox row. A request cannot establish output provenance.
-        raise _tool_result_not_ready_error(tool_call_id=part.call_id, retrieval_source="sub_agent_response")
+    if historical_artifact_result_is_private(value, part):
+        if (
+            part.part_type == "sub_agent_request"
+            and part.extra_metadata.get(ARTIFACT_PRIVATE_RESULT_METADATA_KEY) is not True
+        ):
+            # A request cannot establish completed output privacy provenance.
+            raise _tool_result_not_ready_error(tool_call_id=part.call_id, retrieval_source="sub_agent_response")
+        return private_artifact_read_result(value)
     return value
 
 
@@ -336,20 +331,11 @@ def _unavailable_cached_result(cache_id: str, reason: str) -> ToolError:
 
 
 def _stored_cached_result(part: ConversationPartData, cache_id: str) -> CachedToolResult:
-    if (
-        part.replaced_at is not None
-        or part.status != "completed"
-        or part.output_data is None
-        or not isinstance(part.call_id, str)
-        or not part.call_id
-        or not isinstance(part.tool_name, str)
-        or not part.tool_name
-    ):
-        raise _unavailable_cached_result(cache_id, "has no active complete source")
-    value = tool_result_from_storage(part.output_data, metadata=part.extra_metadata)
-    if is_client_bounded_preview(value):
-        raise _unavailable_cached_result(cache_id, "was stored truncated; its complete data is unavailable")
-    return CachedToolResult(part, value, part.tool_name)
+    try:
+        value, tool_name, _call_id = complete_cached_result_value(part)
+    except ValueError as exc:
+        raise _unavailable_cached_result(cache_id, str(exc)) from exc
+    return CachedToolResult(part, value, tool_name)
 
 
 async def read_cached_tool_result(conversation_id: str, cache_id: str) -> CachedToolResult | None:
@@ -369,10 +355,11 @@ async def read_cached_tool_result(conversation_id: str, cache_id: str) -> Cached
         return None
     matches = await ConversationService.get_execution_responses_by_cache_id(conversation_id, cache_id)
     if matches:
-        active = [part for part in matches if part.replaced_at is None]
-        if len(active) != 1:
-            raise _unavailable_cached_result(cache_id, "has no unique active source")
-        return _stored_cached_result(active[0], cache_id)
+        try:
+            part = unique_active_result_source(matches)
+        except ValueError as exc:
+            raise _unavailable_cached_result(cache_id, str(exc)) from exc
+        return _stored_cached_result(part, cache_id)
 
     source = await get_result_cache().get_source(conversation_id, cache_id)
     if source is None:
