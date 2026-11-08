@@ -80,7 +80,6 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "report": {"title": "Report title", "content": "# heading"},
     "account_summary": {"account_name": "Acme", "summary": "..."},
     "account_health": {"risk_level": "low", "health_score": 80},
-    "account_recommendations": {"recommendations": [{"title": "rec", "type": "t"}]},
     "company_news": {"company_name": "Acme", "summary": "news"},
     "churn_likelihood": {"risk_band": "low", "churn_score": 12},
     "calendar": {"meetings": []},
