@@ -235,6 +235,7 @@ from framework.observability.tracing import start_span
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
 from framework.security.redaction import is_sensitive_key, redact_text, redact_value
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
+from framework.services.conversation_root_turn_service import check_current_root_turn
 from framework.services.llm_request_snapshot_service import record_llm_request_snapshot
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
@@ -8354,6 +8355,7 @@ class LiteLLMService:
                                         requested_model_name=model,
                                         resolved_model_name=target_model,
                                     )
+                                    check_current_root_turn()
                                     provider_started = True
                                     if _on_provider_dispatch is not None:
                                         _on_provider_dispatch()
@@ -8551,6 +8553,7 @@ class LiteLLMService:
                                 requested_model_name=model,
                                 resolved_model_name=target_model,
                             )
+                            check_current_root_turn()
                             provider_started = True
                             if _on_provider_dispatch is not None:
                                 _on_provider_dispatch()
@@ -10495,6 +10498,7 @@ class LiteLLMService:
                                 requested_model_name=model,
                                 resolved_model_name=target_model,
                             )
+                            check_current_root_turn()
                             provider_started = True
                             result = await _litellm_any.aresponses(
                                 **request_params,
@@ -10933,6 +10937,7 @@ class LiteLLMService:
                                     resolved_model_name=target_model,
                                 )
                                 provider_dispatch_attempt_for_failure = provider_dispatch_attempt
+                                check_current_root_turn()
                                 provider_started = True
                                 raw_stream = await _litellm_any.aresponses(
                                     **request_params,

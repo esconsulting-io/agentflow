@@ -15,9 +15,11 @@ from decimal import Decimal
 from enum import Enum
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from uuid import uuid4
 
 import httpx
 import litellm
@@ -3826,6 +3828,90 @@ async def test_streaming_slot_released_when_open_cancelled(service):
 
     assert arm_dispatch.await_args.kwargs["requested_model_name"] == requested_model
     assert arm_dispatch.await_args.kwargs["resolved_model_name"] == resolved_model
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("authority_end", ["released", "revoked"])
+async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admission(service, api, stream, authority_end):
+    """A copied producer cannot start paid work after its original owner ends while admission waits."""
+    from framework.services.conversation_root_turn_service import (
+        RootTurnAuthority,
+        RootTurnAuthorityLost,
+        RootTurnLease,
+        bind_root_turn,
+    )
+
+    admitted, release = asyncio.Event(), asyncio.Event()
+    lease = RootTurnLease(RootTurnAuthority("conv-owner", uuid4(), 1, "owner-attempt", "tenant"), time.monotonic() + 60)
+
+    async def arm_dispatch(**_kwargs):
+        admitted.set()
+        await release.wait()
+        return None
+
+    async def dispatch():
+        method = service.create_chat_completion if api == "chat" else service.create_response
+        return await method(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=stream,
+        )
+
+    async def original_owner():
+        with bind_root_turn(lease):
+            return asyncio.create_task(dispatch())
+
+    failed_attempt = AsyncMock(return_value=False)
+    with (
+        patch("framework.llm.litellm_service.litellm") as chat_provider,
+        patch("framework.llm.litellm_service._litellm_any") as responses_provider,
+        patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("framework.llm.litellm_service._record_failed_provider_attempt", new=failed_attempt),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=_resolved_credentials({})),
+        ),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        chat_provider.acompletion = AsyncMock(side_effect=AssertionError("stale root reached provider"))
+        responses_provider.aresponses = AsyncMock(side_effect=AssertionError("stale root reached provider"))
+        owner = asyncio.create_task(original_owner())
+        pending = await owner
+        try:
+            await asyncio.wait_for(admitted.wait(), timeout=5)
+            assert owner.done() and lease.owner_task is owner
+            if authority_end == "released":
+                lease.released = True
+            else:
+                lease.revoke(RootTurnAuthorityLost("Owner ended while admission waited"))
+            release.set()
+            with pytest.raises(RootTurnAuthorityLost):
+                await asyncio.wait_for(pending, timeout=5)
+        finally:
+            release.set()
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        chat_provider.acompletion.assert_not_awaited()
+        responses_provider.aresponses.assert_not_awaited()
+        assert failed_attempt.await_count == 1
+        assert failed_attempt.await_args.kwargs["provider_started"] is False
     await _assert_semaphore_permits(service._llm_semaphore, 1)
 
 

@@ -302,6 +302,109 @@ async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conv
     assert await db.get_conversation_part("late_after_loss") is None
 
 
+@pytest.mark.parametrize("operation", ["tool_async", "sub_agent_async"])
+async def test_async_job_admission_requires_its_live_root_in_the_insertion_transaction(conversation, operation):
+    """A stale root cannot queue paid child work, while independent and exact live-root dispatch still work."""
+    from framework.batch.job_store import JobMetadata, create_job, get_status, job_claim_scope, mark_processing
+    from framework.database.base import ConversationPartData
+    from framework.services.execution_contract import build_execution_part_id
+
+    run_id = await _start_run(conversation, "async-dispatch")
+    grant = await acquire_root_turn(conversation.id, "async-dispatch", run_id=run_id)
+    assert grant is not None
+    lease = RootTurnLease(
+        grant.authority,
+        time.monotonic() + 60,
+        run_id=grant.run_id,
+        root_call_id=grant.root_call_id,
+    )
+    prefix = RealTestDataFactory.create_unique_id("dispatch-fence")
+    job_ids = [
+        f"{prefix}-{kind}"
+        for kind in ("independent", "live", "foreign", "expired", "released", "nested", "stale-claim")
+    ]
+
+    async def enqueue(job_id, *, conversation_id=conversation.id, parent_call_id=grant.root_call_id):
+        return await create_job(
+            job_id,
+            OWNER,
+            [{"tool_call_id": job_id, "input": {}}],
+            JobMetadata(
+                operation=operation,
+                config={
+                    "conversation_id": conversation_id,
+                    "tool_call_id": job_id,
+                    "root_call_id": grant.root_call_id,
+                    "parent_call_id": parent_call_id,
+                },
+                tenant_id=grant.authority.tenant_name,
+                model_policy_overlay=None,
+                runtime_scope_snapshot=None,
+            ),
+        )
+
+    try:
+        assert await enqueue(job_ids[0]) is None
+        with bind_root_turn(lease):
+            await (await get_database()).create_conversation_part(
+                ConversationPartData(
+                    id=build_execution_part_id(conversation.id, job_ids[1]),
+                    conversation_id=conversation.id,
+                    part_type="tool_request" if operation == "tool_async" else "sub_agent_request",
+                    call_id=job_ids[1],
+                    parent_call_id=grant.root_call_id,
+                    root_call_id=grant.root_call_id,
+                    seq=0,
+                    input_data={},
+                    status="running",
+                )
+            )
+            assert await enqueue(job_ids[1]) is None
+            with pytest.raises(RootTurnAuthorityLost):
+                await enqueue(job_ids[2], conversation_id="another-conversation")
+        await _expire(conversation.id)
+        successor = await acquire_root_turn(conversation.id, "replacement-dispatch")
+        assert successor is not None and successor.authority.generation > grant.authority.generation
+        with bind_root_turn(lease), pytest.raises(RootTurnAuthorityLost):
+            await enqueue(job_ids[3])
+
+        # Keep the raw inherited ContextVar after release: current_root_turn() hides this lease,
+        # but the producer must not thereby become an independent dispatcher.
+        released = RootTurnLease(grant.authority, time.monotonic() + 60)
+        with bind_root_turn(released):
+            released.released = True
+            with pytest.raises(RootTurnAuthorityLost):
+                await enqueue(job_ids[4])
+
+        # The already-admitted child's real claim owns its nested dispatch even after root takeover.
+        # Its new request is not inserted yet; exact parent lineage authorizes that scope, not a sibling.
+        claim = await mark_processing(job_ids[1])
+        assert claim is not None
+        with job_claim_scope(claim):
+            assert await enqueue(job_ids[5], parent_call_id=job_ids[1]) is None
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                sa.text("UPDATE batch_jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=:id"),
+                {"id": job_ids[1]},
+            )
+        with job_claim_scope(claim), pytest.raises(RootTurnAuthorityLost):
+            await enqueue(job_ids[6], parent_call_id=job_ids[1])
+        assert [(await get_status(job_id))["status"] for job_id in job_ids[:2]] == ["queued", "processing"]
+        assert (await get_status(job_ids[5]))["status"] == "queued"
+        assert [await get_status(job_id) for job_id in [*job_ids[2:5], job_ids[6]]] == [None, None, None, None]
+        async with get_async_session() as session:
+            assert (
+                await session.scalar(
+                    sa.text("SELECT count(*) FROM batch_job_items WHERE job_id=ANY(:ids)"),
+                    {"ids": job_ids},
+                )
+                == 3
+            )
+    finally:
+        async with get_async_session() as session, session.begin():
+            await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=ANY(:ids)"), {"ids": job_ids})
+
+
 @pytest.mark.parametrize("turn_end", ["clean_release", "release_in_flight", "authority_lost"])
 async def test_auto_title_scheduled_in_turn_persists_however_the_turn_ends(
     conversation, processing_tenant, monkeypatch, turn_end

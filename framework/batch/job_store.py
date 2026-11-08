@@ -629,6 +629,25 @@ async def create_job_in_session(
         raise ValueError("Job metadata cannot supply private writer intents")
     metadata_json = json.dumps(metadata_payload)
 
+    if metadata.operation in {"sub_agent_async", "tool_async"}:
+        from framework.services.conversation_root_turn_service import check_current_root_turn, current_root_turn
+        from framework.services.response_write_fences import fence_generated_writer_in_session
+
+        check_current_root_turn()
+        if current_root_turn() is not None or current_job_claim() is not None:
+            config = metadata_payload["config"]
+            conversation_id = config.get("conversation_id")
+            if not isinstance(conversation_id, str) or not conversation_id:
+                raise ValueError("Generated async dispatch requires its conversation_id")
+            await fence_generated_writer_in_session(
+                session,
+                conversation_id,
+                call_id=config.get("tool_call_id"),
+                root_call_id=config.get("root_call_id"),
+                parent_call_id=config.get("parent_call_id"),
+                required=True,
+            )
+
     inserted = await session.execute(
         sa.text(
             """
