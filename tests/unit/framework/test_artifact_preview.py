@@ -152,11 +152,11 @@ def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
         from copy import deepcopy
 
         no_columns = {key: value for key, value in content.items() if key != "columns"}
-        no_identity = {key: value for key, value in content.items() if key != "row_key"}
+        templated_row_key = {**content, "row_key": "{{/rows}}"}
         too_many = deepcopy(content)
         too_many["dataset"]["rows"] = [{"name": f"Row {index}", "count": index} for index in range(2001)]
         too_many["dataset"]["total_rows"] = 2001
-        for invalid in (no_columns, no_identity, too_many):
+        for invalid in (no_columns, templated_row_key, too_many):
             with pytest.raises(ArtifactContentValidationError):
                 normalize_artifact_content(artifact_type, invalid)
         # The identical complete source is supported when genuinely snapshotted from a ref.

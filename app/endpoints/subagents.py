@@ -467,6 +467,7 @@ class SubAgentResponse(BaseModel):
     reflection_model: JsonSchemaModelId | None
     image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None
+    tenant_configurable_llm: bool
     require_approval: bool
     voice: str
     style: str
@@ -491,6 +492,7 @@ class SubAgentConfigResponse(BaseModel):
     description: str | None
     icon: str | None
     llm_config: dict[str, Any]
+    tenant_configurable_llm: bool
     memory_policy: MemoryPolicy
     retrieval_mode: RetrievalMode = "both"
     max_turns: int
@@ -570,6 +572,7 @@ async def _build_sub_agent_response(
         reflection_model=agent.reflection_model,
         image_generation_model=agent.image_generation_model,
         reflection_criteria=agent.reflection_criteria,
+        tenant_configurable_llm=agent.tenant_configurable_llm,
         require_approval=_requires_delegation_approval(agent),
         voice=agent.voice,
         style=agent.style,
@@ -960,6 +963,7 @@ async def get_sub_agent_config(
         description=agent.description,
         icon=agent.icon,
         llm_config=config_to_dict(sub_config.llm_config),
+        tenant_configurable_llm=agent.tenant_configurable_llm,
         memory_policy=sub_config.memory_policy,
         retrieval_mode=sub_config.retrieval_mode,
         max_turns=sub_config.max_turns,

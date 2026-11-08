@@ -163,7 +163,7 @@ async def test_record_clears_stale_response_id_for_non_chainable_provider():
             new=AsyncMock(),
         ) as mock_clear,
     ):
-        await manager.invalidate_for_prompt_change()
+        await manager.invalidate("prompt_changed")
         mock_clear.assert_not_awaited()
         await manager.record({"response_id": "resp_abc"})
 

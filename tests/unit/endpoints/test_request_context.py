@@ -161,7 +161,9 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
     monkeypatch.setattr(tenant_config_service, "get_database", get_db)
     monkeypatch.setattr(settings_service, "get_current_tenant", lambda: principal.tenant_name)
     monkeypatch.setattr(settings_service.extension_registry, "uses_tenant_chat_settings", lambda: shared_settings)
-    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=SimpleNamespace(name="MainAgent")))
+    agent = SimpleNamespace(name="MainAgent")
+    agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
+    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
 
     settings, _agent = await execution._init_authenticated_request(
@@ -169,9 +171,14 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
     )
 
     assert settings == settings_service.DEFAULT_SETTINGS
-    assert len(statements) == 2
-    assert ("FROM tenant_config" if shared_settings else "FROM user_settings") in statements[0]
-    assert "INSERT INTO principal_display_profiles" in statements[1]
+    expected_statement_fragments = (
+        ("FROM tenant_config", "FROM user_settings", "INSERT INTO principal_display_profiles")
+        if shared_settings
+        else ("FROM user_settings", "INSERT INTO principal_display_profiles")
+    )
+    assert len(statements) == len(expected_statement_fragments)
+    for statement, fragment in zip(statements, expected_statement_fragments, strict=True):
+        assert fragment in statement
     session.commit.assert_awaited_once()
     assert checkouts == 1
 

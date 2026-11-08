@@ -381,6 +381,8 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
     stay catalog-visible and explicitly enableable, but never join a default
     composition. A default whose registration names explicit ``agents`` joins
     only the compositions of agents it targets (those whose catalog carries it).
+    Code-defined sub-agent exclusions are applied after agent-targeted defaults
+    have been inserted; saved compositions remain authoritative.
     """
     by_id = {item.id: item for item in items}
     default_ids = [
@@ -426,7 +428,28 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
                 len(default_ids),
             )
         default_ids.insert(insert_at, item.id)
-    return default_ids
+
+    from framework.agents.agent_factory import AgentFactory
+
+    AgentFactory.ensure_implementations_registered()
+    implementation = AgentFactory.list_implementations().get(agent_name)
+    if implementation is None:
+        return default_ids
+    agent_config = getattr(implementation, "_agent_config", None)
+    if agent_config is None:
+        raise PromptBlockContractError(f"Agent {agent_name!r} has no registered AgentConfig")
+    excluded = agent_config.exclude_prompt_block_ids
+    unavailable = [block_id for block_id in excluded if block_id not in by_id]
+    if unavailable:
+        raise PromptBlockContractError(
+            f"Agent {agent_name!r} excludes prompt blocks that are not in its catalog: {', '.join(unavailable)}"
+        )
+    managed = [block_id for block_id in excluded if not by_id[block_id].capabilities.can_remove]
+    if managed:
+        raise PromptBlockContractError(
+            f"Agent {agent_name!r} cannot exclude managed prompt blocks: {', '.join(managed)}"
+        )
+    return [block_id for block_id in default_ids if block_id not in excluded]
 
 
 def prompt_block_snapshots(

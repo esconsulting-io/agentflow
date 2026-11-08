@@ -672,6 +672,13 @@ class AgentFactory:
         return agent_name in cls._implementations
 
     @classmethod
+    def is_sub_agent(cls, agent_name: str) -> bool:
+        """Return whether the registered code implementation is a sub-agent."""
+        cls.ensure_implementations_registered()
+        implementation = cls._implementations.get(agent_name)
+        return implementation is not None and issubclass(implementation, SubAgent)
+
+    @classmethod
     def inherits_parent_tools(cls, agent_name: str) -> bool:
         """Return whether the agent's implementation class inherits its parent's tools.
 

@@ -32,7 +32,7 @@ from framework.llm.model_registry import (
     validate_json_schema_model_id,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig
+from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
@@ -551,7 +551,11 @@ class SubAgentService:
 
         metadata = {
             **(
-                {key: value for key, value in source_agent.metadata.items() if key not in {"label", "agent_lab_origin"}}
+                {
+                    key: value
+                    for key, value in source_agent.metadata.items()
+                    if key not in {"label", "agent_lab_origin", TENANT_CONFIGURABLE_LLM_METADATA_KEY}
+                }
                 if source_agent is not None and source_agent.metadata is not None
                 else {}
             ),
@@ -773,26 +777,29 @@ class SubAgentService:
         # ``require_approval`` is tenant-owned for every sub-agent, code-defined
         # ones included: the decorator only supplies the default. The rest of a
         # system agent's configuration stays code-managed.
-        if agent.is_system_agent and updates.keys() - {
-            "memory_policy",
-            "kb_retrieval_options",
-            "retrieval_mode",
-            "enable_reflection",
-            "max_reflection_attempts",
-            "reflection_model",
-            "image_generation_model",
-            "reflection_criteria",
-            "require_approval",
-            "tool_ids",
-            "kb_ids",
-            "skill_ids",
-            "artifact_ids",
-            "guardrail_ids",
-            "tool_approval_overrides",
-            "llm_config",
-        }:
-            raise PermissionError("Cannot edit system agent configuration")
-        if agent.is_system_agent and updates.get("llm_config") is not None:
+        tenant_model_editable = agent.tenant_configurable_llm and not is_main_agent(agent)
+        if agent.is_system_agent:
+            allowed_system_fields = {
+                "memory_policy",
+                "kb_retrieval_options",
+                "retrieval_mode",
+                "enable_reflection",
+                "max_reflection_attempts",
+                "reflection_model",
+                "image_generation_model",
+                "reflection_criteria",
+                "require_approval",
+                "tool_ids",
+                "kb_ids",
+                "skill_ids",
+                "artifact_ids",
+                "guardrail_ids",
+                "tool_approval_overrides",
+                "llm_config",
+            }
+            if updates.keys() - allowed_system_fields:
+                raise PermissionError("Cannot edit system agent configuration")
+        if agent.is_system_agent and not tenant_model_editable and updates.get("llm_config") is not None:
             require_tenant_owned_system_agent_llm_config_update(agent.llm_config, updates["llm_config"])
 
         original_metadata = dict(agent.metadata or {})

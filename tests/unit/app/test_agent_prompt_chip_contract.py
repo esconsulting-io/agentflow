@@ -41,6 +41,7 @@ def test_main_agent_config_response_exposes_effective_chips_and_source() -> None
     assert inherited.prompt_chips == list(DEFAULT_PROMPT_CHIPS)
     assert inherited.prompt_chips_source == "default"
     assert inherited.default_prompt_chips == list(DEFAULT_PROMPT_CHIPS)
+    assert inherited.tenant_configurable_llm is False
     assert disabled.prompt_chips == []
     assert disabled.prompt_chips_source == "agent_override"
 
@@ -86,6 +87,30 @@ def test_sub_agent_update_distinguishes_omitted_null_empty_and_override() -> Non
     assert SubAgentUpdateRequest(
         prompt_chips=[{"icon": "chat", "label": "Prepare me", "prompt": "Summarize my day."}]
     ).prompt_chips == [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")]
+
+
+@pytest.mark.asyncio
+async def test_subagent_list_response_exposes_code_owned_model_opt_in() -> None:
+    agent = AgentConfig(
+        id="system-recommendation-agent",
+        name="RecommendationsAgent",
+        is_system_agent=True,
+        tenant_configurable_llm=True,
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
+    )
+
+    response = await _build_sub_agent_response(
+        agent,
+        [],
+        [],
+        [],
+        [],
+        _assignments("system-recommendation-agent"),
+        tenant_override=None,
+    )
+
+    assert response.tenant_configurable_llm is True
 
 
 def test_sub_agent_create_distinguishes_inherited_empty_and_override() -> None:

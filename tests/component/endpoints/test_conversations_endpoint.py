@@ -561,7 +561,11 @@ def _make_run(
 
 def test_list_all_conversations_returns_cursor_summary_without_count():
     convs = [
-        _make_conversation(conversation_id="conv_2", has_active_generation=True),
+        _make_conversation(
+            conversation_id="conv_2",
+            has_active_generation=True,
+            attention_status="needs_approval",
+        ),
         _make_conversation(conversation_id="conv_1", title=None),
     ]
     convs[0].latest_run_status = "failed"

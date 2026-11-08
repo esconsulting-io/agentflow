@@ -970,6 +970,31 @@ async def test_update_sub_agent_rejects_invalid_llm_config(fake_database):
     assert fake_database.updates == []
 
 
+async def test_system_subagent_llm_config_requires_opt_in_but_keeps_reasoning_policy(fake_database):
+    code_owned = AgentConfig(
+        id="child",
+        name="Child",
+        is_system_agent=True,
+        llm_config={**DEFAULT_AGENT_LLM_CONFIG, "temperature": 0.2},
+    )
+    fake_database.agents["child"] = code_owned
+
+    with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
+        await SubAgentService.update_sub_agent("child", {"llm_config": {"temperature": 0.25}})
+
+    reasoning_updated = await SubAgentService.update_sub_agent(
+        "child",
+        {"llm_config": {"reasoning": {"mode": "omitted"}}},
+    )
+    assert reasoning_updated.llm_config["temperature"] == 0.2
+    assert reasoning_updated.llm_config["reasoning"] == {"mode": "omitted"}
+
+    configurable = code_owned.model_copy(update={"tenant_configurable_llm": True})
+    fake_database.agents["child"] = configurable
+    tenant_updated = await SubAgentService.update_sub_agent("child", {"llm_config": {"temperature": 0.25}})
+    assert tenant_updated.llm_config["temperature"] == 0.25
+
+
 async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(fake_database):
     fake_database.agents["user_child"] = AgentConfig(
         id="user_child",

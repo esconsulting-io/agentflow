@@ -484,6 +484,7 @@ def _build_agent_config_response(
         reflection_model=config.reflection_model,
         image_generation_model=config.image_generation_model,
         reflection_criteria=config.reflection_criteria,
+        tenant_configurable_llm=config.tenant_configurable_llm,
         tool_ids=visible_tool_ids,
         kb_ids=kb_ids,
         skill_ids=skill_ids,
@@ -1281,7 +1282,9 @@ async def _apply_agent_config_updates(
             }
             if config_update.model_fields_set - allowed_system_fields:
                 raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
-        if config_update.llm_config is not None:
+        if config_update.llm_config is not None and (
+            is_main_agent(existing_agent) or not existing_agent.tenant_configurable_llm
+        ):
             try:
                 require_tenant_owned_system_agent_llm_config_update(
                     existing_agent.llm_config,

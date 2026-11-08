@@ -38,9 +38,11 @@ def sub_agent(
     style: str | None = None,
     verbosity: str | None = DEFAULT_SUB_AGENT_VERBOSITY,
     additional_context_for_prompt: dict[str, Any] | None = None,
+    exclude_prompt_block_ids: tuple[str, ...] | list[str] = (),
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
     reflection_model: str | None = None,
+    tenant_configurable_llm: bool = False,
     image_generation_model: str | None = None,
     require_approval: ApprovalConfigInput = False,
     evictable: bool | None = None,
@@ -53,6 +55,11 @@ def sub_agent(
     builds an AgentConfig, and stores it as cls._agent_config. The `parents`
     parameter is stored as cls._parent_agent_names for bootstrap to populate
     agent_subagents.
+
+    ``tenant_configurable_llm`` opts a system sub-agent into tenant-owned
+    ``llm_config`` updates that bootstrap preserves. ``exclude_prompt_block_ids``
+    removes configurable blocks from seeded defaults while keeping them
+    catalog-visible for tenant customization.
     """
 
     def decorator(cls: type) -> type:
@@ -66,6 +73,8 @@ def sub_agent(
 
         if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
+        if not isinstance(tenant_configurable_llm, bool):
+            raise InvalidAgentDefinitionError(agent_name, "tenant_configurable_llm must be a boolean")
 
         from framework.content_layout import validate_agent_names
 
@@ -102,6 +111,9 @@ def sub_agent(
             verbosity=verbosity,
             agent_id=agent_id,
         )
+
+        config_kwargs["tenant_configurable_llm"] = tenant_configurable_llm
+        config_kwargs["exclude_prompt_block_ids"] = exclude_prompt_block_ids
 
         cls._agent_config = AgentConfig(**config_kwargs)
 

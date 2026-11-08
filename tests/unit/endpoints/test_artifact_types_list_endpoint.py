@@ -150,7 +150,7 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
-    expected_names = ("report",)
+    expected_names = ("html_canvas", "report")
     assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in expected_names]
 
 

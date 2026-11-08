@@ -26,6 +26,7 @@ from sqlalchemy import text
 
 from app.endpoints import management
 from app.endpoints.shared import AgentConfigUpdate
+from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents import identity as agent_identity
 from framework.agents.agent import Agent as RuntimeAgent
 from framework.database.connection import get_database
@@ -47,6 +48,62 @@ pytestmark = [
     pytest.mark.database,
     pytest.mark.usefixtures("processing_tool_catalog"),
 ]
+
+
+async def test_tenant_model_opt_in_allows_full_subagent_llm_update_and_default_remains_reasoning_only(
+    monkeypatch,
+) -> None:
+    from framework.agents.agent_factory import AgentFactory
+
+    db = await get_database()
+    opted_in_id = str(uuid4())
+    opted_out_id = str(uuid4())
+    suffix = uuid4().hex
+    opted_in_name = f"TenantModelOptIn{suffix}"
+    opted_out_name = f"TenantModelOptOut{suffix}"
+    monkeypatch.setattr(
+        AgentFactory,
+        "is_sub_agent",
+        classmethod(lambda _cls, name: name in {opted_in_name, opted_out_name}),
+    )
+    try:
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    Agent(
+                        id=opted_in_id,
+                        name=opted_in_name,
+                        is_system_agent=True,
+                        llm_config=dict(DEFAULT_AGENT_LLM_CONFIG),
+                        extra_metadata={"tenant_configurable_llm": True},
+                    ),
+                    Agent(
+                        id=opted_out_id,
+                        name=opted_out_name,
+                        is_system_agent=True,
+                        llm_config=dict(DEFAULT_AGENT_LLM_CONFIG),
+                        extra_metadata={"tenant_configurable_llm": False},
+                    ),
+                ]
+            )
+            await session.commit()
+
+        updated = await SubAgentService.update_sub_agent(opted_in_id, {"llm_config": {"temperature": 0.25}})
+        assert updated is not None
+        assert updated.tenant_configurable_llm is True
+        assert updated.llm_config["temperature"] == 0.25
+
+        with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
+            await SubAgentService.update_sub_agent(opted_out_id, {"llm_config": {"temperature": 0.25}})
+
+        reasoning_update = await SubAgentService.update_sub_agent(
+            opted_out_id,
+            {"llm_config": {"reasoning": {"mode": "omitted"}}},
+        )
+        assert reasoning_update is not None
+        assert reasoning_update.llm_config["reasoning"] == {"mode": "omitted"}
+    finally:
+        await _delete_agents(db, [opted_in_id, opted_out_id])
 
 
 async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_configuration() -> None:

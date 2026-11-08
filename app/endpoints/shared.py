@@ -1934,6 +1934,7 @@ class AgentConfigResponse(BaseModel):
     reflection_model: JsonSchemaModelId | None
     image_generation_model: ImageGenerationModelId | None
     reflection_criteria: str | None = None
+    tenant_configurable_llm: bool
     tool_ids: list[str]
     kb_ids: list[str]
     skill_ids: list[str]

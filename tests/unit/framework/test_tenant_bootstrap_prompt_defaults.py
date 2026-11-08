@@ -311,7 +311,11 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     assert fake_db.upserts[0]["max_reflection_attempts"] == 4
     assert fake_db.upserts[0]["reflection_model"] == "openai/gpt-5.4"
     assert fake_db.upserts[0]["reflection_criteria"] == "Always cite the source table."
-    assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Artifact Author"}
+    assert fake_db.upserts[0]["metadata"] == {
+        "tenant_label": "preserved",
+        "label": "Artifact Author",
+        "tenant_configurable_llm": False,
+    }
     # Blocks-only agents carry no clearable free-text prompt fields.
     assert fake_db.clear_none_key_sets == [None]
 

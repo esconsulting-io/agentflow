@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal, Self, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
@@ -56,6 +56,8 @@ AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments that are visible in the client catalog; "
     "excludes policy-hidden tools, flag-only capabilities and related sub-agents."
 )
+
+TENANT_CONFIGURABLE_LLM_METADATA_KEY = "tenant_configurable_llm"
 
 
 class StepStatus(str, Enum):
@@ -139,15 +141,30 @@ class AgentConfig(BaseAgentInfo):
     # empty string) leaves the platform rubric byte-identical.
     reflection_criteria: ReflectionCriteria | None = None
 
+    # Code-defined sub-agent opt-in to tenant ownership of its complete model config.
+    tenant_configurable_llm: StrictBool = False
+
     # Knowledge base configuration
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     knowledge_bases: list[str] | None = None
+
+    # Code-defined prompt blocks omitted from this agent's seeded defaults.
+    exclude_prompt_block_ids: tuple[str, ...] = ()
 
     # Memory management configuration
     keep_messages: int = 5  # Recent-tail size kept after compaction
 
     # Strict schema enforcement to catch invalid keys at validation time.
     model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    @field_validator("exclude_prompt_block_ids", mode="before")
+    @classmethod
+    def validate_exclude_prompt_block_ids(cls, value: Any) -> tuple[str, ...]:
+        from framework.prompts.configuration import validate_prompt_block_ids
+
+        if isinstance(value, tuple):
+            value = list(value)
+        return tuple(validate_prompt_block_ids(value, field_name="exclude_prompt_block_ids"))
 
     @field_validator("llm_config", mode="before")
     @classmethod

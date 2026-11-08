@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from framework.agents.agent_factory import AgentFactory
+from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
 from framework.prompts.catalog import (
@@ -562,3 +566,64 @@ def test_agent_catalog_only_offers_baselines_that_target_the_agent() -> None:
     assert baselines["company_context"] is True
     # A shared row that targets only MainAgent is not a baseline for this agent.
     assert baselines["main_agent_notes"] is False
+
+
+def test_subagent_exclusion_filters_targeted_default_after_ordering_and_keeps_it_selectable(monkeypatch) -> None:
+    agent_name = "recommendation_worker"
+    block_id = "recommendation_rules"
+    registration = PromptBlockRegistration(
+        name=block_id,
+        agents=[agent_name],
+        content="Recommendation-specific instructions",
+        category="core",
+        configurable=True,
+    )
+    monkeypatch.setitem(prompt_block_registry._blocks, block_id, registration)
+    agent_config = AgentConfig(name=agent_name, exclude_prompt_block_ids=(block_id,))
+    implementation = SimpleNamespace(_agent_config=agent_config)
+    monkeypatch.setattr(AgentFactory, "ensure_implementations_registered", classmethod(lambda _cls: None))
+    monkeypatch.setattr(
+        AgentFactory,
+        "list_implementations",
+        classmethod(lambda _cls: {agent_name: implementation}),
+    )
+
+    catalog = build_prompt_block_catalog(agent_name=agent_name, role=ExecutionType.SUB_AGENT)
+    defaults = default_prompt_block_ids(catalog, agent_name=agent_name)
+
+    assert block_id in {item.id for item in catalog}
+    assert block_id not in defaults
+    assert block_id in project_prompt_block_ids(catalog, [block_id])
+
+
+def test_subagent_exclusion_rejects_unknown_blocks(monkeypatch) -> None:
+    agent_name = "recommendation_worker"
+    agent_config = AgentConfig(name=agent_name, exclude_prompt_block_ids=("unknown_recommendation_block",))
+    implementation = SimpleNamespace(_agent_config=agent_config)
+    monkeypatch.setattr(AgentFactory, "ensure_implementations_registered", classmethod(lambda _cls: None))
+    monkeypatch.setattr(
+        AgentFactory,
+        "list_implementations",
+        classmethod(lambda _cls: {agent_name: implementation}),
+    )
+    catalog = build_prompt_block_catalog(agent_name=agent_name, role=ExecutionType.SUB_AGENT)
+
+    with pytest.raises(PromptBlockContractError, match="not in its catalog"):
+        default_prompt_block_ids(catalog, agent_name=agent_name)
+
+
+def test_subagent_exclusion_rejects_managed_blocks(monkeypatch) -> None:
+    agent_name = "recommendation_worker"
+    catalog = build_prompt_block_catalog(agent_name=agent_name, role=ExecutionType.SUB_AGENT)
+    managed_id = next(item.id for item in catalog if not item.capabilities.can_remove)
+    agent_config = AgentConfig(name=agent_name, exclude_prompt_block_ids=(managed_id,))
+    implementation = SimpleNamespace(_agent_config=agent_config)
+    monkeypatch.setattr(AgentFactory, "ensure_implementations_registered", classmethod(lambda _cls: None))
+    monkeypatch.setattr(
+        AgentFactory,
+        "list_implementations",
+        classmethod(lambda _cls: {agent_name: implementation}),
+    )
+
+    with pytest.raises(PromptBlockContractError, match="managed prompt blocks"):
+        default_prompt_block_ids(catalog, agent_name=agent_name)

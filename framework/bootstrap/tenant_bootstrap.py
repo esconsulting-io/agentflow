@@ -34,6 +34,7 @@ from framework.llm.model_registry import (
     resolve_reasoning,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY
 from framework.models.enums import ExecutionType
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
@@ -102,7 +103,10 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
     """Build an ``agents`` row dict from a registered name + its dumped decorator config."""
-    metadata: dict[str, Any] = {}
+    tenant_configurable_llm = config.get("tenant_configurable_llm", False)
+    if not isinstance(tenant_configurable_llm, bool):
+        raise ValueError(f"{TENANT_CONFIGURABLE_LLM_METADATA_KEY} must be a boolean")
+    metadata: dict[str, Any] = {TENANT_CONFIGURABLE_LLM_METADATA_KEY: tenant_configurable_llm}
     if config.get("label") is not None:
         metadata["label"] = config["label"]
     if config.get("icon_color") is not None:
@@ -127,8 +131,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "image_generation_model": config.get("image_generation_model"),
         "reflection_criteria": config.get("reflection_criteria"),
     }
-    if metadata:
-        agent_data["metadata"] = metadata
+    agent_data["metadata"] = metadata
     agent_id = config.get("id")
     if agent_id:
         agent_data["agent_id"] = agent_id
@@ -287,6 +290,11 @@ async def _upsert_system_agents(db: Any) -> int:
         if agent_config is None:
             logger.warning(f"System agent '{name}' has no _agent_config; skipping upsert")
             continue
+        tenant_configurable_llm = getattr(agent_config, "tenant_configurable_llm", False)
+        if not isinstance(tenant_configurable_llm, bool):
+            raise ValueError(f"{TENANT_CONFIGURABLE_LLM_METADATA_KEY} must be a boolean")
+        if tenant_configurable_llm and not issubclass(cls, SubAgentBase):
+            raise ValueError(f"System agent {name!r} cannot opt into tenant-configurable llm_config")
 
         agent_data = _build_agent_data(name, agent_config.model_dump())
         existing = await _get_existing_agent_row_by_name(db, name)
@@ -304,7 +312,12 @@ async def _upsert_system_agents(db: Any) -> int:
             agent_data["reflection_model"] = existing.reflection_model
             agent_data["image_generation_model"] = existing.image_generation_model
             agent_data["reflection_criteria"] = existing.reflection_criteria
-            _merge_tenant_owned_llm_config(name, agent_data, existing.llm_config)
+            if agent_data["metadata"][TENANT_CONFIGURABLE_LLM_METADATA_KEY] is True and existing.llm_config:
+                # A code opt-in makes the complete saved config tenant-owned.
+                # Omitting the key from this upsert preserves that per-tenant choice.
+                agent_data.pop("llm_config")
+            else:
+                _merge_tenant_owned_llm_config(name, agent_data, existing.llm_config)
         await db.upsert_agent(agent_data)
         upserted += 1
 

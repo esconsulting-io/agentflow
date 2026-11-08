@@ -469,6 +469,7 @@ async def test_update_subagent_rejects_partial_update_against_unsupported_persis
                 id="subagent",
                 name="Legacy Top P agent",
                 is_system_agent=False,
+                tenant_configurable_llm=False,
                 metadata={},
                 llm_config={"model": "openai/gpt-5.4", "top_p": 0.8},
             )
