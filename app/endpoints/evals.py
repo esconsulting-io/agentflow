@@ -30,7 +30,7 @@ from agents.evaluation_judge_agent import (
     EVALUATION_JUDGE_RESPONSE_FORMAT,
 )
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.conversations import ConversationListResponse, ConversationSummary, _conversation_summary_payload
+from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
 from app.endpoints.eval_tool_behavior import router as tool_behavior_router, validate_question_tool_mocks
 from app.endpoints.execution import _chat_with_agent_impl
 from app.endpoints.execution_principal import get_execution_principal
@@ -979,6 +979,16 @@ class EvaluationQuestionSetResponse(BaseModel):
 
 class EvaluationQuestionSetListResponse(BaseModel):
     question_sets: list[EvaluationQuestionSetResponse]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class EvaluationConversationListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversations: list[ConversationSummary]
     total: int
     limit: int
     offset: int
@@ -2637,12 +2647,12 @@ async def chat_with_agent_for_eval(
     )
 
 
-@router.get("", response_model=ConversationListResponse)
+@router.get("", response_model=EvaluationConversationListResponse)
 async def list_evaluation_conversations(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> ConversationListResponse:
+) -> EvaluationConversationListResponse:
     """List the tenant's evaluation conversations; every tenant user reads all of them."""
     require_user_principal(
         current_user,
@@ -2666,7 +2676,7 @@ async def list_evaluation_conversations(
         ),
     )
 
-    return ConversationListResponse(
+    return EvaluationConversationListResponse(
         conversations=[ConversationSummary(**_conversation_summary_payload(item)) for item in conversations],
         total=total,
         limit=limit,
