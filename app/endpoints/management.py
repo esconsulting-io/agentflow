@@ -115,12 +115,12 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
-from framework.services.agent_tool_requirements import RequiredToolError
+from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
-from framework.services.resource_dependencies import required_resource_names
+from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
     validate_artifact_ids,
@@ -140,15 +140,12 @@ from framework.services.tool_service import (
     ToolService,
     tool_runtime_from_data,
 )
-from framework.skills.catalog import required_skill_names
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
     RUN_RESOURCE_TOOL_LABELS,
     SYSTEM_TOOL_SOURCE,
-    TOOL_COMPANIONS,
-    TOOL_REQUIRED_SKILLS,
     is_default_for_new_agent,
     required_for_resource_labels,
     validate_tool_source,
@@ -679,6 +676,13 @@ def _log_tool_integration_availability_failure(tool, exc: Exception) -> None:
     )
 
 
+async def _read_skill_dependency_graph() -> ResourceGraph:
+    """The dependency graph with every active skill row's ``required_skills`` edges, for one single-tool response."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        return await read_skill_dependency_graph(session)
+
+
 async def _build_tool_info(
     tool,
     agent,
@@ -692,6 +696,8 @@ async def _build_tool_info(
     assigned_agents: list[ToolAgentInfo] | None = None,
     integration_availability_by_tool_name: dict[str, dict[str, Any] | None] | None = None,
     tool_manager: ToolManager | None = None,
+    *,
+    resource_graph: ResourceGraph,
 ) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides.
 
@@ -699,6 +705,8 @@ async def _build_tool_info(
     server-name resolution on list endpoints. When omitted (single-tool endpoints),
     the name is resolved with one ``get_server`` lookup. List endpoints likewise
     pass ``integration_availability_by_tool_name`` to avoid per-tool provider reads.
+    ``resource_graph`` is read once by the caller (on its read lease, or with
+    ``_read_skill_dependency_graph`` for a single-tool write response).
     """
     tool_manager = tool_manager if tool_manager is not None else getattr(agent, "tool_manager", None)
     approval_getter = getattr(tool_manager, "get_effective_approval_config", None)
@@ -802,9 +810,9 @@ async def _build_tool_info(
         created_by_user_id=persisted_tool.created_by_user_id if persisted_tool is not None else None,
         default_for_new_agent=is_default_for_new_agent(tool.name),
         required_for=list(required_for_resource_labels(tool.name)),
-        required_tools=list(TOOL_COMPANIONS.get(tool.name, ())),
-        required_skills=sorted(required_skill_names(set(TOOL_REQUIRED_SKILLS.get(tool.name, ())))),
-        required_artifacts=required_resource_names("tool", tool.name, "artifact"),
+        required_tools=list(tool_companions().get(tool.name, ())),
+        required_skills=required_resource_names("tool", tool.name, "skill", graph=resource_graph),
+        required_artifacts=required_resource_names("tool", tool.name, "artifact", graph=resource_graph),
         available_during=list(RUN_RESOURCE_TOOL_LABELS.get(tool.name, ())),
         required_by=assignment_config.get("_required_by", []) if assignment_config is not None else [],
         automatically_attached=bool(assignment_config and assignment_config.get("_managed_by_tool_requirement")),
@@ -984,13 +992,32 @@ async def _materialize_tool_catalog(
     return manager
 
 
+@dataclass(frozen=True, slots=True)
+class ToolCatalogRead:
+    """One read lease's view of an agent's tool catalog."""
+
+    entries: dict[str, AgentCatalogEntry]
+    assignments: dict[str, dict[str, ToolAssignmentState]]
+    persisted: ToolData | None
+    # Read only for callers that build tool responses (``include_resource_graph=True``).
+    resource_graph: ResourceGraph | None
+
+    def require_resource_graph(self) -> ResourceGraph:
+        if self.resource_graph is None:
+            raise RuntimeError("Tool catalog was read without its resource graph")
+        return self.resource_graph
+
+
 async def _read_tool_catalogs(
     agent_id: str,
     *,
+    include_resource_graph: bool,
     child_id: str | None = None,
     tool_identifier: str | None = None,
     include_parent_tools: bool = False,
-) -> tuple[dict[str, AgentCatalogEntry], dict[str, dict[str, ToolAssignmentState]], ToolData | None]:
+) -> ToolCatalogRead:
+    """Read the agent catalog entries, their tool assignments, an optional persisted tool and, when tool
+    responses are built from it, the skill dependency graph, all on one read lease."""
     db = await get_database()
     async with agent_metadata_lease(db, agent_id) as session:
         parent = await get_active_agent_catalog_entry(agent_id, session=session)
@@ -1030,6 +1057,7 @@ async def _read_tool_catalogs(
         persisted = (
             await ToolService.get_tool(tool_identifier, session=session) if tool_identifier is not None else None
         )
+        resource_graph = await read_skill_dependency_graph(session) if include_resource_graph else None
     if (
         child is not None
         and AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
@@ -1038,7 +1066,7 @@ async def _read_tool_catalogs(
         )
     ):
         raise HTTPException(404, detail=f"Sub-agent '{child_id}' not found")
-    return entries, assignments, persisted
+    return ToolCatalogRead(entries=entries, assignments=assignments, persisted=persisted, resource_graph=resource_graph)
 
 
 async def _get_agent_tool_assignments(
@@ -1479,6 +1507,7 @@ async def _list_global_tools(*, include_disabled: bool):
             if any(row.is_active for row in persisted_tools)
             else {}
         )
+        resource_graph = await read_skill_dependency_graph(session)
         # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
         mcp_server_names = (
             await _mcp_server_name_map(session=session)
@@ -1516,6 +1545,7 @@ async def _list_global_tools(*, include_disabled: bool):
                 mcp_server_names=mcp_server_names,
                 assigned_agents=agents_by_tool_id.get(persisted.id, []),
                 integration_availability_by_tool_name=integration_availability_by_tool_name,
+                resource_graph=resource_graph,
             )
         )
 
@@ -1635,6 +1665,7 @@ async def get_global_tool_detail(
             raise HTTPException(status_code=404, detail="Tool not found in catalog")
         _require_catalog_exposed_tool(persisted.name, catalog_id)
         assignments = await _active_agents_by_tool_id(catalog_id, session=session)
+        resource_graph = await read_skill_dependency_graph(session)
         # Fail-open lookup: keep it last on the lease (see _mcp_server_name_map).
         server_names = await _mcp_server_name_map(session=session) if persisted.source == MCP_SERVER_TOOL_SOURCE else {}
     try:
@@ -1651,6 +1682,7 @@ async def get_global_tool_detail(
         persisted_tool=persisted,
         mcp_server_names=server_names,
         assigned_agents=assignments.get(persisted.id, []),
+        resource_graph=resource_graph,
     )
 
 
@@ -1693,6 +1725,7 @@ async def update_global_tool_enabled(
         enabled=bool(updated.is_active),
         persisted_tool=updated,
         assigned_agents=agents_by_tool_id.get(updated.id, []),
+        resource_graph=await _read_skill_dependency_graph(),
     )
 
 
@@ -1739,6 +1772,7 @@ async def update_global_tool_approval(
         enabled=bool(updated.is_active),
         persisted_tool=updated,
         assigned_agents=agents_by_tool_id.get(updated.id, []),
+        resource_graph=await _read_skill_dependency_graph(),
     )
 
 
@@ -1922,7 +1956,12 @@ async def list_tools(
     if include_disabled:
         await _require_agent_control_plane_admin(current_user)
 
-    entries, assignment_sets, _persisted = await _read_tool_catalogs(id)
+    catalog = await _read_tool_catalogs(id, include_resource_graph=True)
+    entries, assignment_sets, resource_graph = (
+        catalog.entries,
+        catalog.assignments,
+        catalog.require_resource_graph(),
+    )
     agent, assignment_statuses = entries[id], assignment_sets[id]
     agent_id = id
     manager = await _materialize_tool_catalog(agent, assignment_statuses)
@@ -1960,6 +1999,7 @@ async def list_tools(
                 mcp_server_names=mcp_server_names,
                 integration_availability_by_tool_name=integration_availability_by_tool_name,
                 tool_manager=manager,
+                resource_graph=resource_graph,
             )
         )
     return tool_infos
@@ -1971,7 +2011,8 @@ async def get_tool_info(
     tool_identifier: str = Path(..., description="The tool ID"),
 ):
     """Get detailed information about a specific tool."""
-    entries, assignment_sets, persisted = await _read_tool_catalogs(id, tool_identifier=tool_identifier)
+    catalog = await _read_tool_catalogs(id, include_resource_graph=True, tool_identifier=tool_identifier)
+    entries, assignment_sets, persisted = catalog.entries, catalog.assignments, catalog.persisted
     agent = entries[id]
     manager = await _materialize_tool_catalog(agent, assignment_sets[id])
     tool = manager.get_tool(persisted.name) if persisted is not None else manager.get_tool_by_id(tool_identifier)
@@ -1991,6 +2032,7 @@ async def get_tool_info(
         assignment_enabled=assignment.assignment_enabled if assignment is not None else None,
         assignment_config=assignment.config if assignment is not None else None,
         persisted_tool=persisted if persisted is not None else (assignment.persisted_tool if assignment else None),
+        resource_graph=catalog.require_resource_graph(),
     )
 
 
@@ -2091,6 +2133,7 @@ async def update_tool_assignment_config(
         assignment_enabled=refreshed_assignment.assignment_enabled,
         assignment_config=refreshed_assignment.config,
         persisted_tool=persisted or refreshed_assignment.persisted_tool,
+        resource_graph=await _read_skill_dependency_graph(),
     )
 
 
@@ -2163,6 +2206,7 @@ async def update_tool_enabled(
         assignment_enabled=assignment.assignment_enabled if assignment is not None else update.enabled,
         assignment_config=assignment.config if assignment is not None else None,
         persisted_tool=assignment.persisted_tool if assignment is not None else persisted,
+        resource_graph=await _read_skill_dependency_graph(),
     )
 
 
@@ -2307,9 +2351,16 @@ async def register_tool(
             "tool_id": tool.id,
             "persisted_tool_id": tool_data.id,
             "persisted": True,
-            "tool": (await _build_tool_info(tool, None, None, persisted_tool=tool_data, assigned_agents=[])).model_dump(
-                mode="json"
-            ),
+            "tool": (
+                await _build_tool_info(
+                    tool,
+                    None,
+                    None,
+                    persisted_tool=tool_data,
+                    assigned_agents=[],
+                    resource_graph=await _read_skill_dependency_graph(),
+                )
+            ).model_dump(mode="json"),
         }
 
     # Persist the assignment and runtime registration after the tool row exists.
@@ -2348,7 +2399,15 @@ async def register_tool(
         "tool_id": tool.id,
         "persisted_tool_id": tool_data.id,
         "persisted": True,
-        "tool": (await _build_tool_info(tool, agent, agent_db_id, persisted_tool=tool_data)).model_dump(mode="json"),
+        "tool": (
+            await _build_tool_info(
+                tool,
+                agent,
+                agent_db_id,
+                persisted_tool=tool_data,
+                resource_graph=await _read_skill_dependency_graph(),
+            )
+        ).model_dump(mode="json"),
     }
 
 
@@ -2741,7 +2800,13 @@ async def update_tool(
 
     await _invalidate_runtime_caches(tools=True)
 
-    return await _build_tool_info(updated_tool, agent, agent_id, persisted_tool=updated_tool_data)
+    return await _build_tool_info(
+        updated_tool,
+        agent,
+        agent_id,
+        persisted_tool=updated_tool_data,
+        resource_graph=await _read_skill_dependency_graph(),
+    )
 
 
 @router.delete("/{id}/tools/{tool_identifier}", response_model=MessageResponse)

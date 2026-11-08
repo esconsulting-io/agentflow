@@ -17,6 +17,7 @@ from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
 from framework.prompts.block_registry import wrap_prompt_block
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
+from tools.goals import GOAL_SKILL_NAME
 
 
 def build_goal_mode_prompt(autonomy: GoalAutonomy = "supervised") -> str:
@@ -61,7 +62,7 @@ def goal_action_instruction_lines() -> list[str]:
         "not from memory of earlier turns.",
         "Use the goal state to choose the next bounded step when the latest user turn is about the goal.",
         "If the user asks about something unrelated, answer that request without changing the goal.",
-        "Load the goal-management skill when the goal involves real-world timing, external people, customer impact, "
+        f"Load the {GOAL_SKILL_NAME} skill when the goal involves real-world timing, external people, customer impact, "
         "user review, or ambiguous sequencing.",
         "Use professional judgment: make low-risk reversible progress when the next step is clear, and seek user "
         "input for irreversible, externally visible, financial, security, legal, customer-impacting, or socially "

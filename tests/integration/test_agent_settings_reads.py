@@ -158,9 +158,12 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
                 gated = await management.get_agent_info(id=ids[0], current_user=user)
                 assert gated.sub_agent_count == size - 2
 
-        artifacts = await measure(lambda: artifact_types.get_agent_artifacts(id=ids[0], current_user=user), 4, 1)
+        artifacts = await measure(lambda: artifact_types.get_agent_artifacts(id=ids[0], current_user=user), 5, 1)
         assert {item["id"] for item in artifacts} == {str(id) for id in resource_ids}
-        assigned_skills = await measure(lambda: skills.get_agent_skills(id=ids[0], current_user=user), 5, 1)
+        assigned_skills = [
+            item.model_dump(exclude_unset=True)
+            for item in await measure(lambda: skills.get_agent_skills(agent_id=ids[0], current_user=user), 5, 1)
+        ]
         assert {item["id"] for item in assigned_skills} == {str(id) for id in resource_ids}
         assert all(item["files"] == [{"path": "references/guide.md", "size": 5}] for item in assigned_skills)
         kbs = await measure(
@@ -184,16 +187,16 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
                 {"agent": ids[0], "skill": resource_ids[-1]},
             )
             await session.commit()
-        enabled = await skills.get_agent_skills(id=ids[0], current_user=user)
-        assert {item["id"] for item in enabled} == {str(id) for id in resource_ids[:-1]}
-        disabled = await skills.get_agent_skills(id=ids[0], include_disabled=True, current_user=user)
-        assert {item["id"] for item in disabled} == {str(id) for id in resource_ids}
-        assert next(item for item in disabled if item["id"] == str(resource_ids[-1]))["registered_to_agent"] is False
+        enabled = await skills.get_agent_skills(agent_id=ids[0], current_user=user)
+        assert {item.id for item in enabled} == {str(id) for id in resource_ids[:-1]}
+        disabled = await skills.get_agent_skills(agent_id=ids[0], include_disabled=True, current_user=user)
+        assert {item.id for item in disabled} == {str(id) for id in resource_ids}
+        assert next(item for item in disabled if item.id == str(resource_ids[-1])).registered_to_agent is False
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": ids[0]})
             await session.commit()
         with pytest.raises(HTTPException) as error:
-            await skills.get_agent_skills(id=ids[0], current_user=user)
+            await skills.get_agent_skills(agent_id=ids[0], current_user=user)
         assert error.value.status_code == 404
         for call in (management.get_agent_info, management.get_agent_config):
             with pytest.raises(HTTPException) as detail_error:

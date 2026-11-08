@@ -1409,25 +1409,16 @@ class Agent(PromptMixin, Executable):
         return self.tool_manager.list_tools(format="objects")
 
     async def list_skills(self) -> list[Skill]:
-        """Explicit skills and playbooks included by this agent’s resources."""
+        """Explicit skills and the skills this agent's tools, artifacts and goal include."""
         if not self._db_agent_id:
             return []
-        return [
-            skill
-            for skill in await list_runtime_skills(
-                db=await get_database(),
-                agent_id=self._db_agent_id,
-                scope=get_skills(),
-                tool_names=get_tools(),
-                goal_mode_active=is_goal_mode_active(),
-            )
-            if runtime_resource_is_enabled(
-                get_auth_principal(),
-                resource_type="skill",
-                resource_name=skill.name,
-                resource_id=str(skill.id),
-            )
-        ]
+        return await list_runtime_skills(
+            db=await get_database(),
+            agent_id=self._db_agent_id,
+            scope=get_skills(),
+            tool_names=get_tools(),
+            goal_mode_active=is_goal_mode_active(),
+        )
 
     async def list_artifacts(self) -> list[Artifact]:
         """Explicit artifacts and outputs included by this agent’s resources."""

@@ -10,8 +10,37 @@ from app.endpoints import catalog_scope, skills
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.skills import build_skill
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _detail_response(skill: Skill) -> skills.SkillDetailResponse:
+    return skills.SkillDetailResponse(
+        id=skill.id,
+        name=skill.name,
+        description=skill.description,
+        tags=[],
+        required_tools=[],
+        required_skills=[],
+        required_artifacts=[],
+        available=True,
+        available_in_catalog=True,
+        registered_to_agent=None,
+        origin="custom",
+        editable=True,
+        managed=False,
+        created_by_user_id=None,
+        created_at=None,
+        updated_at=None,
+        revision=1,
+        owner_scope=None,
+        agents=[],
+        default_for_new_agent=False,
+        body=skill.require_body(),
+        frontmatter={},
+        files=[],
+    )
 
 
 @pytest.mark.parametrize("scope_type", ["hq", "account"])
@@ -24,7 +53,7 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     path = ScopePath(
         segments=(ScopeOption(ref=root, display_name="Product"), ScopeOption(ref=leaf, display_name="Selected"))
     )
-    created = Skill(
+    created = build_skill(
         id=str(uuid4()),
         name="studio-summary",
         description="Summarize supplied studio notes",
@@ -35,10 +64,10 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     selection = AsyncMock(return_value=("external", path))
     monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", selection)
     monkeypatch.setattr(skills, "resolve_admin_scope_selection", selection, raising=False)
-    monkeypatch.setattr(skills, "_require_skill_authoring", AsyncMock())
+    monkeypatch.setattr(skills, "_require_skill_write", AsyncMock())
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(skills, "get_skill", AsyncMock(side_effect=[None, created]))
-    monkeypatch.setattr(skills, "_skill_detail_dict", AsyncMock(return_value={"id": created.id}))
+    monkeypatch.setattr(skills, "_load_skill_detail", AsyncMock(return_value=_detail_response(created)))
     monkeypatch.setattr(skills, "record_audit_event", AsyncMock())
     monkeypatch.setattr(skills, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     app = FastAPI()
@@ -50,7 +79,7 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
             headers={"x-agentflow-scope-id": leaf.scope_id},
             json={"name": created.name, "description": created.description, "body": created.body},
         )
-    assert response.json() == {"id": created.id}
+    assert response.json()["id"] == created.id
     assert response.status_code == 200
     selection.assert_awaited_once()
     assert selection.await_args.args[0].headers["x-agentflow-scope-id"] == leaf.scope_id
@@ -60,7 +89,7 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
 
 async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):
     db = AsyncMock()
-    monkeypatch.setattr(skills, "_require_skill_authoring", AsyncMock())
+    monkeypatch.setattr(skills, "_require_skill_write", AsyncMock())
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(
         skills,
@@ -70,7 +99,7 @@ async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):
     )
     with pytest.raises(HTTPException) as denied:
         await skills.create_skill(
-            skills.SkillCreateRequest(name="studio-summary", description="Summarize supplied notes"),
+            skills.SkillDraftContent(name="studio-summary", description="Summarize supplied notes"),
             authenticated_principal_fixture(user_id="admin@example.com", tenant_name="studio"),
             http_request=Request({"type": "http", "headers": [(b"x-agentflow-scope-id", b"unauthorized")]}),
         )

@@ -32,6 +32,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 | `06-pre-commit-lint` | Required pre-commit ruff checks |
 | `07-enhanced-logger-usage` | EnhancedLogger method signatures and no `%`-style positional format args |
 | `08-status-progress` | Inline progress copy via `progress_updates=(ProgressPhrase(...),)` on `@artifact`, `@tool`, and `@sub_agent` |
+| `09-code-structure` | Single sources of truth, validation layering, absent vs empty, data access, endpoint shape |
 
 ## Critical Reminders
 - **Formatter**: `ruff format .` (not black). Line length: 120. Config in pyproject.toml.
@@ -82,7 +83,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 |---|---|---|---|
 | `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
 | `@sub_agent(..., parents=[MAIN_AGENT_NAME])` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
-| `@tool(..., auth=..., supports_async=..., cache="never")` | Register a callable tool definition with explicit auth/async/result-cache contracts; bundled consumers are declared in `agents/tool_defaults.py` | `tool_registry` | Import of `tools/**.py` |
+| `@tool(..., auth=..., supports_async=..., cache="never", required_artifacts=..., required_skills=...)` | Register a callable tool definition with explicit auth/async/result-cache contracts and the artifact types and skills it needs (a tool with `required_skills` also depends on `load_skill`); bundled consumers are declared in `agents/tool_defaults.py` | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(name="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
 | `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
@@ -107,8 +108,9 @@ capabilities and related sub-agents. Resources converge their required tools: KB
 `retrieval`, skills require `load_skill` plus declared skill tool requirements, artifacts require
 `load_artifact_spec`, and any assigned MCP-server tool requires `list_mcp_resources` and `read_mcp_resource`.
 Tool, skill, artifact and KB selections are roots of one dependency graph (`framework/services/resource_dependencies.py`):
-tools include the artifact types they produce (`@tool(required_artifacts=...)`) and their playbooks, skills include
-their `required_tools` and `required_artifacts:` frontmatter, and artifacts include their `@artifact(required_tools=...,
+tools include the artifact types they produce and the skills that teach them (`@tool(required_artifacts=...,
+required_skills=...)`), skills include their `required_tools`, `required_artifacts:` and `required_skills:` frontmatter,
+and artifacts include their `@artifact(required_tools=...,
 required_skills=...)`. The same graph drives assignment convergence, runtime tool/skill/artifact catalogs, loaders,
 Prompt Builder and Agent Lab (see `docs/agent-resource-dependencies.md`). `framework/services/agent_tool_requirements.py`
 also manages baseline conversation/attachment/mention tools for every agent, parent controls for agents with active

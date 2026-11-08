@@ -1,30 +1,50 @@
-"""Run-specific playbook composition without persistent skill grants."""
+"""Run-specific skill composition without persistent skill grants."""
 
-from framework.context.tool_context import get_artifacts, get_runtime_resources
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from framework.context.tool_context import get_artifacts, get_auth_principal, get_runtime_resources
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills.skill import Skill
+
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
 
 
 async def list_runtime_skills(
     *,
-    db,
+    db: PostgreSQLDatabase,
     agent_id: str,
     scope: list[str] | None = None,
     goal_mode_active: bool = False,
     tool_names: frozenset[str] | None = None,
 ) -> list[Skill]:
-    """Return the run's bound composition, or compose it from the agent's resource roots."""
+    """Return the skills this run may see: its bound composition, or one composed from the agent's resource roots.
+
+    This is the one answer to "which skills may this run see": it also applies
+    the caller's signed runtime policy (``runtime_resource_is_enabled``), so
+    callers never filter the result by principal again.
+    """
     bound = get_runtime_resources()
     if bound is not None:
-        return list(bound.skills)
-    return (
-        await runtime_resource_catalog(
-            db=db,
-            agent_id=agent_id,
-            skill_scope=scope,
-            artifact_scope=get_artifacts(),
-            tool_names=tool_names,
-            omit_unavailable_producers=tool_names is None,
-            goal_mode_active=goal_mode_active,
-        )
-    ).skills
+        skills = list(bound.skills)
+    else:
+        skills = (
+            await runtime_resource_catalog(
+                db=db,
+                agent_id=agent_id,
+                skill_scope=scope,
+                artifact_scope=get_artifacts(),
+                tool_names=tool_names,
+                omit_unavailable_producers=tool_names is None,
+                goal_mode_active=goal_mode_active,
+            )
+        ).skills
+    principal = get_auth_principal()
+    return [
+        skill
+        for skill in skills
+        if runtime_resource_is_enabled(principal, resource_type="skill", resource_name=skill.name, resource_id=skill.id)
+    ]

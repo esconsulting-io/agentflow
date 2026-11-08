@@ -1113,7 +1113,8 @@ async def list_subagent_tools(
 ):
     """List the sub-agent's direct tool assignments."""
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    entries, assignment_sets, _persisted = await _read_tool_catalogs(id, child_id=subagent_id)
+    catalog = await _read_tool_catalogs(id, include_resource_graph=False, child_id=subagent_id)
+    entries, assignment_sets = catalog.entries, catalog.assignments
     child_id = next(key for key in entries if key != id)
     child = entries[child_id]
     source = id if getattr(child.implementation, "_inherit_parent_tools", False) else child_id
@@ -1267,9 +1268,10 @@ async def get_available_tools(
     Get catalog of parent-agent tools available for assignment to sub-agent.
     """
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    entries, assignment_sets, _persisted = await _read_tool_catalogs(
-        id, child_id=subagent_id, include_parent_tools=True
+    catalog = await _read_tool_catalogs(
+        id, include_resource_graph=False, child_id=subagent_id, include_parent_tools=True
     )
+    entries, assignment_sets = catalog.entries, catalog.assignments
     child_id = next(key for key in entries if key != id)
     manager = await _materialize_tool_catalog(entries[id], assignment_sets[id])
     parent_tool_ids = {state.tool_id for state in assignment_sets[id].values() if state.enabled}

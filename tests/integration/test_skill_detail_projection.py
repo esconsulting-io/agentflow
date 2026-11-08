@@ -92,7 +92,7 @@ async def test_skill_detail_and_content_reads_share_one_connection(monkeypatch, 
         event.listen(db.engine.sync_engine, "checkout", checkout)
         try:
             if kind == "detail":
-                result = await skills.get_skill_details(str(ids[0]), current_user=principal)
+                result = (await skills.get_skill_details(str(ids[0]), current_user=principal)).model_dump()
                 assert result["body"] == body
                 assert result["frontmatter"] == {"owner": "Fixture", "nested": {"enabled": True}}
                 assert result["agents"] == [suffix]
@@ -104,7 +104,9 @@ async def test_skill_detail_and_content_reads_share_one_connection(monkeypatch, 
                 assert result["required_tools"] == ["read_url", "search_web"]
             else:
                 path = "references/guide.md" if kind == "file" else None
-                result = await skills.get_skill_content(str(ids[0]), file_path=path, current_user=principal)
+                result = (
+                    await skills.get_skill_content(str(ids[0]), file_path=path, current_user=principal)
+                ).model_dump()
                 assert result["id"] == str(ids[0]) and result["file_path"] == path
                 assert result["content"] == (
                     "é"
@@ -113,9 +115,9 @@ async def test_skill_detail_and_content_reads_share_one_connection(monkeypatch, 
                     "\n  a/deep/file.json\n  references/guide.md\n  z.txt"
                 )
                 if not path:
-                    assert file_columns == [{"path"}]
+                    assert file_columns == [{"skill_id", "path", "octet_length"}]
                 if path:
-                    assert transferred_bodies == [""]
+                    assert transferred_bodies == [None]
             assert len(statements) == (4 if kind == "detail" else 3)
             assert ownership_columns == [{"id", "owner_scope", "receipts"}]
             assert len(leases) == 1
@@ -136,10 +138,10 @@ async def test_single_file_skill_has_empty_detail_files_and_missing_skills_are_4
             await session.execute(text("DELETE FROM skill_files WHERE skill_id=:id"), {"id": ids[0]})
             await session.execute(text("DELETE FROM agent_skills WHERE skill_id=:id"), {"id": ids[0]})
             await session.commit()
-        result = await skills.get_skill_details(ids[0], current_user=principal)
+        result = (await skills.get_skill_details(ids[0], current_user=principal)).model_dump()
         assert result["files"] == [] and result["agents"] == []
         assert result["body"] == body
-        assert (await skills.get_skill_content(ids[0], file_path=None, current_user=principal))["content"] == body
+        assert (await skills.get_skill_content(ids[0], file_path=None, current_user=principal)).content == body
         with pytest.raises(HTTPException) as exc:
             await skills.get_skill_details("missing-skill", current_user=principal)
         assert exc.value.status_code == 404 and exc.value.detail == "Skill 'missing-skill' not found"

@@ -15,6 +15,7 @@ tags:
   - example-skill
 # required_tools: [some_tool]     # every listed tool must be callable or the skill stays hidden
 # required_artifacts: [report]    # every artifact type the playbook teaches; hidden unless all are assigned
+# required_skills: [other-skill] # skills always included with this one (never itself); hidden unless all are available
 ---
 
 # Replace Me

@@ -11,6 +11,8 @@ required_tools:
   - create_motion_html_canvas
 required_artifacts:
   - motion_html_canvas
+required_skills:
+  - html-template-registry
 ---
 
 # Motion HTML Canvas Playbook

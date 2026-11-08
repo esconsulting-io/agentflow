@@ -27,12 +27,12 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.resource_dependencies import tool_companions
 from framework.tools.assignment import (
     SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
     USER_ASSIGNMENT_SOURCE,
     ToolAssignmentSource,
 )
-from framework.tools.catalog import TOOL_COMPANIONS
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
 
@@ -738,7 +738,7 @@ class _AgentCatalogMixin:
                 "config": config_json,
                 "preserve_existing_config": preserve_existing_config,
                 "assignment_source": USER_ASSIGNMENT_SOURCE,
-                "companion_owners": list(TOOL_COMPANIONS),
+                "companion_owners": list(tool_companions()),
             },
         )
         affects_requirements = result.scalar_one_or_none()

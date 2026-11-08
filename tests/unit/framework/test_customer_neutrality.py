@@ -29,6 +29,6 @@ def test_core_distribution_does_not_ship_customer_modules(module_name: str) -> N
 def test_core_skill_catalog_does_not_ship_xplor_customer_content(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XPLOR_DEMO_ENABLED", "1")
 
-    skill_names = {skill.name for skill in load_skill_defaults(strict=True)}
+    skill_names = {skill.name for skill in load_skill_defaults()}
 
     assert "xplor-mariana-tek" not in skill_names

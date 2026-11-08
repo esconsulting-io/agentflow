@@ -3,7 +3,8 @@
 from framework.skills.defaults import default_skill_ids_for_new_agents as default_skill_ids_for_new_agents
 from framework.skills.skill import (
     Skill as Skill,
-    count_skills_by_agent_ids as count_skills_by_agent_ids,
+    SkillFileEntry as SkillFileEntry,
+    SkillFileNotFoundError as SkillFileNotFoundError,
     filter_skills_for_runtime as filter_skills_for_runtime,
     get_skill as get_skill,
     list_skill_file_entries as list_skill_file_entries,

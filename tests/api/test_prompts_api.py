@@ -44,9 +44,9 @@ from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 import framework.services.subagent_service as subagent_service
 from framework.services.tool_service import ToolData
-from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
+from tests.fixtures.skills import build_skill
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]
@@ -1844,8 +1844,8 @@ async def test_full_preview_renders_staged_resource_assignments(
         ),
     ]
     skills = [
-        Skill(id=skill_ids[0], name="research", description="Research guidance.", body="Research."),
-        Skill(id=skill_ids[1], name="writing", description="Writing guidance.", body="Write."),
+        build_skill(id=skill_ids[0], name="research", description="Research guidance.", body="Research."),
+        build_skill(id=skill_ids[1], name="writing", description="Writing guidance.", body="Write."),
     ]
     artifacts = [
         Artifact(

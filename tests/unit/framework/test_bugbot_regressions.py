@@ -252,6 +252,12 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
 
     management_endpoints = importlib.import_module("app.endpoints.management")
     shared_endpoints = importlib.import_module("app.endpoints.shared")
+    from framework.services.resource_dependencies import resource_dependencies
+
+    async def _read_skill_dependency_graph():
+        return resource_dependencies()
+
+    monkeypatch.setattr(management_endpoints, "_read_skill_dependency_graph", _read_skill_dependency_graph)
     ToolRegistrationRequest = shared_endpoints.ToolRegistrationRequest
 
     created_tool_kwargs: list[dict[str, object]] = []

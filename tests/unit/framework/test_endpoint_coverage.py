@@ -1356,7 +1356,7 @@ class TestToolInfoSerialization:
             name = "DummyAgent"
             tool_manager = _DummyToolManager()
 
-        info = await _build_tool_info(tool, _DummyAgent(), "agent-123")
+        info = await _build_tool_info(tool, _DummyAgent(), "agent-123", resource_graph={})
 
         assert info.name == "sample_tool"
         assert info.display_name == "Sample Tool"
@@ -1379,7 +1379,7 @@ class TestToolInfoSerialization:
             name = "DummyAgent"
             tool_manager = _DummyToolManager()
 
-        info = await _build_tool_info(tool, _DummyAgent(), "agent-123")
+        info = await _build_tool_info(tool, _DummyAgent(), "agent-123", resource_graph={})
 
         assert info.parameter_type_hints == {
             "account_id": "str",
@@ -1401,7 +1401,7 @@ class TestToolInfoSerialization:
             tool_manager = _DummyToolManager()
 
         with pytest.raises(HTTPException) as exc_info:
-            await _build_tool_info(tool, _DummyAgent(), "agent-123")
+            await _build_tool_info(tool, _DummyAgent(), "agent-123", resource_graph={})
 
         assert exc_info.value.status_code == 500
         assert "tool.parameter_type_hints" in exc_info.value.detail
@@ -1443,7 +1443,7 @@ class TestToolInfoSerialization:
             name = "DummyAgent"
             tool_manager = _DummyToolManager()
 
-        info = await _build_tool_info(_SubAgentLike(), _DummyAgent(), "agent-123")
+        info = await _build_tool_info(_SubAgentLike(), _DummyAgent(), "agent-123", resource_graph={})
 
         assert info.name == "sub_agent_like"
         assert info.tags == []

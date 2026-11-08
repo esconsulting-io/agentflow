@@ -7,40 +7,42 @@ from typing import Annotated, Literal, NoReturn
 from pydantic import Field
 
 from framework import tool
+from framework.artifacts.runtime import list_runtime_artifacts
 from framework.context.tool_context import (
     get_agent_id,
-    get_auth_principal,
-    get_runtime_artifact_types,
+    get_artifacts,
     get_skills,
     get_tools,
     is_goal_mode_active,
 )
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
-from framework.services.brand_profile_service import render_runtime_brand_skill
-from framework.skills import Skill, filter_skills_for_runtime, get_skill
+from framework.services.brand_profile_service import BRAND_SKILL_NAME, render_runtime_brand_skill
+from framework.skills import Skill, SkillFileNotFoundError, filter_skills_for_runtime, get_skill
 from framework.skills.runtime import list_runtime_skills
-from framework.skills.skill import search_skill_files
+from framework.skills.skill import (
+    filter_skill_file_paths,
+    format_skill_body_with_files,
+    format_skill_file_list,
+    search_skill_files,
+)
+from framework.skills.validation import MAX_SKILL_FILE_PATH_LENGTH, MAX_SKILL_NAME_LENGTH
 from framework.tools.clean_validation import AppliesWhen
 
 logger = get_logger()
 
 TOOL_NAME = "load_skill"
 SkillLoadAction = Literal["read", "list", "search"]
-MAX_SKILL_NAME_CHARS = 128
-MAX_SKILL_FILE_PATH_CHARS = 512
 MAX_SKILL_SEARCH_QUERY_CHARS = 200
 MAX_NAMES_IN_ERROR = 40
-BRAND_SKILL_NAME = "brand"
 
 # No schema pattern on skill_name: invalid guesses must reach the tool body so
 # the not-found error can list the bound catalog. Exact match only — no aliasing.
-SkillName = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_NAME_CHARS)]
-SkillFilePath = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_FILE_PATH_CHARS)]
-SkillSearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_SEARCH_QUERY_CHARS)]
+LoadSkillName = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_NAME_LENGTH)]
+LoadSkillFilePath = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_FILE_PATH_LENGTH)]
+LoadSkillSearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_SEARCH_QUERY_CHARS)]
 
 
 def _raise_loader_error(error_type: str, message: str, inputs: dict[str, object]) -> NoReturn:
@@ -98,30 +100,37 @@ async def _load_runtime_brand_content(
     *,
     action: SkillLoadAction,
     file_path: str | None,
-    query: str | None,
+    search_query: str | None,
     inputs: dict[str, object],
 ) -> str:
     body, files = await render_runtime_brand_skill()
     paths = sorted(path for path in files if path != "SKILL.md")
     if action == "list":
-        if file_path is not None:
-            prefix = f"{file_path.rstrip('/')}/"
-            paths = [path for path in paths if path.startswith(prefix)]
-        return "\n".join(paths) if paths else "(no files)"
-    if action == "search":
-        if query is None:
-            raise ValueError("action='search' reached the brand skill without a query")
-        return search_skill_files(((path, files[path]) for path in paths), query)
+        return format_skill_file_list(filter_skill_file_paths(paths, file_path))
+    if search_query is not None:
+        return search_skill_files(((path, files[path]) for path in paths), search_query)
     if file_path is not None:
         if file_path not in files:
             _raise_loader_error(
                 "SKILL_FILE_NOT_FOUND", _file_not_found_message(BRAND_SKILL_NAME, file_path, paths), inputs
             )
         return files[file_path]
-    if paths:
-        listing = "\n".join(f"  {path}" for path in paths)
-        return f"{body}\n\n---\nAvailable files (use load_skill with file_path to read):\n{listing}"
-    return body
+    return format_skill_body_with_files(body, paths)
+
+
+def _validated_search_query(action: SkillLoadAction, query: str | None, inputs: dict[str, object]) -> str | None:
+    """Return the search text for ``action='search'`` and ``None`` otherwise, rejecting misplaced queries."""
+    if action != "search":
+        if query is not None:
+            _raise_loader_error("VALIDATION_ERROR", "query is only valid when action='search'.", inputs)
+        return None
+    if query is None or query != query.strip():
+        _raise_loader_error(
+            "VALIDATION_ERROR",
+            "query is required for action='search' and must not have leading or trailing whitespace.",
+            inputs,
+        )
+    return query
 
 
 @tool(
@@ -130,7 +139,7 @@ async def _load_runtime_brand_content(
     group="Agent Capabilities",
     icon="book",
     description=(
-        "Load a skill listed in <available_skills>: its playbook instructions or its support files. Pass "
+        "Load a skill listed in <available_skills>: its instructions or its support files. Pass "
         "skill_name exactly as the <name> shown there; any other name fails with SKILL_NOT_FOUND listing "
         "valid names. action='read' (default) returns the skill body as markdown, followed by an 'Available "
         "files' list of support-file paths; pass file_path to read one file (SKILL_FILE_NOT_FOUND lists the "
@@ -145,10 +154,10 @@ async def _load_runtime_brand_content(
     evictable=True,
 )
 async def load_skill(
-    skill_name: SkillName,
-    file_path: SkillFilePath | None = None,
+    skill_name: LoadSkillName,
+    file_path: LoadSkillFilePath | None = None,
     action: SkillLoadAction = "read",
-    query: Annotated[SkillSearchQuery | None, AppliesWhen("action", ("search",), required=True)] = None,
+    query: Annotated[LoadSkillSearchQuery | None, AppliesWhen("action", ("search",), required=True)] = None,
 ) -> str:
     """
     Load skill content by catalog name with filesystem-like access.
@@ -167,15 +176,7 @@ async def load_skill(
         _raise_loader_error("VALIDATION_ERROR", "skill_name must not have leading or trailing whitespace.", inputs)
     if file_path is not None and file_path != file_path.strip():
         _raise_loader_error("VALIDATION_ERROR", "file_path must not have leading or trailing whitespace.", inputs)
-    if action == "search":
-        if query is None or query != query.strip():
-            _raise_loader_error(
-                "VALIDATION_ERROR",
-                "query is required for action='search' and must not have leading or trailing whitespace.",
-                inputs,
-            )
-    elif query is not None:
-        _raise_loader_error("VALIDATION_ERROR", "query is only valid when action='search'.", inputs)
+    search_query = _validated_search_query(action, query, inputs)
 
     agent_id = get_agent_id()
     if not agent_id:
@@ -195,17 +196,6 @@ async def load_skill(
         goal_mode_active=is_goal_mode_active(),
         tool_names=available_tool_names,
     )
-    principal = get_auth_principal()
-    bound_skills = [
-        skill
-        for skill in bound_skills
-        if runtime_resource_is_enabled(
-            principal,
-            resource_type="skill",
-            resource_name=skill.name,
-            resource_id=str(skill.id),
-        )
-    ]
     available_skills = filter_skills_for_runtime(bound_skills, available_tool_names)
     skill = next((s for s in bound_skills if s.name == skill_name), None)
     if skill is None:
@@ -215,27 +205,25 @@ async def load_skill(
         _raise_requirements_unavailable(skill, available_tool_names, inputs)
 
     if skill.name == BRAND_SKILL_NAME:
-        return await _load_runtime_brand_content(action=action, file_path=file_path, query=query, inputs=inputs)
+        return await _load_runtime_brand_content(
+            action=action, file_path=file_path, search_query=search_query, inputs=inputs
+        )
     if action == "list":
         return await skill.list_files(db, directory=file_path)
-    if action == "search":
-        if query is None:
-            raise ValueError("action='search' reached the catalog read without a query")
-        return await skill.search_files(db, query=query)
+    if search_query is not None:
+        return await skill.search_files(db, query=search_query)
     if file_path is None:
         hydrated_skill = await get_skill(db, skill.id)
         if hydrated_skill is None:
             _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
-        skill = hydrated_skill
-        if not skill.is_available_for_runtime(available_tool_names):
-            _raise_requirements_unavailable(skill, available_tool_names, inputs)
-        if skill.required_artifacts:
-            artifact_types = get_runtime_artifact_types()
-            if artifact_types is None:
-                _raise_loader_error(
-                    "MISSING_CONTEXT", "load_skill requires a resolved runtime artifact catalog.", inputs
-                )
-            missing_artifacts = sorted(skill.required_artifacts - artifact_types)
+        if hydrated_skill.required_artifacts:
+            # The same bound-or-composed run catalog that load_artifact_spec reads, matching how the skill
+            # list above was resolved.
+            artifact_types = frozenset(
+                artifact.name
+                for artifact in await list_runtime_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
+            )
+            missing_artifacts = sorted(hydrated_skill.required_artifacts - artifact_types)
             if missing_artifacts:
                 _raise_loader_error(
                     "SKILL_REQUIREMENTS_UNAVAILABLE",
@@ -243,9 +231,9 @@ async def load_skill(
                     "for this run; continue without the skill.",
                     inputs,
                 )
-        return await skill.load_content(db)
+        return await hydrated_skill.load_content(db)
     try:
         return await skill.load_content(db, file_path=file_path)
-    except ValueError:
-        paths = [entry["path"] for entry in await skill.list_file_entries(db)]
+    except SkillFileNotFoundError:
+        paths = await skill.list_file_paths(db)
         _raise_loader_error("SKILL_FILE_NOT_FOUND", _file_not_found_message(skill_name, file_path, paths), inputs)

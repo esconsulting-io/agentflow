@@ -18,36 +18,50 @@ def resource_closure(roots: set[ResourceRef], graph: ResourceGraph) -> set[Resou
     return resolved
 
 
+def tool_companions() -> dict[str, tuple[str, ...]]:
+    """Each tool's direct tool dependencies, in declaration order.
+
+    ``TOOL_COMPANIONS`` holds the explicit ones; a registered tool that declares
+    ``@tool(required_skills=...)`` also depends on ``load_skill``, which reads them.
+    """
+    # Discovery is complete before tenant convergence or request processing.
+    # Keep these imports out of low-level catalog initialization.
+    from framework.registry import tool_registry
+    from framework.tools.catalog import SKILL_LOADER_TOOL_NAME, TOOL_COMPANIONS
+
+    companions = dict(TOOL_COMPANIONS)
+    for tool in tool_registry.list_all_tools():
+        if tool.required_skills:
+            companions[tool.name] = (*companions.get(tool.name, ()), SKILL_LOADER_TOOL_NAME)
+    return companions
+
+
 def resource_dependencies() -> ResourceGraph:
     """Code-declared edges; tenant-editable skill edges are added from ``skills`` rows by each reader.
 
     Each edge has exactly one declaration: a tool names the artifact types it
-    produces (``@tool(required_artifacts=...)``) and its playbooks
-    (``TOOL_REQUIRED_SKILLS``); an artifact names the tools and skills it needs
+    produces and the skills that teach it (``@tool(required_artifacts=...,
+    required_skills=...)``); an artifact names the tools and skills it needs
     (``@artifact(required_tools=..., required_skills=...)``); a skill's own
-    ``required_tools`` / ``required_artifacts`` live on its catalog row.
+    ``required_tools`` / ``required_artifacts`` / ``required_skills`` live on
+    its catalog row.
     """
-    # Discovery is complete before tenant convergence or request processing.
-    # Keep these imports out of low-level catalog initialization.
     from framework.artifacts.defaults import get_artifact_defaults
     from framework.registry import tool_registry
-    from framework.skills.catalog import SKILL_COMPANIONS
-    from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, TOOL_COMPANIONS, TOOL_REQUIRED_SKILLS
+    from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME
 
     graph: ResourceGraph = {}
 
     def add(owner: ResourceRef, dependencies: set[ResourceRef]) -> None:
         graph.setdefault(owner, set()).update(dependencies)
 
-    for tool, names in TOOL_COMPANIONS.items():
+    for tool, names in tool_companions().items():
         add(("tool", tool), {("tool", name) for name in names})
-    for tool, names in TOOL_REQUIRED_SKILLS.items():
-        add(("tool", tool), {("skill", name) for name in names})
     for tool in tool_registry.list_all_tools():
         if tool.required_artifacts:
             add(("tool", tool.name), {("artifact", name) for name in tool.required_artifacts})
-    for skill, names in SKILL_COMPANIONS.items():
-        add(("skill", skill), {("skill", name) for name in names})
+        if tool.required_skills:
+            add(("tool", tool.name), {("skill", name) for name in tool.required_skills})
     for artifact in get_artifact_defaults():
         ref: ResourceRef = ("artifact", artifact.name)
         add(ref, {("tool", name) for name in artifact.required_tools})

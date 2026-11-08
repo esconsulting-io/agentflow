@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import math
 from types import SimpleNamespace
 from uuid import uuid4
@@ -17,8 +18,8 @@ from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.models.enums import ExecutionType
 from framework.registry import TenantToolState, tool_registry
 from framework.services.execution_guard import acquire_locks, agent_lock_key
-from framework.skills.defaults import SkillDefault
 from framework.tools.tool import Tool
+from tests.fixtures.skills import build_skill_default
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -272,7 +273,9 @@ async def test_prompt_seed_converges_defaults_and_preserves_tenant_composition(p
 async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(processing_tenant):
     db = await get_database()
     skills = [
-        SkillDefault(str(uuid4()), f"bulk-skill-{i}", "Skill", "Body", [], files={"guide.md": "Guide"})
+        build_skill_default(
+            id=str(uuid4()), name=f"bulk-skill-{i}", description="Skill", body="Body", files={"guide.md": "Guide"}
+        )
         for i in range(300)
     ]
     artifacts = [ArtifactDefault(f"bulk-artifact-{i}", "Artifact", "Body", "Artifact", "book") for i in range(300)]
@@ -300,7 +303,7 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
             before = (
                 await session.execute(text("SELECT id, updated_at FROM skills WHERE id = :id"), {"id": skills[0].id})
             ).one()
-        collision = SkillDefault(str(uuid4()), "tenant-collision", "System", "Replace", [])
+        collision = build_skill_default(id=str(uuid4()), name="tenant-collision", description="System", body="Replace")
         accepted, _ = await sync_resource_defaults(db, [*skills, collision], artifacts, {})
         assert collision not in accepted
         async with db.async_session_factory() as session:
@@ -315,7 +318,7 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
                 is False
             )
             assert await session.scalar(text("SELECT body FROM skills WHERE name = 'tenant-collision'")) == "Owned"
-        skills[0].files = {}
+        skills[0] = replace(skills[0], files={})
         await sync_resource_defaults(db, skills[:1], [], {})
         async with db.async_session_factory() as session:
             assert (
@@ -324,7 +327,9 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
                 )
                 == 0
             )
-        doomed = SkillDefault(str(uuid4()), "rollback-skill", "Skill", "Body", [], files={"guide.md": "Guide"})
+        doomed = build_skill_default(
+            id=str(uuid4()), name="rollback-skill", description="Skill", body="Body", files={"guide.md": "Guide"}
+        )
 
         def fail_files(_conn, _cursor, statement, _params, _context, _many):
             if "INSERT INTO skill_files" in statement:
@@ -351,8 +356,12 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
 
 async def test_concurrent_same_name_tenant_create_skips_only_the_colliding_default(processing_tenant):
     db = await get_database()
-    accepted_default = SkillDefault(str(uuid4()), "race-accepted", "System", "Body", [], files={"guide.md": "Guide"})
-    colliding_default = SkillDefault(str(uuid4()), "race-collision", "System", "Body", [], files={"guide.md": "Guide"})
+    accepted_default = build_skill_default(
+        id=str(uuid4()), name="race-accepted", description="System", body="Body", files={"guide.md": "Guide"}
+    )
+    colliding_default = build_skill_default(
+        id=str(uuid4()), name="race-collision", description="System", body="Body", files={"guide.md": "Guide"}
+    )
     # A tenant POST /skills for the same name is in flight: invisible to the
     # converger's name check, then committed while its insert waits on the index.
     # The factory is only guaranteed to return a context manager (the tenant

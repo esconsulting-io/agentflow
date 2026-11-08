@@ -81,7 +81,7 @@ async def test_customer_skill_creation_is_denied_before_database_access(monkeypa
     principal = authenticated_principal_fixture(user_id="auth0|customer", tenant_name="tenant")
     with pytest.raises(HTTPException) as denied:
         await skills.create_skill(
-            skills.SkillCreateRequest(name="customer-skill", description="A skill"),
+            skills.SkillDraftContent(name="customer-skill", description="A skill"),
             principal,
             http_request=Request({"type": "http", "headers": []}),
         )

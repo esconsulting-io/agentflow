@@ -10,7 +10,7 @@ from sqlalchemy import event, text
 
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.skills import list_skill_file_entries
+from framework.skills import SkillFileEntry, list_skill_file_entries
 
 pytestmark = [
     pytest.mark.integration,
@@ -75,11 +75,11 @@ async def test_bulk_file_entries_stays_one_query_as_skill_count_grows() -> None:
 
         assert one_skill_query_count == five_skill_query_count == 1
         assert one_skill[str(skill_ids[0])] == [
-            {"path": "assets/a.txt", "size": 2},
-            {"path": "references/guide.md", "size": 7},
+            SkillFileEntry(path="assets/a.txt", size=2),
+            SkillFileEntry(path="references/guide.md", size=7),
         ]
         assert list(five_skills) == [str(skill_id) for skill_id in skill_ids]
-        assert all("SKILL.md" not in {entry["path"] for entry in entries} for entries in five_skills.values())
+        assert all("SKILL.md" not in {entry.path for entry in entries} for entries in five_skills.values())
     finally:
         if listener_installed and database.engine is not None:
             event.remove(database.engine.sync_engine, "before_cursor_execute", count_file_entry_queries)

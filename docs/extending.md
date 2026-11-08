@@ -168,12 +168,12 @@ New agents independently select no core skill roots; the default Report output i
 through its dependency contract. Extension-contributed new-agent defaults remain explicit installation choices; bundled agents retain their purpose-specific skill assignments. Standard describes
 where a skill comes from, not whether it must be assigned.
 
-Bundled canvas playbooks declare their shared dependencies in `framework/skills/catalog.py`:
-`html-canvas` and `motion-html-canvas` make `html-template-registry` available to the run. These
-playbooks are derived from the selected roots, not persisted as extra `agent_skills` rows. Removing the
-last canvas root releases the implicit template access; an explicit template assignment remains intact.
-The skills API exposes `required_skills` so editors can show what a selection includes. This is a
-bundled playbook composition contract, not an editable arbitrary-skill permission field.
+A skill declares the skills it always needs in `required_skills:` frontmatter, stored on its catalog row:
+`html-canvas` and `motion-html-canvas` declare `html-template-registry`, so it is available to any run that
+includes them. Required skills are derived from the selected roots, not persisted as extra `agent_skills` rows.
+Removing the last canvas root releases the implicit template access; an explicit template assignment remains intact.
+The skills API exposes `required_skills` so editors can show what a selection includes. Create and upload accept it;
+update does not, like `required_artifacts`.
 
 `goal-management` is run-only: active goal turns and background goal follow-ups receive the skill and
 `load_skill` automatically, even with no saved skills. Ordinary turns do not expose it, including when
@@ -186,8 +186,8 @@ selection for restoration. Explicit incomplete run scopes and missing active-goa
 
 The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body.
 
-Tool → skill requirements are explicit in `framework/tools/catalog.py::TOOL_REQUIRED_SKILLS`.
-Selecting `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, or `planning`
+A tool declares the skills that teach it with `@tool(required_skills=(...))`, and such a tool also depends on
+`load_skill`. Selecting `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, or `planning`
 includes `html-canvas`, `motion-html-canvas`, `podcast-production`, or `planning`, respectively, plus
 transitive skill companions. The Skills panel shows these as **Included by** rather than saving
 extra selections. Their `load_skill` capability and the playbooks’ declared tools converge with the

@@ -113,7 +113,7 @@ async def catalog_fixture(monkeypatch, count):
 
 
 @pytest.mark.parametrize("count", [1, 50])
-@pytest.mark.parametrize("kind,sql_count", [("skills", 4), ("artifacts", 3), ("mcp", 3), ("connections", 2)])
+@pytest.mark.parametrize("kind,sql_count", [("skills", 4), ("artifacts", 4), ("mcp", 3), ("connections", 2)])
 async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypatch, count, kind, sql_count):
     async with catalog_fixture(monkeypatch, count) as (db, ids, body, principal, agent_name):
         statements = []
@@ -132,7 +132,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
         assert db.engine is not None
         engine = db.engine.sync_engine
         module, symbol = {
-            "skills": (skills, "_skill_to_dict"),
+            "skills": (skills, "_skill_fields"),
             "artifacts": (artifact_types, "_spec_to_dict"),
             "mcp": (mcp, "_server_response"),
             "connections": (mcp, "McpConnectionResponse"),
@@ -149,7 +149,10 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
         event.listen(engine, "checkin", checkin)
         try:
             if kind == "skills":
-                result = await skills.get_skills(include_files=True, current_user=principal)
+                result = [
+                    row.model_dump(exclude_unset=True)
+                    for row in await skills.get_skills(include_files=True, current_user=principal)
+                ]
             elif kind == "artifacts":
                 result = await artifact_types.get_artifact_types(current_user=principal)
             elif kind == "mcp":
@@ -239,7 +242,10 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
             event.listen(engine, "checkin", checkin)
             try:
                 result = (
-                    await skills.get_skills(include_files=True, current_user=scoped_principal)
+                    [
+                        row.model_dump(exclude_unset=True)
+                        for row in await skills.get_skills(include_files=True, current_user=scoped_principal)
+                    ]
                     if kind == "skills"
                     else await artifact_types.get_artifact_types(current_user=scoped_principal)
                 )
@@ -330,7 +336,7 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
         event.listen(db.engine.sync_engine, "connect", connect)
         try:
             result = await skills.get_skills(current_user=principal)
-            assert next(row for row in result if row["id"] == ids[0])["agents"] == [agent_name]
+            assert next(row for row in result if row.id == ids[0]).agents == [agent_name]
             assert opened == []
         finally:
             event.remove(db.engine.sync_engine, "connect", connect)

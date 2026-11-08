@@ -23,7 +23,7 @@ from framework.services.agent_tool_requirements import (
 )
 from framework.services.catalog_ownership_activation import guard_owned_catalog_write, require_catalog_owner_writes
 from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
-from framework.skills.frontmatter import validate_skill_frontmatter
+from framework.skills.validation import validate_skill_frontmatter
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
@@ -206,6 +206,7 @@ class _ContentCatalogMixin:
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
         required_artifacts: list[str] | None = None,
+        required_skills: list[str] | None = None,
         frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
@@ -235,6 +236,7 @@ class _ContentCatalogMixin:
                         "tags": json.dumps(list(tags or [])),
                         "required_tools": json.dumps(list(required_tools or [])),
                         "required_artifacts": json.dumps(list(required_artifacts or [])),
+                        "required_skills": json.dumps(list(required_skills or [])),
                         "frontmatter": json.dumps(
                             validate_skill_frontmatter({} if frontmatter is None else frontmatter)
                         ),
@@ -247,7 +249,14 @@ class _ContentCatalogMixin:
                         "is_active": True,
                     },
                     jsonb_fields=frozenset(
-                        {"tags", "required_tools", "required_artifacts", "frontmatter", "owner_scope"}
+                        {
+                            "tags",
+                            "required_tools",
+                            "required_artifacts",
+                            "required_skills",
+                            "frontmatter",
+                            "owner_scope",
+                        }
                     ),
                     update_fields=frozenset(
                         {
@@ -257,6 +266,7 @@ class _ContentCatalogMixin:
                             "tags",
                             "required_tools",
                             "required_artifacts",
+                            "required_skills",
                             "frontmatter",
                             "is_system_skill",
                             "is_active",
@@ -338,7 +348,7 @@ class _ContentCatalogMixin:
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
-                            "enabled, "
+                            "required_skills, enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
                         ),
@@ -348,7 +358,7 @@ class _ContentCatalogMixin:
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
-                            "enabled, "
+                            "required_skills, enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
                         ),
@@ -366,8 +376,9 @@ class _ContentCatalogMixin:
                 enabled_filter = "" if include_disabled else " AND enabled = true"
                 result = await session.execute(
                     text(
-                        "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, enabled, "
-                        "created_by_user_id, is_system_skill, created_at, updated_at, revision "
+                        "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
+                        "required_skills, enabled, created_by_user_id, is_system_skill, created_at, updated_at, "
+                        "revision "
                         "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
                     )
                 )
@@ -385,6 +396,7 @@ class _ContentCatalogMixin:
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
         required_artifacts: list[str] | None = None,
+        required_skills: list[str] | None = None,
         frontmatter: dict[str, JsonValue] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
@@ -398,6 +410,7 @@ class _ContentCatalogMixin:
             tags=tags,
             required_tools=required_tools,
             required_artifacts=required_artifacts,
+            required_skills=required_skills,
             frontmatter=frontmatter,
             files=files,
             created_by_user_id=created_by_user_id,

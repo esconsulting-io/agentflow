@@ -111,14 +111,14 @@ async def test_assigned_catalog_reads_preserve_policy_and_visibility(processing_
             assert engine.pool.checkedout() == 0
             return result
 
-        tools = await measure(lambda: management.list_tools(id=parent, current_user=user), 2)
+        tools = await measure(lambda: management.list_tools(id=parent, current_user=user), 3)
         assert {item.id for item in tools} == {str(id) for id in tool_ids[:size]}
         assert all(not item.requires_approval and item.execution_timeout == 42 for item in tools)
         assert all(
             [(agent.id, agent.name) for agent in item.agents] == [(parent, f"AssignedParent{parent[:8]}")]
             for item in tools
         )
-        detail = await measure(lambda: management.get_tool_info(id=parent, tool_identifier=str(tool_ids[0])), 3)
+        detail = await measure(lambda: management.get_tool_info(id=parent, tool_identifier=str(tool_ids[0])), 4)
         assert detail.model_dump() == next(item.model_dump() for item in tools if item.id == str(tool_ids[0]))
         with pytest.raises(HTTPException) as malformed:
             await management.list_tools(id=parent, include_disabled=True, current_user=user)
@@ -129,7 +129,7 @@ async def test_assigned_catalog_reads_preserve_policy_and_visibility(processing_
                 {"agent": parent, "tool": tool_ids[size + 1]},
             )
             await session.commit()
-        disabled = await measure(lambda: management.list_tools(id=parent, include_disabled=True, current_user=user), 2)
+        disabled = await measure(lambda: management.list_tools(id=parent, include_disabled=True, current_user=user), 3)
         by_id = {item.id: item for item in disabled}
         assert set(by_id) == {str(id) for id in tool_ids[: size + 3]}
         assert not by_id[str(tool_ids[size])].enabled and by_id[str(tool_ids[size])].requires_approval
@@ -146,9 +146,11 @@ async def test_assigned_catalog_reads_preserve_policy_and_visibility(processing_
                 lambda lookup=lookup: subagents.list_subagent_tools(id=parent, subagent_id=lookup, current_user=user), 3
             )
             assert [item["id"] for item in inherited_tools] == [str(tool_ids[0])]
-        entries, assignments, _ = await management._read_tool_catalogs(parent, child_id=inherited)
+        inherited_read = await management._read_tool_catalogs(parent, include_resource_graph=False, child_id=inherited)
+        entries, assignments = inherited_read.entries, inherited_read.assignments
         parent_manager = await management._materialize_tool_catalog(entries[parent], assignments[parent])
-        child_entries, child_assignments, _ = await management._read_tool_catalogs(parent, child_id=child)
+        child_read = await management._read_tool_catalogs(parent, include_resource_graph=False, child_id=child)
+        child_entries, child_assignments = child_read.entries, child_read.assignments
         child_manager = await management._materialize_tool_catalog(child_entries[child], child_assignments[child])
         assert parent_manager.get_effective_approval_config(names[0]) is None
         assert child_manager.get_effective_approval_config(names[0]).timeout_seconds == 90
@@ -188,7 +190,8 @@ async def test_assigned_catalog_reads_preserve_policy_and_visibility(processing_
             await session.commit()
         fresh = await management.get_tool_info(id=parent, tool_identifier=str(tool_ids[0]))
         assert fresh.requires_approval
-        fresh_entries, fresh_assignments, _ = await management._read_tool_catalogs(parent)
+        fresh_read = await management._read_tool_catalogs(parent, include_resource_graph=False)
+        fresh_entries, fresh_assignments = fresh_read.entries, fresh_read.assignments
         fresh_manager = await management._materialize_tool_catalog(fresh_entries[parent], fresh_assignments[parent])
         assert fresh_manager.get_effective_approval_config(names[0]).timeout_seconds == 180
         async with db.async_session_factory() as session:

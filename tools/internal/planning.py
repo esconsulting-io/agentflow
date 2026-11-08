@@ -89,6 +89,7 @@ def _validate_steps(steps: Any) -> list[str]:
     group="Plan Management",
     icon="queue_list",
     required_artifacts=(PLAN_ARTIFACT_TYPE,),
+    required_skills=("planning",),
 )
 async def planning(
     title: PlanTitle,

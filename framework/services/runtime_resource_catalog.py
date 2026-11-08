@@ -11,10 +11,10 @@ from framework.artifacts.defaults import is_llm_authored_artifact_type
 from framework.context.tool_context import get_auth_principal
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.services.resource_dependencies import ResourceRef, resource_closure, resource_dependencies
-from framework.skills.catalog import GOAL_SKILL_NAME
 from framework.skills.skill import Skill, list_skills
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, BASELINE_TOOL_LABELS, SKILL_LOADER_TOOL_NAME
 from framework.utils.db_session import session_scope
+from tools.goals import GOAL_SKILL_NAME
 
 
 class ResourceCompositionError(ValueError):
@@ -116,6 +116,7 @@ async def runtime_resource_catalog(
             for skill in skills.values():
                 dependencies: set[ResourceRef] = {("tool", name) for name in skill.required_tools}
                 dependencies.update(("artifact", name) for name in skill.required_artifacts)
+                dependencies.update(("skill", name) for name in skill.required_skills)
                 dependencies.add(("tool", SKILL_LOADER_TOOL_NAME))
                 graph.setdefault(("skill", skill.name), set()).update(dependencies)
             for artifact in artifacts.values():
@@ -128,8 +129,11 @@ async def runtime_resource_catalog(
         def potential() -> set[ResourceRef]:
             return required | {ref for owner, deps in graph.items() for ref in (owner, *deps)}
 
-        if any(kind == "skill" and name not in skills for kind, name in required):
-            missing_skills = {name for kind, name in potential() if kind == "skill"} - skills.keys()
+        # A loaded skill row can add edges to further skills, so read one batch per graph depth until closed.
+        requested_skills: set[str] = set()
+        while any(kind == "skill" and name not in skills.keys() | requested_skills for kind, name in required):
+            missing_skills = {name for kind, name in potential() if kind == "skill"} - skills.keys() - requested_skills
+            requested_skills.update(missing_skills)
             available = await list_skills(db=db, names=sorted(missing_skills), session=session)
             skills.update((skill.name, skill) for skill in available)
             add_resource_edges()

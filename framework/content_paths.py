@@ -28,7 +28,7 @@ loaded extension paths for each content kind.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
 from pathlib import Path
 
 from config.settings import (
@@ -48,74 +48,44 @@ _SUPPORTED_CONTENT_SUBDIRS = (
 _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(_SUPPORTED_CONTENT_SUBDIRS)
 
 
-@dataclass(frozen=True, slots=True)
-class ContentRoots:
-    """Resolved content roots plus author-facing validation warnings."""
+def resolve_base_content_roots() -> tuple[Path, ...]:
+    """Resolve configured ``AGENTFLOW_BASE_CONTENT_PATHS`` entries.
 
-    roots: tuple[Path, ...]
-    warnings: tuple[str, ...]
-
-
-def _resolve_content_roots(
-    entries: list[str],
-    *,
-    env_var: str,
-    fail_on_warning: bool = False,
-) -> ContentRoots:
-    """Resolve configured content roots for validation and discovery."""
+    Base content defines the installation baseline, so invalid configured
+    roots are fatal instead of silently falling back to framework defaults.
+    Raises one ``ValueError`` listing every invalid entry.
+    """
     roots: list[Path] = []
-    warnings: list[str] = []
+    problems: list[str] = []
     seen: set[Path] = set()
-    for entry in entries:
+    for entry in AGENTFLOW_BASE_CONTENT_PATHS:
         path = Path(entry).expanduser().resolve()
         if path in seen:
             continue
         seen.add(path)
         if not path.exists():
-            warnings.append(f"{env_var} entry does not exist: {path}")
+            problems.append(f"AGENTFLOW_BASE_CONTENT_PATHS entry does not exist: {path}")
             continue
         if not path.is_dir():
-            warnings.append(f"{env_var} entry is not a directory: {path}")
+            problems.append(f"AGENTFLOW_BASE_CONTENT_PATHS entry is not a directory: {path}")
             continue
         if not any((path / subdir).is_dir() for subdir in _SUPPORTED_CONTENT_SUBDIRS):
-            warnings.append(
-                f"{env_var} entry contains no supported content subdirectories "
+            problems.append(
+                "AGENTFLOW_BASE_CONTENT_PATHS entry contains no supported content subdirectories "
                 f"({_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION}): {path}"
             )
+            continue
         roots.append(path)
-    if fail_on_warning and warnings:
-        raise ValueError("; ".join(warnings))
-    return ContentRoots(roots=tuple(roots), warnings=tuple(warnings))
+    if problems:
+        raise ValueError("; ".join(problems))
+    return tuple(roots)
 
 
-def resolve_base_content_roots() -> ContentRoots:
-    """Resolve configured ``AGENTFLOW_BASE_CONTENT_PATHS`` entries.
-
-    Base content defines the installation baseline, so invalid configured
-    roots are fatal instead of silently falling back to framework defaults.
-    """
-    return _resolve_content_roots(
-        AGENTFLOW_BASE_CONTENT_PATHS,
-        env_var="AGENTFLOW_BASE_CONTENT_PATHS",
-        fail_on_warning=True,
-    )
-
-
-def resolve_extension_content_roots() -> ContentRoots:
-    """Resolve content roots owned by loaded extension descriptors."""
+def resolve_extension_content_roots() -> tuple[Path, ...]:
+    """Return the content roots owned by loaded extension descriptors."""
     from framework.extensions import extension_registry
 
-    return ContentRoots(roots=extension_registry.content_roots(), warnings=())
-
-
-def _base_dirs() -> list[Path]:
-    """Resolve every configured base content root to an absolute Path."""
-    return list(resolve_base_content_roots().roots)
-
-
-def _extension_dirs() -> list[Path]:
-    """Resolve every configured extension content root to an absolute Path that exists."""
-    return list(resolve_extension_content_roots().roots)
+    return extension_registry.content_roots()
 
 
 def _bundled_content_pack_dirs() -> list[Path]:
@@ -133,19 +103,14 @@ def _bundled_content_pack_dirs() -> list[Path]:
     return sorted(p for p in packs_dir.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
 
 
-def _roots(dirs: list[Path], subdir: str) -> list[Path]:
+def _roots(dirs: Iterable[Path], subdir: str) -> list[Path]:
     """Return each existing ``<dir>/<subdir>`` for the given content-source dirs."""
     return [d / subdir for d in dirs if (d / subdir).is_dir()]
 
 
-def validate_content_paths() -> list[str]:
-    """Return extension content warnings (descriptors fail earlier at load time)."""
-    return list(resolve_extension_content_roots().warnings)
-
-
 def base_prompt_roots() -> list[Path]:
     """Return ``<base>/prompts`` for each configured base content root."""
-    return _roots(_base_dirs(), "prompts")
+    return _roots(resolve_base_content_roots(), "prompts")
 
 
 def bundled_content_pack_prompt_roots() -> list[Path]:
@@ -154,43 +119,43 @@ def bundled_content_pack_prompt_roots() -> list[Path]:
 
 
 def extension_prompt_roots() -> list[Path]:
-    """Return ``<base>/prompts`` for each configured extension content root."""
-    return _roots(_extension_dirs(), "prompts")
+    """Return ``<extension>/prompts`` for each loaded extension content root."""
+    return _roots(resolve_extension_content_roots(), "prompts")
 
 
 def base_artifact_roots() -> list[Path]:
     """Return ``<base>/artifacts`` for each configured base content root."""
-    return _roots(_base_dirs(), "artifacts")
+    return _roots(resolve_base_content_roots(), "artifacts")
 
 
 def extension_artifact_roots() -> list[Path]:
-    """Return ``<base>/artifacts`` for each configured extension content root."""
-    return _roots(_extension_dirs(), "artifacts")
+    """Return ``<extension>/artifacts`` for each loaded extension content root."""
+    return _roots(resolve_extension_content_roots(), "artifacts")
 
 
 def base_skill_roots() -> list[Path]:
     """Return ``<base>/skills`` for each configured base content root."""
-    return _roots(_base_dirs(), "skills")
+    return _roots(resolve_base_content_roots(), "skills")
 
 
 def extension_skill_roots() -> list[Path]:
-    """Return ``<base>/skills`` for each configured extension content root."""
-    return _roots(_extension_dirs(), "skills")
+    """Return ``<extension>/skills`` for each loaded extension content root."""
+    return _roots(resolve_extension_content_roots(), "skills")
 
 
 def base_knowledge_base_roots() -> list[Path]:
     """Return ``<base>/knowledge_bases`` for each configured base content root."""
-    return _roots(_base_dirs(), "knowledge_bases")
+    return _roots(resolve_base_content_roots(), "knowledge_bases")
 
 
 def extension_knowledge_base_roots() -> list[Path]:
-    """Return ``<base>/knowledge_bases`` for each configured extension content root."""
-    return _roots(_extension_dirs(), "knowledge_bases")
+    """Return ``<extension>/knowledge_bases`` for each loaded extension content root."""
+    return _roots(resolve_extension_content_roots(), "knowledge_bases")
 
 
 def base_mention_roots() -> list[Path]:
     """Return ``<base>/mentions`` for each configured base content root."""
-    return _roots(_base_dirs(), "mentions")
+    return _roots(resolve_base_content_roots(), "mentions")
 
 
 def bundled_content_pack_mention_roots() -> list[Path]:
@@ -199,11 +164,11 @@ def bundled_content_pack_mention_roots() -> list[Path]:
 
 
 def extension_mention_roots() -> list[Path]:
-    """Return ``<base>/mentions`` for each configured extension content root."""
-    return _roots(_extension_dirs(), "mentions")
+    """Return ``<extension>/mentions`` for each loaded extension content root."""
+    return _roots(resolve_extension_content_roots(), "mentions")
 
 
-def _entity_resolver_roots(base_dirs: list[Path]) -> list[Path]:
+def _entity_resolver_roots(base_dirs: Iterable[Path]) -> list[Path]:
     """Return entity-resolver roots from configured content roots."""
     roots: list[Path] = []
     for base in base_dirs:
@@ -215,7 +180,7 @@ def _entity_resolver_roots(base_dirs: list[Path]) -> list[Path]:
 
 def base_entity_resolver_roots() -> list[Path]:
     """Return entity-resolver roots from configured base content roots."""
-    return _entity_resolver_roots(_base_dirs())
+    return _entity_resolver_roots(resolve_base_content_roots())
 
 
 def bundled_content_pack_entity_resolver_roots() -> list[Path]:
@@ -225,11 +190,10 @@ def bundled_content_pack_entity_resolver_roots() -> list[Path]:
 
 def extension_entity_resolver_roots() -> list[Path]:
     """Return entity-resolver roots from configured extension content roots."""
-    return _entity_resolver_roots(_extension_dirs())
+    return _entity_resolver_roots(resolve_extension_content_roots())
 
 
 __all__ = [
-    "ContentRoots",
     "base_artifact_roots",
     "base_entity_resolver_roots",
     "base_knowledge_base_roots",
@@ -247,5 +211,4 @@ __all__ = [
     "extension_skill_roots",
     "resolve_base_content_roots",
     "resolve_extension_content_roots",
-    "validate_content_paths",
 ]

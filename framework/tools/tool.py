@@ -64,6 +64,7 @@ from framework.services.executable_approval import (
     approval_terminal_payload_from_event,
     handle_executable_approval_workflow,
 )
+from framework.skills.validation import validate_required_skill_names
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     compact_tool_schema,
@@ -483,6 +484,8 @@ class Tool(Executable):
         requires_sub_agents: bool = False,
         # Artifact types the tool produces; the tool is offered only when all are available to the run.
         required_artifacts: Sequence[str] = (),
+        # Skills that teach the tool's workflow; runs that offer the tool include them, and ``load_skill``.
+        required_skills: Sequence[str] = (),
         # Whether the tool only works inside a background (non-blocking) delegated run.
         requires_background_run: bool = False,
         # When a call needs the user's approval although the tool declares none (its pre_approval_check
@@ -601,6 +604,7 @@ class Tool(Executable):
         self.required_artifacts = frozenset(
             validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {name!r}")
         )
+        self.required_skills = frozenset(validate_required_skill_names(list(required_skills), max_count=None))
         self.requires_background_run = requires_background_run
         self.approval_condition: str | None = None
         self.automated_runs = True

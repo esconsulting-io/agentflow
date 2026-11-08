@@ -2,9 +2,10 @@
 Available skills block — XML catalog of skills the agent can invoke.
 
 Lists the run's resource-graph composition: the agent's independently selected
-skills plus the playbooks its tools, artifacts and active goal include, narrowed
-by the per-call ``get_skills()`` scope. A skill is listed only when every tool it
-requires is callable in this run.
+skills plus the skills its tools, artifacts and active goal include, narrowed
+by the per-call ``get_skills()`` scope and the caller's runtime policy (both applied
+by ``list_runtime_skills``). A skill is listed only when every tool it requires is
+callable in this run.
 """
 
 from __future__ import annotations
@@ -70,5 +71,4 @@ async def render() -> str:
         list_func=_list_available_skills,
         scope_getter=get_skills,
         render_xml=render_skill_catalog,
-        runtime_resource_type="skill",
     )

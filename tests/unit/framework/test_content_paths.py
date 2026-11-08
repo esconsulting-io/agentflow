@@ -25,12 +25,8 @@ def test_extension_roots_come_from_loaded_descriptor(tmp_path: Path) -> None:
     descriptor = AgentFlowExtension(id="customer", version="1.0.0", content_root=root.resolve())
     extension_registry.register(LoadedExtension(module_name="customer.extension", descriptor=descriptor))
 
-    resolution = content_paths.resolve_extension_content_roots()
-
-    assert resolution.roots == (root.resolve(),)
-    assert resolution.warnings == ()
+    assert content_paths.resolve_extension_content_roots() == (root.resolve(),)
     assert content_paths.extension_prompt_roots() == [root.resolve() / "prompts"]
-    assert content_paths.validate_content_paths() == []
 
 
 def test_base_content_path_errors_on_missing_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -46,8 +42,5 @@ def test_base_roots_keep_supported_content_root(monkeypatch: pytest.MonkeyPatch,
     skill_root.mkdir(parents=True)
     monkeypatch.setattr(content_paths, "AGENTFLOW_BASE_CONTENT_PATHS", [str(root)])
 
-    resolution = content_paths.resolve_base_content_roots()
-
-    assert resolution.roots == (root.resolve(),)
-    assert resolution.warnings == ()
+    assert content_paths.resolve_base_content_roots() == (root.resolve(),)
     assert content_paths.base_skill_roots() == [root.resolve() / "skills"]

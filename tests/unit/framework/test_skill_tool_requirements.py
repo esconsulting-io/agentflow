@@ -11,13 +11,14 @@ from framework.exceptions import ToolError
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.skills import Skill, filter_skills_for_runtime
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.skills import build_skill
 from tools.internal import load_skill
 
 
 def test_filter_skills_keeps_unrestricted_and_satisfied_skills() -> None:
     skills = [
-        Skill(id="general", name="general", description="", body=""),
-        Skill(
+        build_skill(id="general", name="general", description="", body=""),
+        build_skill(
             id="podcast",
             name="podcast-production",
             description="",
@@ -35,7 +36,7 @@ def test_filter_skills_keeps_unrestricted_and_satisfied_skills() -> None:
 
 
 def test_filter_skills_hides_unsatisfied_skills() -> None:
-    podcast = Skill(
+    podcast = build_skill(
         id="podcast",
         name="podcast-production",
         description="",
@@ -51,7 +52,7 @@ async def test_fresh_skill_requirement_cannot_expand_bound_artifact_permissions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Catalog convergence during hydration must not release a body requiring a new run capability."""
-    bound_skill = Skill(
+    bound_skill = build_skill(
         id="f93682e3-bbe6-4abf-b183-a94868ace6df",
         name="publication-playbook",
         description="Prepare a publication.",
@@ -79,7 +80,7 @@ async def test_fresh_skill_requirement_cannot_expand_bound_artifact_permissions(
     files = AsyncMock(return_value=[])
     monkeypatch.setattr(load_skill, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(load_skill, "get_skill", hydrate)
-    monkeypatch.setattr(Skill, "_list_file_paths", files)
+    monkeypatch.setattr(Skill, "list_file_paths", files)
 
     clear_context()
     try:

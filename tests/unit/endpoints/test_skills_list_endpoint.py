@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -12,13 +13,14 @@ from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
 
 from app.endpoints import skills as skills_endpoint
-from framework.skills import Skill
+from framework.skills import Skill, SkillFileEntry
 from framework.skills.defaults import (
     DEFAULT_NEW_AGENT_SKILL_NAMES,
     default_skill_ids_for_new_agents,
     load_skill_defaults,
     skill_id_for,
 )
+from tests.fixtures.skills import build_skill
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -28,12 +30,20 @@ async def _catalog_session():
     yield object()
 
 
+def _wire(value):
+    """Return the JSON object shape a handler result serializes to."""
+    if isinstance(value, list):
+        return [_wire(item) for item in value]
+    return value.model_dump(exclude_unset=True)
+
+
 def _skill(*, id: str, name: str, enabled: bool = True, created_by_user_id: str | None = None) -> Skill:
-    return Skill(
+    return build_skill(
         id=id,
         name=name,
         description=f"{name} description",
         body="",
+        frontmatter={},
         is_available_in_catalog=enabled,
         created_by_user_id=created_by_user_id,
     )
@@ -109,7 +119,7 @@ async def test_skill_import_preview_parses_without_persisting(monkeypatch: pytes
         nonlocal guard_calls
         guard_calls += 1
 
-    monkeypatch.setattr(skills_endpoint, "_require_skill_authoring", _require_skill_authoring)
+    monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_authoring)
 
     response = await skills_endpoint.preview_skill_import(
         skills_endpoint.SkillImportPreviewRequest(
@@ -165,7 +175,7 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
     )
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skills(current_user=_current_user())
+    response = _wire(await skills_endpoint.get_skills(current_user=_current_user()))
 
     assert [r["name"] for r in response] == ["account-magazine", "email-drafting", "meeting-recap"]
     assert response[0]["agents"] == ["AccountAgent"]
@@ -189,7 +199,7 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
     _patch_db(monkeypatch, {})
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skills(current_user=_current_user())
+    response = _wire(await skills_endpoint.get_skills(current_user=_current_user()))
 
     assert {item["name"] for item in response if item["default_for_new_agent"]} == set(expected)
 
@@ -202,16 +212,16 @@ async def test_list_endpoint_can_include_registered_support_files(monkeypatch: p
         assert include_disabled is False
         return [skill]
 
-    async def _list_skill_file_entries(db, skill_ids: list[str], session=None) -> dict[str, list[dict[str, int | str]]]:
+    async def _list_skill_file_entries(db, skill_ids: list[str], session=None) -> dict[str, list[SkillFileEntry]]:
         assert skill_ids == [skill.id]
-        return {skill.id: [{"path": "references/voice.md", "size": 42}]}
+        return {skill.id: [SkillFileEntry(path="references/voice.md", size=42)]}
 
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
     monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
     _patch_db(monkeypatch, {skill.id: ["MainAgent"]})
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skills(include_files=True, current_user=_current_user())
+    response = _wire(await skills_endpoint.get_skills(include_files=True, current_user=_current_user()))
 
     assert response == [
         {
@@ -254,10 +264,10 @@ async def test_list_endpoint_file_query_count_is_constant(
 
     async def _list_skill_file_entries(
         db: _FakeDB, skill_ids: list[str], session=None
-    ) -> dict[str, list[dict[str, int | str]]]:
+    ) -> dict[str, list[SkillFileEntry]]:
         query_counts["files"] += 1
         assert skill_ids == [skill.id for skill in skills]
-        return {skill_id: [{"path": "references/guide.md", "size": 8}] for skill_id in skill_ids}
+        return {skill_id: [SkillFileEntry(path="references/guide.md", size=8)] for skill_id in skill_ids}
 
     async def _individual_file_query_must_not_run(self: Skill, db: _FakeDB) -> list[dict]:
         raise AssertionError(f"per-skill file query ran for {self.id}")
@@ -268,7 +278,7 @@ async def test_list_endpoint_file_query_count_is_constant(
     monkeypatch.setattr(Skill, "list_file_entries", _individual_file_query_must_not_run)
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skills(include_files=True, current_user=_current_user())
+    response = _wire(await skills_endpoint.get_skills(include_files=True, current_user=_current_user()))
 
     assert len(response) == skill_count
     assert query_counts == {"catalog": 1, "agents": 1, "files": 1}
@@ -284,7 +294,7 @@ async def test_list_endpoint_returns_empty_list_when_no_skills(monkeypatch: pyte
     _patch_db(monkeypatch, {})
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skills(current_user=_current_user())
+    response = _wire(await skills_endpoint.get_skills(current_user=_current_user()))
 
     assert response == []
 
@@ -311,9 +321,11 @@ async def test_list_endpoint_passes_include_disabled_after_admin_guard(monkeypat
     _patch_db(monkeypatch, {})
     _patch_admin_lookup(monkeypatch, is_admin=True)
 
-    response = await skills_endpoint.get_skills(
-        include_disabled=True,
-        current_user=_current_user(),
+    response = _wire(
+        await skills_endpoint.get_skills(
+            include_disabled=True,
+            current_user=_current_user(),
+        )
     )
 
     assert admin_checks == 1
@@ -324,11 +336,13 @@ async def test_list_endpoint_passes_include_disabled_after_admin_guard(monkeypat
 
 @pytest.mark.asyncio
 async def test_update_skill_availability_toggles_catalog_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    skill = _skill(
-        id="55555555-6666-7777-8888-999999999999",
-        name="custom-skill",
-        created_by_user_id="auth0|user",
-    )
+    skills = [
+        _skill(
+            id="55555555-6666-7777-8888-999999999999",
+            name="custom-skill",
+            created_by_user_id="auth0|user",
+        )
+    ]
     set_calls: list[tuple[str, bool]] = []
 
     class _FakeDB:
@@ -336,7 +350,7 @@ async def test_update_skill_availability_toggles_catalog_row(monkeypatch: pytest
 
         async def set_db_skill_available(self, skill_id: str, available: bool):
             set_calls.append((skill_id, available))
-            skill.is_available_in_catalog = available
+            skills[0] = replace(skills[0], is_available_in_catalog=available)
             return {"id": skill_id, "enabled": available}
 
         async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
@@ -345,14 +359,14 @@ async def test_update_skill_availability_toggles_catalog_row(monkeypatch: pytest
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
-        return skill
+        return skills[0]
 
     async def _require_skill_write(_current_user) -> None:
         return None
 
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:
+    async def _list_file_entries(self: Skill, _db, **_kwargs) -> list[SkillFileEntry]:
         return []
 
     async def _record_audit_event(**_kwargs) -> None:
@@ -365,13 +379,15 @@ async def test_update_skill_availability_toggles_catalog_row(monkeypatch: pytest
     monkeypatch.setattr(skills_endpoint, "record_audit_event", _record_audit_event)
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
 
-    response = await skills_endpoint.update_skill_availability(
-        skills_endpoint.SkillAvailabilityUpdate(enabled=False),
-        id_or_name="custom-skill",
-        current_user=_current_user(),
+    response = _wire(
+        await skills_endpoint.update_skill_availability(
+            skills_endpoint.ResourceAvailabilityUpdate(enabled=False),
+            id_or_name="custom-skill",
+            current_user=_current_user(),
+        )
     )
 
-    assert set_calls == [(skill.id, False)]
+    assert set_calls == [(skills[0].id, False)]
     assert response["available_in_catalog"] is False
     assert response["available"] is False
 
@@ -383,7 +399,7 @@ async def test_system_skill_update_is_rejected(monkeypatch: pytest.MonkeyPatch) 
     async def _get_database():
         return SimpleNamespace()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return system_skill
 
@@ -420,23 +436,23 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
         async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: [] for sid in skill_ids}
 
-    async def _require_skill_mutation(_skill, _current_user) -> bool:
-        return True
+    async def _require_skill_write(_current_user) -> None:
+        return None
 
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return skill
 
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:
+    async def _list_file_entries(self: Skill, _db, **_kwargs) -> list[SkillFileEntry]:
         return []
 
     async def _record_audit_event(**_kwargs) -> None:
         return None
 
-    monkeypatch.setattr(skills_endpoint, "_require_skill_mutation", _require_skill_mutation)
+    monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
@@ -444,13 +460,15 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     _patch_admin_lookup(monkeypatch, is_admin=True)
 
-    response = await skills_endpoint.update_skill(
-        skills_endpoint.SkillUpdateRequest(
-            files={"references/new.md": "new content"},
-            delete_files=["references/old.md"],
-        ),
-        id_or_name="custom-skill",
-        current_user=_current_user(),
+    response = _wire(
+        await skills_endpoint.update_skill(
+            skills_endpoint.SkillUpdateRequest(
+                files={"references/new.md": "new content"},
+                delete_files=["references/old.md"],
+            ),
+            id_or_name="custom-skill",
+            current_user=_current_user(),
+        )
     )
 
     assert update_calls == [
@@ -483,17 +501,17 @@ async def test_create_skill_returns_conflict_for_concurrent_active_name_creation
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False):
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs):
         assert include_disabled is True
         return None
 
-    monkeypatch.setattr(skills_endpoint, "_require_skill_authoring", _require_skill_authoring)
+    monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_authoring)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
 
     with pytest.raises(HTTPException) as exc:
         await skills_endpoint.create_skill(
-            skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
+            skills_endpoint.SkillDraftContent(name="custom-skill", description="Custom skill"),
             current_user=_non_admin_user(),
             http_request=Request({"type": "http", "headers": []}),
         )
@@ -514,17 +532,17 @@ async def test_create_skill_reraises_non_unique_integrity_error(monkeypatch: pyt
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False):
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs):
         assert include_disabled is True
         return None
 
-    monkeypatch.setattr(skills_endpoint, "_require_skill_authoring", _require_skill_authoring)
+    monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_authoring)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
 
     with pytest.raises(IntegrityError):
         await skills_endpoint.create_skill(
-            skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
+            skills_endpoint.SkillDraftContent(name="custom-skill", description="Custom skill"),
             current_user=SimpleNamespace(user_id="auth0|user"),
             http_request=Request({"type": "http", "headers": []}),
         )
@@ -543,7 +561,7 @@ async def test_agent_skill_availability_rejects_globally_disabled_skill(monkeypa
     async def _get_database():
         return SimpleNamespace()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return disabled
 
@@ -555,8 +573,8 @@ async def test_agent_skill_availability_rejects_globally_disabled_skill(monkeypa
 
     with pytest.raises(HTTPException) as exc:
         await skills_endpoint.update_agent_skill_registration(
-            skills_endpoint.SkillRegistrationUpdate(enabled=True),
-            id="agent-1",
+            skills_endpoint.ResourceAvailabilityUpdate(enabled=True),
+            agent_id="agent-1",
             skill_id=disabled.id,
             current_user=SimpleNamespace(),
         )
@@ -584,7 +602,7 @@ async def test_detach_skill_resolves_name_before_updating_junction(monkeypatch: 
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert _id_or_name == "custom-skill"
         assert include_disabled is True
         return skill
@@ -597,7 +615,7 @@ async def test_detach_skill_resolves_name_before_updating_junction(monkeypatch: 
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     response = await skills_endpoint.detach_skill_from_agent(
-        id="agent-1",
+        agent_id="agent-1",
         skill_id="custom-skill",
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
@@ -613,7 +631,7 @@ def test_skill_files_reject_non_relative_support_paths() -> None:
     ]
     for path in bad_paths:
         with pytest.raises(ValidationError):
-            skills_endpoint.SkillCreateRequest(
+            skills_endpoint.SkillDraftContent(
                 name="custom-skill",
                 description="Custom skill",
                 files={path: "nope"},
@@ -621,11 +639,12 @@ def test_skill_files_reject_non_relative_support_paths() -> None:
 
 
 def _skill_with_required_tools(*, id: str, name: str, required_tools: frozenset[str]) -> Skill:
-    return Skill(
+    return build_skill(
         id=id,
         name=name,
         description=f"{name} description",
         body="",
+        frontmatter={},
         required_tools=required_tools,
         created_by_user_id="auth0|owner",
     )
@@ -647,7 +666,7 @@ async def test_skill_list_exposes_sorted_required_tools(monkeypatch: pytest.Monk
     _patch_db(monkeypatch, {skill.id: ["ResearchAgent"]})
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    listed = await skills_endpoint.get_skills(current_user=_current_user())
+    listed = _wire(await skills_endpoint.get_skills(current_user=_current_user()))
     assert listed[0]["required_tools"] == ["read_url", "search_web"]
     # Owner is auth0|owner; admin caller is not the owner and not admin → not editable
     assert listed[0]["editable"] is False
@@ -664,13 +683,13 @@ async def test_read_paths_serialize_empty_required_tools(monkeypatch: pytest.Mon
     _patch_db(monkeypatch, {})
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    listed = await skills_endpoint.get_skills(current_user=_current_user())
+    listed = _wire(await skills_endpoint.get_skills(current_user=_current_user()))
 
     assert listed[0]["required_tools"] == []
 
 
 def test_create_request_accepts_required_tools() -> None:
-    request = skills_endpoint.SkillCreateRequest(
+    request = skills_endpoint.SkillDraftContent(
         name="custom-skill",
         description="Custom skill",
         required_tools=["a_tool", "b_tool"],
@@ -681,7 +700,7 @@ def test_create_request_accepts_required_tools() -> None:
 def test_create_request_accepts_unknown_tool_name() -> None:
     # Format-only policy: a well-formed but not-yet-active tool name is accepted
     # at the write boundary. Existence is enforced at attach/convergence time.
-    request = skills_endpoint.SkillCreateRequest(
+    request = skills_endpoint.SkillDraftContent(
         name="custom-skill",
         description="Custom skill",
         required_tools=["definitely_not_a_real_tool"],
@@ -697,7 +716,7 @@ def test_create_request_rejects_malformed_required_tools() -> None:
     ]
     for value in malformed:
         with pytest.raises(ValidationError):
-            skills_endpoint.SkillCreateRequest(
+            skills_endpoint.SkillDraftContent(
                 name="custom-skill",
                 description="Custom skill",
                 required_tools=value,
@@ -741,16 +760,16 @@ async def test_create_skill_forwards_required_tools(monkeypatch: pytest.MonkeyPa
     async def _get_database():
         return fake
 
-    async def _get_skill(_db, id_or_name: str, *, include_disabled: bool = False):
+    async def _get_skill(_db, id_or_name: str, *, include_disabled: bool = False, **_kwargs):
         return created if id_or_name == created.id else None
 
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:
+    async def _list_file_entries(self: Skill, _db, **_kwargs) -> list[SkillFileEntry]:
         return []
 
     async def _record_audit_event(**_kwargs) -> None:
         return None
 
-    monkeypatch.setattr(skills_endpoint, "_require_skill_authoring", _require_skill_authoring)
+    monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_authoring)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
@@ -759,7 +778,7 @@ async def test_create_skill_forwards_required_tools(monkeypatch: pytest.MonkeyPa
     _patch_admin_lookup(monkeypatch, is_admin=True)
 
     await skills_endpoint.create_skill(
-        skills_endpoint.SkillCreateRequest(
+        skills_endpoint.SkillDraftContent(
             name="custom-skill",
             description="Custom skill",
             required_tools=["a_tool"],
@@ -791,20 +810,22 @@ async def test_list_marks_editable_only_for_admin(monkeypatch: pytest.MonkeyPatc
     _patch_db(monkeypatch, {})
 
     _patch_admin_lookup(monkeypatch, is_admin=False)
-    owner_list = await skills_endpoint.get_skills(current_user=_non_admin_user(user_id="auth0|owner"))
+    owner_list = _wire(await skills_endpoint.get_skills(current_user=_non_admin_user(user_id="auth0|owner")))
     assert owner_list[0]["editable"] is False
     assert owner_list[1]["editable"] is False
 
     _patch_admin_lookup(monkeypatch, is_admin=True)
-    admin_list = await skills_endpoint.get_skills(current_user=_current_user())
+    admin_list = _wire(await skills_endpoint.get_skills(current_user=_current_user()))
     assert admin_list[0]["editable"] is True
     assert admin_list[1]["editable"] is True
 
-    machine_list = await skills_endpoint.get_skills(
-        current_user=SimpleNamespace(
-            user_id="machine-client",
-            principal_type="machine",
-            token_scopes=[],
+    machine_list = _wire(
+        await skills_endpoint.get_skills(
+            current_user=SimpleNamespace(
+                user_id="machine-client",
+                principal_type="machine",
+                token_scopes=[],
+            )
         )
     )
     assert all(item["editable"] is False for item in machine_list)
@@ -836,10 +857,10 @@ async def test_creator_cannot_update_or_delete_own_skill_without_admin(monkeypat
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         return skill
 
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:
+    async def _list_file_entries(self: Skill, _db, **_kwargs) -> list[SkillFileEntry]:
         return []
 
     async def _record_audit_event(**_kwargs) -> None:
@@ -887,7 +908,7 @@ async def test_non_owner_non_admin_cannot_mutate_skill(monkeypatch: pytest.Monke
     async def _get_database():
         return SimpleNamespace()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         return skill
 
     async def _is_admin(_current_user, *, detail: str) -> bool:
@@ -922,7 +943,7 @@ async def test_non_admin_cannot_toggle_skill_availability(monkeypatch: pytest.Mo
 
     with pytest.raises(HTTPException) as exc:
         await skills_endpoint.update_skill_availability(
-            skills_endpoint.SkillAvailabilityUpdate(enabled=False),
+            skills_endpoint.ResourceAvailabilityUpdate(enabled=False),
             id_or_name="owned-skill",
             current_user=_non_admin_user(),
         )

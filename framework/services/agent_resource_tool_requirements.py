@@ -13,7 +13,11 @@ from framework.services.knowledge_base_assignments import (
     validate_knowledge_base_ids,
 )
 from framework.services.resource_dependencies import ResourceRef, resource_closure, resource_dependencies
-from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
+from framework.skills.validation import (
+    validate_skill_required_artifacts,
+    validate_skill_required_skills,
+    validate_skill_required_tools,
+)
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 
@@ -84,6 +88,7 @@ async def lock_catalog_resource_assignments(
                 graph[ref].update(
                     ("artifact", name) for name in validate_skill_required_artifacts(row["required_artifacts"])
                 )
+                graph[ref].update(("skill", name) for name in validate_skill_required_skills(row["required_skills"]))
 
     if tool_ids:
         ids = validate_tool_assignment_ids(tool_ids)
@@ -97,7 +102,7 @@ async def lock_catalog_resource_assignments(
         table = tables[kind]
         if not ids:
             continue
-        extra = ", required_tools, required_artifacts" if kind == "skill" else ""
+        extra = ", required_tools, required_artifacts, required_skills" if kind == "skill" else ""
         result = await session.execute(
             text(
                 f"SELECT id::text, name, is_active{extra} FROM {table} "
@@ -120,7 +125,7 @@ async def lock_catalog_resource_assignments(
             names = sorted(name for resource_kind, name in pending if resource_kind == kind)
             if not names:
                 continue
-            extra = ", required_tools, required_artifacts" if kind == "skill" else ""
+            extra = ", required_tools, required_artifacts, required_skills" if kind == "skill" else ""
             result = await session.execute(
                 text(
                     f"SELECT name, is_active{extra} FROM {table} "

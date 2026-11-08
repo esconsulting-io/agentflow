@@ -463,7 +463,6 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
         result = load_extensions(["full_surface_extension"], registry=registry)
         assert result.loaded_extensions[0].descriptor == descriptor
 
-        global_snapshot = content_paths.resolve_extension_content_roots()
         from framework.extensions import extension_registry
 
         registry_snapshot = extension_registry.snapshot()
@@ -477,7 +476,6 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
             assert content_paths.extension_entity_resolver_roots() == [content_root / "entity_resolvers"]
         finally:
             extension_registry.restore(registry_snapshot)
-        assert global_snapshot.warnings == ()
     finally:
         sys.path.remove(str(tmp_path))
         _remove_modules("full_surface_extension")
@@ -1452,12 +1450,12 @@ def test_resource_policy_retargets_defaults_without_changing_core_content():
     principal = authenticated_principal_fixture(
         user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session", token_scopes=("agentflow:*",)
     )
-    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ["ResearchAgent"]
+    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ("ResearchAgent",)
     assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == ["ResearchAgent"]
     assert not runtime_resource_is_enabled(principal, resource_type="skill", resource_name="skill-authoring")
     assert not runtime_resource_is_enabled(principal, resource_type="artifact_type", resource_name="draft_skill")
     extension_contribution_registry.restore(baseline)
-    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ["MainAgent"]
+    assert next(s for s in load_skill_defaults() if s.name == "skill-authoring").default_agents == ("MainAgent",)
     assert next(a for a in load_artifact_defaults() if a.name == "draft_skill").default_agents == ["MainAgent"]
     assert runtime_resource_is_enabled(principal, resource_type="skill", resource_name="skill-authoring")
 

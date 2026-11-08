@@ -38,7 +38,7 @@ async def verify(*, source: bool) -> None:
     if source:
         source_migrations = ScriptDirectory.from_config(Config(str(installed_root / "alembic.ini")))
         assert source_migrations.get_heads() == [plan.targets[0].head]
-    skills = {skill.name: skill for skill in load_skill_defaults(strict=True)}
+    skills = {skill.name: skill for skill in load_skill_defaults()}
     assert skills["brand"].is_templated, "The installed brand skill must retain its Jinja template"
     assert "html-template-registry" in skills
     register_builtin_eval_environments()

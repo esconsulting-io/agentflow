@@ -1960,6 +1960,7 @@ class SkillModel(Base):
     tags = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     required_artifacts = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    required_skills = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     frontmatter = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)

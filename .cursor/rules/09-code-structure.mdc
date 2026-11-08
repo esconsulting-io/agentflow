@@ -1,0 +1,118 @@
+---
+description: Structural code standards — single sources of truth, validation layering, data access, endpoint shape
+globs: "**/*.py"
+alwaysApply: true
+---
+# Code Structure Standards
+
+`01-code-conventions` says *what* contracts must hold (exact contracts, naming verbs, finish the work). This file says
+*how* code is shaped so the same problem is solved the same way everywhere. Each rule was derived from reviewing real
+code; the area it came from is noted so the reasoning can be checked.
+
+## One source of truth
+
+- **One parser per file format.** A file type (for example `SKILL.md`) has exactly one function that turns its text
+  into a typed value. Every entry point (disk discovery, uploads, API imports) calls it, so the same file never
+  produces different results depending on how it arrived. *(skills: the disk loader and upload parser disagreed and
+  uploads silently dropped `required_artifacts`.)*
+- **One validator per rule.** A rule such as "a unique list of non-blank, whitespace-free names" is one function,
+  reused by every field that needs it. Do not write a near-copy that varies the error text.
+- **One home per policy decision.** "Which skills may this run see" is answered by one function. Callers
+  never re-apply part of the policy afterward. *(skills: the runtime list and the per-principal filter were
+  duplicated in the agent and the `load_skill` tool.)*
+- **Limits are named constants in the domain's validation module.** Other layers import them; they never restate a
+  number. A tool that accepts a skill name uses the skill-name limit, not its own.
+
+## Validation layering
+
+- Plain validators are `validate_<thing>(value: object) -> T`: they check type and contract and raise `ValueError`.
+  They never coerce or trim (see `01-code-conventions`, Exact Contracts).
+- Pydantic models reuse them through `Annotated` types, defined once next to the validators:
+  `SkillName = Annotated[str, AfterValidator(validate_skill_name)]`. Models then declare `name: SkillName` or
+  `description: SkillDescription | None = None`. Do not restate the same rule with `Field(pattern=..., max_length=...)`
+  and also call the validator: that creates two sources of truth that can drift. Add `Field(...)` only for
+  OpenAPI metadata (description, examples) or a constraint the validator does not express.
+- Validate once, at the boundary. Code that receives an already-validated value (a model field, a parsed document)
+  does not validate it again. Collect-all-errors reporting runs the validators once and keeps the results; it does not
+  validate first and parse a second time.
+
+## Absent is not empty
+
+- Do not encode "not loaded" as an empty value. If a query deliberately omits a column, the type says so
+  (`body: str | None`, or a separate summary type), and code that needs the value fails loudly when it is missing.
+  *(skills: list queries returned `body=""`, so loading a listed skill silently produced an empty body.)*
+- Read database rows by column name (`row._mapping["name"]`). No positional fallbacks, no `getattr(..., default)`,
+  no `or ""` / `or []` / `or 1` on required columns.
+
+## Errors
+
+- Expected outcomes that callers branch on (not found, conflict) get a specific exception type or an explicit
+  `None` return documented by a `get_*` name. Do not raise a bare `ValueError` and catch it two layers up: that also
+  catches unrelated bugs.
+- Do not use exceptions as control flow for questions. A function that asks "may this principal edit X?" returns a
+  `bool`; it does not call a raising guard inside `try/except HTTPException`.
+- No unreachable defensive branches re-checking what was validated a few lines earlier. If the type checker needs
+  narrowing, restructure so the value's type is already narrow.
+
+## Dead and vestigial code
+
+- Delete code with no production caller. Tests are not callers: a test that only exercises a dead path is deleted
+  with it.
+- No pass-through wrappers or aliases (`_require_x` that only calls `_require_y`). No parameter that every caller
+  passes the same value for. No function that ignores one of its arguments or always returns the same constant.
+- No empty subclasses created only to rename a type.
+
+## Data shapes
+
+- Value objects are `@dataclass(frozen=True, slots=True)` with immutable collections (`tuple`, `frozenset`). A concept
+  uses the same collection type everywhere it appears.
+- One concept, one canonical model. Variants for persistence or transport derive from it rather than repeating
+  its fields by hand.
+- Return typed records (dataclass or `TypedDict`), not `dict` / `list[dict]`, from functions in `framework/`.
+
+## Data access
+
+- A query family that selects the same entity uses one column list constant and one row-mapping function.
+- Sessions: functions that touch the database accept `session: AsyncSession | None = None` and open it through
+  `session_scope(db, session)`. Do not mix in direct `db.async_session_factory()` calls in the same module.
+- Discovery of static on-disk content (skills, prompts, artifacts) happens once per process and is cached. Request
+  paths and per-tenant loops read the cached result. They do not walk the filesystem again.
+
+## Endpoints
+
+- Order inside a handler: **authorize → load → check state → mutate → invalidate caches → audit → respond.**
+  Authorizing first means unauthorized callers cannot learn whether a resource exists or what state it is in.
+- Handlers stay thin: parsing, authorization, and HTTP mapping. Business rules (name reservations, conflicts,
+  dependency convergence) live in a service function that the handler calls.
+- Declare parameters with `Annotated[...]` (`Annotated[str, Path(description=...)]`,
+  `Annotated[AuthenticatedPrincipal, Depends(get_current_user)]`). Do not mix this with `= Depends(...)` defaults.
+  Do not name parameters after builtins (`id`).
+- Every route declares a `response_model` built from a typed Pydantic model. No ad hoc `dict` responses.
+- Repeated steps get one helper per router: for example, one `require_skill(db, id_or_name)` that loads or raises 404.
+- One operation, one route. Do not add a second route that performs the same state change with different checks or a
+  different response shape.
+
+## Logging
+
+- Use `EnhancedLogger` with `event=` and `data=` for anything an operator may filter on (`07-enhanced-logger-usage`).
+- `error` means an operator must act; `warning` means degraded but continuing; `info` records expected outcomes.
+  Do not log the same kind of event at different levels in sibling code paths.
+
+## Comments and docstrings
+
+- Docstrings state what the code does and why, in the present tense. They must match the code. A docstring copied
+  between sibling functions is checked for each one.
+- One vocabulary per concept, in code and prose. A skill is a "skill", not sometimes a "playbook".
+
+## Proposed (not yet adopted — needs owner decision before applying widely)
+
+- **Framework code does not name bundled content.** Relationships such as "skill A needs skill B", "skill X is
+  a default for new agents", or "skill Y is managed by a dedicated endpoint" are declared by the content itself, in
+  its frontmatter. Framework constants such as `"brand"` or `"html-canvas"` should not encode them.
+- **Module exports.** `__all__` appears only in package `__init__.py` files that define a public API; leaf modules do
+  not declare it, and re-exports do not use the `X as X` idiom. (Today 256 of 806 framework modules declare
+  `__all__` with no rule.)
+- **Data-access style.** ORM models exist for most tables, but many modules issue raw SQL text. Pick one style
+  for new code and record when the other is justified.
+- **Typed database handle.** `db` is untyped across the framework (`session_scope(db: Any, ...)`). Introduce a
+  protocol for the handle and annotate it.

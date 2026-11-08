@@ -83,7 +83,7 @@ async def test_global_tools_filter_before_limit_and_release_before_runtime_proje
         )
         assert {item.id for item in result} == {str(ident) for ident in ids}
         assert all(item.description == "Fixture" and item.enabled for item in result)
-        assert len(statements) == 2 and len(checkouts) == 1
+        assert len(statements) == 3 and len(checkouts) == 1
         assert engine.pool.checkedout() == 0
         statements.clear()
         checkouts.clear()

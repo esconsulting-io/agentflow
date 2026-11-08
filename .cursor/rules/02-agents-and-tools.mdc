@@ -362,11 +362,13 @@ and docs can reflect the wake-up contract.
 
 Tool, skill, artifact and KB selections are roots of one dependency graph
 (`framework/services/resource_dependencies.py`, design in `docs/agent-resource-dependencies.md`). Each edge has one
-declaration: tools name the artifact types they produce (`@tool(required_artifacts=(...))`) and their playbooks
-(`TOOL_REQUIRED_SKILLS` / `TOOL_COMPANIONS` in `framework/tools/catalog.py`); artifacts name the tools and skills they
+declaration: tools name the artifact types they produce and the skills that teach them
+(`@tool(required_artifacts=(...), required_skills=(...))`; a tool with `required_skills` also depends on `load_skill`,
+and `TOOL_COMPANIONS` in `framework/tools/catalog.py` lists the few explicit tool-to-tool edges); artifacts name the
+tools and skills they
 need (`@artifact(required_tools=..., required_skills=...)`; LLM-authored types also need `load_artifact_spec`); skills
-name `required_tools` and `required_artifacts:` frontmatter on their catalog row, plus bundled companions
-(`framework/skills/catalog.py::SKILL_COMPANIONS`). Tool↔artifact dependencies are bidirectional: selecting a producer
+name `required_tools:`, `required_artifacts:` and `required_skills:` frontmatter, stored on their catalog row (a skill
+may not require itself). Tool↔artifact dependencies are bidirectional: selecting a producer
 includes its output, and selecting an output supplies its tools.
 
 The same graph drives:
@@ -475,8 +477,8 @@ SKILL.md body or one named support file (404 on unknown path).
 
 Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`
 and optional `.md.j2` support files. `framework/skills/defaults.py` strips `.j2` from rendered support-file paths,
-sets `is_templated=True`, and allows only `description`, `agents`, `tags`, `enabled_env`, `required_tools`, and
-`required_artifacts` runtime frontmatter. Tags are kebab-case labels
+sets `is_templated=True`, and allows only `description`, `agents`, `tags`, `enabled_env`, `required_tools`,
+`required_artifacts`, and `required_skills` runtime frontmatter. Tags are kebab-case labels
 stored in the `skills.tags` JSONB column for catalog filtering/grouping.
 
 `app/endpoints/skills.py` exposes the DB-backed skill catalog plus per-agent attach/detach through `agent_skills`;

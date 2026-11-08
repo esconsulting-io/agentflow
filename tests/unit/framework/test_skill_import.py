@@ -122,7 +122,7 @@ def test_parse_standalone_skill_md_accepts_explicit_frontmatter_name() -> None:
         ),
         (
             {"broken.md": "---\ndescription: Valid.\ntags: null\n---\nBody"},
-            "valid list",
+            "tags: Input should be a valid list",
         ),
     ],
 )
@@ -143,7 +143,7 @@ def test_skill_draft_reuses_exact_tag_and_file_contracts() -> None:
             files={},
         )
 
-    with pytest.raises(ValidationError, match="relative POSIX"):
+    with pytest.raises(ValidationError, match="SKILL.md, which is the skill body"):
         SkillDraftContent(
             name="valid-name",
             description="Valid description.",

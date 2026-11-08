@@ -20,6 +20,7 @@ from framework.services.agent_tool_requirements import (
     get_agent_tool_requirements,
     sync_agent_tool_requirements,
 )
+from framework.services.resource_dependencies import resource_dependencies
 from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService
 from framework.tools.tool import Tool
@@ -138,6 +139,7 @@ async def test_empty_creation_and_editor_echo_keep_recovery_required_and_managed
         root,
         enabled=True,
         assignment_config=recovery.config,
+        resource_graph=resource_dependencies(),
     )
     assert info.source == "system"
     assert info.required_by == ["Conversation history"]

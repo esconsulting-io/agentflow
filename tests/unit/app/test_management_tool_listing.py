@@ -16,6 +16,7 @@ from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.enums import ExecutionType
 from framework.services.agent_tool_requirements import RequiredToolError
+from framework.services.resource_dependencies import resource_dependencies
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
@@ -34,6 +35,21 @@ from framework.tools.integration_dependencies import (
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _code_dependency_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These handlers run against stub databases, so the skill-row edges are the code graph alone."""
+
+    async def _read_skill_dependency_graph():
+        return resource_dependencies()
+
+    monkeypatch.setattr(management, "_read_skill_dependency_graph", _read_skill_dependency_graph)
+
+    async def _read_session_skill_dependency_graph(_session):
+        return resource_dependencies()
+
+    monkeypatch.setattr(management, "read_skill_dependency_graph", _read_session_skill_dependency_graph)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -263,6 +279,8 @@ def _runtime_tool(name: str, **overrides: Any) -> SimpleNamespace:
         "supports_async": True,
         "credentials": None,
         "role": ExecutionType.TOOL,
+        "required_artifacts": frozenset(),
+        "required_skills": frozenset(),
     }
     data.update(overrides)
     return SimpleNamespace(**data)
@@ -372,7 +390,9 @@ def test_tool_info_runtime_visibility_schema_is_exact() -> None:
 async def test_build_tool_info_preserves_goal_mode_runtime_visibility() -> None:
     runtime_tool = _runtime_tool("checkpoint_goal", runtime_visibility="goal_mode")
 
-    result = await management._build_tool_info(runtime_tool, SimpleNamespace(name="MainAgent"), agent_id="agent-main")
+    result = await management._build_tool_info(
+        runtime_tool, SimpleNamespace(name="MainAgent"), agent_id="agent-main", resource_graph={}
+    )
 
     assert result.runtime_visibility == "goal_mode"
 
@@ -401,7 +421,7 @@ async def test_build_tool_info_includes_catalog_visible_integration_dependencies
         tool_manager=FakeToolManager(),
     )
 
-    result = await management._build_tool_info(runtime_tool, agent, agent_id="agent-main")
+    result = await management._build_tool_info(runtime_tool, agent, agent_id="agent-main", resource_graph={})
 
     assert result.integration_dependencies == [
         {
@@ -455,7 +475,9 @@ async def test_build_tool_info_includes_catalog_visible_integration_availability
 
     monkeypatch.setattr(management, "get_tool_integration_availability", fake_get_tool_integration_availability)
 
-    result = await management._build_tool_info(runtime_tool, SimpleNamespace(name="MainAgent"), agent_id="agent-main")
+    result = await management._build_tool_info(
+        runtime_tool, SimpleNamespace(name="MainAgent"), agent_id="agent-main", resource_graph={}
+    )
 
     assert result.integration_availability is not None
     assert result.integration_availability.available is False
@@ -503,6 +525,7 @@ async def test_build_tool_info_uses_prefetched_integration_availability(
         SimpleNamespace(name="MainAgent"),
         agent_id="agent-main",
         integration_availability_by_tool_name={"search_web": prefetched},
+        resource_graph={},
     )
 
     assert result.integration_availability is not None
@@ -1181,6 +1204,7 @@ async def test_build_tool_info_assignment_approval_overrides_catalog_default() -
         "agent-main",
         assignment_config={"require_approval": False},
         persisted_tool=persisted,
+        resource_graph={},
     )
 
     assert result.requires_approval is False
@@ -2249,7 +2273,7 @@ async def test_build_tool_info_exposes_mcp_server_from_batch_map() -> None:
     tool = _fake_mcp_tool(server_id="srv-123")
 
     info = await management._build_tool_info(
-        tool, agent=None, agent_id=None, enabled=True, mcp_server_names={"srv-123": "Linear"}
+        tool, agent=None, agent_id=None, enabled=True, mcp_server_names={"srv-123": "Linear"}, resource_graph={}
     )
 
     assert info.source == "mcp_server"
@@ -2268,7 +2292,7 @@ async def test_build_tool_info_resolves_mcp_server_without_map(monkeypatch: pyte
     monkeypatch.setattr(management.McpService, "get_server", _get_server)
 
     # No batch map (single-tool endpoint path) -> falls back to one get_server lookup.
-    info = await management._build_tool_info(tool, agent=None, agent_id=None, enabled=True)
+    info = await management._build_tool_info(tool, agent=None, agent_id=None, enabled=True, resource_graph={})
 
     assert info.mcp_server_id == "srv-123"
     assert info.mcp_server_name == "Linear"
@@ -2302,7 +2326,7 @@ async def test_build_tool_info_non_mcp_tool_has_no_server() -> None:
         role=ExecutionType.TOOL,
     )
 
-    info = await management._build_tool_info(tool, agent=None, agent_id=None, enabled=True)
+    info = await management._build_tool_info(tool, agent=None, agent_id=None, enabled=True, resource_graph={})
 
     assert info.source != "mcp_server"
     assert info.mcp_server_id is None
@@ -2436,11 +2460,7 @@ async def test_build_tool_info_exposes_created_by_user_id_for_custom_tool() -> N
     persisted = _custom_tool(name="custom_echo", created_by_user_id="auth0|creator")
 
     info = await management._build_tool_info(
-        runtime_tool,
-        agent=None,
-        agent_id=None,
-        enabled=True,
-        persisted_tool=persisted,
+        runtime_tool, agent=None, agent_id=None, enabled=True, persisted_tool=persisted, resource_graph={}
     )
 
     assert info.source == "custom"

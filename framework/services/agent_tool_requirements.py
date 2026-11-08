@@ -12,7 +12,11 @@ from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.resource_dependencies import ResourceGraph, ResourceKind, ResourceRef
-from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
+from framework.skills.validation import (
+    validate_skill_required_artifacts,
+    validate_skill_required_skills,
+    validate_skill_required_tools,
+)
 from framework.tools.catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     BASELINE_TOOL_LABELS,
@@ -45,18 +49,39 @@ class ToolRequirement:
     reasons: tuple[str, ...]
 
 
-async def _graph_with_skill_rows(session: AsyncSession) -> ResourceGraph:
-    """Code edges plus every active skill row's editable tool/artifact edges (one bounded read)."""
+async def read_skill_dependency_graph(session: AsyncSession) -> ResourceGraph:
+    """Code edges plus every active skill row's ``required_skills`` edges (one bounded read).
+
+    Catalog responses report a tool's or artifact's skill closure from this
+    graph; a skill row's own tool and artifact requirements are reported on the
+    skill itself.
+    """
     from framework.services.resource_dependencies import resource_dependencies
 
     graph = resource_dependencies()
     rows = await session.execute(
-        text("SELECT name, required_tools, required_artifacts FROM skills WHERE is_active = true")
+        text("SELECT name, required_skills FROM skills WHERE is_active = true AND required_skills <> '[]'::jsonb")
+    )
+    for row in rows:
+        graph.setdefault(("skill", row.name), set()).update(
+            ("skill", name) for name in validate_skill_required_skills(row.required_skills)
+        )
+    return graph
+
+
+async def read_resource_graph(session: AsyncSession) -> ResourceGraph:
+    """Code edges plus every active skill row's editable tool/artifact/skill edges (one bounded read)."""
+    from framework.services.resource_dependencies import resource_dependencies
+
+    graph = resource_dependencies()
+    rows = await session.execute(
+        text("SELECT name, required_tools, required_artifacts, required_skills FROM skills WHERE is_active = true")
     )
     for row in rows:
         edges = graph.setdefault(("skill", row.name), set())
         edges.update(("tool", name) for name in validate_skill_required_tools(row.required_tools))
         edges.update(("artifact", name) for name in validate_skill_required_artifacts(row.required_artifacts))
+        edges.update(("skill", name) for name in validate_skill_required_skills(row.required_skills))
     return graph
 
 
@@ -70,7 +95,7 @@ async def require_resource_not_included(
     """
     from framework.services.resource_dependencies import resource_closure
 
-    graph = await _graph_with_skill_rows(session)
+    graph = await read_resource_graph(session)
     rows = await session.execute(
         text("""
             SELECT 'tool' AS kind, t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id
@@ -100,7 +125,7 @@ async def resource_consumer_agent_ids(session: AsyncSession, kind: ResourceKind,
     """Find direct and graph owners, including a just-archived root."""
     from framework.services.resource_dependencies import required_resource_names
 
-    graph = await _graph_with_skill_rows(session)
+    graph = await read_resource_graph(session)
     owners = [
         {"kind": kind, "name": name},
         *[
@@ -170,6 +195,10 @@ async def get_agent_tool_requirements(
                 UNION
                 SELECT 'skill', s.name, 'artifact', required.name, 'Skill: ' || s.name
                 FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_artifacts) required(name)
+                WHERE s.is_active = true
+                UNION
+                SELECT 'skill', s.name, 'skill', required.name, 'Skill: ' || s.name
+                FROM skills s CROSS JOIN LATERAL jsonb_array_elements_text(s.required_skills) required(name)
                 WHERE s.is_active = true
                 UNION
                 SELECT 'skill', name, 'tool', :skill_loader, 'Skills' FROM skills WHERE is_active = true

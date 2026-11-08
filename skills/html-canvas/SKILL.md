@@ -10,6 +10,8 @@ required_tools:
   - create_html_canvas
 required_artifacts:
   - html_canvas
+required_skills:
+  - html-template-registry
 ---
 
 # HTML Canvas Playbook

@@ -33,6 +33,7 @@ from framework.execution.runtime_partition import current_runtime_scope_partitio
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from framework.services.resource_dependencies import resource_dependencies
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -98,6 +99,16 @@ def _custom_mdx_source() -> str:
 
 def _custom_example_data() -> dict:
     return {"renewal_value": 240000}
+
+
+@pytest.fixture(autouse=True)
+def _code_dependency_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These handlers run against stub databases, so the skill-row edges are the code graph alone."""
+
+    async def _read_skill_dependency_graph(_session):
+        return resource_dependencies()
+
+    monkeypatch.setattr(artifact_types_endpoint, "read_skill_dependency_graph", _read_skill_dependency_graph)
 
 
 def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> None:

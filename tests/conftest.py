@@ -430,6 +430,16 @@ def _clear_model_catalog_spec_overrides():
 
 
 @pytest.fixture(scope="function", autouse=True)
+def _clear_skill_defaults_cache():
+    """Rescan skill content per test: tests patch content roots, scanners, and ``enabled_env`` variables."""
+    from framework.skills.defaults import clear_skill_defaults_cache
+
+    clear_skill_defaults_cache()
+    yield
+    clear_skill_defaults_cache()
+
+
+@pytest.fixture(scope="function", autouse=True)
 def _restore_artifact_defaults():
     """Restore ``_DEFAULTS`` to the pristine discovered baseline after every test.
 

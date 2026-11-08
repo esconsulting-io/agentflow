@@ -5,14 +5,16 @@ from xml.etree import ElementTree
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_id, set_tools
+from framework.context.tool_context import clear_context, set_agent_id, set_runtime_resources, set_tools
 from framework.extensions import register_resource_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.prompts import catalog_block
 from framework.prompts.block_registry import SkipPromptBlockCache
+from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.skills import Skill
 from prompts.dynamic.available_skills import PROMPT as available_skills_prompt
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.skills import build_skill
 
 pytestmark = [pytest.mark.unit]
 
@@ -45,7 +47,7 @@ async def test_renders_catalog_when_load_skill_bound() -> None:
     set_tools(["load_skill"])
 
     async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):  # noqa: ARG001
-        return [Skill(id="s1", name="brand", description="Brand guidance.", body="Brand body.")]
+        return [build_skill(id="s1", name="brand", description="Brand guidance.", body="Brand body.")]
 
     with (
         patch.object(available_skills_prompt, "list_runtime_skills", side_effect=_list_skills),
@@ -96,16 +98,18 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
         auth_principal=principal,
     )
 
-    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):  # noqa: ARG001
-        return [
-            Skill(id="s-denied", name="denied", description="Must stay hidden.", body=""),
-            Skill(id="s-allowed", name="allowed", description="May render.", body=""),
-        ]
+    # The run's bound composition; list_runtime_skills applies the principal's policy to it.
+    set_runtime_resources(
+        RuntimeResourceCatalog(
+            skills=[
+                build_skill(id="s-denied", name="denied", description="Must stay hidden.", body=""),
+                build_skill(id="s-allowed", name="allowed", description="May render.", body=""),
+            ],
+            artifacts=[],
+        )
+    )
 
-    with (
-        patch.object(available_skills_prompt, "list_runtime_skills", side_effect=_list_skills),
-        patch.object(catalog_block, "get_database", return_value=object()),
-    ):
+    with patch.object(catalog_block, "get_database", return_value=object()):
         account_key = available_skills_prompt._skills_scope_key()
         rendered = await available_skills_prompt.render()
 
@@ -131,19 +135,20 @@ async def test_extension_authoring_policy_separates_admin_and_runtime_catalogs(a
         user_id="auth0|admin", tenant_name="t1", token_scopes=("agentflow:admin",), token_use="user_exchange"
     )
 
-    async def _list_skills(**_kwargs):
-        return [
-            Skill(id="s-author", name="skill-authoring", description="Create a skill.", body=""),
-            Skill(id="s-brand", name="brand", description="Brand guidance.", body=""),
-        ]
+    set_runtime_resources(
+        RuntimeResourceCatalog(
+            skills=[
+                build_skill(id="s-author", name="skill-authoring", description="Create a skill.", body=""),
+                build_skill(id="s-brand", name="brand", description="Brand guidance.", body=""),
+            ],
+            artifacts=[],
+        )
+    )
 
     baseline = extension_contribution_registry.snapshot()
     try:
         register_resource_policy("skill", "skill-authoring", default_agents=("MainAgent",), admin_only=admin_only)
-        with (
-            patch.object(available_skills_prompt, "list_runtime_skills", side_effect=_list_skills),
-            patch.object(catalog_block, "get_database", return_value=object()),
-        ):
+        with patch.object(catalog_block, "get_database", return_value=object()):
             set_auth_principal(admin)
             admin_key = available_skills_prompt._skills_scope_key()
             admin_catalog = ElementTree.fromstring(await available_skills_prompt.render())
@@ -186,14 +191,14 @@ async def test_listing_failure_raises_skip_instead_of_caching_empty() -> None:
 
 @pytest.mark.asyncio
 async def test_available_skills_hides_skill_when_required_tool_is_deselected(monkeypatch: pytest.MonkeyPatch):
-    podcast = Skill(
+    podcast = build_skill(
         id="podcast",
         name="podcast-production",
         description="Podcast guidance",
         body="",
         required_tools=frozenset({"create_podcast_episode"}),
     )
-    general = Skill(id="general", name="general", description="General guidance", body="")
+    general = build_skill(id="general", name="general", description="General guidance", body="")
     list_skills = AsyncMock(return_value=[general, podcast])
     captured: dict[str, list[Skill]] = {}
 
@@ -215,7 +220,7 @@ async def test_available_skills_hides_skill_when_required_tool_is_deselected(mon
 
 @pytest.mark.asyncio
 async def test_available_skills_keeps_skill_when_required_tool_is_selected(monkeypatch: pytest.MonkeyPatch):
-    podcast = Skill(
+    podcast = build_skill(
         id="podcast",
         name="podcast-production",
         description="Podcast guidance",

@@ -12,6 +12,7 @@ from app.endpoints import management
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_service import agent_catalog_entry
+from framework.services.resource_dependencies import resource_dependencies
 from framework.tools import assigned_catalog
 from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE
 
@@ -50,6 +51,11 @@ def _row(
 
 
 def _wire_rows(monkeypatch, rows, *, failure: Exception | None = None):
+    async def read_skill_dependency_graph(_session):
+        return resource_dependencies()
+
+    monkeypatch.setattr(management, "read_skill_dependency_graph", read_skill_dependency_graph)
+
     class _Session:
         async def connection(self, **_kwargs):
             return self
@@ -213,9 +219,9 @@ async def test_sub_agent_tool_reads_share_the_wrapped_lease_and_keep_their_own_4
 
     lease_with(dropped)
     with pytest.raises(AgentRegistryUnavailable):
-        await management._read_tool_catalogs(AGENT_ID, child_id="child-1")
+        await management._read_tool_catalogs(AGENT_ID, include_resource_graph=False, child_id="child-1")
 
     lease_with(lambda: None)
     with pytest.raises(HTTPException) as raised:
-        await management._read_tool_catalogs(AGENT_ID, child_id="child-1")
+        await management._read_tool_catalogs(AGENT_ID, include_resource_graph=False, child_id="child-1")
     assert raised.value.status_code == 404

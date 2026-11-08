@@ -671,16 +671,16 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
     from framework.skills.defaults import load_skill_defaults
 
-    skill_defaults = load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
+    skill_defaults = load_skill_defaults()
     artifact_defaults = load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
 
     # Render any templated skills against the tenant's brand_profile and
     # tenant_config brand-asset URLs before upsert. Static skills pass
     # through unchanged. Done once per bootstrap so we make a single
     # profile + assets fetch even when multiple templates land later.
-    # Use a per-skill render cache instead of mutating SkillDefault in
-    # place so a future change that caches/reuses ``load_skill_defaults``
-    # output can't accidentally render already-rendered template text.
+    # Rendered text goes into a per-skill override map: ``load_skill_defaults``
+    # returns the process-wide cached, frozen defaults, which must keep their
+    # template text for the next tenant.
     rendered_overrides: dict[str, tuple[str, dict[str, str]]] = {}
     templated_skills = [d for d in skill_defaults if d.is_templated]
     if templated_skills:

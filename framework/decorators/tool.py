@@ -53,6 +53,7 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.registry import tool_registry
+from framework.skills.validation import validate_required_skill_names
 from framework.tools.auth import ToolAuth
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependencyInput,
@@ -218,6 +219,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     required_artifacts: tuple[str, ...] = (),
+    required_skills: tuple[str, ...] = (),
     requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     pre_approval_check: PreApprovalCheck | None = None,
@@ -257,6 +259,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     requires_sub_agents: bool = False,
     required_artifacts: tuple[str, ...] = (),
+    required_skills: tuple[str, ...] = (),
     requires_background_run: bool = False,
     require_approval: ApprovalConfigInput = False,
     pre_approval_check: PreApprovalCheck | None = None,
@@ -304,6 +307,8 @@ def tool(
         required_artifacts: Artifact types the tool produces. The tool is offered and callable only in runs
             where every one is assigned to the agent and runtime-enabled, and tenant convergence grants them
             alongside the tool's system-default assignment.
+        required_skills: Skills that teach the tool's workflow. A run that offers the tool includes them (and
+            ``load_skill``) through the resource dependency graph, without persisting skill assignments.
         requires_background_run: Whether the tool only works inside a background (non-blocking) delegated run,
             so it is offered only there. An agent that inherits its parent's tools still holds its own
             assignment of such a tool, checked against its own agent id.
@@ -460,6 +465,9 @@ def tool(
             tool_instance.required_artifacts = frozenset(
                 validate_required_artifact_types(list(required_artifacts), owner_label=f"Tool {func_name!r}")
             )
+            tool_instance.required_skills = frozenset(
+                validate_required_skill_names(list(required_skills), max_count=None)
+            )
             tool_instance.requires_background_run = requires_background_run
             tool_instance.configure_unattended_contract(
                 approval_condition=approval_condition, automated_runs=automated_runs
@@ -508,6 +516,7 @@ def tool(
                 runtime_visibility=runtime_visibility,
                 requires_sub_agents=requires_sub_agents,
                 required_artifacts=required_artifacts,
+                required_skills=required_skills,
                 requires_background_run=requires_background_run,
                 approval_condition=approval_condition,
                 automated_runs=automated_runs,

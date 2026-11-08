@@ -22,7 +22,7 @@ def split_order_prefix(folder_name: str) -> tuple[str, int | None]:
 
 
 def validate_agent_names(
-    agent: str | list[str] | None,
+    agents: object,
     *,
     field_name: str = "agents",
     allow_single: bool = False,
@@ -32,17 +32,17 @@ def validate_agent_names(
     ``None`` means "not scoped." Callers with an intentionally singular API may
     opt into accepting one exact string via ``allow_single``.
     """
-    if agent is None:
+    if agents is None:
         return []
-    if isinstance(agent, str):
+    if isinstance(agents, str):
         if not allow_single:
             raise TypeError(f"{field_name} must be list[str] | None; got str")
-        _validate_agent_name(agent, field_name=f"{field_name}")
-        return [agent]
-    if isinstance(agent, list):
+        _validate_agent_name(agents, field_name=field_name)
+        return [agents]
+    if isinstance(agents, list):
         validated: list[str] = []
         seen: set[str] = set()
-        for index, item in enumerate(agent):
+        for index, item in enumerate(agents):
             if not isinstance(item, str):
                 raise TypeError(
                     f"{field_name} list entries must be strings; item {index} has type {type(item).__name__}"
@@ -53,7 +53,7 @@ def validate_agent_names(
             seen.add(item)
             validated.append(item)
         return validated
-    raise TypeError(f"{field_name} must be str | list[str] | None, got {type(agent).__name__}")
+    raise TypeError(f"{field_name} must be str | list[str] | None, got {type(agents).__name__}")
 
 
 def _validate_agent_name(agent_name: str, *, field_name: str) -> None:

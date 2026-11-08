@@ -1,5 +1,8 @@
 """Goal workflow tools."""
 
+# The skill an active goal run always includes; the goal feature owns it.
+GOAL_SKILL_NAME = "goal-management"
+
 GOAL_STATE_TOOL_NAMES = frozenset(
     {
         "start_goal",
@@ -19,4 +22,4 @@ GOAL_STATE_TOOL_NAMES = frozenset(
     }
 )
 
-__all__ = ["GOAL_STATE_TOOL_NAMES"]
+__all__ = ["GOAL_SKILL_NAME", "GOAL_STATE_TOOL_NAMES"]

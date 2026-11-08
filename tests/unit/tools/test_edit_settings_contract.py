@@ -78,7 +78,14 @@ def _database(agent: AgentConfig | None = None) -> tuple[SimpleNamespace, AsyncM
             scalars=lambda: SimpleNamespace(all=lambda: ids),
             mappings=lambda: SimpleNamespace(
                 all=lambda: [
-                    {"id": key, "name": key, "is_active": True, "required_tools": [], "required_artifacts": []}
+                    {
+                        "id": key,
+                        "name": key,
+                        "is_active": True,
+                        "required_tools": [],
+                        "required_artifacts": [],
+                        "required_skills": [],
+                    }
                     for key in ids
                 ]
             ),

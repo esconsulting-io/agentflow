@@ -158,7 +158,14 @@ class _FakeSession:
             kind = "skill" if "FROM skills" in sql else "artifact"
             return _Result(
                 rows=[
-                    {"id": key, "name": key, "is_active": True, "required_tools": [], "required_artifacts": []}
+                    {
+                        "id": key,
+                        "name": key,
+                        "is_active": True,
+                        "required_tools": [],
+                        "required_artifacts": [],
+                        "required_skills": [],
+                    }
                     for key in self._requested_active_catalog_ids(bound_params, kind)
                 ]
             )

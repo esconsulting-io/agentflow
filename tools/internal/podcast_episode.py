@@ -559,6 +559,7 @@ def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
     icon="waveform-lines",
     timeout=900,
     required_artifacts=(_ARTIFACT_TYPE,),
+    required_skills=("podcast-production",),
 )
 async def create_podcast_episode(
     brief: str,

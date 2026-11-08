@@ -75,6 +75,7 @@ from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_catalog_service import agent_metadata_read_session, get_active_agent_catalog_entry
+from framework.services.agent_tool_requirements import read_skill_dependency_graph
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.catalog_agent_associations import visible_agent_associations
@@ -86,7 +87,7 @@ from framework.services.custom_artifact_service import (
     build_custom_artifact_mdx_teaching_prompt,
     finalize_custom_artifact_draft,
 )
-from framework.services.resource_dependencies import required_resource_names
+from framework.services.resource_dependencies import ResourceGraph, required_resource_names
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME
 
@@ -205,7 +206,9 @@ class ArtifactTypeAvailabilityUpdate(BaseModel):
     available: bool = Field(strict=True)
 
 
-def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = False) -> dict:
+def _spec_to_dict(
+    spec: Artifact, *, agents: list[str], resource_graph: ResourceGraph, include_body: bool = False
+) -> dict:
     runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
     action_surface = resolve_artifact_action_surface(spec.name, spec.actions)
     custom = _is_custom_artifact(spec)
@@ -248,10 +251,10 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "agents": agents,
         "default_for_new_agent": spec.id in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,
         "required_tools": sorted(
-            set(required_resource_names("artifact", spec.name, "tool"))
+            set(required_resource_names("artifact", spec.name, "tool", graph=resource_graph))
             | ({ARTIFACT_LOADER_TOOL_NAME} if is_llm_authored_artifact_type(spec.name) else set())
         ),
-        "required_skills": required_resource_names("artifact", spec.name, "skill"),
+        "required_skills": required_resource_names("artifact", spec.name, "skill", graph=resource_graph),
         "llm_authored": is_llm_authored_artifact_type(spec.name),
     }
     if include_body:
@@ -265,8 +268,14 @@ async def _spec_with_agents(
     """Single-spec variant of ``_spec_to_dict`` that fetches the agent
     bindings inline. Detail/create/update endpoints all need this exact
     shape; pulling it into a helper keeps the inline call sites short."""
-    agents_map = visible_agent_associations(await db.get_agent_names_by_artifact([spec.id]), principal=current_user)
-    return _spec_to_dict(spec, agents=agents_map.get(spec.id, []), include_body=include_body)
+    async with db.async_session_factory() as session:
+        agents_map = visible_agent_associations(
+            await db.get_agent_names_by_artifact([spec.id], session=session), principal=current_user
+        )
+        resource_graph = await read_skill_dependency_graph(session)
+    return _spec_to_dict(
+        spec, agents=agents_map.get(spec.id, []), resource_graph=resource_graph, include_body=include_body
+    )
 
 
 def _validate_review_metadata(
@@ -441,7 +450,8 @@ async def get_artifact_types(
         agents_map = visible_agent_associations(
             await db.get_agent_names_by_artifact([s.id for s in specs], session=session), principal=current_user
         )
-    return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
+        resource_graph = await read_skill_dependency_graph(session)
+    return [_spec_to_dict(s, agents=agents_map.get(s.id, []), resource_graph=resource_graph) for s in specs]
 
 
 @router.get(
@@ -898,7 +908,8 @@ async def get_agent_artifacts(
         agents_map = visible_agent_associations(
             await db.get_agent_names_by_artifact([s.id for s in specs], session=session), principal=current_user
         )
-    return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
+        resource_graph = await read_skill_dependency_graph(session)
+    return [_spec_to_dict(s, agents=agents_map.get(s.id, []), resource_graph=resource_graph) for s in specs]
 
 
 @router.post(

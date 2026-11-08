@@ -260,7 +260,7 @@ class Application:
 
         extension_contribution_registry.validate_resource_policies(
             agent_names=registered_agents,
-            skill_names={default.name for default in load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)},
+            skill_names={default.name for default in load_skill_defaults()},
             artifact_names={default.name for default in artifact_defaults},
         )
         extension_contribution_registry.validate_agent_artifact_defaults(

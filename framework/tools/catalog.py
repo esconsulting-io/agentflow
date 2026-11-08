@@ -62,18 +62,10 @@ BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     "get_mention_context": ("Mentions",),
 }
 
-# These are execution playbooks, not a reverse index of every skill that uses
-# a tool. For example, file export must not grant report-preparation guidance.
-TOOL_REQUIRED_SKILLS: dict[str, tuple[str, ...]] = {
-    "create_html_canvas": ("html-canvas",),
-    "create_motion_html_canvas": ("motion-html-canvas",),
-    "create_podcast_episode": ("podcast-production",),
-    "planning": ("planning",),
-}
-
+# Tools another tool cannot work without. ``resource_dependencies.tool_companions``
+# adds ``load_skill`` for every tool that declares ``@tool(required_skills=...)``.
 TOOL_COMPANIONS: dict[str, tuple[str, ...]] = {
-    **dict.fromkeys(TOOL_REQUIRED_SKILLS, (SKILL_LOADER_TOOL_NAME,)),
-    "planning": ("update_plan", SKILL_LOADER_TOOL_NAME),
+    "planning": ("update_plan",),
     "retrieval": ("read_kb_document",),
 }
 GOAL_RUNTIME_TOOL_NAMES = GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}

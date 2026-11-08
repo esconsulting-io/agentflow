@@ -7,8 +7,19 @@ import pytest
 
 from app.endpoints import management as management_endpoints
 from framework.models.enums import ExecutionType
+from framework.services.resource_dependencies import resource_dependencies
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _code_dependency_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These handlers run against stub databases, so the skill-row edges are the code graph alone."""
+
+    async def _read_skill_dependency_graph():
+        return resource_dependencies()
+
+    monkeypatch.setattr(management_endpoints, "_read_skill_dependency_graph", _read_skill_dependency_graph)
 
 
 @pytest.mark.asyncio
@@ -36,9 +47,7 @@ async def test_tool_info_does_not_classify_by_runtime_execution_type(
     )
 
     response = await management_endpoints._build_tool_info(
-        tool,
-        SimpleNamespace(name="MainAgent", tool_manager=None),
-        "agent-1",
+        tool, SimpleNamespace(name="MainAgent", tool_manager=None), "agent-1", resource_graph={}
     )
 
     assert response.source == "system"

@@ -10,7 +10,8 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import shared as shared_endpoint, skills as skills_endpoint
-from framework.skills import Skill
+from framework.skills import Skill, SkillFileEntry
+from tests.fixtures.skills import build_skill
 
 
 @asynccontextmanager
@@ -32,8 +33,15 @@ def _patch_admin_lookup(monkeypatch, *, is_admin: bool = False) -> None:
     monkeypatch.setattr(skills_endpoint, "is_tenant_admin_principal", _is_tenant_admin_principal)
 
 
+def _wire(value):
+    """Return the JSON object shape a handler result serializes to."""
+    if isinstance(value, list):
+        return [_wire(item) for item in value]
+    return value.model_dump(exclude_unset=True)
+
+
 def _skill(*, id: str, name: str) -> Skill:
-    return Skill(id=id, name=name, description=f"{name} description", body="")
+    return build_skill(id=id, name=name, description=f"{name} description", body="", frontmatter={})
 
 
 def _expected_skill_fields(skill: Skill) -> dict:
@@ -81,13 +89,15 @@ async def test_agent_skills_include_registered_support_files(monkeypatch: pytest
         assert include_disabled is False
         return [brand, magazine]
 
-    async def _list_skill_file_entries(_db: _FakeDB, skill_ids: list[str], *, session=None) -> dict[str, list[dict]]:
+    async def _list_skill_file_entries(
+        _db: _FakeDB, skill_ids: list[str], *, session=None
+    ) -> dict[str, list[SkillFileEntry]]:
         assert skill_ids == [brand.id, magazine.id]
         return {
-            brand.id: [{"path": "references/visual-identity.md", "size": 128}],
+            brand.id: [SkillFileEntry(path="references/visual-identity.md", size=128)],
             magazine.id: [
-                {"path": "charts/donut.svg", "size": 412},
-                {"path": "magazine-base.css", "size": 1024},
+                SkillFileEntry(path="charts/donut.svg", size=412),
+                SkillFileEntry(path="magazine-base.css", size=1024),
             ],
         }
 
@@ -98,7 +108,7 @@ async def test_agent_skills_include_registered_support_files(monkeypatch: pytest
     monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
     _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_agent_skills(id="agent-1", current_user=_current_user())
+    response = _wire(await skills_endpoint.get_agent_skills(agent_id="agent-1", current_user=_current_user()))
 
     assert response == [
         {
@@ -162,10 +172,10 @@ async def test_agent_skills_file_query_count_is_constant(
         skill_ids: list[str],
         *,
         session=None,
-    ) -> dict[str, list[dict[str, int | str]]]:
+    ) -> dict[str, list[SkillFileEntry]]:
         query_counts["files"] += 1
         assert skill_ids == [skill.id for skill in skills]
-        return {skill_id: [{"path": "references/guide.md", "size": 8}] for skill_id in skill_ids}
+        return {skill_id: [SkillFileEntry(path="references/guide.md", size=8)] for skill_id in skill_ids}
 
     async def _individual_file_query_must_not_run(self: Skill, db: _FakeDB) -> list[dict]:
         raise AssertionError(f"per-skill file query ran for {self.id}")
@@ -178,7 +188,7 @@ async def test_agent_skills_file_query_count_is_constant(
     monkeypatch.setattr(Skill, "list_file_entries", _individual_file_query_must_not_run)
 
     _patch_admin_lookup(monkeypatch, is_admin=False)
-    response = await skills_endpoint.get_agent_skills(id="agent-id", current_user=_current_user())
+    response = _wire(await skills_endpoint.get_agent_skills(agent_id="agent-id", current_user=_current_user()))
 
     assert len(response) == skill_count
     assert query_counts == {"catalog": 1, "agents": 1, "files": 1}
@@ -202,7 +212,7 @@ async def test_attach_skill_validates_before_assigning_and_provisions(monkeypatc
     async def _get_database():
         return db
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return skill
 
@@ -218,7 +228,7 @@ async def test_attach_skill_validates_before_assigning_and_provisions(monkeypatc
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     response = await skills_endpoint.attach_skill_to_agent(
-        id="agent-1",
+        agent_id="agent-1",
         skill_id=skill.id,
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
@@ -248,7 +258,7 @@ async def test_attach_skill_409_leaves_assignment_unpersisted(monkeypatch: pytes
     async def _get_database():
         return db
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return skill
 
@@ -270,7 +280,7 @@ async def test_attach_skill_409_leaves_assignment_unpersisted(monkeypatch: pytes
 
     with pytest.raises(HTTPException) as exc:
         await skills_endpoint.attach_skill_to_agent(
-            id="agent-1",
+            agent_id="agent-1",
             skill_id=skill.id,
             current_user=SimpleNamespace(tenant_name="tenant-a"),
         )
@@ -284,7 +294,7 @@ async def test_enable_skill_registration_provisions_and_invalidates(monkeypatch:
     skill = _skill(id="22222222-3333-4444-5555-666666666666", name="account-magazine")
 
     class _FakeDB:
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: ["OtherAgent"] for sid in skill_ids}
 
     async def _get_agent_by_id(_id: str):
@@ -293,7 +303,7 @@ async def test_enable_skill_registration_provisions_and_invalidates(monkeypatch:
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return skill
 
@@ -302,7 +312,7 @@ async def test_enable_skill_registration_provisions_and_invalidates(monkeypatch:
         assert include_disabled is True
         return [skill]
 
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:  # noqa: ARG001
+    async def _list_file_entries(self: Skill, _db, **_kwargs) -> list[SkillFileEntry]:  # noqa: ARG001
         return []
 
     _stub_skill_write(monkeypatch)
@@ -318,11 +328,13 @@ async def test_enable_skill_registration_provisions_and_invalidates(monkeypatch:
     monkeypatch.setattr(shared_endpoint, "invalidate_agent_resource_runtime_cache", runtime_cache)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
-    response = await skills_endpoint.update_agent_skill_registration(
-        skills_endpoint.SkillRegistrationUpdate(enabled=True),
-        id="agent-1",
-        skill_id=skill.id,
-        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    response = _wire(
+        await skills_endpoint.update_agent_skill_registration(
+            skills_endpoint.ResourceAvailabilityUpdate(enabled=True),
+            agent_id="agent-1",
+            skill_id=skill.id,
+            current_user=SimpleNamespace(tenant_name="tenant-a"),
+        )
     )
 
     transaction.assert_awaited_once()
@@ -349,7 +361,7 @@ async def test_disable_skill_registration_404_when_not_assigned(monkeypatch: pyt
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return skill
 
@@ -366,8 +378,8 @@ async def test_disable_skill_registration_404_when_not_assigned(monkeypatch: pyt
 
     with pytest.raises(HTTPException) as exc:
         await skills_endpoint.update_agent_skill_registration(
-            skills_endpoint.SkillRegistrationUpdate(enabled=False),
-            id="agent-1",
+            skills_endpoint.ResourceAvailabilityUpdate(enabled=False),
+            agent_id="agent-1",
             skill_id=skill.id,
             current_user=SimpleNamespace(tenant_name="tenant-a"),
         )
@@ -378,11 +390,12 @@ async def test_disable_skill_registration_404_when_not_assigned(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_delete_skill_invalidates_tenant_runtime_caches(monkeypatch: pytest.MonkeyPatch) -> None:
-    skill = Skill(
+    skill = build_skill(
         id="33333333-4444-5555-6666-777777777777",
         name="custom-skill",
         description="custom",
         body="",
+        frontmatter={},
         created_by_user_id="auth0|user",
     )
     deleted_ids: list[str] = []
@@ -392,17 +405,17 @@ async def test_delete_skill_invalidates_tenant_runtime_caches(monkeypatch: pytes
             deleted_ids.append(skill_id)
             return True
 
-        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+        async def get_agent_names_by_skill(self, skill_ids: list[str], session=None) -> dict[str, list[str]]:
             return {sid: [] for sid in skill_ids}
 
     async def _get_database():
         return _FakeDB()
 
-    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False, **_kwargs) -> Skill:
         assert include_disabled is True
         return skill
 
-    async def _list_file_entries(self: Skill, _db) -> list[dict]:  # noqa: ARG001
+    async def _list_file_entries(self: Skill, _db, **_kwargs) -> list[SkillFileEntry]:  # noqa: ARG001
         return []
 
     runtime_invalidation = AsyncMock()

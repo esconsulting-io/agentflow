@@ -87,6 +87,7 @@ async def _sync_resource_defaults(
             "tags": default.tags,
             "required_tools": default.required_tools,
             "required_artifacts": default.required_artifacts,
+            "required_skills": default.required_skills,
             "frontmatter": default.frontmatter,
             "is_system_skill": True,
             "enabled": True,

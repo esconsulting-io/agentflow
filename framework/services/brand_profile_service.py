@@ -33,6 +33,9 @@ from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 
+# The skill this feature renders per tenant from the brand profile; it is edited through /brand-profile only.
+BRAND_SKILL_NAME = "brand"
+
 # Fixed UUID for the brand_profile singleton row, seeded in migration
 # 0054_add_brand_profile_and_tenant_assets.
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000002"
@@ -318,7 +321,7 @@ async def render_and_persist_brand_skill() -> None:
     from framework.services.tenant_config_service import get_persisted_brand_assets
 
     try:
-        brand_default = next((d for d in load_skill_defaults() if d.name == "brand"), None)
+        brand_default = next((d for d in load_skill_defaults() if d.name == BRAND_SKILL_NAME), None)
         # Skip the render when the brand skill template is missing (e.g. a dev
         # environment with skills/brand/ removed). Prompt blocks that read
         # brand_profile directly (e.g. company_context) still need the cache
@@ -336,9 +339,10 @@ async def render_and_persist_brand_skill() -> None:
                 description=brand_default.description,
                 body=body,
                 # Rendering must retain the metadata and requirements seeded at bootstrap.
-                tags=brand_default.tags,
-                required_tools=brand_default.required_tools,
-                required_artifacts=brand_default.required_artifacts,
+                tags=list(brand_default.tags),
+                required_tools=list(brand_default.required_tools),
+                required_artifacts=list(brand_default.required_artifacts),
+                required_skills=list(brand_default.required_skills),
                 frontmatter=brand_default.frontmatter,
                 files=files,
                 is_system_skill=True,
@@ -353,7 +357,7 @@ async def render_runtime_brand_skill() -> tuple[str, dict[str, str]]:
     """Render the managed brand skill from this session's effective branding."""
     from framework.services.tenant_config_service import get_brand_assets
 
-    brand_default = next((default for default in load_skill_defaults() if default.name == "brand"), None)
+    brand_default = next((default for default in load_skill_defaults() if default.name == BRAND_SKILL_NAME), None)
     if brand_default is None or not brand_default.is_templated:
         raise ValueError("Managed brand skill template is unavailable")
     return render_brand_skill(
@@ -367,7 +371,7 @@ async def get_artifact_brand_guidance() -> str:
     """Optional authoring guidance, using this session's existing visual reference."""
     from framework.services.tenant_config_service import get_brand_assets
 
-    brand_default = next((default for default in load_skill_defaults() if default.name == "brand"), None)
+    brand_default = next((default for default in load_skill_defaults() if default.name == BRAND_SKILL_NAME), None)
     if brand_default is None or not brand_default.is_templated:
         return ""
     _body, files = render_brand_skill(await get_brand_profile(), await get_brand_assets(), brand_default)

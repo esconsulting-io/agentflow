@@ -8,7 +8,8 @@ from sqlalchemy import text
 
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
 from framework.database.connection import get_database
-from framework.skills.defaults import SkillDefault, load_skill_defaults
+from framework.skills.defaults import load_skill_defaults
+from tests.fixtures.skills import build_skill_default
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("owned_tenant")]
 
@@ -72,13 +73,12 @@ async def test_bootstrap_rejects_missing_tool_for_a_skill_that_must_remain_activ
     if system:
         defaults = load_skill_defaults()
         defaults.append(
-            SkillDefault(
+            build_skill_default(
                 id=skill_id,
                 name=f"upgrade-{skill_id}",
                 description="Upgrade fixture",
                 body="Use the required tool.",
-                default_agents=[],
-                required_tools=["missing_current_tool"],
+                required_tools=("missing_current_tool",),
             )
         )
         monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: defaults)

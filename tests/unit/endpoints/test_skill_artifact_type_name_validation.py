@@ -10,7 +10,8 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.artifact_types import ArtifactTypeCreateRequest
-from app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
+from app.endpoints.skills import SkillUpdateRequest
+from framework.skills.draft import SkillDraftContent
 from framework.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
     MAX_SKILL_FILE_CONTENT_LENGTH,
@@ -35,7 +36,7 @@ pytestmark = [pytest.mark.unit]
     ],
 )
 def test_skill_name_accepts_kebab_case(name: str) -> None:
-    body = SkillCreateRequest(name=name, description="ok")
+    body = SkillDraftContent(name=name, description="ok")
     assert body.name == name
 
 
@@ -54,17 +55,17 @@ def test_skill_name_accepts_kebab_case(name: str) -> None:
 )
 def test_skill_name_rejects_invalid(name: str) -> None:
     with pytest.raises(ValidationError):
-        SkillCreateRequest(name=name, description="ok")
+        SkillDraftContent(name=name, description="ok")
 
 
 def test_skill_create_rejects_whitespace_only_description() -> None:
     with pytest.raises(ValidationError):
-        SkillCreateRequest(name="my-skill", description="   ")
+        SkillDraftContent(name="my-skill", description="   ")
 
 
 def test_skill_create_rejects_padded_description() -> None:
     with pytest.raises(ValidationError):
-        SkillCreateRequest(name="my-skill", description=" ok ")
+        SkillDraftContent(name="my-skill", description=" ok ")
 
 
 def test_skill_update_rejects_whitespace_only_description() -> None:
@@ -79,7 +80,7 @@ def test_skill_update_rejects_padded_description() -> None:
 
 def test_skill_body_size_is_bounded() -> None:
     with pytest.raises(ValidationError):
-        SkillCreateRequest(
+        SkillDraftContent(
             name="my-skill",
             description="ok",
             body="x" * (MAX_SKILL_BODY_LENGTH + 1),
@@ -88,7 +89,7 @@ def test_skill_body_size_is_bounded() -> None:
 
 def test_skill_support_file_content_size_is_bounded() -> None:
     with pytest.raises(ValidationError):
-        SkillCreateRequest(
+        SkillDraftContent(
             name="my-skill",
             description="ok",
             files={"references/huge.md": "x" * (MAX_SKILL_FILE_CONTENT_LENGTH + 1)},
@@ -132,12 +133,12 @@ def test_artifact_type_name_rejects_invalid(name: str) -> None:
 
 
 def test_skill_tags_default_to_empty_list() -> None:
-    body = SkillCreateRequest(name="my-skill", description="ok")
+    body = SkillDraftContent(name="my-skill", description="ok")
     assert body.tags == []
 
 
 def test_skill_tags_accept_kebab_case() -> None:
-    body = SkillCreateRequest(
+    body = SkillDraftContent(
         name="my-skill",
         description="ok",
         tags=["email", "drafting", "agent-playbook"],
@@ -160,24 +161,24 @@ def test_skill_tags_accept_kebab_case() -> None:
 )
 def test_skill_tags_reject_invalid_shape(tag: str) -> None:
     with pytest.raises(ValidationError):
-        SkillCreateRequest(name="my-skill", description="ok", tags=[tag])
+        SkillDraftContent(name="my-skill", description="ok", tags=[tag])
 
 
 def test_skill_tags_reject_too_many() -> None:
     too_many = [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL + 1)]
     with pytest.raises(ValidationError):
-        SkillCreateRequest(name="my-skill", description="ok", tags=too_many)
+        SkillDraftContent(name="my-skill", description="ok", tags=too_many)
 
 
 def test_skill_tags_reject_duplicates() -> None:
     with pytest.raises(ValidationError):
-        SkillCreateRequest(name="my-skill", description="ok", tags=["email", "email"])
+        SkillDraftContent(name="my-skill", description="ok", tags=["email", "email"])
 
 
 def test_skill_tags_reject_too_long() -> None:
     long_tag = "a" * (MAX_TAG_LENGTH + 1)
     with pytest.raises(ValidationError):
-        SkillCreateRequest(name="my-skill", description="ok", tags=[long_tag])
+        SkillDraftContent(name="my-skill", description="ok", tags=[long_tag])
 
 
 def test_skill_update_tags_none_means_leave_unchanged() -> None:

@@ -170,6 +170,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
         tags=["brand"],
         required_tools=["load_skill"],
         required_artifacts=[],
+        required_skills=[],
         frontmatter={"license": "MIT", "metadata": {"author": "example"}},
         is_templated=True,
     )
@@ -201,6 +202,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
             "tags": ["brand"],
             "required_tools": ["load_skill"],
             "required_artifacts": [],
+            "required_skills": [],
             "frontmatter": {"license": "MIT", "metadata": {"author": "example"}},
             "files": {"SKILL.md": "Rendered brand"},
             "is_system_skill": True,
