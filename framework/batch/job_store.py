@@ -3069,7 +3069,9 @@ async def recover_stale_async_jobs(
                           AND jobs.status = 'processing'
                           AND jobs.started_at = candidates.started_at
                           AND jobs.lease_expires_at < :now
-                        RETURNING jobs.id
+                        RETURNING jobs.id, jobs.status, jobs.started_at, jobs.completed_at, jobs.claim_token,
+                                  jobs.claim_started_at, jobs.lease_expires_at, jobs.heartbeat_at,
+                                  jobs.abandonment_reason, jobs.metadata
                         """
                     ),
                     {
@@ -3078,7 +3080,8 @@ async def recover_stale_async_jobs(
                         "now": now,
                     },
                 )
-                requeued_job_ids = {str(requeued_row.id) for requeued_row in requeue_result.fetchall()}
+                requeued_job_rows = requeue_result.mappings().all()
+                requeued_job_ids = {str(requeued_row["id"]) for requeued_row in requeued_job_rows}
                 skipped_requeue_ids = {candidate.job_id for candidate in requeue_candidates} - requeued_job_ids
                 for skipped_job_id in sorted(skipped_requeue_ids):
                     logger.info(f"Skipping stale job {skipped_job_id} — started_at changed (worker still alive?)")
@@ -3097,6 +3100,12 @@ async def recover_stale_async_jobs(
                         ),
                         {"job_ids": sorted(requeued_job_ids)},
                     )
+                    reclaimed_sub_agent_ids = {
+                        candidate.job_id
+                        for candidate in requeue_candidates
+                        if candidate.job_id in requeued_job_ids
+                        and candidate.metadata.get("operation") == "sub_agent_async"
+                    }
                     requeued_part_ids = sorted(
                         {
                             execution_call[1]
@@ -3106,6 +3115,36 @@ async def recover_stale_async_jobs(
                             and (execution_call := candidate.execution_call()) is not None
                         }
                     )
+                    if reclaimed_sub_agent_ids:
+                        # Match canonical completion's conversation-before-request lock order. Include
+                        # metadata conversations even when the owner request row is already missing.
+                        reclaimed_conversation_ids = sorted(
+                            {
+                                candidate.config["conversation_id"]
+                                for candidate in requeue_candidates
+                                if candidate.job_id in reclaimed_sub_agent_ids
+                                and isinstance(candidate.config.get("conversation_id"), str)
+                                and candidate.config["conversation_id"]
+                                and candidate.config["conversation_id"] == candidate.config["conversation_id"].strip()
+                            }
+                        )
+                        await session.execute(
+                            sa.text(
+                                """
+                                SELECT conversations.id
+                                FROM conversations
+                                WHERE conversations.id = ANY(CAST(:conversation_ids AS VARCHAR(255)[]))
+                                   OR conversations.id IN (
+                                       SELECT conversation_id
+                                       FROM conversation_parts
+                                       WHERE id = ANY(CAST(:part_ids AS VARCHAR(255)[]))
+                                   )
+                                ORDER BY conversations.id
+                                FOR UPDATE
+                                """
+                            ),
+                            {"conversation_ids": reclaimed_conversation_ids, "part_ids": requeued_part_ids},
+                        )
                     if requeued_part_ids:
                         await session.execute(
                             sa.text(
@@ -3117,6 +3156,37 @@ async def recover_stale_async_jobs(
                             ),
                             {"part_ids": requeued_part_ids},
                         )
+
+                    reclaimed_sub_agent_rows = [
+                        row for row in requeued_job_rows if str(row["id"]) in reclaimed_sub_agent_ids
+                    ]
+                    if reclaimed_sub_agent_rows:
+                        from framework.services.response_write_fences import (
+                            _RECLAIMED_NESTED_REQUEST_ERROR,
+                            _RECLAIMED_NESTED_REQUEST_METADATA,
+                            load_reclaimed_sub_agent_nested_requests_in_session,
+                            reclaimed_sub_agent_nested_request_settlement_in_session,
+                        )
+
+                        nested_request_sources = await load_reclaimed_sub_agent_nested_requests_in_session(
+                            session, reclaimed_sub_agent_rows, completed_at=now
+                        )
+                        for source in nested_request_sources:
+                            async with reclaimed_sub_agent_nested_request_settlement_in_session(
+                                session, source
+                            ) as completed_at:
+                                completed_part = await ExecutionService.complete_execution_part(
+                                    part_id=source.request_id,
+                                    output_data=None,
+                                    error_info=_RECLAIMED_NESTED_REQUEST_ERROR,
+                                    status="failed",
+                                    extra_metadata=_RECLAIMED_NESTED_REQUEST_METADATA,
+                                    completed_at=completed_at,
+                                    session=session,
+                                )
+                            if completed_part is None:
+                                raise ValueError(f"Reclaimed nested execution part not found: {source.request_id}")
+                            changed_conversations.add((source.tenant_name, source.conversation_id))
                     recovered += len(requeued_job_ids)
 
             terminal_job_ids: set[str] = set()

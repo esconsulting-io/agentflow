@@ -727,6 +727,306 @@ async def test_async_recovery_requeues_unfinished_attempt_and_fences_old_worker(
 
 
 @pytest.mark.asyncio
+async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processing_tenant: str) -> None:
+    """A reclaimed child retires interrupted waits without overwriting durable completions or siblings."""
+    from uuid import uuid4
+
+    from framework.batch.job_store import (
+        TOOL_ASYNC_JOB_ID_PREFIX,
+        async_job_id as build_async_job_id,
+        sub_agent_async_job_id,
+    )
+    from framework.database.base import ConversationPartData
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.services.conversation_root_turn_service import bind_root_turn
+    from framework.services.conversation_service import ConversationService
+    from framework.services.execution_contract import build_execution_response_part_id
+    from framework.services.execution_service import ExecutionService
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART, register_default_outbox_handlers
+    from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
+    from framework.utils.conversation_serializer import hold_root_turn
+
+    register_default_outbox_handlers()
+    db = await get_database()
+    conversation_id: str | None = None
+    job_ids: list[str] = []
+    outbox_ids: list[str] = []
+    try:
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=_TEST_USER_ID,
+            title="Reclaimed nested settlement",
+        )
+        conversation_id = conversation.id
+        child_call_id = f"child_{uuid4().hex}"
+
+        async def start_nested_request(
+            label: str,
+            *,
+            parent_call_id: str,
+            root_id: str,
+            tool_name: str = "test_tool",
+        ):
+            call_id = f"{label}_{uuid4().hex}"
+            return await ExecutionService.start_execution_part(
+                call_id=call_id,
+                conversation_id=conversation_id,
+                tool_name=tool_name,
+                part_type="tool_request",
+                input_data={"label": label},
+                parent_call_id=parent_call_id,
+                root_call_id=root_id,
+                seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+            )
+
+        wrong_root_call_id = f"other_root_{uuid4().hex}"
+        wrong_root_run = await ConversationService.create_run(
+            conversation_id=conversation_id,
+            root_call_id=wrong_root_call_id,
+            user_id=_TEST_USER_ID,
+        )
+        async with hold_root_turn(
+            tenant_id=processing_tenant,
+            conversation_id=conversation_id,
+            run_id=wrong_root_run.id,
+        ) as wrong_root_lease:
+            with bind_root_turn(wrong_root_lease):
+                wrong_root = await start_nested_request(
+                    "wrong_root",
+                    parent_call_id=child_call_id,
+                    root_id=wrong_root_call_id,
+                )
+                await ConversationService.finalize_run(wrong_root_run.id, status="completed")
+
+        root_call_id = f"root_{uuid4().hex}"
+        run = await ConversationService.create_run(
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            user_id=_TEST_USER_ID,
+        )
+
+        async with hold_root_turn(
+            tenant_id=processing_tenant,
+            conversation_id=conversation_id,
+            run_id=run.id,
+        ) as lease:
+            with bind_root_turn(lease):
+                await ExecutionService.start_execution_part(
+                    call_id=child_call_id,
+                    conversation_id=conversation_id,
+                    tool_name="ResearchAgent",
+                    part_type="sub_agent_request",
+                    input_data={"task": "Run nested work"},
+                    parent_call_id=root_call_id,
+                    root_call_id=root_call_id,
+                    seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                )
+                child_job_id = sub_agent_async_job_id(conversation_id, child_call_id)
+                job_ids.append(child_job_id)
+                runtime_scope = RuntimeScopeSnapshot(
+                    runtime_provider=None,
+                    runtime_scope_path=(),
+                    runtime_effective_config={"explicit_null": None},
+                    runtime_context={"explicit_null": None},
+                )
+                child_claim = await create_claimed_job(
+                    child_job_id,
+                    _TEST_USER_ID,
+                    [{"task": "Run nested work"}],
+                    JobMetadata(
+                        operation="sub_agent_async",
+                        tenant_id=processing_tenant,
+                        config={
+                            "conversation_id": conversation_id,
+                            "tool_call_id": child_call_id,
+                            "tool_name": "ResearchAgent",
+                            "parent_call_id": root_call_id,
+                            "root_call_id": root_call_id,
+                        },
+                        runtime_scope_snapshot=runtime_scope,
+                    ),
+                )
+
+                interrupted = await start_nested_request(
+                    "interrupted",
+                    parent_call_id=child_call_id,
+                    root_id=root_call_id,
+                    tool_name="message_parent",
+                )
+                assert interrupted.call_id != interrupted.parent_call_id
+                finished = await start_nested_request("finished", parent_call_id=child_call_id, root_id=root_call_id)
+                await ExecutionService.complete_execution_part(finished.id, output_data={"saved": True})
+                finished_before = await db.get_conversation_part(
+                    build_execution_response_part_id(finished.id), conversation_id=conversation_id
+                )
+
+                pending = await start_nested_request("pending", parent_call_id=child_call_id, root_id=root_call_id)
+                pending_payload = {
+                    # Current producers persist this exact payload under the protected envelope's `intent`.
+                    "part_id": pending.id,
+                    "output_data": {"saved": "by the pending intent"},
+                    "error_info": None,
+                    "status": "completed",
+                    "extra_metadata": {"source": "durable_outbox"},
+                    "completed_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+                }
+                pending_outbox_id = await enqueue_outbox(
+                    HANDLER_COMPLETE_EXECUTION_PART,
+                    pending_payload,
+                    apply_inline=False,
+                )
+                outbox_ids.append(pending_outbox_id)
+                async with db.async_session_factory() as session:
+                    pending_envelope = await session.scalar(
+                        sa.text("SELECT payload FROM persistence_outbox WHERE id::text = :id"),
+                        {"id": pending_outbox_id},
+                    )
+                assert pending_envelope["intent"]["part_id"] == pending.id
+                assert "conversation_id" not in pending_envelope["intent"]
+
+                async_owned = await start_nested_request(
+                    "async_owned", parent_call_id=child_call_id, root_id=root_call_id
+                )
+                independent_job_id = build_async_job_id(TOOL_ASYNC_JOB_ID_PREFIX, conversation_id, async_owned.call_id)
+                job_ids.append(independent_job_id)
+                independent_claim = await create_claimed_job(
+                    independent_job_id,
+                    _TEST_USER_ID,
+                    [{"input": "independent work"}],
+                    JobMetadata(
+                        operation="tool_async",
+                        tenant_id=processing_tenant,
+                        config={
+                            "conversation_id": conversation_id,
+                            "tool_call_id": async_owned.call_id,
+                            "tool_name": async_owned.tool_name,
+                            "parent_call_id": child_call_id,
+                            "root_call_id": root_call_id,
+                        },
+                    ),
+                )
+
+                other_child_call_id = f"other_child_{uuid4().hex}"
+                other_child = await ExecutionService.start_execution_part(
+                    call_id=other_child_call_id,
+                    conversation_id=conversation_id,
+                    tool_name="OtherAgent",
+                    part_type="sub_agent_request",
+                    input_data={"task": "Other child"},
+                    parent_call_id=root_call_id,
+                    root_call_id=root_call_id,
+                    seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                )
+                other_nested = await start_nested_request(
+                    "other_nested", parent_call_id=other_child_call_id, root_id=root_call_id
+                )
+                child_message = ConversationPartData(
+                    id=f"child_message_{uuid4().hex}",
+                    conversation_id=conversation_id,
+                    part_type="agent_text",
+                    seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                    call_id=child_call_id,
+                    parent_call_id=child_call_id,
+                    root_call_id=root_call_id,
+                    content="The durable question was already sent.",
+                    status="completed",
+                    extra_metadata={"message_kind": "child_agent_message", "message_mode": "send_and_wait"},
+                )
+                await db.create_conversation_part(child_message)
+                await ConversationService.finalize_run(run.id, status="completed")
+
+        await _expire(child_job_id)
+        assert await recover_stale_async_jobs(tenant_id=processing_tenant) == 1
+        child_job = await _job_row(child_job_id)
+        assert child_job["status"] == "queued"
+        assert child_job["metadata"]["runtime_scope_snapshot"] == runtime_scope.to_payload()
+        assert not await mark_completed(child_claim)
+
+        interrupted_request = await db.get_conversation_part(interrupted.id, conversation_id=conversation_id)
+        interrupted_response = await db.get_conversation_part(
+            build_execution_response_part_id(interrupted.id), conversation_id=conversation_id
+        )
+        assert interrupted_request.status == interrupted_response.status == "failed"
+        assert interrupted_response.output_data is None
+        assert interrupted_response.error_info == {
+            "error_type": "ExecutionInterrupted",
+            "message": "Tool execution interrupted when its owning worker lease expired.",
+        }
+        assert interrupted_response.extra_metadata == {"completed_at_source": "stale_recovery_sweep"}
+
+        assert (
+            await db.get_conversation_part(
+                build_execution_response_part_id(finished.id), conversation_id=conversation_id
+            )
+            == finished_before
+        )
+        pending_before_replay = await db.get_conversation_part(pending.id, conversation_id=conversation_id)
+        assert pending_before_replay.status == "running"
+        assert (
+            await db.get_conversation_part(
+                build_execution_response_part_id(pending.id), conversation_id=conversation_id
+            )
+            is None
+        )
+        async_row = await _job_row(independent_job_id)
+        assert async_row["status"] == "processing"
+        assert str(async_row["claim_token"]) == str(independent_claim.token)
+        assert (await db.get_conversation_part(async_owned.id, conversation_id=conversation_id)).status == "running"
+        assert (await db.get_conversation_part(other_child.id, conversation_id=conversation_id)).status == "running"
+        assert (await db.get_conversation_part(other_nested.id, conversation_id=conversation_id)).status == "running"
+        assert (await db.get_conversation_part(wrong_root.id, conversation_id=conversation_id)).status == "running"
+        assert (await db.get_conversation_part(child_message.id, conversation_id=conversation_id)).content == (
+            "The durable question was already sent."
+        )
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    sa.text("SELECT COUNT(*) FROM persistence_outbox WHERE id::text = :id"),
+                    {"id": pending_outbox_id},
+                )
+                == 1
+            )
+
+        assert await recover_stale_async_jobs(tenant_id=processing_tenant) == 0
+        assert (
+            await db.get_conversation_part(
+                build_execution_response_part_id(interrupted.id), conversation_id=conversation_id
+            )
+            == interrupted_response
+        )
+        await _apply_with_claim(pending_outbox_id, HANDLER_COMPLETE_EXECUTION_PART, {})
+        assert (await db.get_conversation_part(pending.id, conversation_id=conversation_id)).status == "completed"
+        pending_response = await db.get_conversation_part(
+            build_execution_response_part_id(pending.id), conversation_id=conversation_id
+        )
+        assert pending_response.status == "completed"
+        assert pending_response.output_data == {"saved": "by the pending intent"}
+        assert pending_response.error_info is None
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    sa.text("SELECT COUNT(*) FROM persistence_outbox WHERE id::text = :id"),
+                    {"id": pending_outbox_id},
+                )
+                == 0
+            )
+    finally:
+        async with db.async_session_factory() as session:
+            if outbox_ids:
+                await session.execute(
+                    sa.text("DELETE FROM persistence_outbox WHERE id::text = ANY(CAST(:ids AS TEXT[]))"),
+                    {"ids": outbox_ids},
+                )
+            if job_ids:
+                await session.execute(
+                    sa.text("DELETE FROM batch_jobs WHERE id = ANY(CAST(:ids AS VARCHAR(255)[]))"),
+                    {"ids": job_ids},
+                )
+            if conversation_id is not None:
+                await session.execute(sa.text("DELETE FROM conversations WHERE id = :id"), {"id": conversation_id})
+            await session.commit()
+
+
+@pytest.mark.asyncio
 async def test_expired_self_managed_job_is_failed_not_replayed(batch_job_id: str) -> None:
     await create_job(
         batch_job_id,

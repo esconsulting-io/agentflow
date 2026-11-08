@@ -6,7 +6,7 @@ only their admitted issuer; replay never installs a live root lease.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -109,6 +109,13 @@ def _identity(value: Any) -> str:
     if not isinstance(value, str) or not value or value != value.strip() or len(value) > 255:
         raise ValueError("Writer identity must be an exact nonempty bounded string")
     return value
+
+
+_RECLAIMED_NESTED_REQUEST_ERROR = {
+    "error_type": "ExecutionInterrupted",
+    "message": "Tool execution interrupted when its owning worker lease expired.",
+}
+_RECLAIMED_NESTED_REQUEST_METADATA = {"completed_at_source": "stale_recovery_sweep"}
 
 
 def _lost(message: str):
@@ -741,8 +748,37 @@ class _TerminalJobSettlement:
     part_type: str
 
 
+@dataclass(frozen=True, slots=True)
+class _ReclaimedNestedRequestSource:
+    session: Any
+    transaction: Any
+    tenant_name: str
+    job_id: str
+    job_metadata_json: bytes
+    conversation_id: str
+    scope_partition_key: str | None
+    request_id: str
+    call_id: str
+    parent_call_id: str
+    job_parent_call_id: str | None
+    root_call_id: str | None
+    tool_name: str
+    job_tool_name: str
+    completed_at: datetime
+    response_json: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class _ReclaimedNestedRequestSettlement:
+    source: _ReclaimedNestedRequestSource
+    response_id: str
+
+
 _terminal_job_settlement: ContextVar[_TerminalJobSettlement | None] = ContextVar(
     "terminal_job_settlement", default=None
+)
+_reclaimed_nested_request_settlement: ContextVar[_ReclaimedNestedRequestSettlement | None] = ContextVar(
+    "reclaimed_nested_request_settlement", default=None
 )
 
 
@@ -836,6 +872,230 @@ async def load_recovered_job_settlements_in_session(
             status,
             as_utc_naive(completed_at),
             canonical_json_bytes(response),
+        )
+    return sources
+
+
+async def load_reclaimed_sub_agent_nested_requests_in_session(
+    session: Any, reclaimed_jobs: Sequence[Mapping[str, Any]], *, completed_at: datetime
+) -> list[_ReclaimedNestedRequestSource]:
+    """Load nested requests using only rows returned by this transaction's reclaim UPDATE."""
+    from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, async_job_id
+    from framework.services.execution_contract import build_execution_part_id
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.utils.datetime_utils import as_utc_naive
+
+    transaction = _settlement_transaction(session)
+    tenant_name = _identity(resolved_tenant_name())
+    job_ids = [_identity(row["id"]) for row in reclaimed_jobs]
+    if len(job_ids) != len(set(job_ids)):
+        raise _lost("Reclaimed nested settlement requires exact unique job IDs")
+    if not job_ids:
+        return []
+
+    scopes: list[dict[str, Any]] = []
+    for row in sorted(reclaimed_jobs, key=lambda row: row["id"]):
+        metadata = row["metadata"]
+        config = metadata.get("config") if isinstance(metadata, dict) else None
+        if not isinstance(metadata, dict) or metadata.get("operation") != "sub_agent_async":
+            raise _lost("Reclaimed nested settlement received a non-sub-agent job")
+        if (
+            row["status"] != "queued"
+            or row["started_at"] is not None
+            or row["completed_at"] is not None
+            or row["claim_token"] is not None
+            or row["claim_started_at"] is not None
+            or row["lease_expires_at"] is not None
+            or row["heartbeat_at"] is not None
+            or row["abandonment_reason"] != "lease_expired"
+            or metadata.get("tenant_id") != tenant_name
+            or not isinstance(config, dict)
+        ):
+            raise _lost("Reclaimed sub-agent job no longer matches its queued recovery evidence")
+
+        conversation_id = _identity(config.get("conversation_id"))
+        call_id = _identity(config.get("tool_call_id"))
+        tool_name = _identity(config.get("tool_name"))
+        parent_call_id = None if config.get("parent_call_id") is None else _identity(config["parent_call_id"])
+        root_call_id = None if config.get("root_call_id") is None else _identity(config["root_call_id"])
+        scope_partition_key = config.get("scope_partition_key")
+        if (
+            "scope_partition_key" in config
+            and scope_partition_key is not None
+            and (
+                not isinstance(scope_partition_key, str)
+                or not scope_partition_key
+                or scope_partition_key != scope_partition_key.strip()
+            )
+        ):
+            raise _lost("Reclaimed sub-agent scope partition is malformed")
+        if row["id"] != async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, conversation_id, call_id):
+            raise _lost("Reclaimed sub-agent job does not identify its execution request")
+        scopes.append(
+            {
+                "job_id": row["id"],
+                "metadata_json": canonical_json_bytes(metadata),
+                "conversation_id": conversation_id,
+                "call_id": call_id,
+                "parent_call_id": parent_call_id,
+                "root_call_id": root_call_id,
+                "tool_name": tool_name,
+                "scope_partition_key": scope_partition_key,
+                "scope_partition_key_present": "scope_partition_key" in config,
+                "owner_request_id": build_execution_part_id(conversation_id, call_id),
+            }
+        )
+
+    conversation_ids = sorted({scope["conversation_id"] for scope in scopes})
+    conversation_rows = await session.execute(
+        sa.text(
+            "SELECT id, scope_partition_key FROM conversations "
+            "WHERE id = ANY(CAST(:ids AS VARCHAR(255)[])) ORDER BY id FOR UPDATE"
+        ),
+        {"ids": conversation_ids},
+    )
+    conversations_by_id = {row.id: row.scope_partition_key for row in conversation_rows.fetchall()}
+    for scope in scopes:
+        if scope["scope_partition_key_present"] and scope["scope_partition_key"] != conversations_by_id.get(
+            scope["conversation_id"]
+        ):
+            raise _lost("Reclaimed sub-agent job belongs to another conversation scope partition")
+    scopes = [scope for scope in scopes if scope["conversation_id"] in conversations_by_id]
+    if not scopes:
+        return []
+
+    owner_result = await session.execute(
+        sa.text("""
+        SELECT scopes.job_id
+        FROM unnest(
+            CAST(:job_ids AS VARCHAR(255)[]),
+            CAST(:conversation_ids AS VARCHAR(255)[]),
+            CAST(:owner_request_ids AS VARCHAR(255)[]),
+            CAST(:call_ids AS VARCHAR(255)[]),
+            CAST(:parent_call_ids AS VARCHAR(255)[]),
+            CAST(:root_call_ids AS VARCHAR(255)[]),
+            CAST(:tool_names AS VARCHAR(255)[])
+        ) AS scopes(job_id, conversation_id, owner_request_id, call_id, parent_call_id, root_call_id, tool_name)
+        JOIN conversation_parts AS owner
+          ON owner.id = scopes.owner_request_id
+         AND owner.conversation_id = scopes.conversation_id
+         AND owner.call_id = scopes.call_id
+         AND owner.parent_call_id IS NOT DISTINCT FROM scopes.parent_call_id
+         AND owner.root_call_id IS NOT DISTINCT FROM scopes.root_call_id
+         AND owner.tool_name = scopes.tool_name
+        WHERE owner.part_type = 'sub_agent_request' AND owner.status = 'queued'
+        ORDER BY owner.conversation_id, owner.seq, owner.id
+        FOR UPDATE OF owner
+        """),
+        {
+            "job_ids": [scope["job_id"] for scope in scopes],
+            "conversation_ids": [scope["conversation_id"] for scope in scopes],
+            "owner_request_ids": [scope["owner_request_id"] for scope in scopes],
+            "call_ids": [scope["call_id"] for scope in scopes],
+            "parent_call_ids": [scope["parent_call_id"] for scope in scopes],
+            "root_call_ids": [scope["root_call_id"] for scope in scopes],
+            "tool_names": [scope["tool_name"] for scope in scopes],
+        },
+    )
+    valid_job_ids = {row.job_id for row in owner_result.fetchall()}
+    scopes = [scope for scope in scopes if scope["job_id"] in valid_job_ids]
+    if not scopes:
+        return []
+
+    rows = (
+        (
+            await session.execute(
+                sa.text("""
+            SELECT scopes.job_id, scopes.parent_call_id, scopes.root_call_id,
+                   p.id, p.conversation_id, p.call_id, p.tool_name
+            FROM unnest(
+                CAST(:job_ids AS VARCHAR(255)[]),
+                CAST(:conversation_ids AS VARCHAR(255)[]),
+                CAST(:parent_call_ids AS VARCHAR(255)[]),
+                CAST(:root_call_ids AS VARCHAR(255)[])
+            ) AS scopes(job_id, conversation_id, parent_call_id, root_call_id)
+            JOIN conversation_parts AS p
+              ON p.conversation_id = scopes.conversation_id
+             AND p.parent_call_id = scopes.parent_call_id
+             AND p.root_call_id IS NOT DISTINCT FROM scopes.root_call_id
+            WHERE p.part_type = 'tool_request'
+              AND p.status = 'running'
+              AND p.replaced_at IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM conversation_parts AS response
+                  WHERE response.id = p.id || '__response'
+                    AND response.status IN ('completed', 'failed', 'cancelled')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM persistence_outbox AS completion
+                  WHERE completion.handler = :completion_handler
+                    AND completion.payload->'intent'->>'part_id' = p.id
+                    AND (
+                        completion.payload->'intent'->>'conversation_id' IS NULL
+                        OR completion.payload->'intent'->>'conversation_id' = p.conversation_id
+                    )
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM batch_jobs AS independent
+                  WHERE independent.metadata->>'operation' = 'tool_async'
+                    AND independent.metadata->'config'->>'conversation_id' = p.conversation_id
+                    AND independent.metadata->'config'->>'tool_call_id' = p.call_id
+              )
+            ORDER BY p.conversation_id, p.seq, p.id
+            FOR UPDATE OF p
+            """),
+                {
+                    "job_ids": [scope["job_id"] for scope in scopes],
+                    "conversation_ids": [scope["conversation_id"] for scope in scopes],
+                    "parent_call_ids": [scope["call_id"] for scope in scopes],
+                    "root_call_ids": [scope["root_call_id"] for scope in scopes],
+                    "completion_handler": HANDLER_COMPLETE_EXECUTION_PART,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+
+    completed_at = as_utc_naive(completed_at)
+    response_json = canonical_json_bytes(
+        {
+            "status": "failed",
+            "output_data": None,
+            "error_info": _RECLAIMED_NESTED_REQUEST_ERROR,
+            "extra_metadata": _RECLAIMED_NESTED_REQUEST_METADATA,
+        }
+    )
+    scopes_by_job_id = {scope["job_id"]: scope for scope in scopes}
+    sources: list[_ReclaimedNestedRequestSource] = []
+    for row in rows:
+        scope = scopes_by_job_id[row["job_id"]]
+        if (
+            row["conversation_id"] != scope["conversation_id"]
+            or row["parent_call_id"] != scope["call_id"]
+            or row["root_call_id"] != scope["root_call_id"]
+            or row["id"] != build_execution_part_id(row["conversation_id"], row["call_id"])
+        ):
+            raise _lost("Nested request does not match its reclaimed sub-agent scope")
+        sources.append(
+            _ReclaimedNestedRequestSource(
+                session=session,
+                transaction=transaction,
+                tenant_name=tenant_name,
+                job_id=row["job_id"],
+                job_metadata_json=scope["metadata_json"],
+                conversation_id=row["conversation_id"],
+                scope_partition_key=conversations_by_id[row["conversation_id"]],
+                request_id=row["id"],
+                call_id=row["call_id"],
+                parent_call_id=row["parent_call_id"],
+                job_parent_call_id=scope["parent_call_id"],
+                root_call_id=row["root_call_id"],
+                tool_name=_identity(row["tool_name"]),
+                job_tool_name=scope["tool_name"],
+                completed_at=completed_at,
+                response_json=response_json,
+            )
         )
     return sources
 
@@ -993,6 +1253,68 @@ async def recovered_job_settlement_in_session(
         yield completed_at
 
 
+@asynccontextmanager
+async def reclaimed_sub_agent_nested_request_settlement_in_session(
+    session: Any, source: _ReclaimedNestedRequestSource
+) -> AsyncIterator[datetime]:
+    """Authorize one exact nested request from a successful same-transaction reclaim."""
+    from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, async_job_id
+    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+
+    if (
+        not isinstance(source, _ReclaimedNestedRequestSource)
+        or source.session is not session
+        or source.transaction is not _settlement_transaction(session)
+        or source.tenant_name != resolved_tenant_name()
+        or _terminal_job_settlement.get() is not None
+        or _reclaimed_nested_request_settlement.get() is not None
+    ):
+        raise _lost("Nested recovery settlement cannot adopt another transaction, tenant or frame")
+    metadata = json.loads(source.job_metadata_json)
+    config = metadata.get("config") if isinstance(metadata, dict) else None
+    parent_call_id = (
+        None
+        if not isinstance(config, dict) or config.get("parent_call_id") is None
+        else _identity(config["parent_call_id"])
+    )
+    root_call_id = (
+        None
+        if not isinstance(config, dict) or config.get("root_call_id") is None
+        else _identity(config["root_call_id"])
+    )
+    if (
+        not isinstance(metadata, dict)
+        or canonical_json_bytes(metadata) != source.job_metadata_json
+        or metadata.get("tenant_id") != source.tenant_name
+        or metadata.get("operation") != "sub_agent_async"
+        or not isinstance(config, dict)
+        or _identity(config.get("conversation_id")) != source.conversation_id
+        or _identity(config.get("tool_call_id")) != source.parent_call_id
+        or _identity(config.get("tool_name")) != source.job_tool_name
+        or parent_call_id != source.job_parent_call_id
+        or root_call_id != source.root_call_id
+        or ("scope_partition_key" in config and config["scope_partition_key"] != source.scope_partition_key)
+        or source.job_id != async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, source.conversation_id, config["tool_call_id"])
+        or source.request_id != build_execution_part_id(source.conversation_id, source.call_id)
+        or source.response_json
+        != canonical_json_bytes(
+            {
+                "status": "failed",
+                "output_data": None,
+                "error_info": _RECLAIMED_NESTED_REQUEST_ERROR,
+                "extra_metadata": _RECLAIMED_NESTED_REQUEST_METADATA,
+            }
+        )
+    ):
+        raise _lost("Nested recovery evidence does not match its exact reclaimed scope")
+    frame = _ReclaimedNestedRequestSettlement(source, build_execution_response_part_id(source.request_id))
+    token = _reclaimed_nested_request_settlement.set(frame)
+    try:
+        yield source.completed_at
+    finally:
+        _reclaimed_nested_request_settlement.reset(token)
+
+
 async def fence_execution_completion_in_session(
     session: Any,
     request: Any,
@@ -1000,11 +1322,42 @@ async def fence_execution_completion_in_session(
     request_updates: dict[str, Any],
     response_updates: dict[str, Any],
 ) -> None:
-    """Terminal cleanup settles only its exact pair; other writes need their actual writer."""
-    frame = _terminal_job_settlement.get()
-    if frame is None:
+    """Recovery settles only its exact pair; other completions need their actual writer."""
+    terminal_frame = _terminal_job_settlement.get()
+    reclaimed_frame = _reclaimed_nested_request_settlement.get()
+    if terminal_frame is None and reclaimed_frame is None:
         await fence_part_writer_in_session(session, request)
         return
+
+    if terminal_frame is not None and reclaimed_frame is not None:
+        raise _lost("Execution completion cannot combine settlement authorities")
+    if reclaimed_frame is not None:
+        source = reclaimed_frame.source
+        if (
+            source.session is not session
+            or source.transaction is not _settlement_transaction(session)
+            or source.tenant_name != resolved_tenant_name()
+            or request.id != source.request_id
+            or response_id != reclaimed_frame.response_id
+            or request.conversation_id != source.conversation_id
+            or request.call_id != source.call_id
+            or request.root_call_id != source.root_call_id
+            or request.parent_call_id != source.parent_call_id
+            or request.tool_name != source.tool_name
+            or request.part_type != "tool_request"
+            or set(request_updates) != {"status", "completed_at"}
+            or request_updates.get("status") != "failed"
+            or request_updates.get("completed_at") != source.completed_at
+            or response_updates.get("completed_at") != source.completed_at
+            or canonical_json_bytes({key: value for key, value in response_updates.items() if key != "completed_at"})
+            != source.response_json
+        ):
+            raise _lost("Nested recovery cannot authorize this transaction, target or payload")
+        return
+
+    if terminal_frame is None:
+        raise _lost("Terminal settlement frame is missing")
+    frame = terminal_frame
     source = frame.source
     if (
         source.session is not session
