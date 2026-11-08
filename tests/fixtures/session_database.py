@@ -7,14 +7,15 @@ catalog sync to it, and points ``DATABASE_URL``, ``TENANT`` and the budget and
 runtime-session test URLs at it before any test module is imported. It is
 dropped at unconfigure.
 
-``install_connection_guard`` wraps every asyncpg and psycopg connect in the
-process (SQLAlchemy engines and pools go through them). A connect succeeds only
-to a database this process created with ``TenantProvisioner.create_database``
-(the session database and every ``processing-test-*``, ``isolation-*`` and
-similar fixture database), or to the server's ``postgres`` maintenance
-database, which the provisioner uses to create and drop those. Anything else - a developer's live
-tenant, a pre-existing CI database, a hard-coded tenant name - raises
-``UnprovisionedDatabaseError`` before a socket is opened.
+``install_connection_guard`` wraps the public asyncpg and psycopg connect
+entrypoints in the process (SQLAlchemy engines and pools go through them). A
+connect succeeds only to a database this process created with
+``TenantProvisioner.create_database`` (the session database and every
+``processing-test-*``, ``isolation-*`` and similar fixture database). The
+provisioner's captured admin factories are private to its explicit create/drop
+operations. Anything else - a developer's live tenant, a pre-existing CI
+database, a hard-coded tenant name - raises ``UnprovisionedDatabaseError``
+before a socket is opened.
 """
 
 from __future__ import annotations
@@ -40,7 +41,6 @@ from framework.database.tenant_provisioning import TenantProvisioner
 SESSION_TENANT = f"test-session-{uuid.uuid4().hex[:12]}"
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_MAINTENANCE_DATABASE = "postgres"
 _provisioned_databases: set[str] = set()
 
 
@@ -54,7 +54,7 @@ def record_provisioned_database(database: str) -> None:
 
 
 def _require_provisioned(database: str | None) -> None:
-    if database in _provisioned_databases or database == _MAINTENANCE_DATABASE:
+    if database in _provisioned_databases:
         return
     raise UnprovisionedDatabaseError(
         f"Refusing to connect to database {database!r}: this pytest process did not create it. Tests may only "
@@ -65,6 +65,10 @@ def _require_provisioned(database: str | None) -> None:
 
 def _asyncpg_database(dsn: str | None, kwargs: dict[str, Any]) -> str | None:
     return kwargs.get("database") or (make_url(dsn).database if dsn else None)
+
+
+def _psycopg_database(conninfo: str, kwargs: dict[str, Any]) -> str | None:
+    return conninfo_to_dict(conninfo, **kwargs).get("dbname")
 
 
 def install_connection_guard() -> None:
@@ -78,16 +82,28 @@ def install_connection_guard() -> None:
     asyncpg.connect = guarded_asyncpg_connect
     asyncpg.connection.connect = guarded_asyncpg_connect
 
+    original_psycopg_connect = psycopg.connect
+
+    @functools.wraps(original_psycopg_connect)
+    def guarded_psycopg_connect(conninfo: str = "", **kwargs: Any) -> Any:
+        _require_provisioned(_psycopg_database(conninfo, kwargs))
+        return original_psycopg_connect(conninfo, **kwargs)
+
+    psycopg.connect = guarded_psycopg_connect
+
+    def guarded_class_connect(original_connect: Any) -> classmethod:
+        @functools.wraps(original_connect)
+        def guarded_connect(cls, conninfo: str = "", **kwargs: Any) -> Any:
+            _require_provisioned(_psycopg_database(conninfo, kwargs))
+            return original_connect(cls, conninfo, **kwargs)
+
+        return classmethod(guarded_connect)
+
     for connection_class in (psycopg.Connection, psycopg.AsyncConnection):
-        original_params = connection_class._get_connection_params.__func__
-
-        def guarded_params(cls, conninfo: str, *, _original=original_params, **kwargs: Any) -> Any:
-            _require_provisioned(conninfo_to_dict(conninfo, **kwargs).get("dbname"))
-            return _original(cls, conninfo, **kwargs)
-
-        connection_class._get_connection_params = classmethod(guarded_params)
+        connection_class.connect = guarded_class_connect(connection_class.connect.__func__)
 
     original_create_database = TenantProvisioner.create_database
+    original_deprovision_tenant = TenantProvisioner.deprovision_tenant
 
     async def recording_create_database(self: TenantProvisioner, tenant: str) -> bool:
         created = await original_create_database(self, tenant)
@@ -95,7 +111,14 @@ def install_connection_guard() -> None:
             _provisioned_databases.add(tenant)
         return created
 
+    async def recording_deprovision_tenant(self: TenantProvisioner, tenant: str, *args: Any, **kwargs: Any) -> Any:
+        result = await original_deprovision_tenant(self, tenant, *args, **kwargs)
+        if result.database_dropped:
+            _provisioned_databases.discard(tenant)
+        return result
+
     TenantProvisioner.create_database = recording_create_database
+    TenantProvisioner.deprovision_tenant = recording_deprovision_tenant
 
 
 def _is_xdist_controller(config: pytest.Config) -> bool:

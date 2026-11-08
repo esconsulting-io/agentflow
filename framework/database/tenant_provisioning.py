@@ -66,6 +66,10 @@ class TenantProvisioner:
     Service for provisioning new tenant databases.
     """
 
+    # Keep database-level maintenance on explicit factories separate from ordinary tenant connections.
+    _admin_asyncpg_connect = staticmethod(asyncpg.connect)
+    _admin_psycopg_async_connect = staticmethod(psycopg.AsyncConnection.connect)
+
     def __init__(self):
         """Initialize the provisioner with connection parameters."""
         database_url = os.environ.get("DATABASE_URL")
@@ -117,7 +121,7 @@ class TenantProvisioner:
 
     async def _connect_admin_database(self) -> psycopg.AsyncConnection:
         """Open an autocommit admin connection for database-level DDL."""
-        return await psycopg.AsyncConnection.connect(
+        return await self._admin_psycopg_async_connect(
             host=self.host,
             port=self.port,
             user=self.username,
@@ -129,7 +133,7 @@ class TenantProvisioner:
     async def database_exists(self, tenant: str) -> bool:
         """Check if a database already exists for the tenant."""
         tenant = validate_tenant_name(tenant)
-        conn = await asyncpg.connect(
+        conn = await self._admin_asyncpg_connect(
             host=self.host,
             port=self.port,
             user=self.username,
