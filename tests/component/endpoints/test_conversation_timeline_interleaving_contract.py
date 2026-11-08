@@ -9,8 +9,10 @@ from app.endpoints.conversations import _build_timeline_from_parts
 from framework.agents.tool_executor import _normalize_terminal_tool_dispatch_outcome
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.exceptions import ToolExecutionError
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, EventType
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.sse import event_to_public_dict
 
 pytestmark = [pytest.mark.core]
@@ -451,9 +453,30 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
     assert live_delta["metadata"]["show_in_panel"] is True
 
 
-def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
+@pytest.mark.parametrize(
+    ("natural_result", "cached_summary", "status"),
+    [
+        ({"result": "answer", "other": {"kept": True}}, None, "completed"),
+        ({"result": "business", "type": "string"}, None, "completed"),
+        (
+            {"full_answer": "complete stored answer"},
+            {"result": "domain value", "preview": "current answer", "answer_preview": "historical answer"},
+            "completed",
+        ),
+        (False, None, "cancelled"),
+        (None, None, "cancelled"),
+    ],
+)
+def test_timeline_ignores_stale_live_tool_output_after_terminal_response(natural_result, cached_summary, status):
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     root_call_id = "agent_root_completed_live_call"
+
+    stored_result = tool_result_to_storage(natural_result)
+    storage_metadata = tool_result_storage_metadata(natural_result)
+    if status == "cancelled":
+        storage_metadata["terminal_outcome"] = "user_stopped"
+    if cached_summary is not None:
+        storage_metadata[CACHED_TOOL_RESULT_KEY] = {"summary": cached_summary, "cache_id": "cr_saved"}
 
     parts = [
         _part(
@@ -499,8 +522,9 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
             tool_name="long_running_operation",
-            status="completed",
-            output_data={"result": {"operation_id": "operation_123", "status": "completed"}},
+            status=status,
+            output_data=stored_result,
+            extra_metadata=storage_metadata,
             started_at=base_ts + timedelta(milliseconds=21),
             completed_at=base_ts + timedelta(milliseconds=21),
         ),
@@ -518,7 +542,17 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
 
     assert [event["type"] for event in tool_events] == ["start", "end"]
     end_event = tool_events[-1]
-    assert end_event["content"] == {"result": {"operation_id": "operation_123", "status": "completed"}}
+    public_result = {**cached_summary, "cache_id": "cr_saved"} if cached_summary is not None else natural_result
+    if status == "cancelled" and public_result is None:
+        public_result = {"cancelled": True, "status": "cancelled", "terminal_outcome": "user_stopped"}
+    live = event_to_public_dict(Event.end(call_id="tool_call_completed", result=public_result))
+    assert end_event["content"] == live["content"] == {"result": public_result}
+    # The consumer may unwrap only the canonical outer result, never a
+    # domain-owned result/type/preview key inside the natural value.
+    assert parts[-1].output_data == stored_result
+    assert end_event["metadata"]["execution_status"] == status
+    if status == "cancelled":
+        assert end_event["metadata"]["terminal_outcome"] == "user_stopped"
     assert all(event.get("metadata", {}).get("live_output") is not True for event in tool_events)
 
 
@@ -577,7 +611,7 @@ def test_completed_artifact_edit_retains_saved_snapshot_for_stream_resume(versio
     if versioned:
         assert events[1]["content"] == saved
         assert events[1]["metadata"]["content_type"] == "artifact_result_delta"
-    assert events[-1]["content"] == {"saved": True, "artifact_ids": ["art_revision"]}
+    assert events[-1]["content"] == {"result": {"saved": True, "artifact_ids": ["art_revision"]}}
 
 
 def test_timeline_marks_reasoning_only_assistant_message_as_not_feedbackable():

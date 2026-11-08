@@ -38,7 +38,7 @@ from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
-from framework.models.executable import is_nonblocking_question_content
+from framework.models.executable import Event, is_nonblocking_question_content
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
@@ -57,6 +57,7 @@ from framework.services.system_events import (
     system_event_timeline_position,
 )
 from framework.tools.progress import get_live_stream_content_type
+from framework.tools.result_serialization import tool_result_from_storage
 from framework.tools.tool import _bounded_tool_result_to_jsonable
 
 logger = get_logger()
@@ -130,14 +131,17 @@ _TRANSCRIPT_DISPLAY_BY_PART_TYPE = {
 }
 
 
-def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -> Any:
+def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any], *, call_type: str) -> Any:
     """Use cached summary or a bounded live-result preview for timeline display.
 
     Tools registered in the summarizer registry produce a compact summary
     stored in extra_metadata.cached_tool_result. Use that instead of the
     full output_data to keep the timeline API response small. Bound uncached
-    output as its live event was; the stored row remains unchanged.
+    output as its live event was; the stored row remains unchanged. Decode
+    tool storage envelopes before bounding, without changing sub-agent payloads.
     """
+    if call_type == "tool":
+        output_data = tool_result_from_storage(output_data, metadata=extra_metadata)
     cached = extra_metadata.get(CACHED_TOOL_RESULT_KEY)
     if not cached or not isinstance(cached, dict):
         return _bounded_tool_result_to_jsonable(output_data, retain_full_result=False)
@@ -1611,15 +1615,15 @@ class TimelineBuilder:
 
     @staticmethod
     def _end_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):
+        content = _cap_output_for_timeline(terminal_part.output_data, terminal_part.extra_metadata, call_type=call_type)
+        if call_type == "tool":
+            content = Event.end(call_id=ep.call_id, result=content).content
         return {
             "type": "end",
             "call_id": ep.call_id,
             "parent_call_id": ep.parent_call_id,
             "root_call_id": ep.root_call_id or ep.call_id,
-            "content": _cap_output_for_timeline(
-                terminal_part.output_data,
-                terminal_part.extra_metadata,
-            ),
+            "content": content,
             "display_config": {
                 "icon": dm.get("icon"),
                 "icon_color": dm.get("icon_color"),
@@ -1669,16 +1673,17 @@ class TimelineBuilder:
 
     @staticmethod
     def _cancelled_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):
+        content = _cap_output_for_timeline(terminal_part.output_data, terminal_part.extra_metadata, call_type=call_type)
+        if content is None or (call_type != "tool" and not content):
+            content = {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
+        if call_type == "tool":
+            content = Event.end(call_id=ep.call_id, result=content).content
         return {
             "type": "end",
             "call_id": ep.call_id,
             "parent_call_id": ep.parent_call_id,
             "root_call_id": ep.root_call_id or ep.call_id,
-            "content": _cap_output_for_timeline(
-                terminal_part.output_data,
-                terminal_part.extra_metadata,
-            )
-            or {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
+            "content": content,
             "display_config": {
                 "icon": dm.get("icon"),
                 "icon_color": dm.get("icon_color"),

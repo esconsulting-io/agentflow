@@ -69,8 +69,9 @@ def test_uncached_oversized_tool_output_is_bounded_in_timeline_without_mutating_
         if event.get("type") == "end" and event.get("call_id") == "tool-call"
     )
 
-    assert end_event["content"]["truncated"] is True
-    assert end_event["content"]["omitted_chars"] > 0
-    assert not hasattr(end_event["content"], "_unbounded_tool_result")
+    result = end_event["content"]["result"]
+    assert result["truncated"] is True
+    assert result["omitted_chars"] > 0
+    assert not hasattr(result, "_unbounded_tool_result")
     assert len(json.dumps(end_event["content"], separators=(",", ":"))) < len(json.dumps(output))
     assert parts[-1].output_data == output
