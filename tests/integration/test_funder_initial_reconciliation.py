@@ -343,8 +343,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
     from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_initialization import initialize_budget_policies_in_session
-    from framework.extensions import snapshot_budget_policy_defaults
+    from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
     from framework.extensions.budget_context import (
         register_budget_policy_template_default,
         register_budget_primary_context_provider,
@@ -378,15 +377,137 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
         register_budget_policy_template_default(
             "qa-funder-tenant", BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False)
         )
-        async with cutover_stack(monkeypatch) as (sessions, _, _, _, authority):
+        async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
             try:
                 monkeypatch.setattr(funder_runtime, "_authority", authority)
                 async with sessions() as session:
-                    await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())
-                    await session.commit()
+                    assert (
+                        await session.scalar(
+                            sa.text("SELECT count(*) FROM budget_policy_active WHERE policy_id='qa-funder-tenant'")
+                        )
+                        == 0
+                    )
                 assert await dispatch(extension) is not None
+                async with sessions() as session:
+                    assert (
+                        await session.scalar(
+                            sa.text("SELECT count(*) FROM budget_policy_active WHERE policy_id='qa-funder-tenant'")
+                        )
+                        == 1
+                    )
                 fences.append(await load_runtime_fence(sessions, context=extension, instant=datetime.now(timezone.utc)))
                 assert fences[0].cap_usd == Decimal("40")
+
+                corrupt_policy_id = "qa-funder-tenant-retained-history"
+                register_budget_policy_template_default(
+                    corrupt_policy_id,
+                    BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False),
+                )
+                corrupt_subject = tenant.model_copy(update={"subject_id": f"es268-disposable-{uuid.uuid4().hex}"})
+                corrupt_extension = extension.model_copy(
+                    update={
+                        "funder_subject": corrupt_subject,
+                        "attribution_subject": corrupt_subject,
+                        "policy_template_id": corrupt_policy_id,
+                    }
+                )
+                async with database.begin() as conn:
+
+                    def upgrade_audit(sync):
+                        with Operations.context(MigrationContext.configure(sync)):
+                            importlib.import_module("migrations.versions.0214_budget_change_audit").upgrade()
+
+                    await conn.run_sync(upgrade_audit)
+                async with sessions() as session:
+                    await ensure_budget_policy_in_session(
+                        session,
+                        policy_id=corrupt_policy_id,
+                        default_document=BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False),
+                    )
+                    await append_budget_policy_version_in_session(
+                        session,
+                        policy_id=corrupt_policy_id,
+                        document=BudgetPolicyDocument(monthly_cap_usd=Decimal("5"), user_budget_enabled=False),
+                        expected_lock_version=1,
+                        updated_by_user_id="qa-admin",
+                    )
+                    await session.execute(
+                        sa.text("DELETE FROM budget_policy_active WHERE policy_id=:id"), {"id": corrupt_policy_id}
+                    )
+                    await session.commit()
+                corrupt_subject_key = canonical_budget_subject_key(corrupt_extension)
+                async with sessions() as session:
+                    history_before = (
+                        (
+                            await session.execute(
+                                sa.text("""SELECT to_jsonb(v) FROM budget_policy_versions v
+                                WHERE policy_id=:id ORDER BY version"""),
+                                {"id": corrupt_policy_id},
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    assert len(history_before) == 2
+                    assert [Decimal(row["policy_document"]["monthly_cap_usd"]) for row in history_before] == [
+                        Decimal("40"),
+                        Decimal("5"),
+                    ]
+                    assert (
+                        await session.scalar(
+                            sa.text("SELECT to_jsonb(a) FROM budget_policy_active a WHERE policy_id=:id"),
+                            {"id": corrupt_policy_id},
+                        )
+                        is None
+                    )
+                try:
+                    with pytest.raises(
+                        llm.BudgetEnforcementUnavailable, match="First-use budget initialization unavailable"
+                    ):
+                        await dispatch(corrupt_extension)
+                finally:
+                    async with sessions() as session:
+                        row = (
+                            (
+                                await session.execute(
+                                    sa.text("SELECT * FROM funder_authorities WHERE subject_key=:subject"),
+                                    {"subject": corrupt_subject_key},
+                                )
+                            )
+                            .mappings()
+                            .one_or_none()
+                        )
+                    if row is not None:
+                        keys = [key async for key in authority.redis.scan_iter(match=f"{fence_from_row(row).prefix}:*")]
+                        if keys:
+                            await authority.redis.delete(*keys)
+                async with sessions() as session:
+                    history_after = (
+                        (
+                            await session.execute(
+                                sa.text("""SELECT to_jsonb(v) FROM budget_policy_versions v
+                                WHERE policy_id=:id ORDER BY version"""),
+                                {"id": corrupt_policy_id},
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    assert history_after == history_before
+                    assert (
+                        await session.scalar(
+                            sa.text("SELECT to_jsonb(a) FROM budget_policy_active a WHERE policy_id=:id"),
+                            {"id": corrupt_policy_id},
+                        )
+                        is None
+                    )
+                    assert (
+                        await session.scalar(
+                            sa.text("SELECT count(*) FROM funder_authorities WHERE subject_key=:subject"),
+                            {"subject": corrupt_subject_key},
+                        )
+                        == 0
+                    )
 
                 restore_budget_contributions(contributions)
                 principal = authenticated_principal_fixture(

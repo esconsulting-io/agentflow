@@ -20,7 +20,15 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderFence,
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.policy import require_single_funder_policy
-from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
+from framework.budget.policy_initialization import (
+    BudgetPolicyInitializationConflict,
+    initialize_budget_policies_in_session,
+)
+from framework.budget.policy_store import (
+    BudgetPolicyNotProvisionedError,
+    get_active_budget_policy_in_session,
+    registered_budget_policy_default,
+)
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 
@@ -148,6 +156,7 @@ async def ensure_runtime_fence(
         RedisError,
         SQLAlchemyError,
         BudgetPolicyNotProvisionedError,
+        BudgetPolicyInitializationConflict,
         ValueError,
     ) as exc:
         if isinstance(exc, (_EnrollmentRequired, BudgetPolicyNotProvisionedError)):
@@ -218,7 +227,21 @@ async def _create_empty_pool(
             sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:id FOR UPDATE"),
             {"id": context.policy_template_id},
         )
-        policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        try:
+            policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+        except BudgetPolicyNotProvisionedError:
+            # Reuse bootstrap's checked contract: never recreate version 1 over retained history.
+            await initialize_budget_policies_in_session(
+                session,
+                ((context.policy_template_id, registered_budget_policy_default(context.policy_template_id)),),
+            )
+            # Initialization may have waited for another creator while the pointer was absent.
+            # Lock it now, then read the joined version separately so an admin edit cannot miss this pool.
+            await session.execute(
+                sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:id FOR UPDATE"),
+                {"id": context.policy_template_id},
+            )
+            policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
         require_single_funder_policy(policy.document)
         cap = (
             context.allowance_override_usd

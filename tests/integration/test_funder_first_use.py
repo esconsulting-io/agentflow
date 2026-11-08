@@ -117,6 +117,156 @@ async def test_first_use_outbox_guard_respects_accounting_period(monkeypatch, pe
             assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 1
 
 
+async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
+    import importlib
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from framework.budget import funder_first_use
+    from framework.budget.funder_authority import FunderFence
+    from framework.budget.identity import TenantShardIdentity
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_initialization import initialize_budget_policies_in_session
+    from framework.budget.policy_store import (
+        BudgetPolicyConflictError,
+        BudgetPolicyNotProvisionedError,
+        append_budget_policy_version_in_session,
+        get_active_budget_policy_in_session,
+    )
+    from framework.extensions.budget_context import (
+        register_budget_policy_template_default,
+        restore_budget_contributions,
+        snapshot_budget_contributions,
+    )
+    from tests.integration.test_funder_cutover import cutover_stack
+
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
+    template_id = "race-" + uuid.uuid4().hex
+    default_document = BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False)
+    context = scope(uuid.uuid4().hex, independent=True).model_copy(update={"policy_template_id": template_id})
+    instant = datetime.now(timezone.utc)
+    contributions = snapshot_budget_contributions()
+    missing_seen = asyncio.Event()
+    policy_ready = asyncio.Event()
+    policy_read = asyncio.Event()
+    release_first_use = asyncio.Event()
+    first_use_task = None
+    admin_task = None
+    subject = canonical_budget_subject_key(context)
+    try:
+        register_budget_policy_template_default(template_id, default_document)
+        async with cutover_stack(monkeypatch) as (sessions, database, _, _, _):
+            async with database.begin() as conn:
+
+                def upgrade_audit(sync):
+                    with Operations.context(MigrationContext.configure(sync)):
+                        importlib.import_module("migrations.versions.0214_budget_change_audit").upgrade()
+
+                await conn.run_sync(upgrade_audit)
+            original_get = funder_first_use.get_active_budget_policy_in_session
+            first_use_pid = None
+
+            async def pause_after_policy_read(session, *, policy_id):
+                nonlocal first_use_pid
+                try:
+                    policy = await original_get(session, policy_id=policy_id)
+                except BudgetPolicyNotProvisionedError:
+                    missing_seen.set()
+                    await policy_ready.wait()
+                    raise
+                if policy_id == template_id and not policy_read.is_set():
+                    first_use_pid = await session.scalar(sa.text("SELECT pg_backend_pid()"))
+                    policy_read.set()
+                    await release_first_use.wait()
+                return policy
+
+            monkeypatch.setattr(funder_first_use, "get_active_budget_policy_in_session", pause_after_policy_read)
+            identity = FunderFence(
+                TenantShardIdentity.from_tenant_database(environment="test", tenant_database="es268-disposable"),
+                subject,
+                instant.date().replace(day=1),
+                uuid.uuid4(),
+                "0" * 64,
+                Decimal(0),
+            )
+            first_use_task = asyncio.create_task(
+                funder_first_use._create_empty_pool(sessions, identity, context=context, tenant="es268-disposable")
+            )
+            try:
+                async with asyncio.timeout(5):
+                    await missing_seen.wait()
+                async with sessions() as session:
+                    await initialize_budget_policies_in_session(session, ((template_id, default_document),))
+                    await session.commit()
+                policy_ready.set()
+                async with asyncio.timeout(5):
+                    await policy_read.wait()
+                assert first_use_pid is not None
+
+                admin_started = asyncio.Event()
+                admin_pid = None
+
+                async def edit_cap():
+                    nonlocal admin_pid
+                    async with sessions() as session:
+                        admin_pid = await session.scalar(sa.text("SELECT pg_backend_pid()"))
+                        admin_started.set()
+                        policy = await append_budget_policy_version_in_session(
+                            session,
+                            policy_id=template_id,
+                            document=BudgetPolicyDocument(monthly_cap_usd=Decimal("5"), user_budget_enabled=False),
+                            expected_lock_version=1,
+                            updated_by_user_id="qa-admin",
+                        )
+                        await session.commit()
+                        return policy
+
+                admin_task = asyncio.create_task(edit_cap())
+                async with asyncio.timeout(5):
+                    await admin_started.wait()
+                async with sessions() as observer, asyncio.timeout(5):
+                    while True:
+                        blocked = await observer.scalar(
+                            sa.text("SELECT :blocker = ANY(pg_blocking_pids(:pid))"),
+                            {"blocker": first_use_pid, "pid": admin_pid},
+                        )
+                        if blocked:
+                            break
+                        if admin_task.done():
+                            pytest.fail("Admin cap edit committed before first-use released its policy lock")
+
+                release_first_use.set()
+                fence = await asyncio.wait_for(first_use_task, timeout=10)
+                assert fence.cap_usd == Decimal("40")
+                with pytest.raises(BudgetPolicyConflictError, match="recovering; retry the policy edit"):
+                    await admin_task
+                async with sessions() as session:
+                    policy = await get_active_budget_policy_in_session(session, policy_id=template_id)
+                    assert policy.version == 1
+                    assert policy.document.monthly_cap_usd == Decimal("40")
+                    row = (
+                        (
+                            await session.execute(
+                                sa.text("SELECT status,cap_usd FROM funder_authorities WHERE subject_key=:subject"),
+                                {"subject": subject},
+                            )
+                        )
+                        .mappings()
+                        .one()
+                    )
+                    assert row["status"] == "rebuilding"
+                    assert row["cap_usd"] == Decimal("40")
+            finally:
+                policy_ready.set()
+                release_first_use.set()
+                tasks = [task for task in (first_use_task, admin_task) if task is not None]
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        restore_budget_contributions(contributions)
+
+
 async def test_interrupted_initialization_is_recovered_by_worker(monkeypatch):
     from datetime import datetime, timezone
 
