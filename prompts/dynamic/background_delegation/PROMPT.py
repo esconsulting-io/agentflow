@@ -45,17 +45,25 @@ _BASE_GUIDANCE = (
     "follow-up wakes you automatically; if the user returns before that follow-up appears, use the "
     "conversation history and get_sub_agent_progress "
     "to inspect status rather than assuming success. Continue non-overlapping work while the child runs. "
+    "Zero active tasks does not prove completion: failed or cancelled required assignments remain unresolved "
+    "until fulfilled or explicitly withdrawn. "
     "Before interrupting, use get_sub_agent_progress. "
     "If you are a background sub-agent yourself, ending a turn while your own background children run keeps "
     "your task open: their results arrive as new input, and you continue until you give your final answer."
 )
 
-_MESSAGING_GUIDANCE = "Use message_sub_agent for new constraints or corrections."
+_MESSAGING_GUIDANCE = (
+    "Use message_sub_agent for new constraints or corrections. For a completed automatic task, it starts follow-up "
+    "work with retained history; use the returned task_id for later messages and collect the required result before "
+    "claiming completion. Respect explicit restrictions on new invocations; if they prohibit the follow-up, "
+    "report the assignment as blocked."
+)
 
 _CANCEL_GUIDANCE = (
-    "Cancel a task only if it is duplicate, obsolete, explicitly superseded, or clearly stalled—meaning "
+    "Cancel a task only if requested by the user, duplicate, obsolete, explicitly superseded, or clearly stalled: "
     "get_sub_agent_progress shows stale: true or idle_seconds well beyond the expected duration of current_step. "
-    "Do not redispatch a task while an active child is already handling it."
+    "Do not redispatch a task while an active child is already handling it. A parent synthesis does not make "
+    "an outstanding required child decision or result obsolete."
 )
 
 
