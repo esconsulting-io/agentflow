@@ -4,6 +4,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 
@@ -14,9 +15,10 @@ class DelegationParked(BaseException):
     the current claim until the runner has drained, then queues the same job.
     """
 
-    def __init__(self, task_id: str):
+    def __init__(self, task_id: str, *, continuation_kind: Literal["event_wait", "completion_review"] = "event_wait"):
         super().__init__(task_id)
         self.task_id = task_id
+        self.continuation_kind = continuation_kind
 
 
 class DelegationResumeUnavailable(BaseException):
@@ -34,6 +36,7 @@ class DelegationResumeState:
     claim_generation: int
     turn_budget_checkpoint: Mapping[str, int | bool]
     wait_request_part_id: str | None = None
+    continuation_part_id: str | None = None
 
 
 _RESUMED_DELEGATION: ContextVar[DelegationResumeState | None] = ContextVar("resumed_delegation", default=None)

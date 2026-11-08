@@ -21,11 +21,12 @@ from datetime import datetime
 from enum import Enum
 from functools import cached_property, lru_cache
 import json
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, create_model
 
+from framework.agents._models import CompletionMode, validate_sub_agent_completion_mode
 from framework.agents.agent import Agent
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -50,7 +51,17 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 _SUB_AGENT_CONTROL_FIELD_NAMES = frozenset(
-    {"model", "temperature", "reasoning", "include_reasoning", "blocking", "voice", "style", "verbosity"}
+    {
+        "model",
+        "temperature",
+        "reasoning",
+        "include_reasoning",
+        "blocking",
+        "completion_mode",
+        "voice",
+        "style",
+        "verbosity",
+    }
 )
 _LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning", "include_reasoning"})
 
@@ -129,6 +140,16 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
                 description="Wait for the result; false runs in background.",
             ),
         ),
+        "completion_mode": (
+            Literal["automatic", "parent_review"],
+            Field(
+                default="automatic",
+                description=(
+                    "Choose automatic completion or require the parent to accept the exact final proposal. "
+                    "parent_review requires blocking=false."
+                ),
+            ),
+        ),
     }
 
 
@@ -143,6 +164,8 @@ def _args_schema(implementation: type, name: str) -> type[BaseModel]:
     custom_input_model = getattr(implementation, "_sub_agent_input_model", None)
     model_factory = cast(Any, create_model)
     if custom_input_model is not None:
+        if "completion_mode" in custom_input_model.model_fields:
+            raise ValueError("completion_mode is reserved for the sub-agent completion control")
         control_field_names = _control_field_names(implementation)
         control_fields = {
             field_name: field
@@ -334,6 +357,7 @@ class SubAgent(Agent):
         model: str | None = None,
         temperature: float | None = None,
         blocking: bool | None = None,
+        completion_mode: CompletionMode = "automatic",
         reasoning: ReasoningConfig | None = None,
         include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
@@ -414,6 +438,7 @@ class SubAgent(Agent):
             "reasoning": reasoning,
             "include_reasoning": include_reasoning,
             "blocking": blocking,
+            "completion_mode": completion_mode,
             "voice": voice,
             "style": style,
             "verbosity": verbosity,
@@ -427,6 +452,7 @@ class SubAgent(Agent):
         reasoning = control_locals["reasoning"]
         include_reasoning = control_locals["include_reasoning"]
         blocking = control_locals["blocking"]
+        completion_mode = control_locals["completion_mode"]
         voice = control_locals["voice"]
         style = control_locals["style"]
         verbosity = control_locals["verbosity"]
@@ -436,6 +462,7 @@ class SubAgent(Agent):
             and not isinstance(reasoning, ReasoningConfig)
         ):
             reasoning = ReasoningConfig.model_validate(reasoning)
+        validate_sub_agent_completion_mode(completion_mode, blocking=blocking if blocking is not None else True)
         if payload_kwargs and getattr(type(self), "_sub_agent_input_model", None) is None:
             unexpected_fields = ", ".join(sorted(payload_kwargs))
             raise ValueError(
@@ -521,6 +548,7 @@ class SubAgent(Agent):
             "guardrail_user_prompt": guardrail_user_prompt,
             "request_context": run_request_context,
             "blocking": blocking if blocking is not None else True,
+            "completion_mode": completion_mode,
             "cancellation_token": cancellation_token,
             "persist_trace_phases": persist_trace_phases,
             "depth": depth,

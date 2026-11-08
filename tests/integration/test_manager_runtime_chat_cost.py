@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from framework.agents.manager_wait import _UNFINISHED_CHILDREN_SQL
+from framework.batch.job_store import _UNFINISHED_CHILDREN_SQL
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.utils.async_tasks import drain_background_tasks

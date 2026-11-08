@@ -172,6 +172,19 @@ def test_rebuild_empty_parts_returns_empty_history():
     assert build_sub_agent_scoped_history(None) == []
 
 
+def test_native_review_boundary_accepts_the_exact_injected_correction():
+    correction = _user_part(1, "Add the missing comparison.").model_copy(
+        update={"extra_metadata": {"injected": True, "message_kind": "parent_agent_message"}}
+    )
+    answer = _agent_text_part(2, "Revised proposal", final=True)
+
+    history = build_sub_agent_scoped_history([correction, answer], turn_boundary_part_ids=frozenset({correction.id}))
+
+    assert [message["role"] for message in history] == ["user", "assistant"]
+    assert _delegated_user_text(history[0]) == correction.content
+    assert history[1]["content"] == answer.content
+
+
 def test_rebuild_single_iteration_no_tools_produces_user_assistant_pair():
     """Simple single-turn sub-agent invocation with a final answer."""
     parts = [

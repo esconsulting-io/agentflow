@@ -31,11 +31,13 @@ from framework.agent_request_options import validate_selected_tools
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
+    CompletionMode,
     LLMCallOverrides,
     RuntimeContextInvariants,
     TurnOutcome,
     TurnState,
     _RunState,
+    validate_sub_agent_completion_mode,
 )
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
@@ -99,7 +101,7 @@ from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ConversationPartD
 from framework.database.connection import get_database
 from framework.evals.reference import eval_environment_now
 from framework.execution.background_turn_priority import yield_to_foreground
-from framework.execution.delegation_events import DelegationResumeState
+from framework.execution.delegation_events import DelegationParked, DelegationResumeState
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
@@ -3906,6 +3908,7 @@ class Agent(PromptMixin, Executable):
         child_notice_input: ConversationPartData | None = None,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
+        completion_mode: CompletionMode = "automatic",
         guardrail_execution_plan: GuardrailExecutionPlan | None = None,
         prompt_background_job_scheduled: bool = False,
         guardrail_run_id: str | None = None,
@@ -3930,6 +3933,29 @@ class Agent(PromptMixin, Executable):
             non-chat call sites keep the synchronous behaviour.
         """
         self._ensure_initialized()
+        validate_sub_agent_completion_mode(completion_mode, blocking=is_blocking_sub_agent)
+        completion_review = None
+        if completion_mode == "parent_review":
+            if context.parent_call_id is None:
+                raise ValueError("Completion review is only available to delegated sub-agents")
+            from framework.batch.completion_review_runtime import CompletionReviewRuntime
+
+            completion_review = CompletionReviewRuntime(context)
+            await completion_review.load()
+            request_context = (
+                request_context.copy()
+                if request_context is not None
+                else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
+            )
+            request_context.add_runtime_prompt_block(
+                "_completion_review",
+                '<completion_review mode="parent_review">Return your supported result as a final reply to submit '
+                "a proposal. The same task remains open without model polling while your parent reviews it. Only a "
+                "typed acceptance of the exact proposal completes the task. Parent corrections and late input "
+                "invalidate the proposal and resume this task using its original turn budget and deadline. Use "
+                "message_parent for facts or decisions needed to prepare your result; do not use it to substitute "
+                "for completion acceptance.</completion_review>",
+            )
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
         execution_start = time.perf_counter()
@@ -3996,6 +4022,14 @@ class Agent(PromptMixin, Executable):
                 guardrail_run_id=guardrail_run_id,
                 guardrail_user_prompt=guardrail_user_prompt,
             )
+            run_state.completion_review = completion_review
+            if completion_review is not None:
+                if not run_state.turn_budget.enabled:
+                    raise ValueError("Completion review requires a positive turn budget")
+                accepted_result = await completion_review.accepted_result()
+                if accepted_result is not None:
+                    context.final_result_override = accepted_result
+                    run_state.turn_state.completed = True
         except _PromptGuardrailError as exc:
             for trace_event in trace_phase_events_from_exception(exc):
                 _dispatch_trace_phase_completion(context, trace_event)
@@ -4047,7 +4081,7 @@ class Agent(PromptMixin, Executable):
                 _dispatch_trace_phase_completion(context, trace_event)
                 yield trace_event
         except BaseException as exc:
-            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
+            if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit, DelegationParked)):
                 mark_llmobs_span_error(
                     span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
                     error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
@@ -4639,8 +4673,13 @@ class Agent(PromptMixin, Executable):
         resumed_history = build_sub_agent_scoped_history(
             resumed_parts,
             turn_boundary_part_ids=(
-                frozenset({native_resume.wait_request_part_id})
-                if native_resume is not None and native_resume.wait_request_part_id is not None
+                frozenset(
+                    part_id
+                    for part_id in (native_resume.wait_request_part_id, native_resume.continuation_part_id)
+                    if part_id is not None
+                )
+                if native_resume is not None
+                and (native_resume.wait_request_part_id is not None or native_resume.continuation_part_id is not None)
                 else frozenset()
             ),
         )
@@ -5014,6 +5053,12 @@ class Agent(PromptMixin, Executable):
                 ):
                     run_state.turn_budget.record_completion_continuation_recheck(ts.turn)
                     continue
+                if run_state.completion_review is not None:
+                    if await run_state.completion_review.propose(run_state):
+                        raise DelegationParked(
+                            run_state.completion_review.ownership.job_id, continuation_kind="completion_review"
+                        )
+                    continue
                 ts.completed = True
                 break
             if outcome == TurnOutcome.FAIL:
@@ -5023,6 +5068,12 @@ class Agent(PromptMixin, Executable):
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
             check_current_root_turn()
+            if run_state.completion_review is not None:
+                from framework.batch.completion_review_models import CompletionReviewBudgetExhausted
+
+                raise CompletionReviewBudgetExhausted(
+                    "Completion review exhausted its original turn budget before parent acceptance"
+                )
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
             if ts.completed:
@@ -5080,12 +5131,18 @@ class Agent(PromptMixin, Executable):
         if (
             claim is None
             or claim.job_id != sub_agent_async_job_id(context.conversation_id, context.call_id)
-            or not claim.native_wait_registered.is_set()
+            or not (claim.native_wait_registered.is_set() or claim.native_review_registered.is_set())
         ):
             return
-        from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
+        checkpoint = run_state.capture_turn_budget_checkpoint()
+        if claim.native_wait_registered.is_set():
+            from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
 
-        await save_delegation_turn_budget_checkpoint(claim, run_state.capture_turn_budget_checkpoint())
+            await save_delegation_turn_budget_checkpoint(claim, checkpoint)
+        else:
+            from framework.batch.completion_review import save_turn_budget_checkpoint
+
+            await save_turn_budget_checkpoint(claim, checkpoint)
 
     async def _reclaimed_scope_parts(self, context: ExecutionContext) -> list[ConversationPartData]:
         """A reclaimed background invocation's own persisted scope, so it resumes instead of starting over.
@@ -5582,6 +5639,9 @@ class Agent(PromptMixin, Executable):
         # delivered so a sidebar plan edit counts first; reads the plan at most
         # once per stale stretch, never per turn.
         await self._maybe_nudge_stale_plan(context=context, run_state=run_state)
+
+        if run_state.completion_review is not None:
+            await run_state.completion_review.reserve_turn(conversation_part_ids_appended_as_continuations)
 
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
@@ -7133,6 +7193,11 @@ class Agent(PromptMixin, Executable):
         ]
         reflection_metadata: dict[str, Any] | None = None
         if turn_result.content:
+            review_part_id = (
+                _segment_part_id(context, phase_text, turn_result.content_start_seq)
+                if run_state.completion_review is not None and turn_result.durable_text_part_id is None
+                else None
+            )
             reflection_metadata = _reflection_summary_metadata(
                 run_state.reflection_history,
                 forced_final=bool(
@@ -7161,6 +7226,8 @@ class Agent(PromptMixin, Executable):
                     parent_call_id=text_parent,
                     turn_result=turn_result,
                     phase=phase_text,
+                    part_id=review_part_id,
+                    status="completed" if review_part_id is not None else None,
                     extra_metadata=extra_metadata,
                     reflection_forced_final=(
                         bool(reflection_metadata["reflection_forced_final"]) if reflection_metadata else None
@@ -7172,6 +7239,14 @@ class Agent(PromptMixin, Executable):
                 )
             )
         await asyncio.gather(*persistence_tasks)
+        if is_final:
+            completed_turn = turn_result
+            if run_state.completion_review is not None and completed_turn.durable_text_part_id is None:
+                completed_turn = dataclasses.replace(
+                    completed_turn,
+                    durable_text_part_id=_segment_part_id(context, phase_text, completed_turn.content_start_seq),
+                )
+            run_state.turn_state.completed_assistant_turn = completed_turn
         if turn_result.content and reflection_metadata:
             if context.metadata is None:
                 context.metadata = EventMetadata()
@@ -7754,6 +7829,8 @@ class Agent(PromptMixin, Executable):
         parent_call_id: str | None,
         content: str,
         seq: int | None,
+        part_id: str | None = None,
+        status: str | None = None,
         phase: str,
         extra_metadata: dict[str, Any] | None = None,
         started_at: datetime | None = None,
@@ -7779,6 +7856,8 @@ class Agent(PromptMixin, Executable):
                 root_call_id=context.root_call_id,
                 content=content,
                 seq=seq,
+                part_id=part_id,
+                status=status,
                 extra_metadata=extra_metadata,
                 started_at=started_at,
                 completed_at=completed_at,
@@ -7853,6 +7932,8 @@ class Agent(PromptMixin, Executable):
         reflection_forced_final: bool | None = None,
         reflection_rejected_count: int | None = None,
         persistence_required: bool = False,
+        part_id: str | None = None,
+        status: str | None = None,
     ) -> None:
         """Complete a durable streamed row, or persist the turn text normally."""
         if not turn_result.content or not context.conversation_id:
@@ -8007,6 +8088,8 @@ class Agent(PromptMixin, Executable):
             parent_call_id=parent_call_id,
             content=turn_result.content,
             seq=turn_result.content_start_seq,
+            part_id=part_id,
+            status=status,
             phase=phase,
             extra_metadata=extra_metadata,
             started_at=turn_result.content_started_at,

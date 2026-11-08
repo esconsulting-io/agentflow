@@ -5,7 +5,7 @@ from collections.abc import Mapping
 import dataclasses
 from datetime import datetime
 import enum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import ReasoningConfig
@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
     from framework.agents.trace_phases import TracePhase
+    from framework.batch.completion_review_runtime import CompletionReviewRuntime
     from framework.citations.egress import CitationInvocation
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import Event
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 # Bounds completion-boundary rechecks for external input that lands after the
 # turn's top-of-loop input poll.
 _COMPLETION_CONTINUATION_RECHECK_LIMIT = 3
+CompletionMode = Literal["automatic", "parent_review"]
 
 
 @dataclasses.dataclass
@@ -215,6 +217,7 @@ class TurnState:
     # still delivers the agent's last substantive answer instead of a bare
     # ``MaxTurnsExhaustedError``.
     last_assistant_content: str = ""
+    completed_assistant_turn: ChatTurnResult | None = None
     last_assistant_citations: "CitationInvocation | None" = dataclasses.field(default=None, repr=False, compare=False)
     # Durable ``conversation_parts`` part id that ``last_assistant_content``
     # was already persisted under (the streaming row id for a root agent).
@@ -323,6 +326,7 @@ class SubAgentToolOverrides:
     # flag. Supplying it for any other provider's model is rejected at dispatch.
     include_reasoning: bool | None = None
     blocking: bool | None = None
+    completion_mode: CompletionMode = "automatic"
     voice: str | None = None
     style: str | None = None
     verbosity: str | None = None
@@ -338,6 +342,11 @@ def resolve_sub_agent_tool_overrides(
     reasoning = tool_args.get("reasoning") if "reasoning" in supplied_fields else None
     if reasoning is not None and not isinstance(reasoning, ReasoningConfig):
         reasoning = ReasoningConfig.model_validate(reasoning)
+    completion_mode = (
+        tool_args.get("completion_mode", "automatic") if "completion_mode" in active_control_fields else "automatic"
+    )
+    blocking = tool_args.get("blocking", True) if "blocking" in active_control_fields else True
+    validate_sub_agent_completion_mode(completion_mode, blocking=blocking)
 
     return SubAgentToolOverrides(
         supplied_fields=supplied_fields,
@@ -346,10 +355,18 @@ def resolve_sub_agent_tool_overrides(
         reasoning=reasoning,
         include_reasoning=tool_args.get("include_reasoning") if "include_reasoning" in supplied_fields else None,
         blocking=tool_args.get("blocking") if "blocking" in supplied_fields else None,
+        completion_mode=completion_mode,
         voice=tool_args.get("voice") if "voice" in supplied_fields else None,
         style=tool_args.get("style") if "style" in supplied_fields else None,
         verbosity=tool_args.get("verbosity") if "verbosity" in supplied_fields else None,
     )
+
+
+def validate_sub_agent_completion_mode(completion_mode: CompletionMode, *, blocking: bool) -> None:
+    if completion_mode not in ("automatic", "parent_review"):
+        raise ValueError("completion_mode must be 'automatic' or 'parent_review'")
+    if completion_mode == "parent_review" and blocking:
+        raise ValueError("completion_mode='parent_review' requires blocking=False")
 
 
 @dataclasses.dataclass
@@ -434,6 +451,7 @@ class _RunState:
     turn_state: TurnState
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
+    completion_review: "CompletionReviewRuntime | None" = None
     guardrail_execution_plan: GuardrailExecutionPlan = dataclasses.field(default_factory=GuardrailExecutionPlan)
     guardrail_run_id: str | None = None
     max_response_guardrail_retries: int = 2

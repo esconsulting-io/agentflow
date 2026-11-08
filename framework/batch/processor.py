@@ -117,7 +117,12 @@ from framework.database.connection import (
 )
 from framework.evals.context import optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
-from framework.execution.delegation_events import DelegationParked, DelegationResumeUnavailable, delegation_resume_scope
+from framework.execution.delegation_events import (
+    DelegationParked,
+    DelegationResumeState,
+    DelegationResumeUnavailable,
+    delegation_resume_scope,
+)
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
@@ -2242,6 +2247,7 @@ async def process_async_job(
                     request_context=request_context,
                     approval_config=approval_config,
                     timeout_seconds=timeout_seconds,
+                    completion_mode=request_payload.get("completion_mode", "automatic"),
                     **sub_agent_guard_kwargs,
                 )
             return
@@ -3298,6 +3304,11 @@ def _apply_sub_agent_controls(
         runner_kwargs["reasoning"] = overrides.reasoning
     if "include_reasoning" in supplied:
         runner_kwargs["include_reasoning"] = overrides.include_reasoning
+    if "completion_mode" in supplied:
+        expected = runner_kwargs.get("completion_mode", "automatic")
+        if overrides.completion_mode != expected:
+            raise ValueError("completion_mode cannot change after background dispatch")
+        runner_kwargs["completion_mode"] = overrides.completion_mode
     if "voice" in supplied:
         runner_kwargs["voice"] = overrides.voice
     if "style" in supplied:
@@ -3780,6 +3791,7 @@ async def _execute_background_job(
     root_call_id: str | None,
     cancellation_token: asyncio.Event,
     timeout_seconds: float,
+    completion_mode: str = "automatic",
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
 ) -> None:
     """Shared lifecycle for background tool and sub-agent jobs.
@@ -3792,6 +3804,7 @@ async def _execute_background_job(
     background_terminal_status: str | None = None
     scheduler_cancelled = False
     delegation_parked = False
+    delegation_parked_kind: str | None = None
     delegation_resume_unavailable = False
     normal_producer_phase = True
     heartbeat_stop = asyncio.Event()
@@ -3843,14 +3856,40 @@ async def _execute_background_job(
         result_records: list[dict[str, Any]] | None = None
         try:
             try:
-                async with (
-                    asyncio.timeout(timeout_seconds) if ownership.has_native_event_wait else contextlib.nullcontext()
-                ):
-                    resume_state = None
-                    if ownership.has_native_event_wait:
-                        from framework.services.delegation_events import prepare_delegation_event_resume
+                resume_state = None
+                execution_timeout = timeout_seconds
+                if completion_mode == "parent_review":
+                    from framework.batch.completion_review import start_review_attempt
 
-                        resume_state = await prepare_delegation_event_resume(ownership)
+                    review_resume, execution_timeout = await start_review_attempt(
+                        ownership, timeout_seconds=timeout_seconds
+                    )
+                    resume_state = review_resume
+                else:
+                    review_resume = None
+                event_resume = None
+                if ownership.has_native_event_wait:
+                    from framework.services.delegation_events import prepare_delegation_event_resume
+
+                    event_resume = await prepare_delegation_event_resume(ownership)
+                if event_resume is not None and completion_mode == "parent_review":
+                    resume_state = DelegationResumeState(
+                        ownership.job_id,
+                        ownership.token,
+                        ownership.generation,
+                        event_resume.turn_budget_checkpoint,
+                        wait_request_part_id=event_resume.wait_request_part_id,
+                        continuation_part_id=(
+                            review_resume.continuation_part_id if review_resume is not None else None
+                        ),
+                    )
+                elif event_resume is not None:
+                    resume_state = event_resume
+                async with (
+                    asyncio.timeout(execution_timeout)
+                    if ownership.has_native_event_wait or completion_mode == "parent_review"
+                    else contextlib.nullcontext()
+                ):
                     with delegation_resume_scope(resume_state):
                         background_result, background_status = await _await_background_runner_result(
                             runner=runner,
@@ -3893,6 +3932,7 @@ async def _execute_background_job(
                     raise ValueError("Native delegation park does not match the processing job") from exc
                 scheduler_cancelled = True
                 delegation_parked = True
+                delegation_parked_kind = exc.continuation_kind
             except DelegationResumeUnavailable as exc:
                 if exc.task_id != job_id or not ownership.has_native_event_wait:
                     raise ValueError("Native authorization deferral does not match the processing job") from exc
@@ -3983,9 +4023,14 @@ async def _execute_background_job(
                 )
 
             elif delegation_parked:
-                from framework.services.delegation_events import queue_drained_delegation_wait
+                if delegation_parked_kind == "completion_review":
+                    from framework.batch.completion_review import queue_drained_review_continuation
 
-                await queue_drained_delegation_wait(ownership)
+                    await queue_drained_review_continuation(ownership)
+                else:
+                    from framework.services.delegation_events import queue_drained_delegation_wait
+
+                    await queue_drained_delegation_wait(ownership)
             elif delegation_resume_unavailable:
                 from framework.batch.internal_wake_jobs import (
                     INTERNAL_WAKE_JOB_MAX_ATTEMPTS,
@@ -4053,6 +4098,7 @@ async def process_sub_agent_job(
     request_context: RuntimeContext | None = None,
     approval_config: ApprovalConfig | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
+    completion_mode: str = "automatic",
     parent_agent_id: str | None = None,
     expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
@@ -4068,6 +4114,7 @@ async def process_sub_agent_job(
             "call_id": tool_call_id,
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
+            "completion_mode": completion_mode,
             "stream": False,
             "verbose": False,
             "conversation_id": conversation_id,
@@ -4156,6 +4203,7 @@ async def process_sub_agent_job(
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
         timeout_seconds=timeout_seconds,
+        completion_mode=completion_mode,
         **execution_kwargs,
     )
 

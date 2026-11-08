@@ -245,6 +245,7 @@ class ExecutionContext:
     conversation_id: str | None = None
     message_id: str | None = None
     conversation_history: list[dict[str, Any]] = field(default_factory=list)
+    final_result_override: str | None = None
     citation_invocation: "CitationInvocation | None" = field(default=None, repr=False)
     cancellation_token: asyncio.Event | None = None
     bearer_token: str | None = None
@@ -1210,6 +1211,9 @@ class Executable(ABC):
                         self.error_count += 1
                         error_counted = True
                     success = False
+
+            if success and execution_status == "completed" and context.final_result_override is not None:
+                final_result = context.final_result_override
 
             if success:
                 self.success_count += 1

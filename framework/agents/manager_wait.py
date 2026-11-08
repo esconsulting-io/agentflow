@@ -13,8 +13,7 @@ from __future__ import annotations
 
 import contextlib
 
-import sqlalchemy as sa
-
+from framework.batch.job_store import has_unfinished_children_in_session
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
@@ -28,43 +27,12 @@ from framework.workers.batch_capacity import idle_job_capacity
 # Stream wakes end a wait early; this bounds a missed wake or a child that ended without one.
 MANAGER_WAIT_POLL_SECONDS = 5.0
 
-# A child is unfinished while its job runs or while a live notice about it is
-# still on its way: a committed outbox intent or a queued delivery job. A dead
-# intent or a failed delivery no longer holds the manager open.
-_UNFINISHED_CHILDREN_SQL = sa.text("""
-    SELECT EXISTS (
-        SELECT 1 FROM batch_jobs child
-        WHERE child.metadata->'config'->>'conversation_id' = :conversation_id
-          AND child.metadata->'config'->>'parent_call_id' = :parent_call_id
-          AND child.metadata->>'operation' IN ('sub_agent_async', 'tool_async')
-          AND (
-              child.status IN ('queued', 'processing')
-              OR EXISTS (
-                  SELECT 1 FROM persistence_outbox notice
-                  WHERE notice.handler IN ('trigger_background_follow_up', 'trigger_child_message_wake')
-                    AND notice.next_retry_at < 'infinity'::timestamptz
-                    AND notice.payload->>'conversation_id' = :conversation_id
-                    AND notice.payload->>'job_id' = child.id
-              )
-              OR EXISTS (
-                  SELECT 1 FROM batch_jobs delivery
-                  WHERE delivery.status IN ('queued', 'processing')
-                    AND delivery.metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')
-                    AND delivery.metadata->'config'->>'conversation_id' = :conversation_id
-                    AND delivery.metadata->'config'->>'child_job_id' = child.id
-              )
-          )
-    )
-""")
-
 
 async def has_unfinished_children(*, conversation_id: str, parent_call_id: str) -> bool:
     db = await get_database()
     async with db.async_session_factory() as session:
-        return bool(
-            await session.scalar(
-                _UNFINISHED_CHILDREN_SQL, {"conversation_id": conversation_id, "parent_call_id": parent_call_id}
-            )
+        return await has_unfinished_children_in_session(
+            session, conversation_id=conversation_id, parent_call_id=parent_call_id
         )
 
 

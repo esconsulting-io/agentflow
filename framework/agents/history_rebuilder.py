@@ -2015,9 +2015,14 @@ def build_sub_agent_scoped_history(
     ``_seq`` key; strip it before sending to an LLM (see ``strip_seq_keys``).
     """
     if turn_boundary_part_ids and not turn_boundary_part_ids.issubset(
-        {part.id for part in parts or [] if is_execution_request_part_type(part.part_type)}
+        {
+            part.id
+            for part in parts or []
+            if is_execution_request_part_type(part.part_type)
+            or (part.part_type == "user" and part.extra_metadata.get("injected") is True)
+        }
     ):
-        raise ValueError("Native replay requires its exact persisted wait request in scoped history")
+        raise ValueError("Native replay requires its exact persisted continuation boundary in scoped history")
     if not parts:
         return []
 

@@ -10,8 +10,8 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.manager_wait import _UNFINISHED_CHILDREN_SQL
 from framework.batch.background_follow_up import build_background_completion_follow_up_payload
+from framework.batch.job_store import _UNFINISHED_CHILDREN_SQL
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart

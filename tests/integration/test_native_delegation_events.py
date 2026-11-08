@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 import json
 import os
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -107,12 +108,31 @@ class NativeScenario:
             await asyncio.wait_for(self.descendant_may_finish.wait(), timeout=60)
             return ["Descendant response after Stop boundary."]
         if call.agent == "MainAgent":
+            if "exact completion proposal " in call.last_user_text():
+                proposal_match = re.search(r"exact completion proposal ([^\s;]+)", call.last_user_text())
+                task_match = re.search(r'task_id="([^\"]+)"', call.last_user_text())
+                assert proposal_match is not None and task_match is not None
+                return [
+                    ToolUse(
+                        "message_sub_agent",
+                        {
+                            "task_id": task_match.group(1),
+                            "completion_review": {
+                                "proposal_part_id": proposal_match.group(1),
+                                "disposition": "accept",
+                            },
+                        },
+                    )
+                ]
             if self.hold_retry_root:
                 self.independent_active.set()
                 await asyncio.wait_for(self.independent_may_finish.wait(), timeout=60)
                 return ["The actual retry completed."]
             if "START-NATIVE" in call.last_user_text() and not last:
-                return [ToolUse("ResearchAgent", {"message": "NATIVE-CHILD", "blocking": False})]
+                request = {"message": "NATIVE-CHILD", "blocking": False}
+                if self.mode == "parent_review":
+                    request["completion_mode"] = "parent_review"
+                return [ToolUse("ResearchAgent", request)]
             if self.root_failed and "ResearchAgent" in last:
                 return ProviderError("root response failed after child admission")
             return ["Native work accepted."]
@@ -136,6 +156,8 @@ class NativeScenario:
         if "wait_for_event" in last:
             delivered = json.loads(last["wait_for_event"])
             assert delivered == {"status": "delivered", "delivery_id": "delivery-one", "event": {"value": 731}}
+            if self.mode == "parent_review":
+                return ["Native event result is ready for parent review."]
         return [ToolUse("calculator", {"number1": 6, "number2": 7, "operator": "*"})]
 
     def release_all(self) -> None:
@@ -689,6 +711,50 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
         assert all(call.tool_names and call.tool_choice != {"type": "none"} for call in research_calls[:4])
         assert not research_calls[-1].tool_names or research_calls[-1].tool_choice == {"type": "none"}
         assert prepared["execution_actor"]["subject"] == principal.identity.subject
+
+
+@pytest.mark.asyncio
+async def test_parent_review_shares_native_event_checkpoint_and_accepts_the_same_proposal(monkeypatch):
+    """Fails if event wait and parent review diverge on checkpoint, resume boundary, or accepted model-call count."""
+    scenario = NativeScenario(mode="parent_review")
+    async with native_scenario(monkeypatch, scenario) as (harness, client, _principal, _directory):
+        _prepared, _body, response = await start_root(harness, client)
+        assert response["run_status"] == "completed"
+        await asyncio.wait_for(scenario.target_ready.wait(), timeout=30)
+        (target,) = scenario.targets
+        scenario.creator_may_finish.set()
+        parked = await harness.wait_for_status(target.task_id, {"queued"})
+        config = parked["metadata"]["config"]
+        assert config["event_wait"]["state"] == "parked"
+        assert config["event_wait"]["turn_budget_checkpoint"]["turn"] == 2
+        assert config["native_continuation"]["turn_budget_checkpoint"] is None
+
+        delivered = await client.post(
+            "/api/v1/delegation-events/deliver",
+            json={
+                "target": target.model_dump(mode="json"),
+                "delivery_id": "delivery-one",
+                "event": {"value": 731},
+            },
+        )
+        assert delivered.status_code == 200 and delivered.json()["duplicate"] is False
+        completed = await harness.wait_for_status(target.task_id, {"completed"})
+        review = completed["metadata"]["completion_review"]
+        assert review["phase"] == "accepted"
+        assert review["proposal_revision"] == 0
+        assert completed["metadata"]["config"]["event_wait"]["turn_budget_checkpoint"]["turn"] == 3
+        assert completed["metadata"]["config"]["native_continuation"]["turn_budget_checkpoint"] is None
+
+        research_calls = [call for call in harness.provider.calls if call.agent == "ResearchAgent"]
+        assert len(research_calls) == 3
+        parts = await harness.parts()
+        waits = [part for part in parts if part.part_type == "tool_response" and part.tool_name == "wait_for_event"]
+        assert [part.output_data for part in waits] == [
+            {"status": "delivered", "delivery_id": "delivery-one", "event": {"value": 731}}
+        ]
+        proposals = [part for part in parts if part.extra_metadata.get("completion_proposal")]
+        assert len(proposals) == 1 and review["proposal_part_id"] == proposals[0].id
+        harness.assert_clean()
 
 
 @pytest.mark.parametrize("stop_mode", ["native", "client_switched", "legacy_completed", "legacy_failed"])

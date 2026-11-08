@@ -68,6 +68,44 @@ ASYNC_JOB_OPERATIONS = {
 }
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "submission_unknown"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
+
+_UNFINISHED_CHILDREN_SQL = sa.text("""
+    SELECT EXISTS (
+        SELECT 1 FROM batch_jobs child
+        WHERE child.metadata->'config'->>'conversation_id' = :conversation_id
+          AND child.metadata->'config'->>'parent_call_id' = :parent_call_id
+          AND child.metadata->>'operation' IN ('sub_agent_async', 'tool_async')
+          AND (
+              child.status IN ('queued', 'processing')
+              OR EXISTS (
+                  SELECT 1 FROM persistence_outbox notice
+                  WHERE notice.handler IN ('trigger_background_follow_up', 'trigger_child_message_wake')
+                    AND notice.next_retry_at < 'infinity'::timestamptz
+                    AND notice.payload->>'conversation_id' = :conversation_id
+                    AND notice.payload->>'job_id' = child.id
+              )
+              OR EXISTS (
+                  SELECT 1 FROM batch_jobs delivery
+                  WHERE delivery.status IN ('queued', 'processing')
+                    AND delivery.metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')
+                    AND delivery.metadata->'config'->>'conversation_id' = :conversation_id
+                    AND delivery.metadata->'config'->>'child_job_id' = child.id
+              )
+          )
+    )
+""")
+
+
+async def has_unfinished_children_in_session(session: Any, *, conversation_id: str, parent_call_id: str) -> bool:
+    """Check whether a parent still owns a running child or a live completion notice."""
+    return bool(
+        await session.scalar(
+            _UNFINISHED_CHILDREN_SQL,
+            {"conversation_id": conversation_id, "parent_call_id": parent_call_id},
+        )
+    )
+
+
 SELF_MANAGED_JOB_MARKER = "request_task"
 FAIL_ON_STALE_RECOVERY_POLICY = "fail"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
@@ -168,10 +206,12 @@ class BatchJobOwnership:
     # re-locks and validates the current slot and exact claim before writing.
     has_native_event_wait: bool = False
     native_event_binding_id: str | None = None
+    has_native_completion_review: bool = False
     admitted_runtime_identity: dict[str, Any] | None = field(default=None, compare=False, repr=False)
     # Shared only by this attempt's executor/tool tasks. It is an I/O hint;
     # every checkpoint write still revalidates the actual PG claim and slot.
     native_wait_registered: asyncio.Event = field(default_factory=asyncio.Event, compare=False, repr=False)
+    native_review_registered: asyncio.Event = field(default_factory=asyncio.Event, compare=False, repr=False)
 
 
 _current_job_claim: contextvars.ContextVar[BatchJobOwnership | None] = contextvars.ContextVar(
@@ -346,6 +386,7 @@ def _ownership_from_row(row: Any) -> BatchJobOwnership:
         lease_expires_at=mapping["lease_expires_at"],
         has_native_event_wait=mapping["has_native_event_wait"],
         native_event_binding_id=mapping["native_event_binding_id"],
+        has_native_completion_review=mapping["has_native_completion_review"],
         admitted_runtime_identity=mapping["admitted_runtime_identity"],
     )
 
@@ -1106,6 +1147,17 @@ async def _claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership 
             RETURNING id, claim_token, claim_generation, claim_owner_id, lease_expires_at,
                       COALESCE(metadata->'config' ? 'event_wait', false) AS has_native_event_wait,
                       metadata->'config'->'event_wait'->>'binding_id' AS native_event_binding_id,
+                      COALESCE(
+                          metadata->'config'->'native_continuation'->>'kind' = 'completion_review'
+                          AND (
+                              metadata->'config'->'native_continuation'->>'state' IN ('parked', 'ready')
+                              OR (
+                                  metadata->'config'->'native_continuation'->>'state' = 'active'
+                                  AND metadata->'config'->'native_continuation'->'turn_budget_checkpoint' IS NOT NULL
+                              )
+                          ),
+                          false
+                      ) AS has_native_completion_review,
                       metadata->'config'->'admitted_runtime_identity' AS admitted_runtime_identity
             """
         ),
