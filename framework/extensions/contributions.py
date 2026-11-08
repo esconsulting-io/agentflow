@@ -131,6 +131,7 @@ class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
     agent_relationship_defaults: Mapping[str, frozenset[str]]
+    agent_relationship_exclusions: Mapping[str, frozenset[str]]
     api_routers: Mapping[str, ExtensionApiRouterContribution]
     new_agent_tool_recommendations: tuple[str, ...]
     new_agent_skill_defaults: tuple[str, ...]
@@ -152,6 +153,7 @@ class ExtensionContributionRegistry:
         self._agent_tool_defaults: dict[str, frozenset[str]] = {}
         self._agent_artifact_defaults: dict[str, frozenset[str]] = {}
         self._agent_relationship_defaults: dict[str, frozenset[str]] = {}
+        self._agent_relationship_exclusions: dict[str, frozenset[str]] = {}
         self._api_routers: dict[str, ExtensionApiRouterContribution] = {}
         self._new_agent_tool_recommendations: list[str] = []
         self._new_agent_skill_defaults: list[str] = []
@@ -486,26 +488,49 @@ class ExtensionContributionRegistry:
         with self._lock:
             self._agent_tool_defaults[agent_name] = self._agent_tool_defaults.get(agent_name, frozenset()) | additions
 
-    def register_agent_relationship_defaults(self, parent_agent_name: str, child_agent_names: Iterable[str]) -> None:
-        for field_name, value in (("parent_agent_name", parent_agent_name),):
-            if not isinstance(value, str) or not value or value != value.strip():
-                raise ExtensionContributionError(f"{field_name} must be a non-empty exact AgentFlow agent name")
-        children = frozenset(child_agent_names)
-        if not children:
-            raise ExtensionContributionError("child_agent_names must not be empty")
-        invalid_children = sorted(
-            repr(name) for name in children if not isinstance(name, str) or not name or name != name.strip()
-        )
-        if invalid_children:
-            raise ExtensionContributionError(
-                f"child_agent_names must contain non-empty exact AgentFlow agent names: {invalid_children}"
+    def register_agent_relationship_defaults(
+        self,
+        parent_agent_name: str,
+        child_agent_names: Iterable[str],
+        *,
+        excluded_child_agent_names: Iterable[str] = (),
+    ) -> None:
+        if (
+            not isinstance(parent_agent_name, str)
+            or not parent_agent_name
+            or parent_agent_name != parent_agent_name.strip()
+        ):
+            raise ExtensionContributionError("parent_agent_name must be a non-empty exact AgentFlow agent name")
+        selections: list[frozenset[str]] = []
+        for field_name, values in (
+            ("child_agent_names", child_agent_names),
+            ("excluded_child_agent_names", excluded_child_agent_names),
+        ):
+            if isinstance(values, str):
+                raise ExtensionContributionError(f"{field_name} must be an iterable of exact AgentFlow agent names")
+            names = tuple(values)
+            invalid_names = sorted(
+                repr(name) for name in names if not isinstance(name, str) or not name or name != name.strip()
             )
-        if parent_agent_name in children:
+            if invalid_names:
+                raise ExtensionContributionError(
+                    f"{field_name} must contain non-empty exact AgentFlow agent names: {invalid_names}"
+                )
+            selections.append(frozenset(names))
+        children, exclusions = selections
+        if not children and not exclusions:
+            raise ExtensionContributionError("child_agent_names and excluded_child_agent_names must not both be empty")
+        if parent_agent_name in children or parent_agent_name in exclusions:
             raise ExtensionContributionError("an agent relationship cannot make an agent its own child")
         with self._lock:
-            self._agent_relationship_defaults[parent_agent_name] = (
-                self._agent_relationship_defaults.get(parent_agent_name, frozenset()) | children
-            )
+            if children:
+                self._agent_relationship_defaults[parent_agent_name] = (
+                    self._agent_relationship_defaults.get(parent_agent_name, frozenset()) | children
+                )
+            if exclusions:
+                self._agent_relationship_exclusions[parent_agent_name] = (
+                    self._agent_relationship_exclusions.get(parent_agent_name, frozenset()) | exclusions
+                )
 
     def register_api_router(
         self,
@@ -779,6 +804,10 @@ class ExtensionContributionRegistry:
         with self._lock:
             return dict(self._agent_relationship_defaults)
 
+    def agent_relationship_exclusions(self) -> dict[str, frozenset[str]]:
+        with self._lock:
+            return dict(self._agent_relationship_exclusions)
+
     def api_routers(self) -> tuple[ExtensionApiRouterContribution, ...]:
         with self._lock:
             return tuple(self._api_routers[router_id] for router_id in sorted(self._api_routers))
@@ -857,16 +886,29 @@ class ExtensionContributionRegistry:
         registered = frozenset(registered_agent_names)
         with self._lock:
             defaults = dict(self._agent_relationship_defaults)
-        unknown_parents = sorted(set(defaults) - registered)
+            exclusions = dict(self._agent_relationship_exclusions)
+        parents = set(defaults) | set(exclusions)
+        unknown_parents = sorted(parents - registered)
         unknown_children_by_parent = {
-            parent_name: sorted(child_names - registered)
-            for parent_name, child_names in defaults.items()
-            if child_names - registered
+            parent_name: sorted(
+                (defaults.get(parent_name, frozenset()) | exclusions.get(parent_name, frozenset())) - registered
+            )
+            for parent_name in sorted(parents)
+            if (defaults.get(parent_name, frozenset()) | exclusions.get(parent_name, frozenset())) - registered
         }
         if unknown_parents or unknown_children_by_parent:
             raise ExtensionContributionError(
                 "Extension agent relationship defaults reference unregistered agents: "
                 f"unknown_parents={unknown_parents}, unknown_children_by_parent={unknown_children_by_parent}"
+            )
+        conflicts = {
+            parent_name: sorted(defaults[parent_name] & exclusions[parent_name])
+            for parent_name in sorted(set(defaults) & set(exclusions))
+            if defaults[parent_name] & exclusions[parent_name]
+        }
+        if conflicts:
+            raise ExtensionContributionError(
+                f"Extension agent relationship additions contradict exclusions: {conflicts}"
             )
 
     def validate_new_agent_tool_recommendations(self, *, registered_tool_names: Collection[str]) -> None:
@@ -921,6 +963,7 @@ class ExtensionContributionRegistry:
                 agent_tool_defaults=dict(self._agent_tool_defaults),
                 agent_artifact_defaults=dict(self._agent_artifact_defaults),
                 agent_relationship_defaults=dict(self._agent_relationship_defaults),
+                agent_relationship_exclusions=dict(self._agent_relationship_exclusions),
                 api_routers=dict(self._api_routers),
                 new_agent_tool_recommendations=tuple(self._new_agent_tool_recommendations),
                 new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
@@ -943,6 +986,8 @@ class ExtensionContributionRegistry:
             self._agent_artifact_defaults.update(snapshot.agent_artifact_defaults)
             self._agent_relationship_defaults.clear()
             self._agent_relationship_defaults.update(snapshot.agent_relationship_defaults)
+            self._agent_relationship_exclusions.clear()
+            self._agent_relationship_exclusions.update(snapshot.agent_relationship_exclusions)
             self._api_routers.clear()
             self._api_routers.update(snapshot.api_routers)
             self._new_agent_tool_recommendations.clear()
@@ -1018,9 +1063,16 @@ def register_catalog_exposure_policy(
     )
 
 
-def register_agent_relationship_defaults(parent_agent_name: str, child_agent_names: Iterable[str]) -> None:
-    """Add code-owned default child relationships for an extension agent."""
-    extension_contribution_registry.register_agent_relationship_defaults(parent_agent_name, child_agent_names)
+def register_agent_relationship_defaults(
+    parent_agent_name: str,
+    child_agent_names: Iterable[str],
+    *,
+    excluded_child_agent_names: Iterable[str] = (),
+) -> None:
+    """Contribute installation-owned additions and exclusions to the system-agent graph."""
+    extension_contribution_registry.register_agent_relationship_defaults(
+        parent_agent_name, child_agent_names, excluded_child_agent_names=excluded_child_agent_names
+    )
 
 
 def register_extension_api_router(

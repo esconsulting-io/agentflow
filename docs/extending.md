@@ -659,6 +659,26 @@ Supported extension capabilities are:
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
 
+### Installation-owned system-agent relationships
+
+`register_agent_relationship_defaults(parent_name, child_names, *, excluded_child_agent_names=())`
+adds default child relationships and can exclude exact declared children for one installation.
+For example, `register_agent_relationship_defaults("MainAgent", (), excluded_child_agent_names=("ResearchAgent",))`
+removes only that direct edge; it does not delete ResearchAgent or other parents' relationships.
+Names are validated against the completed implementation registry at startup, including known tenant-disabled agents.
+Explicit extension additions and exclusions for the same edge are contradictory and fail startup.
+Without exclusions, decorator and additive defaults retain their existing behavior.
+
+Tenant bootstrap applies exclusions after the declared/additive union, then reconciles the existing
+active code-managed graph under its normal agent locks and transaction. This removes existing active or disabled
+edges between active system agents, preserves user-created agents and their relationships, and refreshes sub-agent counts.
+Known implementations remain valid exclusion targets when their tenant agent row is disabled; the existing
+bootstrap ignores edges involving those inactive agents until the agents become active again.
+Relationship rows have no assignment provenance: a manual re-add of an excluded system edge is also removed
+on later bootstrap. This is an installation graph policy, not a runtime ban or a user-choice-aware initial selection.
+Removing the exclusion permits the ordinary declared default to be inserted active on the next bootstrap.
+No relationship IDs, agent definitions, conversation history or migration lineage change.
+
 ### Resource assignment and access policy
 
 Core's MainAgent can author skills, tools, and custom artifact definitions directly.

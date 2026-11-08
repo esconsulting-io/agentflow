@@ -231,3 +231,126 @@ class TestAgentDatabaseSync:
 
         seeded_extension_agents = EXTENSION_OWNED_AGENTS & {agent.name for agent in agents}
         assert not seeded_extension_agents, f"Extension-owned agents seeded by core: {seeded_extension_agents}"
+
+
+@pytest.mark.integration
+@pytest.mark.database
+@pytest.mark.skipif(
+    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+    reason="DATABASE_URL or TENANT not set",
+)
+@pytest.mark.asyncio
+async def test_relationship_exclusion_converges_without_removing_other_parents(isolated_catalog_tenant, monkeypatch):
+    """The installation removes one existing edge, not Research or other owners' choices."""
+    from framework.agents.agent_factory import AgentFactory
+    from framework.agents.sub_agent import SubAgent
+    from framework.bootstrap.tenant_bootstrap import _sync_relationships, _sync_sub_agent_counts
+    from framework.extensions import register_agent_relationship_defaults
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
+
+    class Root:
+        pass
+
+    class Research(SubAgent):
+        _parent_agent_names = ["MainAgent"]
+
+    names = (
+        "MainAgent",
+        "ResearchAgent",
+        "RecordsAgent",
+        "OpportunityAgent",
+        "DormantAgent",
+        "CustomParent",
+        "CustomChild",
+    )
+    ids = {name: str(uuid4()) for name in names}
+    implementations = {name: Research if name == "ResearchAgent" else Root for name in names[:5]}
+    monkeypatch.setattr(AgentFactory, "list_implementations", lambda: implementations)
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        for name in names:
+            await session.execute(
+                text("INSERT INTO agents(id,name,is_system_agent,is_active) VALUES(:id,:name,:system,:active)"),
+                {
+                    "id": ids[name],
+                    "name": name,
+                    "system": not name.startswith("Custom"),
+                    "active": name != "DormantAgent",
+                },
+            )
+        for parent, child, active in (
+            ("MainAgent", "ResearchAgent", True),
+            ("RecordsAgent", "ResearchAgent", False),
+            ("OpportunityAgent", "ResearchAgent", True),
+            ("CustomParent", "ResearchAgent", True),
+            ("MainAgent", "CustomChild", True),
+        ):
+            await session.execute(
+                text(
+                    "INSERT INTO agent_subagents(parent_id,child_id,is_active,config) "
+                    "VALUES(:parent,:child,:active,CAST(:config AS jsonb))"
+                ),
+                {"parent": ids[parent], "child": ids[child], "active": active, "config": '{"model":"preserved-model"}'},
+            )
+
+    async def persisted_edges():
+        async with db.async_session_factory() as session:
+            return {
+                (row.parent_id, row.child_id): (row.is_active, row.config)
+                for row in await session.execute(
+                    text("SELECT parent_id,child_id,is_active,config FROM agent_subagents WHERE parent_id=ANY(:ids)"),
+                    {"ids": list(ids.values())},
+                )
+            }
+
+    before = await persisted_edges()
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_agent_relationship_defaults(
+            "MainAgent", (), excluded_child_agent_names=("ResearchAgent", "DormantAgent")
+        )
+        register_agent_relationship_defaults("RecordsAgent", {"ResearchAgent"})
+        register_agent_relationship_defaults("OpportunityAgent", {"ResearchAgent"})
+        extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names=implementations)
+        for _ in range(2):
+            await _sync_relationships(db)
+            await _sync_sub_agent_counts(db)
+            assert await persisted_edges() == {
+                edge: value for edge, value in before.items() if edge != (ids["MainAgent"], ids["ResearchAgent"])
+            }
+        active = await get_active_sub_agent_relationships(
+            db, [ids[name] for name in ("MainAgent", "RecordsAgent", "OpportunityAgent", "CustomParent")]
+        )
+        assert {parent: tuple(child.child_id for child in children) for parent, children in active.items()} == {
+            ids["MainAgent"]: (ids["CustomChild"],),
+            ids["RecordsAgent"]: (),
+            ids["OpportunityAgent"]: (ids["ResearchAgent"],),
+            ids["CustomParent"]: (ids["ResearchAgent"],),
+        }
+        async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(text("SELECT count(*) FROM agents WHERE id=:id"), {"id": ids["ResearchAgent"]})
+                == 1
+            )
+            assert (
+                await session.scalar(text("SELECT sub_agent_count FROM agents WHERE id=:id"), {"id": ids["MainAgent"]})
+                == 1
+            )
+            assert (
+                await session.scalar(
+                    text("SELECT sub_agent_count FROM agents WHERE id=:id"), {"id": ids["RecordsAgent"]}
+                )
+                == 0
+            )
+        extension_contribution_registry.restore(snapshot)
+        register_agent_relationship_defaults("RecordsAgent", {"ResearchAgent"})
+        register_agent_relationship_defaults("OpportunityAgent", {"ResearchAgent"})
+        await _sync_relationships(db)
+        restored = await persisted_edges()
+        assert restored[(ids["MainAgent"], ids["ResearchAgent"])][0] is True
+        assert {
+            edge: value for edge, value in restored.items() if edge != (ids["MainAgent"], ids["ResearchAgent"])
+        } == {edge: value for edge, value in before.items() if edge != (ids["MainAgent"], ids["ResearchAgent"])}
+    finally:
+        extension_contribution_registry.restore(snapshot)

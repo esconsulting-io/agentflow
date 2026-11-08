@@ -411,6 +411,9 @@ async def _sync_relationships(db: Any) -> int:
 
     for parent_name, child_names in extension_contribution_registry.agent_relationship_defaults().items():
         parent_children.setdefault(parent_name, set()).update(child_names)
+    for parent_name, child_names in extension_contribution_registry.agent_relationship_exclusions().items():
+        if parent_name in parent_children:
+            parent_children[parent_name].difference_update(child_names)
 
     all_names: set[str] = set(implementations)
     for parent_name, child_names in parent_children.items():

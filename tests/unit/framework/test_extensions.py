@@ -218,18 +218,41 @@ def test_configured_extension_providers_own_optional_runtime_contracts() -> None
 def test_extension_agent_relationship_defaults_are_additive_and_strict() -> None:
     register_agent_relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
     register_agent_relationship_defaults("CustomerAgent", {"ResearchAgent"})
+    register_agent_relationship_defaults("MainAgent", (), excluded_child_agent_names=("ResearchAgent",))
 
     assert extension_contribution_registry.agent_relationship_defaults() == {
         "CustomerAgent": frozenset({"DefaultSubAgent", "ResearchAgent"})
     }
-    extension_contribution_registry.validate_agent_relationship_defaults(
-        registered_agent_names={"CustomerAgent", "DefaultSubAgent", "ResearchAgent"}
-    )
+    assert extension_contribution_registry.agent_relationship_exclusions() == {
+        "MainAgent": frozenset({"ResearchAgent"})
+    }
+    known_names = {"MainAgent", "CustomerAgent", "DefaultSubAgent", "ResearchAgent"}
+    extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names=known_names)
 
     with pytest.raises(ExtensionContributionError, match="unregistered agents"):
         extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names={"CustomerAgent"})
     with pytest.raises(ExtensionContributionError, match="own child"):
         register_agent_relationship_defaults("CustomerAgent", {"CustomerAgent"})
+    for invalid_names in ("ResearchAgent", (" ResearchAgent",), ("ResearchAgent\n",)):
+        with pytest.raises(ExtensionContributionError, match="exact AgentFlow agent names"):
+            register_agent_relationship_defaults("MainAgent", (), excluded_child_agent_names=invalid_names)
+
+    snapshot = extension_contribution_registry.snapshot()
+    register_agent_relationship_defaults("MainAgent", (), excluded_child_agent_names=("MissingAgent",))
+    with pytest.raises(ExtensionContributionError, match="MissingAgent"):
+        extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names=known_names)
+    extension_contribution_registry.restore(snapshot)
+    register_agent_relationship_defaults("MainAgent", {"ResearchAgent"})
+    with pytest.raises(ExtensionContributionError, match="contradict exclusions"):
+        extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names=known_names)
+    extension_contribution_registry.restore(snapshot)
+    extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names=known_names)
+    assert extension_contribution_registry.agent_relationship_defaults() == {
+        "CustomerAgent": frozenset({"DefaultSubAgent", "ResearchAgent"})
+    }
+    assert extension_contribution_registry.agent_relationship_exclusions() == {
+        "MainAgent": frozenset({"ResearchAgent"})
+    }
 
 
 def test_catalog_exposure_policies_union_and_accept_unknown_roll_forward_names() -> None:
