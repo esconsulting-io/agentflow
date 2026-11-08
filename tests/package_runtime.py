@@ -48,6 +48,9 @@ async def verify(*, source: bool) -> None:
         materialize_sandbox_bundle(bundle_dir=directory, source="export function ping() { return 'ok'; }")
         assert (Path(directory) / "agentflow_sandbox" / "mod.ts").is_file()
     assert Path(resolve_runner_entry()).is_file(), "Sandbox runner must ship with the wheel"
+    frontend_design = installed_root / "framework" / "artifacts" / "vendor" / "frontend_design"
+    for vendored in ("frontend-design.md", "NOTICE.md", "LICENSE.txt"):
+        assert (frontend_design / vendored).is_file(), f"Vendored frontend-design {vendored} must ship with the wheel"
 
     await get_application()
     from agents import AgentFactory

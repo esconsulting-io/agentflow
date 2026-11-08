@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
 import re
 from typing import Any
 import uuid
@@ -18,7 +19,15 @@ import uuid
 import pytest
 import pytest_asyncio
 
-from framework.artifacts.html_safety import validate_html_canvas_document
+from framework.artifacts.html_safety import (
+    HTML_SANDBOX_CONTRACT,
+    MAX_HTML_ATTRIBUTES,
+    MAX_HTML_BYTES,
+    MAX_HTML_DEPTH,
+    MAX_MOTION_DURATION_SECONDS,
+    MOTION_HTML_CONTRACT,
+    validate_html_canvas_document,
+)
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
@@ -36,7 +45,12 @@ from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.html_canvas import create_html_canvas, create_motion_html_canvas
+from tools.internal.html_canvas import (
+    _html_canvas_prompt,
+    _motion_prompt,
+    create_html_canvas,
+    create_motion_html_canvas,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
@@ -248,7 +262,7 @@ async def test_unsafe_canvas_is_rejected_before_any_artifact_row_exists(
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert len(errors) == 1
     assert (errors[0]["error_type"], errors[0]["retryable"]) == ("VALIDATION_ERROR", False)
-    assert errors[0]["error_message"].startswith(f"HTML canvas validation failed: {violation} ")
+    assert errors[0]["error_message"].startswith(f"HTML canvas validation failed: {violation} {HTML_SANDBOX_CONTRACT} ")
     assert not [event for event in events if event.type == EventType.DELTA]
     assert await _artifacts(tenant, conversation[0]) == []
 
@@ -354,3 +368,28 @@ async def test_agent_emitted_canvas_persistence_applies_the_same_contract(
     ]
     assert artifact.content["html"] == "<!DOCTYPE html><html><head></head><body><p>Snapshot</p></body></html>"
     assert [stored.id for stored in await _artifacts(tenant, conversation_id)] == [artifact.id]
+
+
+async def test_canvas_contract_text_comes_only_from_the_validator() -> None:
+    """Fails when a generator prompt drops the validator's contract or a canvas skill restates its limits."""
+    assert HTML_SANDBOX_CONTRACT in _html_canvas_prompt(brief="Snapshot", source_context="", style_hint=None)
+    motion_prompt = _motion_prompt(
+        brief="Brief", source_context="", style_hint=None, duration_seconds=30, aspect_ratio="16:9"
+    )
+    assert HTML_SANDBOX_CONTRACT in motion_prompt
+    assert MOTION_HTML_CONTRACT in motion_prompt
+
+    limits = {
+        str(MAX_HTML_BYTES // 1024),
+        str(MAX_HTML_DEPTH),
+        str(MAX_HTML_ATTRIBUTES),
+        str(MAX_MOTION_DURATION_SECONDS),
+    }
+    skills_root = Path(__file__).resolve().parents[3] / "skills"
+    for skill_file in (
+        skills_root / "html-canvas" / "SKILL.md",
+        skills_root / "motion-html-canvas" / "SKILL.md",
+        skills_root / "motion-html-canvas" / "frame-contract.md",
+    ):
+        restated = {limit for limit in limits if re.search(rf"\b{limit}\b", skill_file.read_text(encoding="utf-8"))}
+        assert restated == set(), f"{skill_file.name} restates sandbox limits {sorted(restated)}"

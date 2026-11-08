@@ -57,20 +57,9 @@ create_html_canvas(
 
 ## HTML Contract
 
-The artifact must be a complete, self-contained HTML document:
-- inline CSS only, plus optional Google Fonts stylesheet links
-- no scripts
-- no forms, iframes, embeds, `<noscript>`, external images, remote CSS `url()` or `image-set()`, CSS `@import`, SVG animation of `href`, inline event handlers, or navigation behavior
-- use semantic HTML, accessible contrast, and responsive sizing
-- stay within 512 KB, 128 nesting levels, and 256 attributes per element
-- prefer CSS, SVG, text, and data-shaped visuals over decorative stock imagery
-
-Keep it useful at chat width. The inline document can scroll vertically; expanded view provides more
-space. Reflow the composition rather than shrinking the page. Wide tables or diagrams may scroll
-locally. Keep all other text and essential labels readable without horizontal scrolling.
+`create_html_canvas` enforces the sandbox contract. When you supply `html` yourself, it rejects a document that
+violates the contract and reports the exact violation to fix; fix it and resubmit `html`.
 
 ## Design Bar
 
-Aim for something a human designer could plausibly have made for this exact task. Avoid generic AI visuals: centered hero blocks, purple gradients on white, repeated card grids, vague icons, and decorative clutter.
-
-Every visual choice should clarify the user's question.
+Write the brief so every visual choice can clarify the user's question. The generator owns design craft.

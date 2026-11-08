@@ -19,7 +19,7 @@ required_skills:
 
 Create a durable `motion_html_canvas` artifact when the user wants a timed visual sequence rather than a static artifact.
 
-Use `create_motion_html_canvas(...)`, which is required for this skill. If it is unavailable, say the requested motion canvas is unavailable. The artifact is an HTML frame deck; the AgentFlow UI injects the playback runtime. Do not include your own script tags.
+Use `create_motion_html_canvas(...)`, which is required for this skill. If it is unavailable, say the requested motion canvas is unavailable. The artifact is an HTML frame deck; the AgentFlow UI injects the playback runtime.
 
 ## When To Use
 
@@ -29,7 +29,7 @@ Use `motion_html_canvas` for:
 - product walkthrough frames
 - status briefings that benefit from pacing
 - before/after comparisons
-- lightweight "HTML video" artifacts up to 5-10 minutes
+- lightweight "HTML video" artifacts
 
 Do not use it when a static visual is enough. Start with `html_canvas` for raw HTML in chat and use motion only when time, reveal, or sequencing improves comprehension.
 

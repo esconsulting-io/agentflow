@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
 from framework.exceptions import ToolError
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import html_canvas as html_canvas_module
@@ -207,7 +208,7 @@ async def test_canvas_llm_generation_requires_json_object() -> None:
     assert exc_info.value.tool_name == "create_html_canvas"
     assert exc_info.value.error_type == "VALIDATION_ERROR"
     assert "expected a JSON object" in message
-    assert "no script, noscript, iframe, form" in message
+    assert HTML_SANDBOX_CONTRACT in message
     assert "resubmit it in the html parameter" in message
 
 
@@ -240,7 +241,7 @@ async def test_canvas_repaired_html_validation_failure_is_actionable_tool_error(
     message = exc_info.value.message
     assert exc_info.value.tool_name == "create_html_canvas"
     assert "Unsupported HTML tag <script>" in message
-    assert "no script, noscript, iframe, form" in message
+    assert HTML_SANDBOX_CONTRACT in message
     assert "resubmit it in the html parameter" in message
 
 

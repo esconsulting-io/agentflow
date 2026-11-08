@@ -4,13 +4,16 @@ from pydantic import BaseModel, Field
 
 from artifacts.motion_html_canvas.progress import MOTION_HTML_CANVAS_PROGRESS_UPDATES
 from framework.artifacts import StateAction, artifact
+from framework.artifacts.html_safety import MAX_MOTION_DURATION_SECONDS
 from framework.artifacts.preview import html_outline
 
 
 class MotionHtmlCanvasContent(BaseModel):
     title: str = Field(default="Motion Canvas", description="Short display title for the motion canvas.")
     html: str = Field(description="Complete self-contained HTML document rendered in a sandboxed iframe.")
-    duration_seconds: float = Field(gt=0, le=600, description="Total playback duration in seconds.")
+    duration_seconds: float = Field(
+        gt=0, le=MAX_MOTION_DURATION_SECONDS, description="Total playback duration in seconds."
+    )
     aspect_ratio: Literal["16:9", "1:1", "9:16"] = Field(default="16:9", description="Stage aspect ratio.")
     frame_count: int = Field(ge=1, description="Number of timed frames in the deck.")
     source_summary: str | None = Field(default=None, description="Optional summary of the content or data source.")

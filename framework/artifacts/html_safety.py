@@ -15,6 +15,11 @@ never validated.
 
 Size is bounded before parsing; nesting and per-element attribute counts are
 bounded during parsing, before html5lib's depth and duplicate-name work grows.
+
+``HTML_SANDBOX_CONTRACT`` and ``MOTION_HTML_CONTRACT`` are the model-facing
+statements of these rules, rendered from this module's limits and rule sets.
+Prompts, tool parameter descriptions, and tool errors use them instead of
+restating the rules.
 """
 
 from __future__ import annotations
@@ -125,6 +130,26 @@ _CSS_URL_FUNCTION_RE = re.compile(r"url\(", re.IGNORECASE)
 _CSS_IMPORT_RE = re.compile(r"@import\b", re.IGNORECASE)
 _CSS_IMAGE_SET_RE = re.compile(r"image-set", re.IGNORECASE)
 _CSS_SRC_FUNCTION_RE = re.compile(r"(?<![\w-])src\(", re.IGNORECASE)
+
+_SAFE_DATA_URLS = ", ".join(_SAFE_DATA_PREFIXES)
+HTML_SANDBOX_CONTRACT = (
+    f"HTML must be one self-contained document of at most {MAX_HTML_BYTES // 1024}KB, nested at most "
+    f"{MAX_HTML_DEPTH} elements deep, with at most {MAX_HTML_ATTRIBUTES} attributes per element, using only HTML, "
+    f"SVG, and MathML elements. Forbidden tags: {', '.join(f'<{tag}>' for tag in sorted(_BANNED_TAGS))}. "
+    "Forbidden attributes: inline event handlers (on*), meta http-equiv, "
+    f"{', '.join(sorted(_REJECTED_ATTRS))}. URL attributes such as href and src accept only #fragment references, "
+    f"except that src and poster also accept {_SAFE_DATA_URLS} URLs and SVG <image> href accepts data:image/ URLs; "
+    "no navigation links or external resources, including through SVG animation. The only allowed <link> elements "
+    f'are rel="stylesheet" to https://{_GOOGLE_FONTS_STYLESHEET_HOST} and rel="preconnect" to '
+    f"{' or '.join(f'https://{host}' for host in sorted(_GOOGLE_FONTS_PRECONNECT_HOSTS))}. CSS in style blocks and "
+    "attributes may not use @import, image-set(), or src(); its url() values accept only #fragment, blob:, or "
+    f"{_SAFE_DATA_URLS} URLs; style blocks may not contain '<'. Embedded SVG data URLs follow the same rules."
+)
+MOTION_HTML_CONTRACT = (
+    "Motion HTML must include exactly one element with data-motion-canvas containing one or more .motion-frame "
+    "elements, each with a positive data-duration in seconds; frame durations total at most "
+    f"{MAX_MOTION_DURATION_SECONDS} seconds."
+)
 
 
 @dataclass(slots=True, frozen=True)

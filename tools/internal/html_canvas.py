@@ -15,9 +15,17 @@ from artifacts.motion_html_canvas.progress import (
 )
 from config.settings import DEFAULT_TOOL_LLM_CONFIG, DEFAULT_TOOL_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
+import framework.artifacts
 from framework.artifacts import ProgressPhrase
 from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
-from framework.artifacts.html_safety import HtmlValidationError, HtmlValidationResult, validate_html_canvas_document
+from framework.artifacts.html_safety import (
+    HTML_SANDBOX_CONTRACT,
+    MAX_MOTION_DURATION_SECONDS,
+    MOTION_HTML_CONTRACT,
+    HtmlValidationError,
+    HtmlValidationResult,
+    validate_html_canvas_document,
+)
 from framework.artifacts.progress import (
     advance_artifact_progress,
     mark_artifact_cancelled,
@@ -42,7 +50,35 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 AspectRatio = Literal["16:9", "1:1", "9:16"]
-MotionDurationSeconds = Annotated[int, Field(ge=1, le=600, description="Target motion playback duration in seconds.")]
+MotionDurationSeconds = Annotated[
+    int,
+    Field(
+        ge=1,
+        le=MAX_MOTION_DURATION_SECONDS,
+        description=f"Target duration, up to {MAX_MOTION_DURATION_SECONDS} seconds.",
+    ),
+]
+_SUPPLIED_HTML_HANDLING = (
+    "Supplied HTML is validated as-is; when validation fails, fix the violation and resubmit html. "
+    f"{HTML_SANDBOX_CONTRACT} The stored HTML is the validator's canonical serialization."
+)
+SuppliedCanvasHtml = Annotated[
+    str | None,
+    Field(
+        description=(
+            f"Optional complete HTML document to validate and save instead of generating one. {_SUPPLIED_HTML_HANDLING}"
+        )
+    ),
+]
+SuppliedMotionCanvasHtml = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Optional complete motion HTML document to validate and save instead of generating one. "
+            f"{MOTION_HTML_CONTRACT} {_SUPPLIED_HTML_HANDLING}"
+        )
+    ),
+]
 
 _HTML_CANVAS_TYPE = "html_canvas"
 _MOTION_HTML_CANVAS_TYPE = "motion_html_canvas"
@@ -50,14 +86,12 @@ _SOURCE_CONTEXT_LIMIT = 12000
 _HTML_REPAIR_LIMIT = 50000
 _DEFAULT_ASPECT_RATIO: AspectRatio = "16:9"
 _ALLOWED_ASPECT_RATIOS = {"16:9", "1:1", "9:16"}
-_HTML_SANDBOX_CONTRACT = (
-    "HTML must be self-contained: no script, noscript, iframe, form, object/embed tags, inline event handlers, "
-    "navigation links, external images/resources (including SVG animation of href), CSS url() other than data: "
-    "images, image-set(), or @import; inline CSS and Google Fonts links only."
-)
 _HTML_RESUBMIT_INSTRUCTION = "Fix the HTML and resubmit it in the html parameter."
 _FRONTEND_DESIGN_GUIDANCE = (
-    Path(__file__).with_name("html_canvas_design").joinpath("SKILL.md").read_text(encoding="utf-8")
+    Path(framework.artifacts.__file__)
+    .with_name("vendor")
+    .joinpath("frontend_design", "frontend-design.md")
+    .read_text(encoding="utf-8")
 )
 
 _HTML_CANVAS_SCHEMA = strict_json_schema(
@@ -101,7 +135,7 @@ def _html_contract_tool_error(
     tool_name: str,
 ) -> ToolError:
     return ToolError(
-        f"HTML canvas validation failed: {violation} {_HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
+        f"HTML canvas validation failed: {violation} {HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
         tool_name=tool_name,
         is_retryable=False,
         error_type="VALIDATION_ERROR",
@@ -149,7 +183,7 @@ async def _llm_json(
     if not isinstance(parsed, dict):
         raise ToolError(
             "HTML canvas generation failed: expected a JSON object with title, html, and source_summary. "
-            f"{_HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
+            f"{HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
             tool_name=tool_name,
             is_retryable=False,
             error_type="VALIDATION_ERROR",
@@ -173,9 +207,7 @@ Host contract (takes precedence over general design guidance):
 - This is a single generation call. Plan and critique internally; return only the required JSON.
   Do not ask follow-up questions, claim to have taken screenshots, or invent facts to complete the design.
 - The user's brief and style hint own the visual direction. No mandatory layout, component kit, or palette.
-- Use inline CSS and optional Google Fonts stylesheet links only.
-- Do not include any <script>, <noscript>, iframe, form, object, embed, external images, remote CSS url(),
-  image-set(), @import, inline event handlers, or navigation links.
+- {HTML_SANDBOX_CONTRACT}
 - Prefer CSS, SVG, gradients, layout, typography, and data-shaped visual treatments.
 - This is a responsive document, not a fixed-size slide. Its inline viewport is typically 320-800 CSS px
   wide and 320-560 CSS px tall; expanded view can be wider. These are design targets, not fixed dimensions.
@@ -223,15 +255,13 @@ Return strict JSON with:
 - source_summary: one-sentence summary of the source/context, or an empty string
 
 Motion contract:
-- No <script>. The host app injects playback runtime.
-- Include exactly one root element with data-motion-canvas.
-- Use one or more <section class="motion-frame" data-duration="SECONDS"> frames inside that root.
-- Frame durations should sum to about {duration_seconds} seconds and must be positive.
+- The host app injects playback runtime.
+- {MOTION_HTML_CONTRACT}
+- Use <section class="motion-frame" data-duration="SECONDS"> frames inside the data-motion-canvas element.
+- Frame durations should sum to about {duration_seconds} seconds.
 - Use aspect ratio {aspect_ratio}; design for a fixed stage that scales responsively.
 - Style frames so [data-active="true"] is visible and inactive frames are hidden or visually inert.
-- Use only inline CSS and optional Google Fonts stylesheet links.
-- Do not include <noscript>, iframes, forms, object/embed, external images, remote CSS url(), image-set(),
-  @import, inline event handlers, or navigation links.
+- {HTML_SANDBOX_CONTRACT}
 
 Design requirements:
 - Treat this like short editorial motion graphics, not a webpage.
@@ -527,7 +557,7 @@ async def create_html_canvas(
     source_context: str | None = None,
     style_hint: str | None = None,
     title: str | None = None,
-    html: str | None = None,
+    html: SuppliedCanvasHtml = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
@@ -542,11 +572,6 @@ async def create_html_canvas(
         source_context: Optional compact data/notes to design from.
         style_hint: Optional visual direction.
         title: Optional artifact title.
-        html: Optional complete HTML document to validate and save instead of generating one.
-            Supplied HTML is validated as-is; when validation fails, fix the violation and resubmit html.
-            Must contain no script/iframe/form tags or external resources; inline CSS and Google Fonts links only.
-            Also exclude noscript/object/embed tags, inline event handlers, navigation links, CSS url() other than
-            data: images, image-set(), and @import. The stored HTML is the validator's canonical serialization.
     """
     brief = _require_brief(brief, tool_name="create_html_canvas")
     async for item in _create_canvas_artifact(
@@ -586,7 +611,7 @@ async def create_motion_html_canvas(
     source_context: str | None = None,
     style_hint: str | None = None,
     title: str | None = None,
-    html: str | None = None,
+    html: SuppliedMotionCanvasHtml = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
@@ -595,22 +620,22 @@ async def create_motion_html_canvas(
 
     Args:
         brief: What the motion canvas should communicate.
-        duration_seconds: Target duration, up to 600 seconds.
         aspect_ratio: Stage aspect ratio.
         source_context: Optional compact data/notes to design from.
         style_hint: Optional visual direction.
         title: Optional artifact title.
-        html: Optional complete motion HTML document to validate and save instead of generating one.
-            Supplied HTML is validated as-is; when validation fails, fix the violation and resubmit html.
-            Must contain no script/iframe/form tags or external resources; inline CSS and Google Fonts links only.
-            Also exclude noscript/object/embed tags, inline event handlers, navigation links, CSS url() other than
-            data: images, image-set(), and @import. The stored HTML is the validator's canonical serialization.
     """
     brief = _require_brief(brief, tool_name="create_motion_html_canvas")
     if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
-        raise ToolError("duration_seconds must be an integer between 1 and 600.", tool_name="create_motion_html_canvas")
-    if duration_seconds < 1 or duration_seconds > 600:
-        raise ToolError("duration_seconds must be between 1 and 600.", tool_name="create_motion_html_canvas")
+        raise ToolError(
+            f"duration_seconds must be an integer between 1 and {MAX_MOTION_DURATION_SECONDS}.",
+            tool_name="create_motion_html_canvas",
+        )
+    if duration_seconds < 1 or duration_seconds > MAX_MOTION_DURATION_SECONDS:
+        raise ToolError(
+            f"duration_seconds must be between 1 and {MAX_MOTION_DURATION_SECONDS}.",
+            tool_name="create_motion_html_canvas",
+        )
     target_duration = duration_seconds
     target_aspect_ratio = _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas")
     async for item in _create_canvas_artifact(
