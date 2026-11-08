@@ -441,6 +441,7 @@ def test_eval_environment_list_exposes_registered_names_and_reference_datetimes(
             ]
         },
         {"turns": [{"question": "Find Acme.", "expected_answer": " David Park."}]},
+        {"turns": [{"question": "Find Acme.", "expected_answer": ""}]},
         {"turns": [{"question": "Find Acme.", "expected_answer": None}]},
         {"question": "Find Acme.", "expected_answer": "David Park."},
     ],

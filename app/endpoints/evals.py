@@ -13,7 +13,16 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from starlette.requests import Request as StarletteRequest
 
 from agents.evaluation_judge_agent import (
@@ -70,7 +79,7 @@ from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.attempt import prepare_eval_attempt
 from framework.evals.builtin_environments import register_builtin_eval_environments
-from framework.evals.datasets import QuestionTurn
+from framework.evals.datasets import QuestionTurn, QuestionTurnMetadata
 from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
 from framework.evals.judge_input import (
     JudgeTurn,
@@ -227,6 +236,25 @@ class EvaluationQuestionTurn(QuestionTurn):
         if len(value) > AGENT_REQUEST_MESSAGE_MAX_CHARS:
             raise ValueError(f"question and expected_answer cannot exceed {AGENT_REQUEST_MESSAGE_MAX_CHARS} characters")
         return value
+
+
+class EvaluationSavedQuestionTurn(QuestionTurnMetadata):
+    """Read stored references faithfully; historical absence is not a newly authored answer."""
+
+    question: StrictStr
+    expected_answer: StrictStr | None
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        return EvaluationQuestionTurn.validate_text(value)
+
+    @field_validator("expected_answer")
+    @classmethod
+    def validate_expected_answer(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return value
+        return EvaluationQuestionTurn.validate_text(value)
 
 
 class EvaluationQuestionSetQuestionResponse(EvaluationQuestionInput):
@@ -435,7 +463,7 @@ class EvaluationQuestionResponse(BaseModel):
     id: str
     position: int
     scenario_id: str | None
-    turns: list[EvaluationQuestionTurn]
+    turns: list[EvaluationSavedQuestionTurn]
     eval_environment: str | None
     tool_mocks: list[EvaluationToolMock] = Field(default_factory=list)
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
@@ -2077,12 +2105,17 @@ async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[Eval
         return None
     if request.question_set_ids != source.question_set_ids:
         raise HTTPException(422, "Choose the original question sets or omit source_run_id to use different sets")
-    return [
-        EvaluationQuestionInput(
-            turns=q.turns, scenario_id=q.scenario_id, eval_environment=q.eval_environment, tool_mocks=q.tool_mocks
-        )
-        for q in source.questions
-    ]
+    try:
+        return [
+            EvaluationQuestionInput(
+                turns=q.turns, scenario_id=q.scenario_id, eval_environment=q.eval_environment, tool_mocks=q.tool_mocks
+            )
+            for q in source.questions
+        ]
+    except ValidationError as exc:
+        raise HTTPException(
+            409, "Historical questions do not meet the current evaluation contract; create a new question set."
+        ) from exc
 
 
 async def _run_again_configurations(

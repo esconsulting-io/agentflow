@@ -53,6 +53,9 @@ def test_loader_keeps_every_fully_answered_scenario_as_ordered_turns_and_counts_
 
 
 def test_loader_preserves_scenario_and_turn_constraints(tmp_path: Path) -> None:
+    from app.endpoints.evals import EvaluationSavedQuestionTurn
+    from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
+
     dataset = tmp_path / "scenarios.json"
     scenario = _scenario("source-id", ("Read the account.", "Its owner is Alex."))
     scenario["eval_environment"] = "demo"
@@ -75,6 +78,22 @@ def test_loader_preserves_scenario_and_turn_constraints(tmp_path: Path) -> None:
             }
         ],
     }
+    turn = questions[0].turns[0].model_dump()
+    assert EvaluationSavedQuestionTurn.model_validate(turn).model_dump() == turn
+    for invalid in (
+        {"turn_id": " padded "},
+        {"required_tool_calls": [" get_account"]},
+        {"required_tool_calls": ["get_account", "get_account"]},
+        {"forbidden_tool_calls": ["send_email", "send_email"]},
+        {"required_tool_calls": ["send_email"]},
+    ):
+        for model in (QuestionTurn, EvaluationSavedQuestionTurn):
+            with pytest.raises(ValueError):
+                model.model_validate({**turn, **invalid})
+    for field in ("question", "expected_answer"):
+        for value in (" padded ", "x" * (AGENT_REQUEST_MESSAGE_MAX_CHARS + 1)):
+            with pytest.raises(ValueError):
+                EvaluationSavedQuestionTurn.model_validate({**turn, field: value})
 
 
 def test_loader_rejects_unstripped_text_on_any_turn(tmp_path: Path) -> None:

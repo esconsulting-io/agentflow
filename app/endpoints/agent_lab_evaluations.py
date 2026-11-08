@@ -139,6 +139,17 @@ async def improve_evaluation_in_lab(
     question, attempt = match
     if attempt.status != "completed" or not attempt.conversation_id:
         raise HTTPException(409, "Improve in Lab requires a completed candidate response")
+    try:
+        EvaluationQuestionInput(
+            turns=question.turns,
+            scenario_id=question.scenario_id,
+            eval_environment=question.eval_environment,
+            tool_mocks=question.tool_mocks,
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            409, "Historical questions do not meet the current evaluation contract; create a new question set."
+        ) from exc
     parts = await ConversationService.get_conversation_parts(attempt.conversation_id, limit=None)
     assistants = [
         p

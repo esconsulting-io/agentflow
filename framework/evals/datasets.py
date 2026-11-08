@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
@@ -47,23 +48,14 @@ class EvalDataset(BaseModel):
     turns: list[EvalTurn] = Field(default_factory=list)
 
 
-class QuestionTurn(BaseModel):
-    """One user turn of an evaluation question and the answer it is judged against."""
+class QuestionTurnMetadata(BaseModel):
+    """Exact turn identity and tool requirements shared by authored and saved turns."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    question: StrictStr
-    expected_answer: StrictStr
     turn_id: StrictStr | None = None
     required_tool_calls: list[StrictStr] = Field(default_factory=list)
     forbidden_tool_calls: list[StrictStr] = Field(default_factory=list)
-
-    @field_validator("question", "expected_answer")
-    @classmethod
-    def validate_text(cls, value: str) -> str:
-        if not value or value != value.strip():
-            raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
-        return value
 
     @field_validator("turn_id")
     @classmethod
@@ -80,10 +72,24 @@ class QuestionTurn(BaseModel):
         return values
 
     @model_validator(mode="after")
-    def validate_tool_requirements(self) -> QuestionTurn:
+    def validate_tool_requirements(self) -> Self:
         if set(self.required_tool_calls) & set(self.forbidden_tool_calls):
             raise ValueError("a tool cannot be both required and forbidden")
         return self
+
+
+class QuestionTurn(QuestionTurnMetadata):
+    """One user turn of an evaluation question and the answer it is judged against."""
+
+    question: StrictStr
+    expected_answer: StrictStr
+
+    @field_validator("question", "expected_answer")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("question and expected_answer must be non-empty strings without surrounding whitespace")
+        return value
 
 
 class EvaluationQuestionInput(BaseModel):

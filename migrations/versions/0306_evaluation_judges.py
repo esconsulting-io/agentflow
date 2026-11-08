@@ -143,11 +143,12 @@ _evaluation_question_turns_QUESTION_TABLES = ("evaluation_question_set_items", "
 def _upgrade_evaluation_question_turns() -> None:
     for table in _evaluation_question_turns_QUESTION_TABLES:
         op.add_column(table, sa.Column("turns", postgresql.JSONB(astext_type=sa.Text()), nullable=True))
+        # Preserve historical absence. Already-applied versions that replaced NULL with '' cannot be reconstructed.
         op.execute(
             f"""
             UPDATE {table}
             SET turns = jsonb_build_array(
-                jsonb_build_object('question', question, 'expected_answer', coalesce(expected_answer, ''))
+                jsonb_build_object('question', question, 'expected_answer', expected_answer)
             )
             """
         )
