@@ -691,20 +691,14 @@ def _diagnostic_span(
         _finish_diagnostic_span(span, result=dict(result) if result is not None else None)
 
 
-def _record_provider_open_timing(span: dict[str, Any] | None, timing: Mapping[str, float]) -> None:
-    """Attach the local-vs-remote split of a provider stream open to *span*.
+def _record_provider_open_timing(span: dict[str, Any] | None, timing: Mapping[str, object]) -> None:
+    """Attach request-hook and response-header timings of a provider open to *span*.
 
-    ``open_provider_stream`` is one of the largest pre-first-token spans, but on
-    its own it cannot say whether the time went to LiteLLM building the request
-    or to the provider answering it — which are opposite fixes. The httpx hooks
-    in ``framework.llm.http_client`` timestamp the moment the request hits the
-    wire and the moment headers come back, splitting the span into:
-
-    - ``pre_dispatch_ms``: LiteLLM param transformation, client resolution, and
-      connection acquisition — local work we own.
-    - ``provider_ttfb_ms``: network flight plus provider time to first response
-      byte — not ours to optimize except by sending less.
-    - ``post_headers_ms``: our own handling between headers and the first stream item.
+    The request hook runs before connection-pool acquisition and connect;
+    response headers prove a response, not that the first body byte arrived.
+    ``pre_dispatch_ms`` measures local work before that hook;
+    ``provider_ttfb_ms`` includes pool/connect, network and provider work;
+    ``post_headers_ms`` measures local handling before the stream opens.
 
     A hook that never fired leaves its key absent rather than zero, so a missing
     split reads as "not measured" instead of "took no time".
@@ -717,6 +711,9 @@ def _record_provider_open_timing(span: dict[str, Any] | None, timing: Mapping[st
     opened_at = time.perf_counter()
     result: dict[str, Any] = dict(span.get("result") or {})
     result["total_ms"] = round((opened_at - started_perf) * 1000.0, 1)
+    for name in ("first_http_status", "first_provider_request_id", "first_content_type"):
+        if name in timing:
+            result[name] = timing[name]
     dispatched_at = timing.get("dispatched_at")
     if isinstance(dispatched_at, float):
         result["pre_dispatch_ms"] = round((dispatched_at - started_perf) * 1000.0, 1)
@@ -9529,6 +9526,12 @@ class LiteLLMService:
         terminal_event_type: str | None = None
         public_text_chunk_count = 0
         reasoning_chunk_count = 0
+        raw_event_count = 0
+        last_event_type: str | None = None
+        observed_response_id: str | None = None
+        observed_response_status: str | None = None
+        # Includes downstream backpressure; provider opening has its own span.
+        stream_started_at = time.perf_counter()
 
         def _record_terminal_trace() -> None:
             terminal_shape = response_metadata.get("_responses_terminal") or {}
@@ -9545,6 +9548,11 @@ class LiteLLMService:
                 response_metadata,
                 _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
                 responses_terminal_event=terminal_event_type,
+                responses_event_count=raw_event_count,
+                responses_last_event_type=redact_text(last_event_type, max_chars=128) if last_event_type else None,
+                responses_observed_response_id=observed_response_id,
+                responses_observed_status=observed_response_status,
+                responses_adapter_elapsed_ms=round((time.perf_counter() - stream_started_at) * 1000, 1),
                 responses_visible_output_empty=visible_output_empty,
                 responses_reasoning_only_output=reasoning_only_output,
                 responses_public_text_chunk_count=public_text_chunk_count,
@@ -9556,9 +9564,17 @@ class LiteLLMService:
             )
 
         async for event in stream:
+            raw_event_count += 1
             et = _event_type_value(event)
+            last_event_type = et
             response = usage_field(event, "response")
             if response is not None:
+                response_id = usage_field(response, "id")
+                if isinstance(response_id, str):
+                    observed_response_id = redact_text(response_id, max_chars=512)
+                response_status = usage_field(response, "status")
+                if isinstance(response_status, str):
+                    observed_response_status = redact_text(response_status, max_chars=128)
                 response_metadata.setdefault("_provider_response_metadata", {}).update(
                     _provider_response_metadata(response)
                 )

@@ -55,39 +55,48 @@ import contextlib
 from contextvars import ContextVar
 import importlib.util
 import time
-from typing import Any
+from typing import Any, TypedDict
 
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
 
-# Per-request wire timings, published by the httpx event hooks below and read by
+# Per-request timings, published by the httpx event hooks below and read by
 # the caller that opened the span. A ContextVar rather than a parameter because
 # the hooks fire deep inside LiteLLM, which offers no way to thread a handle
 # through. Hooks run in the task that issued the request, so each concurrent LLM
 # call sees only its own record.
-_request_timing: ContextVar[dict[str, float] | None] = ContextVar(
+class RequestTiming(TypedDict, total=False):
+    dispatched_at: float
+    headers_at: float
+    first_http_status: int
+    first_provider_request_id: str
+    first_content_type: str
+
+
+_request_timing: ContextVar[RequestTiming | None] = ContextVar(
     "agentflow_llm_request_timing",
     default=None,
 )
 
 
 @contextlib.contextmanager
-def capture_request_timing() -> Iterator[dict[str, float]]:
-    """Collect wire timings for the LLM request issued inside this block.
+def capture_request_timing() -> Iterator[RequestTiming]:
+    """Collect httpx hook timings for the LLM request inside this block.
 
-    The populated record carries ``dispatched_at`` (httpx is about to write the
-    request) and ``headers_at`` (response headers are back). Together with the
-    caller's own start stamp they split an open into local work — LiteLLM param
-    transformation, client resolution, connection acquisition — versus network
-    and provider time, which is the split that decides where to optimize.
+    ``dispatched_at`` records the request hook, before pool acquisition and
+    connect; it does not prove a wire write or provider receipt. ``headers_at``
+    records the first returned response headers and an allowlisted status,
+    request ID and content type. The gap includes pool/connect waits,
+    network and provider work, rather than provider latency alone.
 
     Keys are absent, never zero, when a hook did not fire (an open that failed
     before dispatch, or a client built without hooks). Callers must treat a
     missing key as "unknown" rather than "instant".
     """
-    record: dict[str, float] = {}
+    record: RequestTiming = {}
     token = _request_timing.set(record)
     try:
         yield record
@@ -107,6 +116,13 @@ async def _record_response_headers(response: Any) -> None:  # noqa: ARG001 — h
     record = _request_timing.get()
     if record is not None and "headers_at" not in record:
         record["headers_at"] = time.perf_counter()
+        record["first_http_status"] = response.status_code
+        request_id = response.headers.get("x-request-id")
+        if request_id is not None:
+            record["first_provider_request_id"] = redact_text(request_id, max_chars=512)
+        content_type = response.headers.get("content-type")
+        if content_type is not None:
+            record["first_content_type"] = redact_text(content_type, max_chars=256)
 
 
 # Providers we prewarm at startup. Keyed by LiteLLM provider prefix so a

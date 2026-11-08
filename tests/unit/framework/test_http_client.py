@@ -625,7 +625,15 @@ async def test_wire_timing_hooks_split_local_work_from_provider_wait():
     """
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
+        return httpx.Response(
+            200,
+            content=b"",
+            headers={
+                "x-request-id": "req_eof",
+                "content-type": "text/event-stream",
+                "authorization": "Bearer never-record-response-secret",
+            },
+        )
 
     client = http_client._build_async_client(http2=False)
     client._transport = httpx.MockTransport(handler)
@@ -638,6 +646,17 @@ async def test_wire_timing_hooks_split_local_work_from_provider_wait():
     assert "dispatched_at" in timing
     assert "headers_at" in timing
     assert timing["headers_at"] >= timing["dispatched_at"]
+    assert timing["first_http_status"] == 200
+    assert timing["first_provider_request_id"] == "req_eof"
+    assert timing["first_content_type"] == "text/event-stream"
+    assert set(timing) == {
+        "dispatched_at",
+        "headers_at",
+        "first_http_status",
+        "first_provider_request_id",
+        "first_content_type",
+    }
+    assert "never-record-response-secret" not in str(timing)
 
 
 @pytest.mark.asyncio
@@ -667,10 +686,10 @@ async def test_concurrent_captures_do_not_cross_contaminate():
     client = http_client._build_async_client(http2=False)
     client._transport = httpx.MockTransport(handler)
 
-    async def issue(path: str) -> dict[str, float]:
+    async def issue(path: str) -> http_client.RequestTiming:
         with http_client.capture_request_timing() as timing:
             await client.get(f"https://api.openai.com/v1/{path}")
-            return dict(timing)
+            return timing
 
     try:
         slow, fast = await asyncio.gather(issue("slow"), issue("fast"))
@@ -689,7 +708,13 @@ def test_provider_open_timing_splits_local_work_from_provider_wait(monkeypatch: 
     started = 100.0
     span: dict = {"_started_perf": started}
     # 300ms of LiteLLM/local work, then 700ms waiting on the provider.
-    timing = {"dispatched_at": started + 0.3, "headers_at": started + 1.0}
+    timing = {
+        "dispatched_at": started + 0.3,
+        "headers_at": started + 1.0,
+        "first_http_status": 200,
+        "first_provider_request_id": "req_eof",
+        "first_content_type": "text/event-stream",
+    }
     monkeypatch.setattr(litellm_service.time, "perf_counter", lambda: started + 1.1)
 
     litellm_service._record_provider_open_timing(span, timing)
@@ -698,6 +723,9 @@ def test_provider_open_timing_splits_local_work_from_provider_wait(monkeypatch: 
     assert result["pre_dispatch_ms"] == 300.0
     assert result["provider_ttfb_ms"] == 700.0
     assert result["total_ms"] >= result["pre_dispatch_ms"] + result["provider_ttfb_ms"]
+    assert result["first_http_status"] == 200
+    assert result["first_provider_request_id"] == "req_eof"
+    assert result["first_content_type"] == "text/event-stream"
 
 
 def test_provider_open_timing_omits_unmeasured_legs(monkeypatch: pytest.MonkeyPatch):

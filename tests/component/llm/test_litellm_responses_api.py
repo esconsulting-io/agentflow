@@ -363,16 +363,46 @@ class TestStreamAdapter:
         assert meta["response_id"] == "resp_123"
 
     @pytest.mark.asyncio
-    async def test_stream_without_terminal_event_is_protocol_error(self):
-        """Responses streams must end with an explicit terminal event."""
+    @pytest.mark.parametrize("shape", ["empty", "opening_metadata", "partial_text"])
+    async def test_stream_without_terminal_event_is_protocol_error(self, shape, monkeypatch):
+        """EOF preserves protocol failure and distinguishes raw metadata from output."""
+        clock = [100.0]
+        monkeypatch.setattr("framework.llm.litellm_service.time.perf_counter", lambda: clock[0])
 
         async def fake_stream():
-            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="partial")
+            if shape == "opening_metadata":
+                response = SimpleNamespace(id="resp_unfinished", status="in_progress", instructions="private prompt")
+                yield SimpleNamespace(type="response.created", response=response)
+                yield SimpleNamespace(type="response.in_progress", response=response)
+            elif shape == "partial_text":
+                yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="partial")
+            clock[0] = 100.25
 
         service = LiteLLMService(enable_cost_tracking=False)
+        meta: dict = {}
+        chunks = []
         with pytest.raises(LLMProtocolError, match="without a terminal event"):
-            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
-                pass
+            async for chunk in service._adapt_responses_stream(fake_stream(), meta, model="openai/gpt-5.4"):
+                chunks.append(chunk)
+        fields = meta["_trace_diagnostics"]["stream_model_response"]["fields"]
+        assert "responses_terminal_event" not in fields
+        assert fields["responses_event_count"] == {"empty": 0, "opening_metadata": 2, "partial_text": 1}[shape]
+        if shape == "empty":
+            assert "responses_last_event_type" not in fields
+        else:
+            assert fields["responses_last_event_type"] == (
+                "response.in_progress" if shape == "opening_metadata" else "response.output_text.delta"
+            )
+        assert fields["responses_adapter_elapsed_ms"] == 250.0
+        if shape == "opening_metadata":
+            assert fields["responses_observed_response_id"] == "resp_unfinished"
+            assert fields["responses_observed_status"] == "in_progress"
+        else:
+            assert "responses_observed_response_id" not in fields
+            assert "responses_observed_status" not in fields
+        assert fields["responses_public_text_chunk_count"] == (1 if shape == "partial_text" else 0)
+        assert len(chunks) == (1 if shape == "partial_text" else 0)
+        assert "private prompt" not in str(meta)
 
     @pytest.mark.asyncio
     async def test_multi_part_text_concatenated_verbatim(self):
