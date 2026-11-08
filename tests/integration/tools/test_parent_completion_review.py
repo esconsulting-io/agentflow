@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timedelta
 import re
 from typing import Any
 
@@ -200,12 +201,25 @@ async def test_parent_review_revises_same_task_and_accepts_without_another_child
         record_parent_input = completion_review.record_review_input_in_session
         record_child_notice = completion_review.record_child_review_input_in_session
         publish_proposal = completion_review_runtime.publish_proposal
+        initial_parent_review_deadline: datetime | None = None
+        initial_parent_execution_deadline: datetime | None = None
+        original_parent_proposal: Any | None = None
+        revised_proposal_at: datetime | None = None
+        revised_parent_review_deadline: datetime | None = None
+        parent_input_recorded = asyncio.Event()
+        parent_input_states: tuple[Any, Any] | None = None
+        late_revision_rejected = False
+        stale_republication_rejected = False
 
         async def replay_parent_input(session, job_id, *, caller, part, now):
-            first = await record_parent_input(session, job_id, caller=caller, part=part, now=now)
-            replay = await record_parent_input(session, job_id, caller=caller, part=part, now=now)
-            assert replay == first
+            nonlocal parent_input_states
+            assert initial_parent_review_deadline is not None
+            input_at = initial_parent_review_deadline - timedelta(seconds=1)
+            first = await record_parent_input(session, job_id, caller=caller, part=part, now=input_at)
+            replay = await record_parent_input(session, job_id, caller=caller, part=part, now=input_at)
+            parent_input_states = (first, replay)
             scenario.parent_input_replays.append(part.id)
+            parent_input_recorded.set()
             return first
 
         async def replay_child_notice(session, job_id, *, child_job_id, part, now):
@@ -216,8 +230,44 @@ async def test_parent_review_revises_same_task_and_accepts_without_another_child
             return first
 
         async def replay_proposal(ownership, *, part, consumed_revision, now):
-            first = await publish_proposal(ownership, part=part, consumed_revision=consumed_revision, now=now)
-            replay = await publish_proposal(ownership, part=part, consumed_revision=consumed_revision, now=now)
+            nonlocal initial_parent_review_deadline
+            nonlocal initial_parent_execution_deadline
+            nonlocal original_parent_proposal
+            nonlocal revised_proposal_at
+            nonlocal revised_parent_review_deadline
+            nonlocal stale_republication_rejected
+            if part.content == "REVISED-PROPOSAL":
+                assert initial_parent_review_deadline is not None
+                assert initial_parent_execution_deadline is not None
+                assert original_parent_proposal is not None
+                revised_proposal_at = initial_parent_execution_deadline - timedelta(seconds=1)
+                assert revised_proposal_at > initial_parent_review_deadline
+                with pytest.raises(completion_review.CompletionReviewError, match="earlier completion proposal"):
+                    await publish_proposal(
+                        ownership,
+                        part=original_parent_proposal,
+                        consumed_revision=consumed_revision,
+                        now=revised_proposal_at,
+                    )
+                stale_republication_rejected = True
+                first = await publish_proposal(
+                    ownership, part=part, consumed_revision=consumed_revision, now=revised_proposal_at
+                )
+                replay = await publish_proposal(
+                    ownership, part=part, consumed_revision=consumed_revision, now=revised_proposal_at
+                )
+                revised_parent_review_deadline = first.review_deadline
+                assert revised_parent_review_deadline == min(
+                    revised_proposal_at + timedelta(seconds=completion_review.REVIEW_TIMEOUT_SECONDS),
+                    first.execution_deadline,
+                )
+            else:
+                first = await publish_proposal(ownership, part=part, consumed_revision=consumed_revision, now=now)
+                replay = await publish_proposal(ownership, part=part, consumed_revision=consumed_revision, now=now)
+                if part.content == "ORIGINAL-PROPOSAL":
+                    initial_parent_review_deadline = first.review_deadline
+                    initial_parent_execution_deadline = first.execution_deadline
+                    original_parent_proposal = part
             assert replay == first
             scenario.proposal_replays.append(part.id)
             return first
@@ -226,6 +276,39 @@ async def test_parent_review_revises_same_task_and_accepts_without_another_child
         monkeypatch.setattr(background_sub_agents, "record_review_input_in_session", replay_parent_input)
         monkeypatch.setattr(completion_review, "record_child_review_input_in_session", replay_child_notice)
         monkeypatch.setattr(completion_review_runtime, "publish_proposal", replay_proposal)
+        decide_review = background_sub_agents.decide_review_in_session
+
+        async def decide_at_revision_boundary(session, job_id, *, caller, decision, decision_part_id, correction, now):
+            nonlocal late_revision_rejected
+            if initial_parent_review_deadline is None:
+                decision_at = now
+            elif decision.disposition == "revise":
+                with pytest.raises(completion_review.CompletionReviewTimeoutError):
+                    await decide_review(
+                        session,
+                        job_id,
+                        caller=caller,
+                        decision=decision,
+                        decision_part_id=decision_part_id,
+                        correction=correction,
+                        now=initial_parent_review_deadline,
+                    )
+                late_revision_rejected = True
+                decision_at = initial_parent_review_deadline - timedelta(seconds=1)
+            else:
+                assert revised_proposal_at is not None
+                decision_at = revised_proposal_at + timedelta(milliseconds=500)
+            return await decide_review(
+                session,
+                job_id,
+                caller=caller,
+                decision=decision,
+                decision_part_id=decision_part_id,
+                correction=correction,
+                now=decision_at,
+            )
+
+        monkeypatch.setattr(background_sub_agents, "decide_review_in_session", decide_at_revision_boundary)
 
         await harness.root_turn("START-PARENT-REVIEW")
         await asyncio.wait_for(scenario.manager_waiting_for_nested.wait(), NESTED_REVIEW_SYNC_TIMEOUT_SECONDS)
@@ -252,6 +335,12 @@ async def test_parent_review_revises_same_task_and_accepts_without_another_child
         assert wake_payload["runtime_scope_snapshot"] == first_job["metadata"]["runtime_scope_snapshot"]
 
         scenario.allow_revision.set()
+        await asyncio.wait_for(parent_input_recorded.wait(), SETTLE_TIMEOUT_SECONDS)
+        assert parent_input_states is not None
+        first_input_state, replayed_input_state = parent_input_states
+        assert replayed_input_state == first_input_state
+        assert first_input_state.phase == "revision_pending"
+        assert first_input_state.review_deadline is None
         await harness.wait_for_status(task_id, {"completed"})
 
         final_job = await get_status(task_id)
@@ -262,6 +351,14 @@ async def test_parent_review_revises_same_task_and_accepts_without_another_child
         assert final_review["execution_deadline"] == first_review["execution_deadline"]
         assert final_review["input_revision"] == first_review["input_revision"] + 1
         assert final_review["proposal_revision"] == final_review["input_revision"]
+        assert initial_parent_review_deadline is not None
+        assert initial_parent_execution_deadline is not None
+        assert revised_parent_review_deadline is not None
+        assert late_revision_rejected
+        assert stale_republication_rejected
+        assert revised_parent_review_deadline == initial_parent_execution_deadline
+        assert revised_parent_review_deadline > initial_parent_review_deadline
+        assert datetime.fromisoformat(final_review["review_deadline"]) == revised_parent_review_deadline
         assert final_checkpoint["turn"] == first_checkpoint["turn"] + 1
         assert len(scenario.parent_input_replays) == 1
         assert len(scenario.child_notice_replays) == 2

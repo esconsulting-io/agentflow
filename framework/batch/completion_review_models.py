@@ -48,7 +48,7 @@ class CompletionReviewState(_ReviewContract):
             raise ValueError("Review proposal must identify the current input revision")
         if self.phase == "accepted" and self.decision_part_id is None:
             raise ValueError("Accepted review requires its durable decision identity")
-        if self.phase not in {"working", "expired"} and self.review_deadline is None:
+        if self.phase in {"awaiting_review", "accepted"} and self.review_deadline is None:
             raise ValueError("Review state requires its fixed deadline")
         if self.review_deadline is not None and self.review_deadline > self.execution_deadline:
             raise ValueError("Review deadline exceeds execution deadline")

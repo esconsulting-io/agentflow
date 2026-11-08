@@ -366,9 +366,14 @@ async def record_review_input_in_session(
     # run's root. The locked task and _authorize checks above establish the exact
     # recipient; use the same narrow insert path as parent-to-child messages.
     await db._insert_conversation_part_in_session(session, part, commit=False)
-    phase = "revision_pending" if state.review_deadline is not None else "working"
+    phase = "revision_pending" if state.phase in {"awaiting_review", "revision_pending"} else "working"
     state = state.model_copy(
-        update={"phase": phase, "input_revision": state.input_revision + 1, "latest_input_part_id": part.id}
+        update={
+            "phase": phase,
+            "review_deadline": None,
+            "input_revision": state.input_revision + 1,
+            "latest_input_part_id": part.id,
+        }
     )
     metadata = {**row["metadata"], REVIEW_METADATA_KEY: state.model_dump(mode="json")}
     config = metadata["config"]
@@ -444,7 +449,8 @@ async def record_child_review_input_in_session(
     await db.create_conversation_part(part, session=session)
     state = state.model_copy(
         update={
-            "phase": "revision_pending" if state.review_deadline is not None else "working",
+            "phase": "revision_pending" if state.phase in {"awaiting_review", "revision_pending"} else "working",
+            "review_deadline": None,
             "input_revision": state.input_revision + 1,
             "latest_input_part_id": part.id,
         }
@@ -580,6 +586,14 @@ async def publish_proposal(
             session, conversation_id=config["conversation_id"], parent_call_id=config["tool_call_id"]
         ):
             raise CompletionReviewNotReady("Proposal has unfinished child obligations")
+        earlier_proposal = await session.scalar(
+            sa.select(ConversationPart.id).where(
+                ConversationPart.id == part.id,
+                ConversationPart.extra_metadata["completion_proposal"].astext == "true",
+            )
+        )
+        if earlier_proposal is not None:
+            raise CompletionReviewError("An earlier completion proposal cannot be republished for a new revision")
         rejection = await _reserve_parent_message_wake(
             tenant_id=metadata["tenant_id"],
             conversation_id=config["conversation_id"],
@@ -619,6 +633,8 @@ async def publish_proposal(
                 or existing.replaced_at is not None
             ):
                 raise CompletionReviewError("Proposal cannot promote a different assistant output")
+            if existing.extra_metadata.get("completion_proposal") is True:
+                raise CompletionReviewError("An earlier completion proposal cannot be republished for a new revision")
             await db.update_conversation_part(
                 part.id,
                 {"status": "completed", "extra_metadata": {**existing.extra_metadata, **proposal_metadata}},
