@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
@@ -179,6 +179,24 @@ def _continuation_rows(action: Literal["list", "search"], has_more: bool, next_c
     return rows
 
 
+def _validate_load_wiki_arguments(inputs: dict[str, Any]) -> int:
+    """Validate read-only cross-field constraints before live or mocked wiki I/O."""
+    read_offset = inputs["offset"] if inputs["offset"] is not None else 0
+    if read_offset > 0 and inputs["expected_updated_at"] is None:
+        _raise_wiki_error(
+            "load_wiki", "VALIDATION_ERROR", "expected_updated_at is required for subsequent read pages.", inputs
+        )
+    path = inputs["path"]
+    if inputs["action"] == "read" and path is not None and not path.endswith(".md"):
+        _raise_wiki_error(
+            "load_wiki",
+            "VALIDATION_ERROR",
+            "path for action='read' must end with .md; use action='list' to browse a directory.",
+            inputs,
+        )
+    return read_offset
+
+
 @tool(
     name="load_wiki",
     label="Load Wiki",
@@ -201,6 +219,7 @@ def _continuation_rows(action: Literal["list", "search"], has_more: bool, next_c
     icon="book",
     show_in_timeline=False,
     evictable=True,
+    argument_validator=_validate_load_wiki_arguments,
 )
 async def load_wiki(
     action: Annotated[
@@ -268,19 +287,8 @@ async def load_wiki(
         "max_chars": max_chars,
         "expected_updated_at": expected_updated_at,
     }
-    read_offset = offset if offset is not None else 0
+    read_offset = _validate_load_wiki_arguments(inputs)
     read_max_chars = max_chars if max_chars is not None else WIKI_READ_MAX_CHARS
-    if read_offset > 0 and expected_updated_at is None:
-        _raise_wiki_error(
-            "load_wiki", "VALIDATION_ERROR", "expected_updated_at is required for subsequent read pages.", inputs
-        )
-    if action == "read" and path is not None and not path.endswith(".md"):
-        _raise_wiki_error(
-            "load_wiki",
-            "VALIDATION_ERROR",
-            "path for action='read' must end with .md; use action='list' to browse a directory.",
-            inputs,
-        )
     rows = limit if limit is not None else WIKI_DEFAULT_ROWS
 
     user_id = require_runtime_user_id(runtime, "load_wiki")

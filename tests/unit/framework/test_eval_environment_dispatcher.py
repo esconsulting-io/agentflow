@@ -697,9 +697,11 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
     load_wiki = tool_registry.get_tool("load_wiki")
     assert load_wiki is not None
 
-    for call in (
-        {"action": "read", "path": "projects/launch.md", "query": ".", "cursor": "."},
-        {"action": "read", "path": "projects/launch.md", "cursor": "/"},
+    for call, error_type in (
+        ({"action": "read", "path": "projects/launch.md", "query": ".", "cursor": "."}, "ToolValidationError"),
+        ({"action": "read", "path": "projects/launch.md", "cursor": "/"}, "ToolValidationError"),
+        ({"action": "read", "path": "projects/launch.txt"}, "VALIDATION_ERROR"),
+        ({"action": "read", "path": "projects/launch.md", "offset": 1}, "VALIDATION_ERROR"),
     ):
         live = await _events(load_wiki, context=RuntimeContext(), conversation_id="wiki-call", input=call)
         mocked = await _events(
@@ -708,7 +710,7 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
             conversation_id="wiki-call",
             input=call,
         )
-        assert live[-1].content["error_type"] == "ToolValidationError"
+        assert live[-1].content["error_type"] == error_type
         assert mocked[-1].content == live[-1].content
 
     corrected = await _events(
