@@ -7,7 +7,14 @@ from typing import Annotated, Literal, NoReturn
 from pydantic import Field
 
 from framework import tool
-from framework.context.tool_context import get_agent_id, get_auth_principal, get_skills, get_tools, is_goal_mode_active
+from framework.context.tool_context import (
+    get_agent_id,
+    get_auth_principal,
+    get_runtime_artifact_types,
+    get_skills,
+    get_tools,
+    is_goal_mode_active,
+)
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -222,6 +229,20 @@ async def load_skill(
         skill = hydrated_skill
         if not skill.is_available_for_runtime(available_tool_names):
             _raise_requirements_unavailable(skill, available_tool_names, inputs)
+        if skill.required_artifacts:
+            artifact_types = get_runtime_artifact_types()
+            if artifact_types is None:
+                _raise_loader_error(
+                    "MISSING_CONTEXT", "load_skill requires a resolved runtime artifact catalog.", inputs
+                )
+            missing_artifacts = sorted(skill.required_artifacts - artifact_types)
+            if missing_artifacts:
+                _raise_loader_error(
+                    "SKILL_REQUIREMENTS_UNAVAILABLE",
+                    f"Skill '{skill.name}' needs artifact types {', '.join(missing_artifacts)}, which are not enabled "
+                    "for this run; continue without the skill.",
+                    inputs,
+                )
         return await skill.load_content(db)
     try:
         return await skill.load_content(db, file_path=file_path)
