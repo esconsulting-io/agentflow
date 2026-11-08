@@ -8,8 +8,10 @@ are durable documents, so a ``ref`` is resolved when the agent saves the report 
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
+import math
 from typing import Any
 
 from markdown_it.token import Token
@@ -41,6 +43,7 @@ REPORT_CHART_VIEWS: dict[str, str] = {
 _SOURCE_KEYS = frozenset({"cache_id", "tool_name", "cached_at"})
 _SNAPSHOT_KEYS = frozenset({"source", "note", "partial_periods"})
 _RENDERER_KEYS = frozenset({"_rendered_png_file_id", "_rendered_png_spec_hash"})
+_LEGACY_ROOT_KEYS = frozenset({"type", "title", "series", "categories", "labels", "options"}) | _RENDERER_KEYS
 _METADATA_KEYS = _SNAPSHOT_KEYS | _RENDERER_KEYS
 # Types the legacy ApexCharts blocks offered that the shared spec draws another way (or not at all).
 _RETIRED_TYPES = {
@@ -158,22 +161,120 @@ def _legacy_object(container: dict[str, Any], key: str) -> dict[str, Any]:
     return value
 
 
+def _reject_legacy_keys(container: dict[str, Any], allowed: frozenset[str], path: str) -> None:
+    unsupported = sorted(container.keys() - allowed)
+    if unsupported:
+        location = f"{path}.{unsupported[0]}" if path else unsupported[0]
+        raise ReportChartError(f"legacy chart {location} has no shared chart equivalent; use the shared chart spec")
+
+
+def _legacy_categories(spec: dict[str, Any], options: dict[str, Any]) -> list[Any]:
+    xaxis = _legacy_object(options, "xaxis")
+    _reject_legacy_keys(xaxis, frozenset({"categories"}), "options.xaxis")
+    sources = [
+        container[key]
+        for container, key in (
+            (spec, "categories"),
+            (xaxis, "categories"),
+            (spec, "labels"),
+            (options, "labels"),
+        )
+        if key in container
+    ]
+    if not sources or not isinstance(sources[0], list):
+        raise ReportChartError("a legacy chart needs series and categories (or labels); use the shared chart spec")
+    if any(source != sources[0] for source in sources[1:]):
+        raise ReportChartError("legacy chart category fields conflict; use one category source")
+    return sources[0]
+
+
+def _legacy_dash_lengths(options: dict[str, Any], series_count: int, *, line_chart: bool) -> list[int | float] | None:
+    stroke = _legacy_object(options, "stroke")
+    _reject_legacy_keys(stroke, frozenset({"dashArray"}), "options.stroke")
+    if "dashArray" not in stroke:
+        return None
+    values = stroke["dashArray"]
+    if not line_chart:
+        raise ReportChartError("legacy stroke.dashArray is supported only on line charts")
+    if not isinstance(values, list) or len(values) != series_count:
+        raise ReportChartError("legacy stroke.dashArray needs one nonnegative number per series")
+    dash_lengths: list[int | float] = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ReportChartError("legacy stroke.dashArray values must be finite nonnegative numbers")
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite or value < 0:
+            raise ReportChartError("legacy stroke.dashArray values must be finite nonnegative numbers")
+        dash_lengths.append(value)
+    return dash_lengths
+
+
+def _legacy_event_annotations(options: dict[str, Any], *, category_axis: bool) -> list[dict[str, str]] | None:
+    annotations = _legacy_object(options, "annotations")
+    _reject_legacy_keys(annotations, frozenset({"xaxis"}), "options.annotations")
+    if "xaxis" not in annotations:
+        return None
+    if not category_axis:
+        raise ReportChartError("legacy x-axis annotations need a shared category label axis")
+    entries = annotations["xaxis"]
+    if not isinstance(entries, list):
+        raise ReportChartError("legacy annotations.xaxis must be an array of supported events")
+    events: list[dict[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.keys() != {"x", "label"}:
+            raise ReportChartError("legacy x-axis annotations support only x and label.text")
+        position = entry["x"]
+        label = entry["label"]
+        if not isinstance(position, str) or not position.strip():
+            raise ReportChartError("legacy x-axis annotation x must be a category label")
+        if not isinstance(label, dict) or not {"text"} <= label.keys() <= {"text", "orientation"}:
+            raise ReportChartError("legacy x-axis annotations support only x and label.text")
+        if not isinstance(label["text"], str) or ("orientation" in label and label["orientation"] != "horizontal"):
+            raise ReportChartError("legacy x-axis annotation labels must use horizontal text")
+        events.append({"type": "event", "at": position, "label": label["text"]})
+    return events
+
+
 def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
     """Convert a legacy ApexCharts block (type/series/categories) into the shared spec."""
+    _reject_legacy_keys(spec, _LEGACY_ROOT_KEYS, "")
     legacy_type = spec.get("type", "bar")
     if not isinstance(legacy_type, str) or legacy_type not in _LEGACY_TYPES:
         raise ReportChartError(
             f"legacy {legacy_type!r} charts have no shared equivalent; write the block in the shared chart spec"
         )
     options = _legacy_object(spec, "options")
-    xaxis = _legacy_object(options, "xaxis")
-    categories = spec.get("categories") or xaxis.get("categories") or spec.get("labels") or options.get("labels")
+    _reject_legacy_keys(
+        options, frozenset({"chart", "plotOptions", "xaxis", "labels", "stroke", "annotations"}), "options"
+    )
+    categories = _legacy_categories(spec, options)
     series = spec.get("series")
-    if not isinstance(categories, list) or not isinstance(series, list):
+    if not isinstance(series, list):
         raise ReportChartError("a legacy chart needs series and categories (or labels); use the shared chart spec")
-    title = spec.get("title") if isinstance(spec.get("title"), str) else None
+    title = spec.get("title")
+    if title is not None and not isinstance(title, str):
+        raise ReportChartError("legacy chart title must be a string")
     adapted: dict[str, Any] = {"type": _LEGACY_TYPES[legacy_type], **({"title": title} if title else {})}
+    chart = _legacy_object(options, "chart")
+    _reject_legacy_keys(chart, frozenset({"stacked"}), "options.chart")
+    if "stacked" in chart and not isinstance(chart["stacked"], bool):
+        raise ReportChartError("legacy options.chart.stacked must be boolean")
+    if chart.get("stacked") is True and adapted["type"] != "bar":
+        raise ReportChartError("legacy stacked charts have a shared equivalent only for bars")
+    plot_options = _legacy_object(options, "plotOptions")
+    _reject_legacy_keys(plot_options, frozenset({"bar"}), "options.plotOptions")
+    bar = _legacy_object(plot_options, "bar")
+    _reject_legacy_keys(bar, frozenset({"horizontal"}), "options.plotOptions.bar")
+    if "horizontal" in bar and not isinstance(bar["horizontal"], bool):
+        raise ReportChartError("legacy options.plotOptions.bar.horizontal must be boolean")
+    if adapted["type"] != "bar" and bar.get("horizontal") is True:
+        raise ReportChartError("legacy horizontal bars have no shared equivalent for this chart type")
     if adapted["type"] == "donut":
+        _legacy_dash_lengths(options, len(series), line_chart=False)
+        _legacy_event_annotations(options, category_axis=False)
         if len(series) != len(categories):
             raise ReportChartError("a legacy pie or donut chart needs one value per label")
         adapted["rows"] = [{"label": label, "value": value} for label, value in zip(categories, series, strict=True)]
@@ -183,6 +284,7 @@ def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
     for item in series:
         if (
             not isinstance(item, dict)
+            or item.keys() != {"name", "data"}
             or not isinstance(item.get("name"), str)
             or not isinstance(item.get("data"), list)
         ):
@@ -194,9 +296,26 @@ def adapt_legacy_chart(spec: dict[str, Any]) -> dict[str, Any]:
         {"label": label, **{item["name"]: item["data"][index] for item in series}}
         for index, label in enumerate(categories)
     ]
-    adapted.update({"label_key": "label", "series": [{"key": name, "label": name} for name in names]})
-    chart = _legacy_object(options, "chart")
-    bar = _legacy_object(_legacy_object(options, "plotOptions"), "bar")
+    dash_lengths = _legacy_dash_lengths(options, len(names), line_chart=adapted["type"] == "line")
+    annotations = _legacy_event_annotations(
+        options,
+        category_axis=adapted["type"] in {"line", "bar"} and bar.get("horizontal") is not True,
+    )
+    adapted.update(
+        {
+            "label_key": "label",
+            "series": [
+                {
+                    "key": name,
+                    "label": name,
+                    **({"dash_length": dash_lengths[index]} if dash_lengths is not None else {}),
+                }
+                for index, name in enumerate(names)
+            ],
+        }
+    )
+    if annotations is not None:
+        adapted["annotations"] = annotations
     if adapted["type"] == "bar" and chart.get("stacked") is True:
         adapted["stacked"] = True
     if adapted["type"] == "bar" and bar.get("horizontal") is True:
@@ -339,6 +458,14 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
         for index, spec in saved_specs.items()
         if isinstance(spec.get("rows"), list)
     }
+    saved_legacy_stamps: dict[str, list[dict[str, Any]]] = {}
+    for spec in saved_specs.values():
+        if not _is_shared_spec(spec):
+            key = _saved_block_key(spec)
+            saved_legacy_stamps.setdefault(key, []).append(
+                {stamp: spec[stamp] for stamp in _RENDERER_KEYS if stamp in spec}
+            )
+    legacy_occurrences: Counter[str] = Counter()
     saved_snapshot_rows: dict[str, set[str]] = {}
     for spec in saved_specs.values():
         if "source" in spec and isinstance(spec.get("rows"), list):
@@ -348,6 +475,13 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
     restored: dict[int, dict[str, Any]] = {}
     for index, edited in specs.items():
         spec = {key: value for key, value in edited.items() if key not in _RENDERER_KEYS}
+        if not _is_shared_spec(spec):
+            key = _saved_block_key(spec)
+            occurrence = legacy_occurrences[key]
+            legacy_occurrences[key] += 1
+            stamps = saved_legacy_stamps.get(key, [])
+            if occurrence < len(stamps):
+                spec = {**spec, **stamps[occurrence]}
         if spec != edited:
             restored[index] = spec
         rows = spec.get("rows")
@@ -378,13 +512,16 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
     return _rewrite_fences(edited_markdown, restored, fences)
 
 
-async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
+async def prepare_report_charts(conversation_id: str, markdown: str, *, previous_markdown: str | None = None) -> str:
     """Rewrite an agent-authored report's chart blocks into saved form.
 
     ``ref`` blocks become snapshots of the conversation's dataset and legacy ApexCharts blocks are converted
-    to the shared spec; inline ``rows`` blocks are kept as written for the persistence validator.
+    to the shared spec. An unchanged saved legacy occurrence is kept intact, and inline ``rows`` blocks are
+    kept as written for the persistence validator.
     """
     fences = chart_fences(markdown)
+    _, previous_specs = _object_fences(previous_markdown) if previous_markdown is not None else ([], {})
+    unchanged_legacy = Counter(_saved_block_key(spec) for spec in previous_specs.values() if not _is_shared_spec(spec))
     replacements: dict[int, dict[str, Any]] = {}
     datasets: dict[str, ResolvedDataset] = {}
     for index, token in enumerate(fences):
@@ -397,6 +534,11 @@ async def prepare_report_charts(conversation_id: str, markdown: str) -> str:
             raise ReportChartError(f"Chart {number}: must be one JSON object")
         if "rows" in spec and "ref" not in spec:
             continue
+        if not _is_shared_spec(spec):
+            key = _saved_block_key(spec)
+            if unchanged_legacy[key]:
+                unchanged_legacy[key] -= 1
+                continue
         try:
             replacements[index] = (
                 await _snapshot(conversation_id, spec, datasets) if "ref" in spec else adapt_legacy_chart(spec)

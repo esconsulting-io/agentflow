@@ -67,7 +67,15 @@ class AuthoredArtifactContent:
             return await self._enrich_attachments(name, content)
         if name == "report" and isinstance(content.get("content"), str):
             try:
-                return {**content, "content": await prepare_report_charts(self.conversation_id, content["content"])}
+                previous_markdown = previous.get("content") if previous is not None else None
+                return {
+                    **content,
+                    "content": await prepare_report_charts(
+                        self.conversation_id,
+                        content["content"],
+                        previous_markdown=previous_markdown if isinstance(previous_markdown, str) else None,
+                    ),
+                }
             except ReportChartError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
         return content

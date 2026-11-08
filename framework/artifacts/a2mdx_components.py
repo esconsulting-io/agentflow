@@ -938,11 +938,11 @@ def _validate_chart_series(
     label_key = _string(attributes.get("label_key", "label"), f"{name}.label_key")
     roles: dict[str, str] = {}
     for item in series:
-        allowed_keys = {"key", "label", "role"} if name == "LineChart" else {"key", "label"}
+        allowed_keys = {"key", "label", "role", "dash_length"} if name == "LineChart" else {"key", "label"}
         if not isinstance(item, dict) or not {"key", "label"} <= set(item) <= allowed_keys:
             raise ValueError(
                 f"{name} series require exactly key and label"
-                + (' (plus an optional role of "actual" or "forecast")' if name == "LineChart" else "")
+                + (" (plus an optional role or dash_length)" if name == "LineChart" else "")
             )
         key = _string(item["key"], f"{name} series key")
         if "role" in item:
@@ -950,6 +950,12 @@ def _validate_chart_series(
             if not isinstance(role, str) or role not in {"actual", "forecast"}:
                 raise ValueError(f'{name} series role must be "actual" or "forecast"')
             roles[key] = role
+        if "dash_length" in item:
+            if "role" in item:
+                raise ValueError(f"{name} series with a role cannot set dash_length")
+            dash_length = _number(item["dash_length"], f"{name} series dash_length")
+            if dash_length < 0:
+                raise ValueError(f"{name} series dash_length must be nonnegative")
         label = _string(item["label"], f"{name} series label")
         if key == label_key or key in keys or label in labels:
             raise ValueError(f"{name} series keys and labels must be unique and separate from label_key")

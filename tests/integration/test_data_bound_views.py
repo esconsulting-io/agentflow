@@ -2513,6 +2513,93 @@ async def test_legacy_report_charts_stay_readable_and_agent_saves_convert_them(h
     }
 
 
+async def test_legacy_report_comparison_survives_read_edit_and_prose_only_update(harness):
+    conversation_id = await harness.new_conversation()
+    legacy = {
+        "type": "line",
+        "series": [
+            {"name": "Observed", "data": [2, 3]},
+            {"name": "Hypothesis", "data": [2, 4]},
+        ],
+        "categories": ["Jan", "Feb"],
+        "options": {
+            "stroke": {"dashArray": [0, 5]},
+            "annotations": {"xaxis": [{"x": "Feb", "label": {"text": "Planned", "orientation": "horizontal"}}]},
+        },
+        "_rendered_png_file_id": "legacy-comparison-png",
+        "_rendered_png_spec_hash": "legacy-comparison-hash",
+    }
+    legacy_json = json.dumps(legacy)
+    body = f"Summary.\n\n```chart\n{legacy_json}\n```\n"
+    report = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="report",
+        content={"title": "Legacy comparison", "content": body},
+        created_by_part_id=RealTestDataFactory.create_unique_id("msg"),
+        validate_content=False,
+    )
+    outcomes: list[str] = []
+
+    def record(messages):
+        outcomes.append(tool_messages(messages)[-1])
+        return "Done.", None
+
+    def revise_summary(messages):
+        document, content_hash = read_document(messages)
+        assert legacy_json in document["content"]
+        return None, text_patch(report.id, content_hash, "Summary.", "Reviewed summary.")
+
+    await harness.turn(
+        conversation_id,
+        "Update the report summary without changing its chart.",
+        read_artifact_call(report.id),
+        revise_summary,
+        record,
+    )
+    assert '"saved": true' in outcomes[-1]
+    saved_after_summary = await ArtifactService.get_artifact(report.id)
+    assert saved_after_summary is not None
+    assert saved_after_summary.content["content"].startswith("Reviewed summary.")
+    assert saved_charts(saved_after_summary.content["content"]) == [legacy]
+
+    edited_legacy = {
+        **legacy,
+        "series": [legacy["series"][0], {"name": "Hypothesis", "data": [2, 4.5]}],
+    }
+    edited_json = json.dumps(edited_legacy)
+
+    def revise_comparison(messages):
+        document, content_hash = read_document(messages)
+        assert legacy_json in document["content"]
+        return None, text_patch(report.id, content_hash, legacy_json, edited_json)
+
+    await harness.turn(
+        conversation_id,
+        "Update the hypothesis line's February value to 4.5.",
+        read_artifact_call(report.id),
+        revise_comparison,
+        record,
+    )
+    assert '"saved": true' in outcomes[-1]
+    saved_after_edit = await ArtifactService.get_artifact(report.id)
+    assert saved_after_edit is not None
+    assert saved_after_edit.content["content"].startswith("Reviewed summary.")
+    (converted,) = saved_charts(saved_after_edit.content["content"])
+    assert converted == {
+        "type": "line",
+        "rows": [
+            {"label": "Jan", "Observed": 2, "Hypothesis": 2},
+            {"label": "Feb", "Observed": 3, "Hypothesis": 4.5},
+        ],
+        "label_key": "label",
+        "series": [
+            {"key": "Observed", "label": "Observed", "dash_length": 0},
+            {"key": "Hypothesis", "label": "Hypothesis", "dash_length": 5},
+        ],
+        "annotations": [{"type": "event", "at": "Feb", "label": "Planned"}],
+    }
+
+
 async def test_saved_report_charts_from_older_rules_stay_editable_and_accept_png_stamps(harness):
     conversation_id = await harness.new_conversation()
     conversation = await ConversationService.get_conversation(conversation_id)

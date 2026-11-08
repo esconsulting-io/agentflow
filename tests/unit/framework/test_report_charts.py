@@ -66,6 +66,96 @@ def _document(charts: list[dict]) -> str:
     return "\n".join("```chart\n" + json.dumps(chart) + "\n```\n" for chart in charts)
 
 
+def _legacy_comparison(dash_array: object = None) -> dict:
+    options: dict[str, object] = {
+        "annotations": {"xaxis": [{"x": "Feb", "label": {"text": "Planned", "orientation": "horizontal"}}]}
+    }
+    if dash_array is not None:
+        options["stroke"] = {"dashArray": dash_array}
+    return {
+        "type": "line",
+        "series": [{"name": "Observed", "data": [2, 3]}, {"name": "Hypothesis", "data": [2, 4]}],
+        "categories": ["Jan", "Feb"],
+        "options": options,
+    }
+
+
+@pytest.mark.parametrize("dash_array", [[0], [0, True], [0, -1], [0, float("nan")], [0, float("inf")]])
+def test_legacy_comparison_rejects_malformed_dash_lengths(dash_array: list[object]) -> None:
+    with pytest.raises(report_charts.ReportChartError, match="dashArray"):
+        report_charts.adapt_legacy_chart(_legacy_comparison(dash_array))
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"stroke": {"curve": "smooth"}}, "options.stroke.curve"),
+        ({"annotations": {"points": [{"x": "Feb"}]}}, "options.annotations.points"),
+    ],
+)
+def test_legacy_conversion_rejects_unrepresented_options(options: dict, message: str) -> None:
+    chart = _legacy_comparison([0, 5])
+    chart["options"] = options
+
+    with pytest.raises(report_charts.ReportChartError, match=message):
+        report_charts.adapt_legacy_chart(chart)
+
+
+@pytest.mark.parametrize("title", [True, 17, {}, []])
+def test_legacy_conversion_rejects_non_string_titles(title: object) -> None:
+    chart = _legacy_comparison([0, 5])
+    chart["title"] = title
+
+    with pytest.raises(report_charts.ReportChartError, match="title must be a string"):
+        report_charts.adapt_legacy_chart(chart)
+
+
+@pytest.mark.parametrize("dash_length", [-1, True, "5", float("nan"), float("inf")])
+def test_shared_line_contract_rejects_malformed_dash_lengths(dash_length: object) -> None:
+    spec = {
+        "type": "line",
+        "rows": [{"period": "Jan", "value": 2}],
+        "label_key": "period",
+        "series": [{"key": "value", "label": "Value", "dash_length": dash_length}],
+    }
+
+    with pytest.raises(report_charts.ReportChartError, match="dash_length"):
+        report_charts.validate_report_chart(spec)
+
+
+@pytest.mark.asyncio
+async def test_saved_legacy_chart_is_preserved_only_for_matching_saved_occurrences() -> None:
+    saved = {**_legacy_comparison([0, 5]), "_rendered_png_file_id": "saved-png"}
+    current = [
+        {**_legacy_comparison([0, 5]), "_rendered_png_file_id": "current-png"},
+        _legacy_comparison([0, 5]),
+    ]
+
+    prepared = await report_charts.prepare_report_charts(
+        "conversation", _document(current), previous_markdown=_document([saved])
+    )
+
+    (preserved, converted) = [json.loads(token.content) for token in chart_fences(prepared)]
+    assert preserved == current[0]
+    assert converted["rows"] == [
+        {"label": "Jan", "Observed": 2, "Hypothesis": 2},
+        {"label": "Feb", "Observed": 3, "Hypothesis": 4},
+    ]
+    assert [series["dash_length"] for series in converted["series"]] == [0, 5]
+
+
+def test_shared_line_contract_keeps_role_styling_exclusive() -> None:
+    spec = {
+        "type": "line",
+        "rows": [{"period": "Jan", "actual": 2}],
+        "label_key": "period",
+        "series": [{"key": "actual", "label": "Actual", "role": "actual", "dash_length": 5}],
+    }
+
+    with pytest.raises(report_charts.ReportChartError, match="cannot set dash_length"):
+        report_charts.validate_report_chart(spec)
+
+
 @pytest.mark.parametrize("reorder", [False, True])
 def test_identical_report_charts_retain_their_own_renderer_stamps(reorder: bool) -> None:
     chart = {
@@ -88,6 +178,42 @@ def test_identical_report_charts_retain_their_own_renderer_stamps(reorder: bool)
     restored = report_charts.restore_chart_rows(saved, edited)
 
     assert [json.loads(token.content) for token in chart_fences(restored)] == charts
+
+
+def test_legacy_renderer_stamps_restore_one_to_one_only_for_unchanged_occurrences() -> None:
+    chart = _legacy_comparison([0, 5])
+    first = {**chart, "_rendered_png_file_id": "first-png", "_rendered_png_spec_hash": "first-hash"}
+    second = {**chart, "_rendered_png_file_id": "second-png", "_rendered_png_spec_hash": "second-hash"}
+    changed = {
+        **chart,
+        "series": [chart["series"][0], {"name": "Hypothesis", "data": [2, 4.5]}],
+        "_rendered_png_file_id": "forged-changed-png",
+        "_rendered_png_spec_hash": "forged-changed-hash",
+    }
+    new = {
+        **chart,
+        "title": "New comparison",
+        "_rendered_png_file_id": "forged-new-png",
+        "_rendered_png_spec_hash": "forged-new-hash",
+    }
+    edited = [
+        {**chart, "_rendered_png_file_id": "forged-first-png", "_rendered_png_spec_hash": "forged-first-hash"},
+        {**chart, "_rendered_png_file_id": "forged-second-png", "_rendered_png_spec_hash": "forged-second-hash"},
+        {**chart, "_rendered_png_file_id": "forged-extra-png", "_rendered_png_spec_hash": "forged-extra-hash"},
+        changed,
+        new,
+    ]
+
+    restored = report_charts.restore_chart_rows(_document([first, second]), _document(edited))
+    restored_specs = [json.loads(token.content) for token in chart_fences(restored)]
+
+    assert restored_specs[:2] == [first, second]
+    stamp_keys = {"_rendered_png_file_id", "_rendered_png_spec_hash"}
+    assert restored_specs[2:] == [
+        chart,
+        {key: value for key, value in changed.items() if key not in stamp_keys},
+        {key: value for key, value in new.items() if key not in stamp_keys},
+    ]
 
 
 @pytest.mark.parametrize("other_source", ["snapshot", "inline"])

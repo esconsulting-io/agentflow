@@ -61,6 +61,9 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     tool dataset (saving the report snapshots its rows), or `"rows":[...]` for small data you authored. At most
     2,000 rows; reports have no density mode, so aggregate long series in the tool first. For a forecast, bind the
     forecast_timeseries result with the `report_chart` from its summary, as-is apart from title and formatting.
+    A line series may set `dash_length` to a finite nonnegative number for comparison styling; omit it for a solid
+    line. Do not combine it with `role`: actual/forecast roles keep their built-in solid/dashed styles. Preserve
+    every comparison series and its line style when editing an existing chart. Do not author ApexCharts `options`.
     Annotate only with events, causes and targets the user or a tool gave; describe peaks and dips by when and how
     much, never with drivers you were not told.
     Line/bar annotations have at most 12 entries: {"type":"event","at":"AXIS_VALUE","label":"TEXT"},

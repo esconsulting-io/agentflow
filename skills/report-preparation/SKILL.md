@@ -97,6 +97,11 @@ For an area chart use `line` (it renders with a shaded area) and for a pie use `
 available for new reports; use a grouped bar (`group_key`) instead. For a forecast, use the `report_chart` from the
 forecast_timeseries summary. Load the report spec for the full contract.
 
+For line-chart comparisons, set a series' optional `dash_length` to a finite nonnegative number; omit it for a
+solid line. Do not combine `dash_length` with the `actual` or `forecast` role, whose built-in styles stay solid and
+dashed. Preserve comparison series and their styles when editing an existing chart. Do not author ApexCharts
+`options`.
+
 Use charts when they make a pattern clearer than a table would. Do not add charts just for decoration.
 
 ### Writing Quality
