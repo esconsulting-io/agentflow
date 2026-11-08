@@ -7,6 +7,7 @@ import asyncio
 from collections import Counter
 from datetime import timedelta
 import json
+from urllib.parse import parse_qsl
 import uuid
 
 import httpx
@@ -109,7 +110,8 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
     async def slack(request):
         method = request.url.path.split("/")[-1]
         methods[method] += 1
-        body = json.loads(request.content)
+        assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+        body = dict(parse_qsl(request.content.decode(), strict_parsing=True))
         if "manifest" in body:
             assert isinstance(body["manifest"], str)
             body["manifest"] = json.loads(body["manifest"])
@@ -448,7 +450,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
         methods[method] += 1
         if method == "tooling.tokens.rotate":
             return httpx.Response(200, json=rotation_response())
-        body = json.loads(request.content)
+        body = dict(parse_qsl(request.content.decode(), strict_parsing=True))
         assert isinstance(body["manifest"], str)
         manifest = json.loads(body["manifest"])
         assert manifest["features"]["bot_user"]["display_name"] == "design-assistant"

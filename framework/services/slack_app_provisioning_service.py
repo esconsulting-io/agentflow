@@ -492,7 +492,7 @@ class SlackAppProvisioningService:
             ):
                 response = await client.post(
                     f"https://slack.com/api/{method}",
-                    json={**body, "manifest": json.dumps(body["manifest"])} if "manifest" in body else body,
+                    data={**body, "manifest": json.dumps(body["manifest"])} if "manifest" in body else body,
                     headers={"Authorization": f"Bearer {token}"} if token else {},
                 )
                 if response.status_code == 429:
