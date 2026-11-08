@@ -309,6 +309,19 @@ def dataset_declaration(tool_name: str) -> DatasetDeclaration | None:
     )
 
 
+def cached_result_items(tool_name: str, value: Any) -> list[Any] | None:
+    """Extract only the producing tool's registered item list; never infer historical row keys."""
+    ensure_artifact_result_summarizers_initialized()
+    config = _REGISTRY.get(tool_name)
+    if config is None or not config.items_key:
+        return None
+    for key in config.items_key.split("."):
+        if not isinstance(value, dict) or key not in value:
+            return None
+        value = value[key]
+    return value if isinstance(value, list) else None
+
+
 def _register_cached_result_description_hook() -> None:
     from framework.registry import tool_registry
 

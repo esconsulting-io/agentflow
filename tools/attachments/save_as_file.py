@@ -170,7 +170,7 @@ async def save_as_file(
     if ref.startswith("cr_"):
         if sheet_name is not None:
             raise ToolError("sheet_name is only supported for spreadsheet CSV exports.", tool_name=_TOOL_NAME)
-        content_bytes, filename, content_type = await _build_from_cache(ref, conversation_id, format)
+        content_bytes, filename, content_type = await _build_from_cache(ref, conversation_id, format, runtime=runtime)
         source = _source_tag("cr_", None, format)
     else:
         raise ToolError(
@@ -406,8 +406,10 @@ async def _build_from_artifact(
     return bytes_, name, ctype, artifact_type
 
 
-async def _build_from_cache(cache_id: str, conversation_id: str, fmt: str) -> tuple[bytes, str, str]:
-    """Resolve a cr_xxx ref against the conversation-scoped result cache."""
+async def _build_from_cache(
+    cache_id: str, conversation_id: str, fmt: str, *, runtime: ToolRuntimeContext
+) -> tuple[bytes, str, str]:
+    """Export the complete authorized source behind an issued conversation reference."""
     if fmt not in CACHE_FORMATS:
         legal = ", ".join(sorted(CACHE_FORMATS))
         raise ToolError(
@@ -415,15 +417,20 @@ async def _build_from_cache(cache_id: str, conversation_id: str, fmt: str) -> tu
             tool_name=_TOOL_NAME,
         )
 
-    from framework.tools.result_cache import get_result_cache
+    from tools.internal.cached_result import cached_tool_result_for_export
 
-    cache = get_result_cache()
-    data = await cache.get(conversation_id, cache_id)
-    if data is None:
+    if runtime.conversation.conversation_id != conversation_id:
+        raise ToolError("Cached result export requires the current conversation.", tool_name=_TOOL_NAME)
+    try:
+        data = await cached_tool_result_for_export(cache_id, runtime=runtime)
+    except ToolError as error:
         raise ToolError(
-            f"Cache entry '{cache_id}' not found or expired. Re-run the original query.",
+            error.message,
             tool_name=_TOOL_NAME,
-        )
+            error_type=error.error_type,
+            details=error.details,
+            is_retryable=error.is_retryable,
+        ) from error
 
     return await asyncio.to_thread(_build_query_result, data, fmt, fallback_title=cache_id)
 

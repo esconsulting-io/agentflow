@@ -2228,6 +2228,19 @@ class ConversationService:
         return await db.get_execution_response_by_call_id(conversation_id, call_id)
 
     @staticmethod
+    async def get_execution_response_including_replaced(
+        conversation_id: str, call_id: str
+    ) -> ConversationPartData | None:
+        """Inspect source provenance without mistaking a replaced response for a pending one."""
+        db = await get_database()
+        return await db.get_execution_response_by_call_id(conversation_id, call_id, include_replaced=True)
+
+    @staticmethod
+    async def get_execution_responses_by_cache_id(conversation_id: str, cache_id: str) -> list[ConversationPartData]:
+        db = await get_database()
+        return await db.get_execution_responses_by_cache_id(conversation_id, cache_id)
+
+    @staticmethod
     async def mark_parts_replaced_from_seq(
         conversation_id: str,
         from_seq: int,

@@ -184,7 +184,7 @@ from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.response_write_fences import public_writer_metadata
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.datasets import DatasetColumn
-from framework.tools.result_cache import get_result_cache
+from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import (
     ConversationStreamWakeCursor,
@@ -3289,10 +3289,16 @@ async def get_cached_result(
         conversation_id,
         current_user.user_id,
     )
-    data = await get_result_cache().get(conversation_id, cache_id)
-    if data is None:
+    from framework.exceptions import ToolError
+    from tools.internal.cached_result import read_visible_cached_tool_result
+
+    try:
+        result = await read_visible_cached_tool_result(conversation_id, cache_id)
+    except ToolError as error:
+        raise HTTPException(status_code=404, detail=error.message) from error
+    if result is None:
         raise HTTPException(status_code=404, detail="Cached result not found")
-    return {"id": cache_id, "conversation_id": conversation_id, "data": data}
+    return {"id": cache_id, "conversation_id": conversation_id, "data": result.value}
 
 
 @router.get("/{conversation_id}/cached-results/{cache_id}/items", response_model=ConversationCachedResultItemsResponse)
@@ -3306,7 +3312,14 @@ async def get_cached_result_items(
         conversation_id,
         current_user.user_id,
     )
-    items = await get_result_cache().get_items(conversation_id, cache_id)
+    from framework.exceptions import ToolError
+    from tools.internal.cached_result import read_visible_cached_tool_result
+
+    try:
+        result = await read_visible_cached_tool_result(conversation_id, cache_id)
+    except ToolError as error:
+        raise HTTPException(status_code=404, detail=error.message) from error
+    items = cached_result_items(result.tool_name, result.value) if result is not None else None
     if items is None:
         raise HTTPException(status_code=404, detail="Cached result items not found")
     return {"cache_id": cache_id, "conversation_id": conversation_id, "items": items}

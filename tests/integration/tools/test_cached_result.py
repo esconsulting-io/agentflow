@@ -12,11 +12,15 @@ must not resolve in another) and miss behavior (``ToolError`` rather
 than silent fallback) are verified.
 """
 
+import csv
+from dataclasses import replace
+import io
 import json
 import os
 import re
 import uuid
 
+from openpyxl import load_workbook
 import pytest
 import pytest_asyncio
 
@@ -100,45 +104,258 @@ async def report_catalog(owned_agent_runtime):
 
 
 @pytest.mark.asyncio
-async def test_cr_prefix_round_trips_cached_result():
-    payload = {"items": [{"id": 1, "name": "alice"}], "total": 1}
-    conv = await _conversation(
-        title="cr round trip",
-    )
+async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_processing_tenant):
+    """Issued references survive cache expiry; all readers preserve source authority and completeness."""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import func, insert, select, update
+
+    from app.endpoints import conversations
+    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from framework.database.connection import get_async_session, tenant_context
+    from framework.database.migration_models import ConversationPart
+    from framework.models.enums import CACHED_TOOL_RESULT_KEY
+    from framework.tools import result_summarizers
+    from framework.tools.result_cache import CACHED_RESULTS_TABLE
+    from framework.tools.tool import _bounded_tool_result_to_jsonable, is_private_artifact_read_result
+    from tests.fixtures.principals import authenticated_principal_fixture
+    from tools.attachments.save_as_file import _build_from_cache
+    from tools.internal import cached_result as cached_result_module
+
+    tenant = _env_tenant()
+    owner = get_user_id()
+    conv = await _conversation(title="durable cr readers")
+    other_conv = await _conversation(title="another conversation")
     conversation_id = conv.id
+    call_id = f"call_cached_{uuid.uuid4().hex}"
+    request_id = f"request_{uuid.uuid4().hex}"
+    response_id = f"response_{uuid.uuid4().hex}"
+    tool_name = "fixture_cached_query"
+    config = result_summarizers._CacheConfig(lambda value: {"total": value["total"]}, "records")
+    monkeypatch.setitem(result_summarizers._REGISTRY, tool_name, config)
+    runtime = _runtime(conversation_id, budget_tokens=4_000)
+    legacy = {"records": [{"index": 0, "company": "Acme"}], "fields": ["index", "company"], "total": 1}
+    cache = get_result_cache()
+    encoded, size = _encode_payload(legacy)
+    cache_id = await cache.store(
+        conversation_id, encoded, size, tool_name=tool_name, tool_call_id=call_id, ttl_seconds=300
+    )
+    assert cache_id is not None
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=request_id,
+            conversation_id=conversation_id,
+            part_type="tool_request",
+            seq=1,
+            call_id=call_id,
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name=tool_name,
+            input_data={},
+            status="running",
+            started_at=utc_now_naive(),
+        )
+    )
+    app = FastAPI()
+    app.include_router(conversations.router)
+
+    async def principal():
+        return authenticated_principal_fixture(user_id=owner, tenant_name=get_tenant_id(), email="result@example.test")
+
+    app.dependency_overrides[conversations.get_current_principal] = principal
+    payload = {
+        "records": [
+            {"index": i, "company": f"O'Brien & Søn №{i}", "amount": i * 1000, "missing": None, "note": "n" * 150}
+            for i in range(4_000)
+        ],
+        "fields": ["index", "company", "amount", "missing", "note"],
+        "total": 4_000,
+    }
+    handle = {
+        "cache_id": cache_id,
+        "tool_name": tool_name,
+        "cached_at": "2000-01-01T00:00:00+00:00",
+        "expires_at": "2000-01-02T00:00:00+00:00",
+    }
+
+    async def stored_state(part_id, changes):
+        # These are historical reader fixtures, not writes by an admitted live producer.
+        async with get_async_session() as session, session.begin():
+            await session.execute(
+                update(ConversationPart)
+                .where(ConversationPart.id == part_id, ConversationPart.conversation_id == conversation_id)
+                .values(**changes)
+            )
 
     try:
-        cache = get_result_cache()
-        encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await cache.store(
-            conversation_id,
-            encoded,
-            encoded_byte_length,
-            tool_name="list_records",
-            tool_call_id="call_list",
-            ttl_seconds=300,
-        )
+        # The real active request owns the live, pre-outbox value.
+        assert await get_cached_result(cache_id, runtime=runtime) == legacy
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as pending_client:
+            pending_url = f"/conversations/{conversation_id}/cached-results/{cache_id}"
+            assert (await pending_client.get(pending_url)).status_code == 404
+            assert (await pending_client.get(pending_url + "/items")).status_code == 404
+        with monkeypatch.context() as pending:
+            pending.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 0)
+            with pytest.raises(ToolError) as pending_export:
+                await _build_from_cache(cache_id, conversation_id, "csv", runtime=runtime)
+            assert pending_export.value.error_type == "ToolResultNotReady"
+            assert pending_export.value.is_retryable is True
+            assert pending_export.value.tool_name == "save_as_file"
         await insert_historical_conversation_parts(
             ConversationPartData(
-                id=f"p_cache_{uuid.uuid4().hex}",
+                id=response_id,
                 conversation_id=conversation_id,
                 part_type="tool_response",
-                seq=1,
-                call_id="call_list",
+                seq=2,
+                call_id=call_id,
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="list_records",
-                output_data=payload,
+                tool_name=tool_name,
+                output_data=legacy,
                 status="completed",
                 started_at=utc_now_naive(),
             )
         )
-
-        result = await get_cached_result(cache_id, runtime=_runtime(conversation_id))
-
-        assert result == payload
+        await stored_state(request_id, {"status": "completed"})
+        # Previously issued live references without saved handle metadata remain readable.
+        assert await get_cached_result(cache_id, runtime=runtime) == legacy
+        await stored_state(response_id, {"output_data": payload, "extra_metadata": {CACHED_TOOL_RESULT_KEY: handle}})
+        await cache.clear_conversation(conversation_id)
+        async with get_async_session() as session:
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CACHED_RESULTS_TABLE)
+                    .where(CACHED_RESULTS_TABLE.c.conversation_id == conversation_id)
+                )
+                == 0
+            )
+        rows = []
+        offset = 0
+        pages = 0
+        while offset is not None:
+            page = await get_cached_result(cache_id, path="records", offset=offset, runtime=runtime)
+            rows.extend(page["items"])
+            offset = page["next_offset"]
+            pages += 1
+        assert pages > 1 and rows == payload["records"]
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            url = f"/conversations/{conversation_id}/cached-results/{cache_id}"
+            full = await client.get(url)
+            assert full.status_code == 200 and full.json()["data"] == payload
+            items = await client.get(url + "/items")
+            assert items.status_code == 200 and items.json()["items"] == payload["records"]
+            assert (await client.get(f"/conversations/{other_conv.id}/cached-results/{cache_id}")).status_code == 404
+            with pytest.raises(ToolError) as wrong_conversation:
+                await get_cached_result(cache_id, runtime=_runtime(other_conv.id))
+            assert wrong_conversation.value.error_type == "CachedResultNotFound"
+            sibling = replace(runtime, execution=replace(runtime.execution, parent_call_id="sibling"))
+            with pytest.raises(ToolError) as wrong_owner:
+                await get_cached_result(cache_id, runtime=sibling)
+            assert wrong_owner.value.error_type == "CachedResultNotFound"
+            with pytest.raises(ToolError):
+                await _build_from_cache(cache_id, conversation_id, "csv", runtime=sibling)
+            try:
+                set_tenant_context(disposable_processing_tenant)
+                async with tenant_context(disposable_processing_tenant):
+                    with pytest.raises(ToolError) as wrong_tenant:
+                        await get_cached_result(cache_id, runtime=_runtime(conversation_id))
+                    assert wrong_tenant.value.error_type == "CachedResultNotFound"
+                    assert (await client.get(url)).status_code == 404
+            finally:
+                set_tenant_context(tenant)
+            csv_bytes, _, _ = await _build_from_cache(cache_id, conversation_id, "csv", runtime=runtime)
+            csv_rows = list(csv.reader(io.StringIO(csv_bytes.decode("utf-8"))))
+            assert csv_rows[0] == payload["fields"] and len(csv_rows) == 4_001
+            assert csv_rows[1][:4] == ["0", "O'Brien & Søn №0", "0", ""]
+            assert csv_rows[-1][:4] == ["3999", "O'Brien & Søn №3999", "3999000", ""]
+            xlsx_bytes, _, _ = await _build_from_cache(cache_id, conversation_id, "xlsx", runtime=runtime)
+            book = load_workbook(io.BytesIO(xlsx_bytes))
+            sheet = book.active
+            assert sheet is not None and sheet.max_row == 4_001
+            assert [cell.value for cell in sheet[2]][:4] == [0, "O'Brien & Søn №0", 0, None]
+            assert [cell.value for cell in sheet[4_001]][:4] == [3999, "O'Brien & Søn №3999", 3999000, None]
+            book.close()
+            monkeypatch.delitem(result_summarizers._REGISTRY, tool_name)
+            assert (await client.get(url + "/items")).status_code == 404
+            assert (await client.get(url)).json()["data"] == payload
+            monkeypatch.setitem(result_summarizers._REGISTRY, tool_name, config)
+            truncated = _bounded_tool_result_to_jsonable(payload, retain_full_result=False)
+            assert truncated["truncated"] is True
+            await stored_state(response_id, {"output_data": truncated})
+            with pytest.raises(ToolError, match="stored truncated"):
+                await get_cached_result(cache_id, runtime=runtime)
+            with pytest.raises(ToolError, match="stored truncated"):
+                await _build_from_cache(cache_id, conversation_id, "xlsx", runtime=runtime)
+            assert (await client.get(url)).status_code == 404
+            assert (await client.get(url + "/items")).status_code == 404
+            await stored_state(
+                response_id,
+                {
+                    "output_data": payload,
+                    "extra_metadata": {CACHED_TOOL_RESULT_KEY: handle, ARTIFACT_PRIVATE_RESULT_METADATA_KEY: True},
+                },
+            )
+            assert is_private_artifact_read_result(await get_cached_result(cache_id, path="records", runtime=runtime))
+            assert (await client.get(url)).status_code == 404
+            assert (await client.get(url + "/items")).status_code == 404
+            with pytest.raises(ToolError, match="private artifact results cannot be exported"):
+                await _build_from_cache(cache_id, conversation_id, "csv", runtime=runtime)
+            await stored_state(response_id, {"extra_metadata": {CACHED_TOOL_RESULT_KEY: handle}})
+            async with get_async_session() as session:
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(CACHED_RESULTS_TABLE)
+                        .where(CACHED_RESULTS_TABLE.c.conversation_id == conversation_id)
+                    )
+                    == 0
+                )
+                await session.execute(
+                    insert(CACHED_RESULTS_TABLE).values(
+                        id=cache_id,
+                        tenant_id=tenant,
+                        conversation_id=conversation_id,
+                        data=legacy,
+                        items_key="records",
+                        tool_name=tool_name,
+                        tool_call_id=call_id,
+                    )
+                )
+                await session.commit()
+            duplicate_id = f"duplicate_{uuid.uuid4().hex}"
+            await insert_historical_conversation_parts(
+                ConversationPartData(
+                    id=duplicate_id,
+                    conversation_id=conversation_id,
+                    part_type="tool_response",
+                    seq=3,
+                    call_id="ambiguous_source",
+                    parent_call_id="sibling",
+                    root_call_id="root_1",
+                    tool_name=tool_name,
+                    output_data=legacy,
+                    status="completed",
+                    started_at=utc_now_naive(),
+                    extra_metadata={CACHED_TOOL_RESULT_KEY: handle},
+                )
+            )
+            with pytest.raises(ToolError, match="unique active source"):
+                await get_cached_result(cache_id, runtime=runtime)
+            assert (await client.get(url)).status_code == 404
+            await stored_state(duplicate_id, {"replaced_at": utc_now_naive()})
+            assert (await client.get(url)).json()["data"] == payload
+            await stored_state(response_id, {"replaced_at": utc_now_naive()})
+            assert await cache.get_source(conversation_id, cache_id) is not None
+            with pytest.raises(ToolError, match="unique active source"):
+                await get_cached_result(cache_id, runtime=runtime)
+            with pytest.raises(ToolError, match="unique active source"):
+                await _build_from_cache(cache_id, conversation_id, "csv", runtime=runtime)
+            assert (await client.get(url)).status_code == 404
+            assert (await client.get(url + "/items")).status_code == 404
     finally:
-        await get_result_cache().clear_conversation(conversation_id)
+        await cache.clear_conversation(conversation_id)
+        await ConversationService.delete_conversation(other_conv.id)
         await ConversationService.delete_conversation(conversation_id)
 
 

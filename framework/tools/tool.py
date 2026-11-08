@@ -262,6 +262,15 @@ def _definitely_within_cap(value: Any) -> bool:
     return False
 
 
+def is_client_bounded_preview(value: Any) -> bool:
+    """Recognize the exact historical event-only envelope, which is not the full stored result."""
+    return (
+        isinstance(value, dict)
+        and value.get("truncated") is True
+        and value.keys() == {"truncated", "original_type", "preview", "omitted_chars"}
+    )
+
+
 def _bounded_tool_result_to_jsonable(value: Any, *, retain_full_result: bool = True) -> Any:
     """Build a public size-limited value, optionally carrying the original for executor persistence."""
     if isinstance(value, _ClientBoundedToolResult):

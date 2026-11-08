@@ -15,7 +15,7 @@ Some tool results provide a summary labeled `lossy` plus a `cache_id` for the co
   are clipped buckets: never present them as a low, peak or trend.
 - For cached tool responses, call `get_cached_result` only when the response labels `summary_completeness` as `lossy`, the requested answer requires information missing from the summary, and the tool is available in the current catalog. Avoid fetching a cached tool result solely because a `cache_id` exists.
 - When calling it, prefer the tool's `cr_...` or `art_...` id over a raw `call_...` id and wait for the source tool to return before fetching. Otherwise state that unpreviewed rows were not inspected.
-- Cache refs expire; use recent refs from the current conversation and refresh old data at its source.
+- Issued refs backed by a saved complete result remain readable in their active conversation; cache-copy expiry does not refresh that snapshot. Refresh old data at its source only when the request calls for fresh data.
 
 **Conversation Artifacts:**
 An artifact summary identifies an `art_...` id but omits the artifact's complete content. It does not have a

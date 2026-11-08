@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -7,7 +6,6 @@ import pytest
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
-from framework.tools.result_cache import CachedResultSource
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result as cached_result_module
 from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, MAX_RESULT_PATH_CHARS, get_cached_result
@@ -55,14 +53,25 @@ def _capture_refetch_metrics(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str,
 def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, Any]) -> None:
     if cache_id.startswith("cr_"):
 
-        class _Cache:
-            async def get_source(self, conversation_id: str, requested_cache_id: str):
-                assert conversation_id == "conv_current"
-                assert requested_cache_id == cache_id
-                return CachedResultSource(payload, "search_records", "call_cached_source", datetime.now(timezone.utc))
+        async def _sources(conversation_id: str, requested_cache_id: str):
+            assert conversation_id == "conv_current"
+            assert requested_cache_id == cache_id
+            part = ConversationPartData(
+                conversation_id=conversation_id,
+                id="part_cached_source",
+                seq=1,
+                status="completed",
+                tool_name="search_records",
+                call_id="call_cached_source",
+                output_data=payload,
+                part_type="tool_response",
+                extra_metadata={"cached_tool_result": {"cache_id": cache_id}},
+            )
+            return cached_result_module.CachedToolResult(part, payload, "search_records")
 
-        monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
-        _install_resolved_payload(monkeypatch, cache_id="call_cached_source", payload=payload)
+        # These cases own paging/model projection; real PostgreSQL owns source
+        # identity, expiration, revocation and execution authorization.
+        monkeypatch.setattr(cached_result_module, "read_cached_tool_result", _sources)
         return
 
     if cache_id.startswith("art_"):
@@ -655,11 +664,10 @@ async def test_get_cached_result_miss_recovery_does_not_blindly_replay_original_
     """A missing cached result must preserve safe recovery guidance for every source class."""
     if cache_id.startswith("cr_"):
 
-        class _Cache:
-            async def get_source(self, _conversation_id: str, _cache_id: str):
-                return None
+        async def _missing_ref(_conversation_id: str, _cache_id: str):
+            return None
 
-        monkeypatch.setattr(cached_result_module, "get_result_cache", lambda: _Cache())
+        monkeypatch.setattr(cached_result_module, "read_cached_tool_result", _missing_ref)
     else:
 
         async def _missing(_conversation_id: str, _call_id: str):

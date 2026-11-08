@@ -1,8 +1,8 @@
 """
 Tool for retrieving full data by cache_id, artifact_id, or tool_call_id.
 
-Accepts any ID that resolves to stored data: ``cr_`` prefixed IDs look
-up the ResultCache (tool results), ``art_`` prefixed IDs look up the
+Accepts any ID that resolves to stored data: ``cr_`` prefixed IDs resolve
+their durable execution source, ``art_`` prefixed IDs look up the
 artifact content store, and any other value is treated as a
 ``tool_call_id`` and resolved via the ``tool_response`` or
 ``sub_agent_response`` execution response row within the current conversation.
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import Field
 import sqlalchemy as sa
@@ -24,6 +24,7 @@ from framework.citations.authority import CitationSourceResult, search_source_hi
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
+from framework.database.base import ConversationPartData
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -45,7 +46,12 @@ from framework.tools.result_serialization import (
     sub_agent_result_for_parent,
     tool_result_from_storage,
 )
-from framework.tools.tool import get_full_tool_result, is_private_artifact_read_result, private_artifact_read_result
+from framework.tools.tool import (
+    get_full_tool_result,
+    is_client_bounded_preview,
+    is_private_artifact_read_result,
+    private_artifact_read_result,
+)
 from framework.utils.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
@@ -314,6 +320,142 @@ def _historical_artifact_read(value: Any, part: Any) -> Any:
     return value
 
 
+class CachedToolResult(NamedTuple):
+    part: ConversationPartData
+    value: Any
+    tool_name: str
+
+
+def _unavailable_cached_result(cache_id: str, reason: str) -> ToolError:
+    return ToolError(
+        f"Cached result '{cache_id}' {reason}. Use durable state or request a narrower derived result. "
+        "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
+        tool_name="get_cached_result",
+        error_type="CachedResultNotFound",
+    )
+
+
+def _stored_cached_result(part: ConversationPartData, cache_id: str) -> CachedToolResult:
+    if (
+        part.replaced_at is not None
+        or part.status != "completed"
+        or part.output_data is None
+        or not isinstance(part.call_id, str)
+        or not part.call_id
+        or not isinstance(part.tool_name, str)
+        or not part.tool_name
+    ):
+        raise _unavailable_cached_result(cache_id, "has no active complete source")
+    value = tool_result_from_storage(part.output_data, metadata=part.extra_metadata)
+    if is_client_bounded_preview(value):
+        raise _unavailable_cached_result(cache_id, "was stored truncated; its complete data is unavailable")
+    return CachedToolResult(part, value, part.tool_name)
+
+
+async def read_cached_tool_result(conversation_id: str, cache_id: str) -> CachedToolResult | None:
+    """Read an issued alias with its source; callers must apply their owning access policy.
+
+    Replacement evidence is not a miss. Only an alias with no durable owner may
+    use a live cache row's exact execution provenance during the outbox window.
+    """
+    if not _RESULT_CACHE_ID_RE.fullmatch(cache_id):
+        raise ToolError(
+            "cache_id with cr_ prefix must match cr_<12 lowercase hex characters>.", tool_name="get_cached_result"
+        )
+    from framework.context.tool_context import get_tenant_id
+    from framework.database.connection import resolved_tenant_name
+
+    if get_tenant_id() != resolved_tenant_name():
+        return None
+    matches = await ConversationService.get_execution_responses_by_cache_id(conversation_id, cache_id)
+    if matches:
+        active = [part for part in matches if part.replaced_at is None]
+        if len(active) != 1:
+            raise _unavailable_cached_result(cache_id, "has no unique active source")
+        return _stored_cached_result(active[0], cache_id)
+
+    source = await get_result_cache().get_source(conversation_id, cache_id)
+    if source is None:
+        return None
+    part = await ConversationService.get_execution_response_including_replaced(conversation_id, source.tool_call_id)
+    if part is not None:
+        if part.tool_name != source.tool_name:
+            raise _unavailable_cached_result(cache_id, "does not match its recorded source")
+        if CACHED_TOOL_RESULT_KEY in part.extra_metadata:
+            handle = part.extra_metadata[CACHED_TOOL_RESULT_KEY]
+            if not isinstance(handle, dict) or handle.get("cache_id") != cache_id:
+                raise _unavailable_cached_result(cache_id, "does not match its saved handle")
+        # A historical live row may establish an alias for a response predating
+        # saved handles. Read the complete response, never a contradictory copy.
+        return _stored_cached_result(part, cache_id)
+
+    request = await ConversationService.get_execution_request_by_call_id(conversation_id, source.tool_call_id)
+    if request is None or request.tool_name != source.tool_name:
+        return None
+    if request.status == "completed":
+        # Request completion and response UPSERT are atomic. Reuse the existing
+        # bounded wake mechanism for a commit racing this read, not a new timer.
+        part = await _wait_for_execution_response(conversation_id, source.tool_call_id)
+        if part is not None:
+            if part.tool_name != source.tool_name:
+                raise _unavailable_cached_result(cache_id, "does not match its recorded source")
+            handle = part.extra_metadata.get(CACHED_TOOL_RESULT_KEY)
+            if not isinstance(handle, dict) or handle.get("cache_id") != cache_id:
+                raise _unavailable_cached_result(cache_id, "does not match its saved handle")
+            return _stored_cached_result(part, cache_id)
+        raise _tool_result_not_ready_error(
+            tool_call_id=source.tool_call_id, retrieval_source=_RESPONSE_SOURCE_BY_REQUEST_TYPE[request.part_type]
+        )
+    if request.status not in _IN_FLIGHT_REQUEST_STATUSES:
+        raise _unavailable_cached_result(cache_id, "has no in-flight source")
+    return CachedToolResult(request, source.data, source.tool_name)
+
+
+async def read_visible_cached_tool_result(conversation_id: str, cache_id: str) -> CachedToolResult | None:
+    """Apply saved-result privacy after the HTTP caller's conversation access check."""
+    result = await read_cached_tool_result(conversation_id, cache_id)
+    if result is not None and (
+        result.part.part_type in _RESPONSE_SOURCE_BY_REQUEST_TYPE
+        or is_private_artifact_read_result(_historical_artifact_read(result.value, result.part))
+    ):
+        raise _unavailable_cached_result(cache_id, "is not available in this conversation")
+    return result
+
+
+async def read_owned_cached_tool_result(cache_id: str, *, runtime: ToolRuntimeContext) -> CachedToolResult:
+    conversation_id = runtime.conversation.conversation_id
+    if not conversation_id:
+        raise ToolError("get_cached_result requires a conversation context.", tool_name="get_cached_result")
+    result = await read_cached_tool_result(conversation_id, cache_id)
+    if result is None:
+        raise _unavailable_cached_result(cache_id, "was not found")
+    await _require_execution_result_access(result.part, runtime)
+    return result
+
+
+async def cached_tool_result_for_export(cache_id: str, *, runtime: ToolRuntimeContext) -> Any:
+    result = await read_owned_cached_tool_result(cache_id, runtime=runtime)
+    if result.part.part_type in _RESPONSE_SOURCE_BY_REQUEST_TYPE:
+        # A request proves caller authority, not the completed output's privacy.
+        # Reuse the existing outbox wait before creating a public attachment.
+        call_id = result.part.call_id
+        if call_id is None:
+            raise _unavailable_cached_result(cache_id, "has no recorded execution")
+        if await _wait_for_execution_response(result.part.conversation_id, call_id) is None:
+            raise _tool_result_not_ready_error(
+                tool_call_id=call_id, retrieval_source=_RESPONSE_SOURCE_BY_REQUEST_TYPE[result.part.part_type]
+            )
+        result = await read_owned_cached_tool_result(cache_id, runtime=runtime)
+        if result.part.part_type in _RESPONSE_SOURCE_BY_REQUEST_TYPE:
+            raise _tool_result_not_ready_error(
+                tool_call_id=call_id, retrieval_source=_RESPONSE_SOURCE_BY_REQUEST_TYPE[result.part.part_type]
+            )
+    value = _historical_artifact_read(result.value, result.part)
+    if is_private_artifact_read_result(value):
+        raise ToolError("Historical private artifact results cannot be exported.", tool_name="save_as_file")
+    return value
+
+
 async def _resolve_cached_result(
     cache_id: CacheLookupId,
     *,
@@ -367,33 +509,12 @@ async def _resolve_cached_result(
         return artifact.content
 
     if cache_id.startswith("cr_"):
-        if not _RESULT_CACHE_ID_RE.fullmatch(cache_id):
-            raise ToolError(
-                "cache_id with cr_ prefix must match cr_<12 lowercase hex characters>.",
-                tool_name="get_cached_result",
-            )
-        cache = get_result_cache()
-        source = await cache.get_source(conversation_id, cache_id)
-        if source is None:
-            raise ToolError(
-                f"Cache entry '{cache_id}' not found or expired. "
-                "If an artifact_id (art_...) was shown alongside this cache_id, "
-                "retry with that artifact_id. Otherwise use durable state or request a narrower derived result. "
-                "Do not replay the original operation unless it is separately known to be read-only or idempotent.",
-                tool_name="get_cached_result",
-                error_type="CachedResultNotFound",
-            )
-        part = await ConversationService.get_execution_response_by_call_id(conversation_id, source.tool_call_id)
-        if part is None:
-            part = await ConversationService.get_execution_request_by_call_id(conversation_id, source.tool_call_id)
-        if part is None or part.tool_name != source.tool_name:
-            raise _execution_result_not_found(source.tool_call_id)
-        await _require_execution_result_access(part, runtime)
+        source = await read_owned_cached_tool_result(cache_id, runtime=runtime)
         return _historical_artifact_read(
             _owned_search_result(
-                source.data, natural=source.data, tool_name=source.tool_name, runtime=runtime, slot_layout="natural"
+                source.value, natural=source.value, tool_name=source.tool_name, runtime=runtime, slot_layout="natural"
             ),
-            part,
+            source.part,
         )
 
     # Intentionally use the bounded execution-response lookup here: it is the

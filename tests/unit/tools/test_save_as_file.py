@@ -22,7 +22,6 @@ from framework.attachments import ingestion as ingestion_module
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
-from framework.tools.result_cache import get_result_cache
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.attachments import save_as_file as save_as_file_module
 
@@ -525,10 +524,9 @@ async def test_cached_query_result_csv_round_trip(
         "fields": ["name", "arr", "tags"],
         "total": 2,
     }
-    cache = get_result_cache()
-    with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
+    with patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)):
         result = await _save(
-            ref="cr_query_xyz",
+            ref="cr_111111111111",
             format="csv",
         )
 
@@ -557,10 +555,9 @@ async def test_cached_query_result_xlsx_round_trip(
         "fields": ["id", "name"],
         "total": 2,
     }
-    cache = get_result_cache()
-    with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
+    with patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)):
         result = await _save(
-            ref="cr_query_xyz",
+            ref="cr_111111111111",
             format="xlsx",
         )
 
@@ -652,7 +649,7 @@ async def test_cache_id_html_combo_rejected(
 
     with pytest.raises(ToolError, match="not valid for cached query results"):
         await _save(
-            ref="cr_query_xyz",
+            ref="cr_111111111111",
             format="html",
         )
 
@@ -709,13 +706,21 @@ async def test_unknown_cache_id_raises_no_upload(
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
 ) -> None:
     _patch_tool_context(monkeypatch)
-    cache = get_result_cache()
     with (
-        patch.object(cache, "get", new=AsyncMock(return_value=None)),
-        pytest.raises(ToolError, match="Cache entry 'cr_missing' not found"),
+        patch(
+            "tools.internal.cached_result.cached_tool_result_for_export",
+            new=AsyncMock(
+                side_effect=ToolError(
+                    "Cached result 'cr_222222222222' was not found",
+                    tool_name="get_cached_result",
+                    error_type="CachedResultNotFound",
+                )
+            ),
+        ),
+        pytest.raises(ToolError, match="Cached result 'cr_222222222222' was not found"),
     ):
         await _save(
-            ref="cr_missing",
+            ref="cr_222222222222",
             format="csv",
         )
 
@@ -729,13 +734,15 @@ async def test_non_tabular_cache_raises(
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
 ) -> None:
     _patch_tool_context(monkeypatch)
-    cache = get_result_cache()
     with (
-        patch.object(cache, "get", new=AsyncMock(return_value={"summary": "nope"})),
+        patch(
+            "tools.internal.cached_result.cached_tool_result_for_export",
+            new=AsyncMock(return_value={"summary": "nope"}),
+        ),
         pytest.raises(ToolError, match="no 'records' array"),
     ):
         await _save(
-            ref="cr_query_xyz",
+            ref="cr_111111111111",
             format="csv",
         )
 
@@ -745,17 +752,16 @@ async def test_tabular_cache_export_rejects_excessive_rows(
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
 ) -> None:
     _patch_tool_context(monkeypatch)
-    cache = get_result_cache()
     cache_payload = {
         "records": [{"id": i} for i in range(save_as_file_module._MAX_TABULAR_EXPORT_ROWS + 1)],
         "fields": ["id"],
     }
     with (
-        patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)),
+        patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)),
         pytest.raises(ToolError, match="maximum is 50,000"),
     ):
         await _save(
-            ref="cr_huge",
+            ref="cr_333333333333",
             format="csv",
         )
 
@@ -1115,10 +1121,9 @@ async def test_csv_export_neutralizes_formula_injection(
         "fields": ["name", "note"],
         "total": 3,
     }
-    cache = get_result_cache()
-    with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
+    with patch("tools.internal.cached_result.cached_tool_result_for_export", new=AsyncMock(return_value=cache_payload)):
         result = await _save(
-            ref="cr_inject",
+            ref="cr_444444444444",
             format="csv",
         )
 

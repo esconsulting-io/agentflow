@@ -1128,26 +1128,6 @@ def test_search_conversations_returns_trimmed_query_text():
     )
 
 
-def test_cached_result_routes_remain_available():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    result_cache = Mock()
-    result_cache.get = AsyncMock(return_value={"items": [1, 2]})
-    result_cache.get_items = AsyncMock(return_value=[1, 2])
-
-    with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(conversations, "get_result_cache", return_value=result_cache),
-    ):
-        full_response = client.get("/conversations/conv_1/cached-results/cr_123")
-        items_response = client.get("/conversations/conv_1/cached-results/cr_123/items")
-
-    assert full_response.status_code == 200
-    assert full_response.json()["data"] == {"items": [1, 2]}
-    assert items_response.status_code == 200
-    assert items_response.json()["items"] == [1, 2]
-
-
 def test_create_conversation_returns_persisted_shell():
     app = _build_test_app(_test_user)
     client = TestClient(app)

@@ -1629,7 +1629,7 @@ class _ConversationPartsMixin:
             raise
 
     async def get_execution_response_by_call_id(
-        self, conversation_id: str, call_id: str
+        self, conversation_id: str, call_id: str, *, include_replaced: bool = False
     ) -> ConversationPartData | None:
         """Get the active execution response part for a call_id scoped to one conversation.
 
@@ -1643,11 +1643,12 @@ class _ConversationPartsMixin:
                     select(ConversationPart)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
-                        active_parts_filter(),
+                        *(() if include_replaced else (active_parts_filter(),)),
                         ConversationPart.call_id == call_id,
                         ConversationPart.part_type.in_(tuple(EXECUTION_RESPONSE_PART_TYPES)),
                     )
                     .order_by(
+                        ConversationPart.replaced_at.is_(None).desc(),
                         ConversationPart.seq,
                         ConversationPart.started_at,
                         ConversationPart.id,
@@ -1660,6 +1661,33 @@ class _ConversationPartsMixin:
         except SQLAlchemyError as e:
             logger.error(f"Failed to get execution response by call_id {call_id} conversation {conversation_id}: {e}")
             raise
+
+    async def get_execution_responses_by_cache_id(
+        self, conversation_id: str, cache_id: str
+    ) -> list[ConversationPartData]:
+        """Find an issued alias, retaining replacement evidence and detecting ambiguous active owners.
+
+        Active rows sort first: two rows suffice to distinguish one active owner,
+        multiple active owners, a replaced-only alias, and an alias not yet durable.
+        """
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                select(ConversationPart)
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.part_type.in_(tuple(EXECUTION_RESPONSE_PART_TYPES)),
+                    ConversationPart.extra_metadata.op("?")(CACHED_TOOL_RESULT_KEY),
+                    ConversationPart.extra_metadata[CACHED_TOOL_RESULT_KEY]["cache_id"].astext == cache_id,
+                )
+                .order_by(
+                    ConversationPart.replaced_at.is_(None).desc(),
+                    ConversationPart.seq,
+                    ConversationPart.started_at,
+                    ConversationPart.id,
+                )
+                .limit(2)
+            )
+            return [self._conversation_part_to_data(part) for part in result.scalars()]
 
     async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
         """Get the active tool_response part for a call_id scoped to one conversation."""
