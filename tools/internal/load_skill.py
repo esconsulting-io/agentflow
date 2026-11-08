@@ -16,6 +16,7 @@ from framework.security.redaction import redact_value
 from framework.services.brand_profile_service import render_runtime_brand_skill
 from framework.skills import Skill, filter_skills_for_runtime, get_skill
 from framework.skills.runtime import list_runtime_skills
+from framework.skills.skill import search_skill_files
 from framework.tools.clean_validation import AppliesWhen
 
 logger = get_logger()
@@ -103,13 +104,7 @@ async def _load_runtime_brand_content(
     if action == "search":
         if query is None:
             raise ValueError("action='search' reached the brand skill without a query")
-        query_lower = query.lower()
-        results: list[str] = []
-        for path in paths:
-            for line_number, line in enumerate(files[path].splitlines(), 1):
-                if query_lower in line.lower():
-                    results.append(f"{path}:{line_number}: {line.strip()}")
-        return "\n".join(results[:20]) if results else f"No matches for '{query}'"
+        return search_skill_files(((path, files[path]) for path in paths), query)
     if file_path is not None:
         if file_path not in files:
             _raise_loader_error(
@@ -133,7 +128,7 @@ async def _load_runtime_brand_content(
         "valid names. action='read' (default) returns the skill body as markdown, followed by an 'Available "
         "files' list of support-file paths; pass file_path to read one file (SKILL_FILE_NOT_FOUND lists the "
         "valid paths). action='list' returns support-file paths (file_path narrows to a directory). "
-        "action='search' (requires query) returns up to 20 case-insensitive 'path:line: text' matches from "
+        "action='search' (requires query) returns all case-insensitive 'path:line: text' matches from "
         "support files (not the body). SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools this run "
         "lacks: continue without it. Use load_artifact_spec for an artifact type's tag contract and load_wiki "
         "(when you have it) for the user's wiki notes. Read-only."

@@ -103,8 +103,7 @@ def _error(response: Any, error_type: str) -> dict[str, Any]:
 
 
 async def test_load_skill_reads_lists_searches_and_names_each_failure(children) -> None:
-    """Fails when a bound skill's body, file, listing or search drifts from the stored skill, or when a failure
-    loses its specific code and next step."""
+    """Fails when skill search omits matches after 20 or any content/error contract drifts."""
     cues = CallOnCue()
     harness: BackgroundChildren = await children(cues)
     db = await get_database()
@@ -138,7 +137,7 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
         f"animation-patterns.md:{number}: {line.strip()}"
         for number, line in enumerate(patterns.splitlines(), 1)
         if term in line.lower()
-    ][:20]
+    ]
     assert expected_hits
     hits = _text(
         await _call(
@@ -148,6 +147,34 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
         )
     )
     assert hits == "\n".join(expected_hits)
+
+    search_id = uuid.uuid4().hex
+    search_path = f"search-completeness-{search_id}.md"
+    search_query = f"needle-{search_id}"
+    search_lines = [f"{search_query}-{number:02d}" for number in range(1, 26)]
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa_text(
+                "INSERT INTO skill_files (skill_id, path, content) VALUES (CAST(:skill_id AS uuid), :path, :content)"
+            ),
+            {"skill_id": motion.id, "path": search_path, "content": "\n".join(search_lines)},
+        )
+        await session.commit()
+    complete_hits = _text(
+        await _call(
+            harness,
+            cues,
+            ToolUse("load_skill", {"skill_name": "motion-html-canvas", "action": "search", "query": search_query}),
+        )
+    )
+    assert complete_hits == "\n".join(f"{search_path}:{number}: {line}" for number, line in enumerate(search_lines, 1))
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa_text("DELETE FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid) AND path = :path"),
+            {"skill_id": motion.id, "path": search_path},
+        )
+        await session.commit()
+
     async with db.async_session_factory() as session:
         await session.execute(
             sa_text(

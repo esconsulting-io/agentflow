@@ -13,7 +13,7 @@ Progressive disclosure for the LLM:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -29,6 +29,18 @@ from framework.services.catalog_scope_policy import can_read_catalog_owner
 from framework.skills.frontmatter import validate_skill_frontmatter
 from framework.skills.validation import validate_skill_required_artifacts, validate_skill_required_tools
 from framework.utils.db_session import session_scope
+
+
+def search_skill_files(files: Iterable[tuple[str, str]], query: str) -> str:
+    """Return every case-insensitive ``path:line: text`` match in file and line order."""
+    query_lower = query.lower()
+    results = [
+        f"{path}:{line_number}: {line.strip()}"
+        for path, content in files
+        for line_number, line in enumerate(content.splitlines(), 1)
+        if query_lower in line.lower()
+    ]
+    return "\n".join(results) if results else f"No matches for '{query}'"
 
 
 @dataclass(slots=True)
@@ -96,7 +108,7 @@ class Skill:
         return "\n".join(files) if files else "(no files)"
 
     async def search_files(self, db, query: str) -> str:
-        """Search support file contents (excludes SKILL.md); returns up to 20 ``path:line: text`` matches."""
+        """Search support file contents (excludes SKILL.md); returns every ``path:line: text`` match."""
         async with db.async_session_factory() as session:
             rows = await session.execute(
                 sa_text(
@@ -107,13 +119,7 @@ class Skill:
             )
             files = rows.all()
 
-        query_lower = query.lower()
-        results: list[str] = []
-        for path, content in files:
-            for i, line in enumerate(content.splitlines(), 1):
-                if query_lower in line.lower():
-                    results.append(f"{path}:{i}: {line.strip()}")
-        return "\n".join(results[:20]) if results else f"No matches for '{query}'"
+        return search_skill_files(files, query)
 
     async def _list_file_rows(
         self, db, *, directory: str | None = None, session: AsyncSession | None = None
