@@ -364,17 +364,26 @@ async def test_get_url_context_raises_all_urls_failed_when_no_page_is_readable(
     site: RecordedSite,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Preserve every URL's typed HTTP failure for agent feedback and bounded operational logs."""
+    """Preserve HTTP failures and redacted parser diagnostics through the actual all-failed Tool result."""
     site.route("www.postgresql.org", "/forbidden/", Reply(403, b"private provider body"))
     site.route("www.postgresql.org", "/missing/", Reply(404, b"gone"))
     site.route("www.postgresql.org", "/busy/", Reply(503, b"busy"))
+    parser_secret = "diagnostic-private-secret"
+    site.route(
+        "www.postgresql.org",
+        "/invalid-header/",
+        Reply(200, b"unreadable", headers={"invalid header": f"api_key={parser_secret} " + "x" * 1000}),
+    )
     urls = [_url("www.postgresql.org", path) for path in ["/forbidden/", "/missing/", "/busy/"]]
+    parser_url = _url("www.postgresql.org", "/invalid-header/")
 
     with caplog.at_level(logging.WARNING):
-        error = _error(await _run(tenants[0], {"urls": urls}))
+        error = _error(await _run(tenants[0], {"urls": [*urls, parser_url]}))
 
     assert (error["error_type"], error["retryable"]) == ("ALL_URLS_FAILED", True)
-    assert error["error_info"]["details"]["pages"] == [
+    pages = error["error_info"]["details"]["pages"]
+    assert len(pages) == 4
+    assert pages[:3] == [
         {
             "url": url,
             "status": "error",
@@ -385,15 +394,42 @@ async def test_get_url_context_raises_all_urls_failed_when_no_page_is_readable(
         }
         for url, status in zip(urls, [403, 404, 503], strict=True)
     ]
+    parser = pages[3]
+    assert parser == {
+        "url": parser_url,
+        "status": "error",
+        "error_type": "FETCH_FAILED",
+        "error_message": parser["error_message"],
+        "transport_status": 400,
+        "transport_error_type": "ClientResponseError",
+        "is_retryable": True,
+    }
+    assert parser["error_message"].startswith("Fetch failed (ClientResponseError): Invalid header token:")
+    assert "api_key=[REDACTED]" in parser["error_message"]
+    assert len(parser["error_message"]) <= url_context_module.MAX_PAGE_ERROR_CHARS
     failures = [
         record.data for record in caplog.records if getattr(record, "event", None) == "get_url_context.url_failed"
     ]
-    assert sorted(data["http_status"] for data in failures) == [403, 404, 503]
-    assert all(set(data) == {"tool_name", "host", "error_type", "http_status"} for data in failures)
+    http_failures = [data for data in failures if "http_status" in data]
+    assert sorted(data["http_status"] for data in http_failures) == [403, 404, 503]
+    assert all(set(data) == {"tool_name", "host", "error_type", "http_status"} for data in http_failures)
+    assert [data for data in failures if "transport_status" in data] == [
+        {
+            "tool_name": "get_url_context",
+            "host": "www.postgresql.org",
+            "error_type": "FETCH_FAILED",
+            "transport_status": 400,
+            "transport_error_type": "ClientResponseError",
+            "error_message": parser["error_message"],
+        }
+    ]
+    assert parser_secret not in str(error)
+    assert parser_secret not in caplog.text
     assert "private provider body" not in caplog.text
     assert site.requests.count("www.postgresql.org/forbidden/") == 1
     assert site.requests.count("www.postgresql.org/missing/") == 1
     assert site.requests.count("www.postgresql.org/busy/") == 2
+    assert site.requests.count("www.postgresql.org/invalid-header/") == 1
 
 
 async def test_get_url_context_follows_a_redirect_and_recovers_from_one_503(

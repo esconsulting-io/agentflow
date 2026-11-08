@@ -172,14 +172,33 @@ def _host_for_log(url: str) -> str | None:
 
 
 def _error_page(
-    url: str, *, error_type: str, error_message: str, is_retryable: bool, http_status: int | None = None
+    url: str,
+    *,
+    error_type: str,
+    error_message: str,
+    is_retryable: bool,
+    http_status: int | None = None,
+    transport_status: int | None = None,
+    transport_error_type: str | None = None,
 ) -> dict[str, Any]:
     http_details = {"http_status": http_status} if http_status is not None else {}
+    transport_details = (
+        {"transport_status": transport_status, "transport_error_type": transport_error_type}
+        if transport_error_type is not None
+        else {}
+    )
     event = "get_url_context.url_refused" if error_type == "URL_REFUSED" else "get_url_context.url_failed"
     logger.warning(
         f"get_url_context could not read a page: {error_type}",
         event=event,
-        data={"tool_name": TOOL_NAME, "host": _host_for_log(url), "error_type": error_type, **http_details},
+        data={
+            "tool_name": TOOL_NAME,
+            "host": _host_for_log(url),
+            "error_type": error_type,
+            **http_details,
+            **transport_details,
+            **({"error_message": error_message} if transport_details else {}),
+        },
     )
     return {
         "url": url,
@@ -188,6 +207,7 @@ def _error_page(
         "error_message": error_message,
         "is_retryable": is_retryable,
         **http_details,
+        **transport_details,
     }
 
 
@@ -257,6 +277,18 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
             error_type="FETCH_FAILED",
             error_message=f"The page did not load within {URL_READ_DEADLINE_SECONDS} s.",
             is_retryable=True,
+        )
+    except aiohttp.ClientResponseError as exc:
+        # Parser/proxy status is not an origin HTTP response. Never serialize request_info or headers.
+        return _error_page(
+            url,
+            error_type="FETCH_FAILED",
+            error_message=redact_text(
+                f"Fetch failed ({type(exc).__name__}): {exc.message}", max_chars=MAX_PAGE_ERROR_CHARS
+            ),
+            is_retryable=True,
+            transport_status=exc.status,
+            transport_error_type=type(exc).__name__,
         )
     except aiohttp.ClientError as exc:
         return _error_page(
