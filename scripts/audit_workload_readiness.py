@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 from typing import Any, Literal
 
 import sqlalchemy as sa
 
 from framework.database.connection import close_database, get_database, tenant_context
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.extensions import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 from framework.integrations.native_provisioners import native_integration_provisioner_registry
@@ -20,6 +21,75 @@ from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tenant_discovery import resolve_business_tenants
 
 BacklogPolicy = Literal["report-only", "require-empty", "reviewed-existing"]
+
+
+# These dedicated worker branches do not enter the strict queued-user scope restore.
+# Unknown operations deliberately remain in the ordinary completion branch, like the worker.
+_SCOPE_INDEPENDENT_BATCH_OPERATIONS = (
+    "subtree_cancellation",
+    "slack_turn",
+    "evaluation_run",
+    "agent_lab_recommendation",
+    "slide_deck_prepare",
+    "system_kb_reindex",
+)
+_SCOPE_OUTBOX_HANDLERS = (
+    "artifact_action_follow_up",
+    "goal_progress_after_artifact_action",
+    "question_answer_follow_up",
+    "trigger_child_message_wake",
+)
+_SCOPE_INVENTORY_SQL = sa.text("""
+    SELECT 'batch_job' AS family, id::text AS id,
+           COALESCE(metadata->>'operation', 'batch_completion') AS operation,
+           COALESCE(metadata ? 'runtime_scope_snapshot', false) AS snapshot_present,
+           metadata->'runtime_scope_snapshot' AS snapshot
+    FROM batch_jobs
+    WHERE status IN ('queued', 'processing', 'submitted')
+      AND (metadata->>'operation' IS NULL
+           OR NOT (metadata->>'operation' = ANY(CAST(:independent_operations AS text[]))))
+    UNION ALL
+    SELECT 'outbox' AS family, id::text, handler,
+           payload ? 'runtime_scope_snapshot', payload->'runtime_scope_snapshot'
+    FROM persistence_outbox
+    WHERE handler = ANY(CAST(:scope_handlers AS text[]))
+    UNION ALL
+    SELECT 'background_completion_outbox' AS family, o.id::text, o.handler,
+           COALESCE(j.metadata ? 'runtime_scope_snapshot', false), j.metadata->'runtime_scope_snapshot'
+    FROM persistence_outbox o LEFT JOIN batch_jobs j ON j.id = o.payload->>'job_id'
+    WHERE o.handler = 'trigger_background_follow_up'
+""")
+
+
+@dataclass(slots=True)
+class ScopeSnapshotInventory:
+    total: int = 0
+    counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    incompatible_samples: list[dict[str, str]] = field(default_factory=list)
+
+    def observe(self, row: Any) -> None:
+        if not row["snapshot_present"]:
+            state = "missing"
+        else:
+            try:
+                snapshot = RuntimeScopeSnapshot.from_payload(row["snapshot"])
+            except ValueError:
+                state = "invalid"
+            else:
+                state = "valid_null" if snapshot is None else "valid_object"
+        family = row["family"]
+        counts = self.counts.setdefault(family, {})
+        counts[state] = counts.get(state, 0) + 1
+        self.total += 1
+        if state in {"missing", "invalid"} and len(self.incompatible_samples) < 10:
+            self.incompatible_samples.append(
+                {
+                    "family": family,
+                    "id": redact_text(row["id"], max_chars=255),
+                    "operation": redact_text(row["operation"], max_chars=80),
+                    "reason": state,
+                }
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +104,8 @@ class TenantWorkloadReadiness:
     active_scheduled_executions: int
     claimable_outbox_entries: int
     oldest_outbox_entry_at: str | None
+    future_scheduled_jobs: int = 0
+    scope_snapshot_inventory: ScopeSnapshotInventory = field(default_factory=ScopeSnapshotInventory)
 
     @property
     def backlog_count(self) -> int:
@@ -66,11 +138,27 @@ async def _read_backlog(tenant: str) -> dict[str, Any]:
                         (SELECT COUNT(*) FROM persistence_outbox
                          WHERE next_retry_at <= NOW()) AS claimable_outbox_entries,
                         (SELECT MIN(next_retry_at) FROM persistence_outbox
-                         WHERE next_retry_at <= NOW()) AS oldest_outbox_entry_at
+                         WHERE next_retry_at <= NOW()) AS oldest_outbox_entry_at,
+                        (SELECT COUNT(*) FROM scheduled_jobs
+                         WHERE active = true AND next_run_at > NOW()) AS future_scheduled_jobs
                     """
                 )
             )
-            return dict(result.mappings().one())
+            backlog = dict(result.mappings().one())
+            inventory = ScopeSnapshotInventory()
+            # One streamed statement, bounded memory; no item/argument/content payloads selected.
+            rows = await session.stream(
+                _SCOPE_INVENTORY_SQL,
+                {
+                    "independent_operations": list(_SCOPE_INDEPENDENT_BATCH_OPERATIONS),
+                    "scope_handlers": list(_SCOPE_OUTBOX_HANDLERS),
+                },
+                execution_options={"yield_per": 128},
+            )
+            async for row in rows.mappings():
+                inventory.observe(row)
+            backlog["scope_snapshot_inventory"] = inventory
+            return backlog
 
 
 async def audit_tenant(
@@ -107,6 +195,8 @@ async def audit_tenant(
         active_scheduled_executions=int(backlog["active_scheduled_executions"] or 0),
         claimable_outbox_entries=int(backlog["claimable_outbox_entries"] or 0),
         oldest_outbox_entry_at=_isoformat(backlog["oldest_outbox_entry_at"]),
+        future_scheduled_jobs=int(backlog["future_scheduled_jobs"]),
+        scope_snapshot_inventory=backlog["scope_snapshot_inventory"],
     )
 
 
@@ -155,6 +245,11 @@ def audit_failures(
             failures.append(f"{report.tenant}: configured {native_integration_id} authentication failed")
         if backlog_policy == "require-empty" and report.backlog_count:
             failures.append(f"{report.tenant}: {report.backlog_count} replayable workload entries require review")
+        if backlog_policy == "require-empty" and report.scope_snapshot_inventory.total:
+            failures.append(
+                f"{report.tenant}: {report.scope_snapshot_inventory.total} unsettled snapshot-admitted "
+                "workload entries require review (including future work)"
+            )
     return failures
 
 

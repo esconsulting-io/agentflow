@@ -97,6 +97,8 @@ async def test_audit_tenant_uses_one_backlog_query_and_tests_only_configured_int
         "active_scheduled_executions": 3,
         "claimable_outbox_entries": 5,
         "oldest_outbox_entry_at": datetime(2026, 8, 9, tzinfo=UTC),
+        "future_scheduled_jobs": 1,
+        "scope_snapshot_inventory": audit.ScopeSnapshotInventory(),
     }
     read_backlog = AsyncMock(return_value=backlog)
     monkeypatch.setattr(audit, "get_tenant_llm_service", lambda: llm_service)
@@ -136,6 +138,8 @@ async def test_audit_tenant_skips_native_connection_test_when_not_configured(mon
                 "active_scheduled_executions": 0,
                 "claimable_outbox_entries": 0,
                 "oldest_outbox_entry_at": None,
+                "future_scheduled_jobs": 0,
+                "scope_snapshot_inventory": audit.ScopeSnapshotInventory(),
             }
         ),
     )
