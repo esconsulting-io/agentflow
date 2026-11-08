@@ -29,7 +29,8 @@ async def conversation(processing_tenant):
     await sql("DELETE FROM conversation_topic_progress")
     await sql("DELETE FROM conversation_topic_assignments")
     await sql("DELETE FROM conversation_topics WHERE id <> 'other'")
-    await sql("UPDATE conversation_topic_settings SET enabled=false, last_run_at=NULL, revision=0")
+    await sql("""UPDATE conversation_topic_settings SET enabled=false, last_run_at=NULL, revision=0,
+        activity_start_at=now()-interval '60 days', cycle_pending=false, run_token=NULL, run_expires_at=NULL""")
     identity = uuid4().hex
     await sql(
         """INSERT INTO conversations(id,owner_user_id,last_message_at,next_conversation_part_seq)
@@ -115,8 +116,9 @@ async def test_concurrent_edit_rejects_atomic_application(conversation, change):
     assert await store.claim(conversation) is None
 
 
-async def test_daily_gate_and_due_retry_fence(conversation):
-    assert sum(await asyncio.gather(*(store.begin_run() for _ in range(8)))) == 1
+async def test_run_lease_and_due_retry_fence(conversation):
+    claims = await asyncio.gather(*(store.begin_run() for _ in range(8)))
+    assert sum(claim is not None for claim in claims) == 1
     token = await store.claim(conversation)
     await store.finish(conversation, token, "retry", "pre-dispatch failure")
     assert await store.claim(conversation) is None
@@ -222,11 +224,11 @@ async def test_disable_stops_scheduler_and_preserves_completion_gate(conversatio
     await store.save_settings(TopicSettings(enabled=False), processing_tenant)
     assert not await store.begin_run()
     assert not (await sql("SELECT active FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0]["active"]
-    await store.save_settings(TopicSettings(enabled=True, cadence="weekly"), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
     assert not await store.begin_run()
     assert (await sql("SELECT schedule FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0][
         "schedule"
-    ] == "0 3 * * 1"
+    ] == "*/5 * * * *"
 
 
 async def test_budget_deferral_does_not_exhaust_conversation_retries(conversation, monkeypatch):
@@ -250,8 +252,9 @@ async def test_budget_deferral_does_not_exhaust_conversation_retries(conversatio
     assert dict(row) == {"status": "retry", "failure_streak": 7}
 
 
-async def test_replicas_share_run_limit_and_each_call_sees_committed_topics(
-    conversation, processing_tenant, monkeypatch
+@pytest.mark.parametrize("time_slice", [False, True])
+async def test_replicas_drain_all_batches_and_each_call_sees_committed_topics(
+    conversation, processing_tenant, monkeypatch, time_slice
 ):
     import json
 
@@ -291,11 +294,23 @@ async def test_replicas_share_run_limit_and_each_call_sees_committed_topics(
     helper = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")))
     monkeypatch.setattr(runner, "get_tenant_llm_service", lambda: helper)
     monkeypatch.setattr(runner.ServiceRegistry, "get", lambda *_: service)
-    outcomes = await asyncio.gather(*(runner.run(processing_tenant, {}) for _ in range(3)))
-    assert sum(r.get("succeeded", 0) for r in outcomes) == 10
-    assert len(calls) == 10
-    assert len(await store.candidates(10)) == 2
-    helper.resolve_helper_model.assert_awaited_once()
+    if time_slice:
+        monkeypatch.setattr(
+            runner, "time", SimpleNamespace(monotonic=lambda: runner.RUN_SECONDS if len(calls) >= 10 else 0)
+        )
+        assert (await runner.run(processing_tenant, {}))["succeeded"] == 10
+        assert (await store.processing_status()).cycle_pending is True
+        assert len(await store.candidates(10)) == 2
+        monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: 0))
+        assert (await runner.run(processing_tenant, {}))["succeeded"] == 2
+        assert (await store.processing_status()).cycle_pending is False
+        assert helper.resolve_helper_model.await_count == 2
+    else:
+        outcomes = await asyncio.gather(*(runner.run(processing_tenant, {}) for _ in range(3)))
+        assert sum(r.get("succeeded", 0) for r in outcomes) == 12
+        helper.resolve_helper_model.assert_awaited_once()
+    assert len(calls) == 12
+    assert await store.candidates(10) == []
 
 
 async def test_run_deadline_cancels_stalled_preflight_without_dispatch(conversation, processing_tenant, monkeypatch):
@@ -457,7 +472,7 @@ async def test_topic_schedule_is_owned_by_settings(conversation, processing_tena
         find_catalog_drift,
     )
 
-    await store.save_settings(TopicSettings(enabled=enabled, cadence="weekly"), processing_tenant)
+    await store.save_settings(TopicSettings(enabled=enabled), processing_tenant)
     assert all(item["job_type"] != "conversation_topics" for item in await find_catalog_drift(processing_tenant))
     before = await sql("SELECT schedule,active,next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'")
     with pytest.raises(UnknownScheduledJobTypeError):
@@ -466,7 +481,7 @@ async def test_topic_schedule_is_owned_by_settings(conversation, processing_tena
         await sql("SELECT schedule,active,next_run_at FROM scheduled_jobs WHERE job_type='conversation_topics'")
         == before
     )
-    assert before[0]["schedule"] == "0 3 * * 1"
+    assert before[0]["schedule"] == "*/5 * * * *"
     assert before[0]["active"] is enabled
 
 
@@ -512,3 +527,85 @@ async def test_reserved_other_explains_create_versus_edit(conversation):
         await store.save_topic(TopicWrite(name="Other", description="Anything else"))
     with pytest.raises(ValueError, match="cannot be edited"):
         await store.save_topic(TopicWrite(name="Renamed", description="Anything else"), "other")
+
+
+async def test_forward_window_excludes_history_but_accepts_new_activity(conversation):
+    old = conversation + "-more-old"
+    await sql(
+        """INSERT INTO conversations(id,owner_user_id,last_message_at)
+        SELECT :old, owner_user_id, now()-interval '90 days' FROM conversations WHERE id=:id""",
+        old=old,
+        id=conversation,
+    )
+    await sql(
+        """INSERT INTO conversation_parts(id,conversation_id,part_type,seq,content)
+        VALUES (:old || '-user',:old,'user',0,'Help me log in')""",
+        old=old,
+    )
+    assert old not in await store.candidates(10)
+    assert await store.claim(old) is None
+    assert conversation in await store.candidates(10)
+    await sql("UPDATE conversations SET last_message_at=now()-interval '2 days' WHERE id=:id", id=old)
+    assert old in await store.candidates(10)
+    assert await store.claim(old) is not None
+
+
+async def test_expired_slice_recovers_cycle_and_fences_old_completion(conversation):
+    first = await store.begin_run()
+    assert first is not None
+    assert await store.begin_run() is None
+    await sql("UPDATE conversation_topic_settings SET run_expires_at=now()-interval '1 second'")
+    second = await store.begin_run()
+    assert second is not None and second.token != first.token
+    assert second.cutoff == first.cutoff
+    await store.end_run(first, {"succeeded": 999})
+    assert await store.begin_run() is None
+    await store.end_run(second, {"succeeded": 0}, pending=True)
+    scheduled = (
+        await sql("""SELECT next_run_at <= now()+interval '61 seconds' AS soon
+        FROM scheduled_jobs WHERE job_type='conversation_topics'""")
+    )[0]
+    assert scheduled["soon"] is True
+    third = await store.begin_run()
+    assert third is not None and third.cutoff == second.cutoff
+    await store.end_run(third, {})
+    status = await store.processing_status()
+    assert status.cycle_pending is False and status.run_expires_at is None
+    assert status.last_result == {}
+
+
+async def test_forward_migration_preserves_assignments_and_disables_unsafe_rollback(conversation, processing_tenant):
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+
+    from framework.database.tenant_provisioning import TenantProvisioner
+
+    token, rows, revision = await prepared(conversation)
+    await store.apply_result(
+        conversation,
+        token,
+        Classification(existing_topic_ids=[], new_topic=NewTopic(name="Login", description="Login requests")),
+        rows,
+        revision,
+    )
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "migrations"))
+    config.attributes["database_url"] = (
+        TenantProvisioner()
+        ._build_connection_url(processing_tenant, drivername="postgresql")
+        .render_as_string(hide_password=False)
+    )
+    await asyncio.to_thread(command.downgrade, config, "0322_repair_legacy_evaluation_conversation_access")
+    assert (await sql("SELECT enabled FROM conversation_topic_settings"))[0]["enabled"] is False
+    assert (await sql("SELECT active FROM scheduled_jobs WHERE job_type='conversation_topics'"))[0]["active"] is False
+    before = (await sql("SELECT now() AS time"))[0]["time"]
+    await asyncio.to_thread(command.upgrade, config, "0323_topic_collection_cycles")
+    state = await store.processing_status()
+    assert state.activity_start_at >= before
+    assert state.status_counts == {"succeeded": 1}
+    assert [topic.name for topic in (await store.assignments([conversation]))[conversation]] == ["Login"]
+    await store.save_settings(TopicSettings(enabled=True), processing_tenant)
+    assert (await store.processing_status()).activity_start_at == state.activity_start_at
+    assert await store.candidates(10) == []

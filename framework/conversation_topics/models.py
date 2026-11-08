@@ -1,5 +1,6 @@
 """Exact topic settings and model-result contracts."""
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -27,14 +28,32 @@ class Topic(TopicWrite):
 class TopicSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = Field(default=False, strict=True)
-    cadence: Literal["daily", "weekly"] = "daily"
     allow_creation: bool = Field(default=True, strict=True)
     max_topics: int = Field(default=30, strict=True, ge=1, le=100)
+
+
+class TopicIssue(BaseModel):
+    conversation_id: str
+    status: Literal["failed", "too_large", "dispatching"]
+    error: str | None
+    updated_at: datetime
+
+
+class TopicProcessingStatus(BaseModel):
+    activity_start_at: datetime
+    last_run_at: datetime | None
+    cycle_pending: bool
+    run_expires_at: datetime | None
+    last_error: str | None
+    last_result: dict[str, int]
+    status_counts: dict[str, int]
+    issues: list[TopicIssue]
 
 
 class TopicOverview(BaseModel):
     settings: TopicSettings
     topics: list[Topic]
+    processing: TopicProcessingStatus
 
 
 class NewTopic(BaseModel):

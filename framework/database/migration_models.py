@@ -5110,16 +5110,19 @@ class ConversationTopicSettings(Base):
     __tablename__ = "conversation_topic_settings"
     singleton = Column(Boolean, primary_key=True, server_default=sa.true())
     enabled = Column(Boolean, nullable=False, server_default=sa.false())
-    cadence = Column(Text, nullable=False, server_default="daily")
     allow_creation = Column(Boolean, nullable=False, server_default=sa.true())
     max_topics = Column(Integer, nullable=False, server_default="30")
     revision = Column(BigInteger, nullable=False, server_default="0")
     last_run_at = Column(DateTime(timezone=True))
     last_error = Column(Text)
     last_result = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    activity_start_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+    cycle_pending = Column(Boolean, nullable=False, server_default=sa.false())
+    run_token = Column(postgresql.UUID)
+    run_expires_at = Column(DateTime(timezone=True))
     __table_args__ = (
         CheckConstraint("singleton"),
-        CheckConstraint("cadence IN ('daily', 'weekly')"),
+        CheckConstraint("(run_token IS NULL) = (run_expires_at IS NULL)", name="topic_run_lease_pair"),
         CheckConstraint("max_topics BETWEEN 1 AND 100"),
     )
 

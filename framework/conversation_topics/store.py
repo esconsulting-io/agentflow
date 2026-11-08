@@ -1,6 +1,8 @@
 """Tenant-local topic persistence. Claims and terminal markers never expire."""
 
 import asyncio
+from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 from typing import Any
@@ -12,12 +14,14 @@ from framework.conversation_topics.models import (
     Classification,
     Topic,
     TopicOverview,
+    TopicProcessingStatus,
     TopicSettings,
     TopicWrite,
 )
 from framework.database.connection import get_async_session
 from framework.database.migration_models import visible_root_message_sql
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.background_retry import BACKOFF_SECONDS_SQL, retry_parameters
 from framework.utils.scheduled_job_time import calculate_next_run
@@ -25,11 +29,12 @@ from framework.utils.scheduled_job_time import calculate_next_run
 JOB_TYPE = "conversation_topics"
 logger = get_logger()
 TOPIC_COLORS = ("#4285F4", "#8E24AA", "#0A8043", "#EF6C00", "#AD1557", "#009688")
-SCHEDULES = {"daily": "0 3 * * *", "weekly": "0 3 * * 1"}
-# This predicate is used for candidate selection and fenced claims, including historical chats.
+SCHEDULE = "*/5 * * * *"
+# Historical inactive chats stay outside collection; new activity on an old chat can qualify.
 ELIGIBLE = f"""
     c.is_active AND c.owner_user_id IS NOT NULL AND c.scope_partition_key IS NULL
     AND (c.origin_type IS NULL OR c.origin_type IN ('user_chat', 'embedded_chat', 'slack_thread'))
+    AND c.last_message_at >= (SELECT activity_start_at AT TIME ZONE 'UTC' FROM conversation_topic_settings)
     AND c.last_message_at <= (now() AT TIME ZONE 'UTC') - interval '24 hours'
     AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id
                     AND r.status IN ('queued', 'running'))
@@ -52,7 +57,43 @@ async def catalog() -> tuple[TopicSettings, list[Topic], int]:
 
 async def overview() -> TopicOverview:
     settings, topics, _ = await catalog()
-    return TopicOverview(settings=settings, topics=topics)
+    return TopicOverview(settings=settings, topics=topics, processing=await processing_status())
+
+
+async def processing_status() -> TopicProcessingStatus:
+    """Bounded read-only diagnostics; never classifies or retries conversations."""
+    async with get_async_session() as session:
+        await session.execute(text("SET LOCAL statement_timeout = '5s'"))
+        row = (
+            (
+                await session.execute(
+                    text("""SELECT activity_start_at, last_run_at,
+            cycle_pending, run_expires_at, last_error, last_result,
+            coalesce((SELECT jsonb_object_agg(status, total) FROM
+                (SELECT status, count(*) AS total FROM conversation_topic_progress GROUP BY status) counts),
+                '{}'::jsonb) AS status_counts FROM conversation_topic_settings""")
+                )
+            )
+            .mappings()
+            .one()
+        )
+        issues = (
+            (
+                await session.execute(
+                    text("""SELECT conversation_id, status, error, updated_at
+            FROM conversation_topic_progress WHERE status IN ('failed', 'too_large', 'dispatching')
+            ORDER BY updated_at DESC, conversation_id LIMIT 10""")
+                )
+            )
+            .mappings()
+            .all()
+        )
+    values = dict(row)
+    values["last_error"] = redact_text(row["last_error"]) if row["last_error"] is not None else None
+    values["issues"] = [
+        {**issue, "error": redact_text(issue["error"]) if issue["error"] is not None else None} for issue in issues
+    ]
+    return TopicProcessingStatus.model_validate(values)
 
 
 async def save_settings(value: TopicSettings, tenant_id: str) -> None:
@@ -64,11 +105,11 @@ async def save_settings(value: TopicSettings, tenant_id: str) -> None:
         if count > value.max_topics:
             raise ValueError("Archive topics before lowering the category limit.")
         await session.execute(
-            text("""UPDATE conversation_topic_settings SET enabled=:enabled, cadence=:cadence,
+            text("""UPDATE conversation_topic_settings SET enabled=:enabled,
             allow_creation=:allow_creation, max_topics=:max_topics, revision=revision+1"""),
             value.model_dump(),
         )
-        schedule = SCHEDULES[value.cadence]
+        schedule = SCHEDULE
         await session.execute(
             text("""INSERT INTO scheduled_jobs
             (id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at)
@@ -134,41 +175,68 @@ async def save_topic(value: TopicWrite, topic_id: str | None = None) -> None:
         await session.commit()
 
 
-async def begin_run() -> bool:
+@dataclass(frozen=True)
+class RunClaim:
+    token: str
+    cutoff: datetime
+
+
+async def begin_run() -> RunClaim | None:
+    """Claim one bounded worker slice; an unfinished cycle keeps its eligibility snapshot."""
+    token = str(uuid4())
     async with get_async_session() as session:
         row = (
             await session.execute(
-                text("""UPDATE conversation_topic_settings SET last_run_at=now(), last_error=NULL
-            WHERE enabled AND (last_run_at IS NULL OR
-                last_run_at < date_trunc(CASE cadence WHEN 'weekly' THEN 'week' ELSE 'day' END,
-                    now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
-            RETURNING singleton""")
+                text("""UPDATE conversation_topic_settings SET
+            last_run_at=CASE WHEN cycle_pending THEN last_run_at ELSE now() END,
+            cycle_pending=true, run_token=CAST(:token AS uuid),
+            run_expires_at=now() + interval '6 minutes', last_error=NULL
+            WHERE enabled AND (run_expires_at IS NULL OR run_expires_at <= now())
+            RETURNING last_run_at"""),
+                {"token": token},
             )
         ).first()
         await session.commit()
-        return row is not None
+    return RunClaim(token, row[0]) if row else None
 
 
-async def end_run(result: dict[str, int], error: str | None = None) -> None:
+async def end_run(claim: RunClaim, result: dict[str, int], error: str | None = None, *, pending: bool = False) -> None:
     async with get_async_session() as session:
-        await session.execute(
-            text("UPDATE conversation_topic_settings SET last_result=CAST(:result AS jsonb), last_error=:error"),
-            {"result": json.dumps(result), "error": error},
-        )
+        owned = (
+            await session.execute(
+                text("""UPDATE conversation_topic_settings
+            SET last_result=CAST(:result AS jsonb), last_error=:error,
+                cycle_pending=:pending, run_token=NULL, run_expires_at=NULL
+            WHERE run_token=CAST(:token AS uuid) RETURNING enabled"""),
+                {"result": json.dumps(result), "error": error, "pending": pending, "token": claim.token},
+            )
+        ).first()
+        if owned and owned[0] and pending:
+            # The scheduler has already advanced the cron occurrence. Bring only this
+            # job forward; its ordinary durable execution claim owns the next slice.
+            await session.execute(
+                text("""UPDATE scheduled_jobs
+                SET next_run_at=least(next_run_at, now() + interval '1 minute'), updated_at=now()
+                WHERE job_type=:job AND active"""),
+                {"job": JOB_TYPE},
+            )
         await session.commit()
 
 
-async def candidates(limit: int) -> list[str]:
+async def candidates(limit: int, cutoff: datetime | None = None) -> list[str]:
     async with get_async_session() as session:
         # Bound database work even when most historical conversations are already terminal.
         await session.execute(text("SET LOCAL statement_timeout = '2s'"))
         rows = await session.execute(
             text(f"""SELECT c.id FROM conversations c
             LEFT JOIN conversation_topic_progress p ON p.conversation_id=c.id
-            WHERE {ELIGIBLE} AND (p.conversation_id IS NULL OR ({RETRYABLE}))
+            WHERE {ELIGIBLE} AND (SELECT enabled FROM conversation_topic_settings)
+            AND (CAST(:cutoff AS timestamptz) IS NULL
+                OR c.last_message_at <= CAST(:cutoff AS timestamptz) AT TIME ZONE 'UTC' - interval '24 hours')
+            AND (p.conversation_id IS NULL OR ({RETRYABLE}))
             ORDER BY c.last_message_at, c.id LIMIT :limit
         """),
-            {**retry_parameters(), "limit": limit},
+            {**retry_parameters(), "limit": limit, "cutoff": cutoff},
         )
         return list(rows.scalars())
 

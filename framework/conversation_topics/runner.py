@@ -1,4 +1,4 @@
-"""One bounded scheduled run; retry deadlines never create additional wake-ups."""
+"""Bounded scheduled slices drain forward-only topic collection cycles."""
 
 import asyncio
 import json
@@ -30,7 +30,7 @@ from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe
 
-MAX_ATTEMPTS = 10
+BATCH_SIZE = 10
 RUN_SECONDS = 300
 CALL_SECONDS = 45
 MAX_INPUT_TOKENS = 32000
@@ -198,10 +198,15 @@ async def classify_one(
 async def run(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
     started = time.monotonic()
     counts: dict[str, int] = {}
+    claim = await store.begin_run()
+    if claim is None:
+        return {"dispatched_or_attempted": 0}
     try:
         async with asyncio.timeout(RUN_SECONDS):
-            if not await store.begin_run():
-                return {"dispatched_or_attempted": 0}
+            batch = await store.candidates(BATCH_SIZE, claim.cutoff)
+            if not batch:
+                await store.end_run(claim, counts)
+                return counts
             model = await get_tenant_llm_service().resolve_helper_model(
                 tenant_id, AgentFlowLLMHelper.CONVERSATION_TOPICS
             )
@@ -209,24 +214,35 @@ async def run(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
                 raise ValueError("Select an available structured-output model in helper model settings.")
             reasoning = classification_reasoning(model.model)
             service = ServiceRegistry.get("llm_service", LiteLLMService)
-            for conversation_id in await store.candidates(MAX_ATTEMPTS):
-                if time.monotonic() - started > RUN_SECONDS - CALL_SECONDS - 15:
+            deadline = RUN_SECONDS - CALL_SECONDS - 15
+            while batch and time.monotonic() - started <= deadline:
+                for conversation_id in batch:
+                    if time.monotonic() - started > deadline:
+                        break
+                    outcome = await classify_one(conversation_id, tenant_id, model, service, reasoning=reasoning)
+                    counts[outcome] = counts.get(outcome, 0) + 1
+                    if outcome in {"retry", "budget_deferred"}:
+                        await store.end_run(
+                            claim, counts, "Processing deferred before dispatch; retry at the next scheduled run."
+                        )
+                        return counts
+                if time.monotonic() - started > deadline:
                     break
-                outcome = await classify_one(conversation_id, tenant_id, model, service, reasoning=reasoning)
-                counts[outcome] = counts.get(outcome, 0) + 1
-                if outcome in {"retry", "budget_deferred"}:
-                    # A shared funding/provider outage must not fan out across the backlog.
-                    await store.end_run(counts, "Processing deferred before dispatch; retry at the next scheduled run.")
-                    return counts
-            await store.end_run(counts)
-    except Exception as exc:  # noqa: BLE001 — stop a tenant run on shared configuration or database failure
+                batch = await store.candidates(BATCH_SIZE, claim.cutoff)
+            pending = bool(await store.candidates(1, claim.cutoff))
+            await store.end_run(claim, counts, pending=pending)
+    except asyncio.CancelledError:
+        # A stopped worker leaves a bounded lease. Its next scheduled occurrence
+        # recovers the cycle; uncertain per-conversation paid claims never replay.
+        raise
+    except Exception as exc:  # noqa: BLE001 — shared failures stop this slice until the next scheduled poll
         error = (
             "Conversation tagging run reached its time limit."
             if isinstance(exc, TimeoutError)
             else redact_text(str(exc))[:1000]
         )
         async with asyncio.timeout(5):
-            await store.end_run(counts, error)
+            await store.end_run(claim, counts, error)
         raise
     finally:
         for outcome, count in counts.items():
