@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from functools import wraps
 from hashlib import sha256
 from importlib.metadata import version
@@ -13,7 +13,7 @@ from litellm.litellm_core_utils.streaming_chunk_builder_utils import ChunkProces
 from litellm.llms.bedrock.chat.converse_transformation import AmazonConverseConfig
 from litellm.llms.bedrock.chat.invoke_handler import AWSEventStreamDecoder
 
-_PINNED_LITELLM_VERSION = "1.100.4"
+_PINNED_LITELLM_VERSION = "1.103.10"
 _TRANSFORM_USAGE_PARAMETERS = ("self", "usage", "reasoning_content", "thinking_ran", "provider_reasoning_tokens")
 _CONVERSE_CHUNK_PARAMETERS = ("self", "chunk_data")
 _CALCULATE_USAGE_PARAMETERS = (
@@ -23,10 +23,11 @@ _CALCULATE_USAGE_PARAMETERS = (
     "completion_output",
     "messages",
     "reasoning_tokens",
+    "count_prompt_tokens",
 )
-_TRANSFORM_USAGE_SOURCE_SHA256 = "11def58193e8ee8764dcd7a66663e7f73a8c90fc30510fa2f4dabcc87cce055d"
-_CONVERSE_CHUNK_SOURCE_SHA256 = "fe24cc4fe75ab2c9e427ecb80ee9d9f53a318224cf7b21d03f5467ef4ebec868"
-_CALCULATE_USAGE_SOURCE_SHA256 = "951aba3e518030ba72e274512c70bff1049d71feb0dbc74f395aff5a5a4592e6"
+_TRANSFORM_USAGE_SOURCE_SHA256 = "21f0289c27ef65fb6c4ebe8caf910e9cea55d8b7899a07f4287e3fa34a09079b"
+_CONVERSE_CHUNK_SOURCE_SHA256 = "3d32e34b21139a36cbb7af1d5fe08a6e35abfc965497f47a59b01ea9177ce21f"
+_CALCULATE_USAGE_SOURCE_SHA256 = "f97f0ad7d3d43043e879b607fb7e148ba662d507ea80652704c0c6497d292fd6"
 _ADAPTER_MARKER = "__agentflow_bedrock_exact_usage_adapter__"
 
 
@@ -180,11 +181,12 @@ def install_bedrock_exact_usage_adapter() -> None:
     @wraps(original_calculate_usage)
     def calculate_usage(
         self: ChunkProcessor,
-        chunks: list[Any],
+        chunks: Sequence[Any],
         model: str,
         completion_output: str,
-        messages: list[Any] | None = None,
+        messages: Sequence[Any] | None = None,
         reasoning_tokens: int | None = None,
+        count_prompt_tokens: Callable[[], int] | None = None,
     ) -> Any:
         transformed = original_calculate_usage(
             self,
@@ -193,6 +195,7 @@ def install_bedrock_exact_usage_adapter() -> None:
             completion_output=completion_output,
             messages=messages,
             reasoning_tokens=reasoning_tokens,
+            count_prompt_tokens=count_prompt_tokens,
         )
         for chunk in reversed(chunks):
             usage = _usage_from_chunk(chunk)

@@ -29,6 +29,7 @@ from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, list_source_files
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.test_kb_source_ingestion import _failed_sources, _publish, _register, _source
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -168,7 +169,10 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     monkeypatch.setattr(LiteLLMService, "create_chat_completion", forbid_model_call)
     submission = await refresh.submit_reindex_job(
-        kb=kb, user_id="native-reader-rebuild-owner", tenant_id=processing_tenant, budget_context=budget_context
+        kb=kb,
+        user_id=canonical_test_user_id("native-reader-rebuild-owner"),
+        tenant_id=processing_tenant,
+        budget_context=budget_context,
     )
     try:
         await process_kb_index_job(

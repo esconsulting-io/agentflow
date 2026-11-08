@@ -143,6 +143,28 @@ def test_stream_chunk_builder_usage_retains_bedrock_evidence() -> None:
     assert combined.service_tier == "priority"
 
 
+def test_stream_usage_adapter_forwards_prompt_counter_when_provider_omits_prompt_tokens() -> None:
+    install_bedrock_exact_usage_adapter()
+    usage = AmazonConverseConfig().transform_usage(
+        _usage(inputTokens=0, cacheReadInputTokens=0, cacheWriteInputTokens=0, cacheDetails=[])
+    )
+    chunk = ModelResponseStream(model="anthropic.claude-test-v1:0", choices=[], usage=usage)
+    counter = MagicMock(return_value=11)
+
+    combined = ChunkProcessor([chunk], messages=[]).calculate_usage(
+        chunks=[chunk],
+        model="anthropic.claude-test-v1:0",
+        completion_output="",
+        messages=[],
+        count_prompt_tokens=counter,
+    )
+
+    counter.assert_called_once_with()
+    assert combined.prompt_tokens == 11
+    assert combined.completion_tokens == 3
+    assert combined.total_tokens == 14
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
